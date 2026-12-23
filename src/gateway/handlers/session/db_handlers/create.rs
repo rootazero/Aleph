@@ -14,7 +14,48 @@ use crate::gateway::visibility;
 pub async fn handle_create_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
+    runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
 ) -> JsonRpcResponse {
+    use crate::gateway::handoff::HandoffError;
+    if let Some(flag) = request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("independent_chat"))
+    {
+        let Some(independent) = flag.as_bool() else {
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid independent_chat");
+        };
+        if independent {
+            let id = match request
+                .params
+                .as_ref()
+                .and_then(|params| params.get("name"))
+            {
+                None => "main",
+                Some(serde_json::Value::String(name)) => name.as_str(),
+                _ => {
+                    return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid agent name")
+                }
+            };
+            let Some(service) = runs.as_ref().and_then(|runs| runs.handoff()) else {
+                return HandoffError::Unavailable.into_response(request.id);
+            };
+            let result = async {
+                let key = service.create_chat(id).await?;
+                service.admit_turn(&key, Some(0)).await
+            }
+            .await;
+            return match result {
+                Ok(turn) => JsonRpcResponse::success(
+                    request.id,
+                    json!({
+                        "session_key":turn.chat_key.to_key_string(), "name":id, "agent_binding":turn.binding,
+                    }),
+                ),
+                Err(error) => error.into_response(request.id),
+            };
+        }
+    }
     let name = request
         .params
         .as_ref()

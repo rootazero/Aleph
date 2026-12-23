@@ -21,9 +21,9 @@ export function SettingsSidebar(props: {
       !search || [...title, ...page].some((text) => text.toLowerCase().includes(search)),
     ) })).filter(({ pages }) => pages.length > 0);
   };
-  const pageList = () => <View class="gap-3 pb-2">
+  const pageList = () => <View class="gap-2 pb-2">
         <Each of={groups()} key={(group) => group.title[0]}>
-          {(group) => <View class="gap-0.5">
+          {(group) => <View>
             <Text class="px-2 text-xs font-semibold text-muted-foreground">{group().title[locale()]}</Text>
             <Each of={group().pages} key={(page) => page[0]}>
               {(page) => {

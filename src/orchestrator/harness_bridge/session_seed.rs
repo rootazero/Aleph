@@ -1,10 +1,27 @@
 //! Session seeding logic for harness bridge.
 
+use crate::gateway::handoff::AdmittedTurn;
 use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
 use crate::orchestrator::errors::FlowError;
 use crate::orchestrator::flow_spec::{FlowHistoryTurn, FlowInput};
-use crate::session::events::{now_ms, MessageContent, SessionEvent, TurnTrigger};
+use crate::session::events::{
+    now_ms, HandoffInput, MessageContent, RunHandoff, SessionEvent, TurnTrigger,
+};
 use crate::session::service::{SessionId, SessionService};
+
+#[derive(Clone)]
+struct SeedOrigin {
+    turn_id: uuid::Uuid,
+    telecom_provenance: PersistedTelecomMarker,
+    source_run_id: Option<String>,
+    handoff: Option<RunHandoff>,
+}
+
+#[derive(Debug)]
+pub(super) struct SeededTurn {
+    pub(super) framed_turn_id: Option<uuid::Uuid>,
+    pub(super) handoff: Option<RunHandoff>,
+}
 
 /// Seed the session log with the events required for the given [`FlowInput`].
 ///
@@ -35,9 +52,67 @@ pub(super) async fn seed_session(
     session_id: &SessionId,
     input: FlowInput,
     origin: PersistedTelecomMarker,
-    source_run_id: Option<&str>,
-) -> Result<Option<uuid::Uuid>, FlowError> {
-    match input {
+    source: Option<(&str, bool)>,
+) -> Result<SeededTurn, FlowError> {
+    let source_run_id = source.map(|(run, _)| run);
+    let admitted = source_run_id.and_then(|run| AdmittedTurn::capture(run, session_id));
+    let mut handoff = admitted.as_ref().map(AdmittedTurn::run_handoff);
+    if let (FlowInput::Resume, Some(run), Some(turn)) = (&input, source_run_id, admitted.as_ref()) {
+        let events = service
+            .get_events(session_id, None, None)
+            .await
+            .map_err(|error| FlowError::Internal(format!("handoff seed read: {error}")))?;
+        let legacy = turn.binding.revision == 0
+            && turn.seed_turn_id.is_none()
+            && !events.iter().any(|row| {
+                matches!(
+                    &row.event,
+                    SessionEvent::SeedProvenance {
+                        handoff: Some(_),
+                        ..
+                    }
+                )
+            });
+        if !legacy {
+            let first = crate::gateway::handoff::live_boundary(turn, run, &events, &events)
+                .map_err(|error| FlowError::Internal(format!("chat handoff: {error}")))?;
+            let Some(SessionEvent::SeedProvenance {
+                handoff: Some(original),
+                ..
+            }) = crate::session::reduction::unanswered_seed_marker(&events, first)
+            else {
+                return Err(FlowError::Internal("missing chat handoff seed".into()));
+            };
+            handoff = Some(original.clone());
+        }
+    }
+    let turn_id = uuid::Uuid::new_v4();
+    let has_seed = match &input {
+        FlowInput::Resume => false,
+        FlowInput::Messages(messages) | FlowInput::Multimodal(messages) => !messages.is_empty(),
+        _ => true,
+    };
+    let keep_receipt = match &input {
+        FlowInput::Multimodal(messages) => matches!(messages.as_slice(),
+            [message] if handoff.is_some() || !message.blocks.is_empty()),
+        _ => handoff.is_some(),
+    };
+    if let Some(proof) = handoff.as_mut().filter(|_| has_seed) {
+        proof.seed_turn_id = Some(turn_id);
+        if matches!(source, Some((_, true)))
+            && (matches!(&input, FlowInput::History { .. })
+                || matches!(&input, FlowInput::Multimodal(messages) if messages.len() == 1))
+        {
+            proof.input = HandoffInput::Human;
+        }
+    }
+    let origin = SeedOrigin {
+        turn_id,
+        telecom_provenance: origin,
+        source_run_id: source_run_id.filter(|_| keep_receipt).map(str::to_owned),
+        handoff: handoff.clone(),
+    };
+    let framed_turn_id = match input {
         FlowInput::Prompt(text) => seed_prompt(service, session_id, text, origin)
             .await
             .map(|_| None),
@@ -51,14 +126,18 @@ pub(super) async fn seed_session(
         }
         FlowInput::Multimodal(msgs) => {
             let single_message = msgs.len() == 1;
-            let turn_id = seed_multimodal(service, session_id, msgs, origin, source_run_id).await?;
+            let turn_id = seed_multimodal(service, session_id, msgs, origin).await?;
             Ok(single_message.then_some(turn_id))
         }
         FlowInput::PendingAttachments { .. } => Err(FlowError::Internal(
             "attachments must be resolved before session seeding".into(),
         )),
         FlowInput::Resume => Ok(None),
-    }
+    }?;
+    Ok(SeededTurn {
+        framed_turn_id,
+        handoff,
+    })
 }
 
 /// Write the [`SessionEvent::SeedProvenance`] carrier for the seed message
@@ -68,19 +147,18 @@ pub(super) async fn seed_session(
 async fn emit_seed_provenance(
     service: &dyn SessionService,
     session_id: &SessionId,
-    turn_id: uuid::Uuid,
-    origin: PersistedTelecomMarker,
-    source_run_id: Option<&str>,
+    origin: SeedOrigin,
 ) -> Result<(), FlowError> {
     service
         .emit_event(
             session_id,
             SessionEvent::SeedProvenance {
-                turn_id,
-                source_run_id: source_run_id.map(str::to_owned),
+                turn_id: origin.turn_id,
+                handoff: origin.handoff,
+                source_run_id: origin.source_run_id,
                 loop_wakeup: crate::looping::wakeups::current_origin()
                     .filter(|origin| origin.key.session_id == session_id.to_key_string()),
-                telecom_provenance: origin,
+                telecom_provenance: origin.telecom_provenance,
                 at: now_ms(),
             },
         )
@@ -93,10 +171,10 @@ async fn seed_prompt(
     service: &dyn SessionService,
     session_id: &SessionId,
     text: String,
-    origin: PersistedTelecomMarker,
+    origin: SeedOrigin,
 ) -> Result<(), FlowError> {
-    let turn_id = uuid::Uuid::new_v4();
-    emit_seed_provenance(service, session_id, turn_id, origin, None).await?;
+    let turn_id = origin.turn_id;
+    emit_seed_provenance(service, session_id, origin).await?;
     emit_user_message(
         service,
         session_id,
@@ -115,15 +193,15 @@ async fn seed_messages(
     service: &dyn SessionService,
     session_id: &SessionId,
     msgs: Vec<MessageContent>,
-    origin: PersistedTelecomMarker,
+    origin: SeedOrigin,
 ) -> Result<(), FlowError> {
     // Only the LAST message can be the unanswered one (the reducer takes the
     // last real `UserMessage`), so the carrier binds to it alone.
     let last = msgs.len().saturating_sub(1);
     for (i, content) in msgs.into_iter().enumerate() {
         if i == last {
-            let turn_id = uuid::Uuid::new_v4();
-            emit_seed_provenance(service, session_id, turn_id, origin.clone(), None).await?;
+            let turn_id = origin.turn_id;
+            emit_seed_provenance(service, session_id, origin.clone()).await?;
             emit_user_message(service, session_id, turn_id, content).await?;
         } else {
             emit_message(service, session_id, content, true).await?;
@@ -137,7 +215,7 @@ async fn seed_history(
     session_id: &SessionId,
     turns: Vec<FlowHistoryTurn>,
     prompt: String,
-    origin: PersistedTelecomMarker,
+    origin: SeedOrigin,
 ) -> Result<uuid::Uuid, FlowError> {
     // Decode the first live row before writing anything. A fold can retire
     // seq 1, so a missing row still requires checking the durable head before
@@ -172,8 +250,8 @@ async fn seed_history(
     // tail boundary (see `tail_start_index` in agent.rs). The pair has one
     // constructor (`SessionEvent::user_turn`, shared with the L0 fast path);
     // the seed's write shape — two `emit_event`s — is unchanged.
-    let turn_id = uuid::Uuid::new_v4();
-    emit_seed_provenance(service, session_id, turn_id, origin, None).await?;
+    let turn_id = origin.turn_id;
+    emit_seed_provenance(service, session_id, origin).await?;
     for event in SessionEvent::user_turn(
         turn_id,
         MessageContent {
@@ -197,23 +275,18 @@ async fn seed_multimodal(
     service: &dyn SessionService,
     session_id: &SessionId,
     msgs: Vec<MessageContent>,
-    origin: PersistedTelecomMarker,
-    source_run_id: Option<&str>,
+    origin: SeedOrigin,
 ) -> Result<uuid::Uuid, FlowError> {
     // Same turn framing as `History`'s trailing prompt: a multimodal
     // turn continues an existing conversation, so it must open its own
     // turn — otherwise `current_turn_id` inherits the PREVIOUS turn's
     // id and this turn's assistant reply is filed under it.
-    let turn_id = uuid::Uuid::new_v4();
+    let turn_id = origin.turn_id;
     // Every entry shares `turn_id`, so one carrier (before the `TurnStarted`
     // that precedes them all) binds the whole turn. Nothing to vouch for when
     // there is no message.
     if !msgs.is_empty() {
-        let source_run_id = match msgs.as_slice() {
-            [message] if !message.blocks.is_empty() => source_run_id,
-            _ => None,
-        };
-        emit_seed_provenance(service, session_id, turn_id, origin, source_run_id).await?;
+        emit_seed_provenance(service, session_id, origin).await?;
     }
     service
         .emit_event(

@@ -9,8 +9,13 @@ const paths = {
   trace: "M2 8h3l2-4 2 8 2-4h3",
   schedule: "M13.5 8a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0ZM8 5v3l2 1.5",
   usage: "M2.5 12a5.5 5.5 0 1 1 11 0h-11ZM8 12l2.5-3.5",
+  search: "M11 6.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0ZM10 10l4 4",
+  code: "M5 4.5 1.5 8 5 11.5M11 4.5 14.5 8 11 11.5M9 3 7 13",
   plus: "M8 3.5v9m-4.5-4.5h9",
-  settings: "M3 4h10M3 8h10m-10 4h10M6 2.5v3m4 1v3m-4 1v3",
+  compose: "M8 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V8M6 10l.5-2.5 6-6 2 2-6 6Z",
+  edit: "M2.5 13.5l.6-3 8.3-8.3 2.4 2.4-8.3 8.3ZM9.5 4.1l2.4 2.4",
+  trash: "M2 4h12M6 4V2h4v2M4 4l.6 10h6.8L12 4M6.7 7v4M9.3 7v4",
+  settings: "M6.5 1.5h3l.4 1.7 1.3.8 1.7-.5 1.5 2.6-1.3 1.2v1.4l1.3 1.2-1.5 2.6-1.7-.5-1.3.8-.4 1.7h-3l-.4-1.7-1.3-.8-1.7.5-1.5-2.6 1.3-1.2V7.3L1.6 6.1l1.5-2.6 1.7.5 1.3-.8ZM10.3 8a2.3 2.3 0 1 1-4.6 0 2.3 2.3 0 1 1 4.6 0",
   expand: "M4.5 10 8 6.5l3.5 3.5",
   collapse: "M4.5 6 8 9.5 11.5 6",
   sessions: "M3 4h10M3 8h10M3 12h7",
@@ -26,6 +31,8 @@ const paths = {
   terminal: "M2 3h12v10H2zm3 3 2 2-2 2m4 0h2",
   voice: "M6 4a2 2 0 0 1 4 0v4a2 2 0 0 1-4 0zm-2 4a4 4 0 1 0 8 0m-4 4v2m-2 0h4",
   more: "M4 8h.1m3.9 0h.1m3.9 0h.1",
+  copy: "M6 5.5h7v8H6zM3 10.5v-8h7",
+  download: "M8 2v8m-3-3 3 3 3-3M2.5 10.5v3h11v-3",
   queue: "M3 4h10M3 7h10M8 10v4m-2.5-2.5L8 14l2.5-2.5",
   forceInsert: "m8.5 2-5 7H7l-.5 5 6-7H9l.5-5Z",
   check: "m3.5 8 3 3 6-6",
@@ -34,8 +41,12 @@ const paths = {
 
 export type WorkbenchIconName = keyof typeof paths;
 
-export function WorkbenchIcon(props: { name: WorkbenchIconName; color?: "foreground" | "muted-foreground" | "primary-foreground" }) {
-  return <Canvas class="size-4 shrink-0" accessibilityElementsHidden draw={(context, size) => {
+export function WorkbenchIcon(props: {
+  name: WorkbenchIconName;
+  color?: "foreground" | "muted-foreground" | "primary-foreground" | "destructive";
+  size?: 14 | 16;
+}) {
+  return <Canvas class={`${props.size === 14 ? "size-3.5" : "size-4"} shrink-0`} accessibilityElementsHidden draw={(context, size) => {
     context.clearRect(0, 0, size.width, size.height);
     context.save();
     context.scale(size.width / 16, size.height / 16);

@@ -1,3 +1,4 @@
+import type { Density } from "../shell/prefs";
 import { batch, cleanup, effect, horizontalSizeClass, signal, Text, View } from "nsh";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { PaneFrame, PanelAction, PanelDialog, PanelInput, PanelSelect, PanelStatus, PANEL_PAGE_BODY } from "../ui";
@@ -24,6 +25,7 @@ type Observation =
 type TaskWrite = { task: TeamTask; action: TaskAction; key: string; comment: string; grounding?: ReviewGrounding; phase: "confirm" | "pending" | "failed" };
 
 export function Teams(props: {
+  density?: () => Density;
   sdk: PanelSdk;
   chinese: () => boolean;
   scopedTeam?: TeamSummary;
@@ -391,7 +393,7 @@ export function Teams(props: {
   const showDetails = (teamId: string) => { expandedId.set(teamId); showPage("overview"); };
 
   const sidebar = () => !props.scopedTeam && horizontalSizeClass() !== "compact" && props.setSidebarContent;
-  const navigation = (embedded = false) => <TeamNavigation teams={teams()} teamId={selected()?.id} teamName={selectedName()} page={page()}
+  const navigation = (embedded = false) => <TeamNavigation density={props.density} teams={teams()} teamId={selected()?.id} teamName={selectedName()} page={page()}
     chinese={props.chinese} wide={wide()} embedded={embedded} scoped={!!props.scopedTeam} onPage={showPage}
     onTeam={(team) => {
       open(team);

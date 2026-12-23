@@ -1,3 +1,4 @@
+import type { Density } from "../shell/prefs";
 import { batch, cleanup, effect, horizontalSizeClass, Scroll, signal, Text, untracked, View, type JSX, type Signal } from "nsh";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { NavigationRow, PANEL_PAGE_BODY, PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
@@ -20,6 +21,7 @@ type Project = {
 };
 
 export function Projects(props: {
+  density?: () => Density;
   sdk: PanelSdk;
   chinese: () => boolean;
   chatAvailable: () => boolean;
@@ -276,12 +278,14 @@ export function Projects(props: {
     <If when={directoryError()}><PanelStatus error message={label("无法加载项目。", "Projects could not be loaded.")} /></If>
     <If when={loading() && projects() === null && !projectId()}><PanelStatus message={label("正在加载项目…", "Loading projects…")} /></If>
     <If when={projects()?.length === 0}><PanelEmpty text={label("没有可见项目。", "No visible projects.")} /></If>
-    <Each of={projects() ?? []} key={(project) => project.id}>
-      {(project) => <NavigationRow label={label(`打开项目 ${project().name}`, `Open project ${project().name}`)}
-        selected={projectId() === project().id} disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
-        <Text class="truncate text-sm text-foreground">{project().name}</Text>
-      </NavigationRow>}
-    </Each>
+    <View>
+      <Each of={projects() ?? []} key={(project) => project.id}>
+        {(project) => <NavigationRow density={props.density?.()} label={label(`打开项目 ${project().name}`, `Open project ${project().name}`)}
+          selected={projectId() === project().id} disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
+          <Text class="truncate text-sm text-foreground">{project().name}</Text>
+        </NavigationRow>}
+      </Each>
+    </View>
   </View>;
   const refresh = () => <PanelAction tone="quiet" onPress={() => {
     if (projectId() && props.setSidebarContent) void loadDirectory();

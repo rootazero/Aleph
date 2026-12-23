@@ -49,9 +49,10 @@ where
         request: &RunRequest,
         agent: &AgentInstance,
         emitter: &E,
-        run_id: &str,
+        admission: Option<super::session_run_registry::TurnPermit>,
         report_failure: bool,
     ) -> Result<(), ExecutionError> {
+        let run_id = request.run_id.as_str();
         let locale = Locale::from_run_metadata(&request.metadata);
 
         // The row before the frames, and this order is the same load-bearing
@@ -89,6 +90,7 @@ where
         )
         .await;
         if let Err(error) = session_preparation {
+            drop(admission);
             let error =
                 ExecutionError::Failed(format!("session metadata preparation failed: {error}"));
             if report_failure {
@@ -119,7 +121,9 @@ where
             );
         }
 
-        let receipt = match self.promoted_exchange(main, request).await {
+        let exchange = self.promoted_exchange(main, request).await;
+        drop(admission);
+        let receipt = match exchange {
             Ok(Some(question)) => t(
                 Msg::BtwPromoted {
                     question: &question,

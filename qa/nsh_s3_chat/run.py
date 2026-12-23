@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""S3 chat vertical-slice receipt: one isolated Gateway (no provider, so Core
-runs the simulated engine and streams real `stream.*` frames), the TSX Chat
+"""S3 chat vertical-slice receipt: one isolated Gateway with a loopback
+scripted provider streaming real `stream.*` frames, the TSX Chat
 module in the NSH shell over Desktop IPC (macOS) and in Chrome over Web v1.
 
 Reuses the S2 fixture (`qa/nsh_s2_shell/run.py`): temporary HOME/ALEPH_HOME,
@@ -110,8 +110,12 @@ def seed_history(aleph, *, session_key=None, total=None):
 
 def native_scrollback(desktop, key, first_tail_marker, reply_marker, evidence):
     def action(pid):
-        session = native_text(desktop, pid, 'desktop-session-row', re.compile(r'\d+ messages'))
-        native_input(desktop, pid, 'click', session)
+        # The isolated fixture owns exactly one conversation in the Chat sidebar.
+        rows = json.loads(subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=10))
+        sessions = {label for row in rows for label in row['labels']
+                    if label.startswith(('Open chat ', '打开聊天 '))}
+        s2.require(len(sessions) == 1, f'Expected a single chat in the sidebar, found {sessions}')
+        native_press(desktop, pid, *sessions)
         oldest = re.compile(re.escape(OLDEST_MARKER), re.IGNORECASE)
         def in_transcript(row):
             return 0.2 < row['x'] < 0.98 and 0.18 < row['y'] < 0.86
@@ -130,9 +134,19 @@ def native_scrollback(desktop, key, first_tail_marker, reply_marker, evidence):
         before = native_text(desktop, pid, 'desktop-before-prepend', anchor)
         s2.require(native_text(desktop, pid, 'desktop-oldest-absent', oldest, timeout=0) is None,
                    'native oldest marker was already visible')
-        button = native_text(desktop, pid, 'desktop-page-control', re.compile('Load older messages'))
-        native_input(desktop, pid, 'click', button)
-        native_text(desktop, pid, 'desktop-page-end', re.compile('No earlier messages'))
+        native_press(desktop, pid, 'Load older messages', '加载更早的消息')
+        # The header scrolls away with the prepended page. Wait for the page
+        # result in the accessibility tree before measuring the same visible row.
+        page_end = re.compile('No earlier messages|没有更早的消息')
+        deadline = time.monotonic() + 15
+        while True:
+            rows = json.loads(subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=10))
+            if any(page_end.search(label) for row in rows for label in row['labels']):
+                break
+            s2.require(time.monotonic() < deadline, f'No completed page in native transcript: {rows[:12]}')
+            time.sleep(0.2)
+        # Let the native list finish correcting its estimated row heights.
+        time.sleep(0.4)
         after = native_text(desktop, pid, 'desktop-after-prepend', anchor)
         height = desktop.main_window(pid)['height']
         delta = abs(before['y'] - after['y']) * height
@@ -144,6 +158,8 @@ def native_scrollback(desktop, key, first_tail_marker, reply_marker, evidence):
                 break
         else:
             raise RuntimeError('oldest fixture marker did not appear in the native list')
+        # Vision sometimes drops 的 from the small label already verified via AX.
+        native_text(desktop, pid, 'desktop-page-end', re.compile('No earlier messages|没有更早的?消息'), chinese=True)
         evidence['scrollback'] = {'session_key': key, 'anchor': before['text'], 'before_y': before['y'] * height,
                                   'after_y': after['y'] * height, 'oldest_marker': OLDEST_MARKER}
     return action
@@ -267,7 +283,7 @@ def native_restoration(desktop, pid):
                    roles={'AXTextField', 'AXTextArea'}, value='Native QA group')
     native_press(desktop, pid, 'QA Reviewer')
     native_press(desktop, pid, 'Create group chat', '创建群聊')
-    native_text(desktop, pid, 'desktop-team-open', re.compile(r'Native QA group', re.I))
+    native_text(desktop, pid, 'desktop-team-open', re.compile(r'No team messages yet', re.I))
     native_press(desktop, pid, 'Team tasks', '团队任务')
     native_press(desktop, pid, 'Deliverables', '交付物')
     native_text(desktop, pid, 'desktop-team-deliverables',
@@ -326,19 +342,17 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
         # Let the transcript refetch committed history after the run closes.
         time.sleep(4)
         if attachment is not None:
-            for shot, label in [('files', 'Files'), ('preview', 'Preview')]:
-                row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'), words=True)
-                native_input(desktop, pid, 'click', row)
+            native_press(desktop, pid, 'Open workspace', '展开工作区')
+            native_press(desktop, pid, 'Files', '文件')
+            native_press(desktop, pid, f'Preview {attachment.name}', f'预览 {attachment.name}')
             if attachment.suffix == '.txt':
                 expected_content = attachment.read_text(encoding='utf-8').strip()
                 native_text(desktop, pid, 'desktop-file-content', re.compile(re.escape(expected_content), re.I))
             else:
-                native_text(desktop, pid, 'desktop-file-content', re.compile('Back to files', re.I))
+                native_text(desktop, pid, 'desktop-file-content', re.compile(r'Back to files|返回文件列表', re.I), chinese=True)
                 verify_image_preview(attachment, desktop.out / 'desktop-file-content.png')
-            for shot, label in [('back', 'Back to files'), ('close', 'Close')]:
-                row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'),
-                                  words=label == 'Close')
-                native_input(desktop, pid, 'click', row)
+            native_press(desktop, pid, 'Back to files', '返回文件列表')
+            native_press(desktop, pid, 'Close workspace', '收起工作区', '关闭工作区')
             focus_composer(desktop, pid)
         if continuity is not None:
             native_text(desktop, pid, 'desktop-before-settings', reply_marker)
@@ -373,7 +387,7 @@ def web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tai
         'continuity': args.continuity,
         'oldest_marker': OLDEST_MARKER,
         'first_tail_marker': first_tail_marker,
-        'reply': fixture_provider.REPLY if args.rich or args.restoration else 'This response is from',
+        'reply': fixture_provider.REPLY,
         'file': fixture_provider.FILE if args.rich else None,
         'live_tool': {
             'file': fixture_provider.WEB_FILE,
@@ -397,7 +411,7 @@ def web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tai
         if line.strip() == 'RESTART_GATEWAY':
             restarts += 1
             s2.require(gateway.stop() == 0, 'Gateway did not stop cleanly for the restart')
-            gateway.start(f'gw-web-{restarts}.sock')
+            gateway.start(f'gw-web-{restarts}.sock', graceful_shutdown=True)
             driver.stdin.write(s2.pairing_ticket(args.server, root, env) + '\n')
             driver.stdin.flush()
     code = driver.wait(timeout=600)
@@ -437,7 +451,8 @@ def receipt(args):
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
         provider = fixture_provider.install(
             aleph, desktop_ready, desktop_release, web_release, out / 'provider.log', motion=motion,
-        ) if args.motion or args.rich or args.attachment or args.restoration else None
+            rich_chat=args.rich,
+        )
         if args.restoration:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
@@ -477,7 +492,7 @@ def receipt(args):
             try:
                 if motion:
                     motion.prepare(desktop)
-                gateway.start('gw-1.sock')
+                gateway.start('gw-1.sock', graceful_shutdown=True)
                 ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
                 phases = [desktop.run('connected', ipc, settle=6, capture_screen=not motion)]
                 key, first = desktop.layout()
@@ -502,6 +517,7 @@ def receipt(args):
                     send(pid)
                     if args.rich:
                         native_text(desktop, pid, 'desktop-rich-complete', reply_marker)
+                        native_press(desktop, pid, 'Open workspace', '展开工作区')
                         native_press(desktop, pid, 'Context', '上下文')
                         total = native_text(desktop, pid, 'desktop-context-usage', re.compile(
                             rf'^(Last completed turn\s*[·•]\s*{RICH_TURN_TOKENS} tokens|'
@@ -533,9 +549,9 @@ def receipt(args):
                 if args.continuity:
                     s2.require(gateway.stop() == 0, 'Gateway did not stop cleanly for the fixture seed')
                     session_key, first_tail_marker = seed_history(aleph)
-                    gateway.start('gw-history.sock')
+                    gateway.start('gw-history.sock', graceful_shutdown=True)
                     ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
-                    desktop.write_layout(key, {**first, 'active': s2.tabs('sessions')[0]})
+                    desktop.write_layout(key, {**first, 'active': s2.tabs('chat')[0]})
                     phases.append(desktop.run('scrollback', ipc, settle=6,
                                               action=native_scrollback(desktop, session_key, first_tail_marker, reply_marker, continuity)))
                     report['desktop']['continuity'] = continuity
@@ -555,9 +571,8 @@ def receipt(args):
             finally:
                 if gateway.child is not None:
                     report['gateway_exit'] = gateway.stop()
-                if provider is not None:
-                    provider.shutdown()
-                    provider.server_close()
+                provider.shutdown()
+                provider.server_close()
                 if motion:
                     motion.finish(report)
     if args.attachment:

@@ -1,5 +1,9 @@
+use super::error::SessionStoreError;
+use crate::gateway::router::SessionKey;
+use aleph_protocol::chat_handoff::{AgentBinding, SwitchAgent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageRecord {
@@ -283,6 +287,108 @@ impl MessageRecord {
             return String::new();
         }
         self.instant().map(|dt| dt.to_rfc3339()).unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ChatBindingRecord {
+    desktop_session: String,
+    pub(super) binding: AgentBinding,
+    receipts: VecDeque<(SwitchAgent, AgentBinding)>,
+}
+
+pub(in crate::gateway) fn initial_chat_binding(key: &SessionKey) -> AgentBinding {
+    AgentBinding {
+        agent_id: key.agent_id().into(),
+        revision: 0,
+        blocked: None,
+    }
+}
+
+impl ChatBindingRecord {
+    const MAX_RECEIPTS: usize = 32;
+
+    pub(super) fn new(key: &SessionKey) -> Self {
+        Self {
+            desktop_session: key.to_key_string(),
+            binding: initial_chat_binding(key),
+            receipts: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn for_session(&self, key: &str) -> bool {
+        self.desktop_session == key
+    }
+
+    pub(super) fn valid_history(&self) -> bool {
+        let Some(key) = SessionKey::parse(&self.desktop_session) else {
+            return false;
+        };
+        let mut replay = Self::new(&key);
+        replay.binding.revision = self
+            .binding
+            .revision
+            .saturating_sub(Self::MAX_RECEIPTS as u64);
+        self.replay_matches(replay)
+    }
+
+    pub(super) fn continues(&self, previous: &Self) -> bool {
+        if previous.binding.revision != 0
+            && !self
+                .receipts
+                .iter()
+                .any(|(_, receipt)| receipt == &previous.binding)
+        {
+            return false;
+        }
+        self.replay_matches(previous.clone())
+    }
+
+    fn replay_matches(&self, mut replay: Self) -> bool {
+        let start = replay.binding.revision;
+        for (request, receipt) in &self.receipts {
+            if receipt.revision > start && !matches!(replay.switch(request), Ok((_, true))) {
+                return false;
+            }
+        }
+        replay == *self
+    }
+
+    pub(super) fn switch(
+        &mut self,
+        change: &SwitchAgent,
+    ) -> Result<(AgentBinding, bool), SessionStoreError> {
+        if !self.for_session(&change.session_key) || change.request_id.trim().is_empty() {
+            return Err(SessionStoreError::Unsupported);
+        }
+        let current = self.binding.revision;
+        if let Some((request, receipt)) = self
+            .receipts
+            .iter()
+            .find(|(req, _)| req.request_id == change.request_id)
+        {
+            if request == change {
+                return Ok((receipt.clone(), false));
+            }
+            return Err(SessionStoreError::ChatBindingConflict { current });
+        }
+        if current != change.expected_revision || current >= (1 << 53) - 1 {
+            return Err(SessionStoreError::ChatBindingConflict { current });
+        }
+        if crate::routing::session_key::normalize_agent_id(&change.agent_id) != change.agent_id {
+            return Err(SessionStoreError::Unsupported);
+        }
+        self.binding = AgentBinding {
+            agent_id: change.agent_id.clone(),
+            revision: current + 1,
+            blocked: None,
+        };
+        if self.receipts.len() == Self::MAX_RECEIPTS {
+            self.receipts.pop_front();
+        }
+        self.receipts
+            .push_back((change.clone(), self.binding.clone()));
+        Ok((self.binding.clone(), true))
     }
 }
 
@@ -658,6 +764,7 @@ impl SessionPatch {
                     "source_channel",
                     "scope",
                     "project_root",
+                    "chat_binding",
                     crate::projects::DIRECTORY_KEY,
                 ]
                 .iter()

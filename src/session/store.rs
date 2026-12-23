@@ -1142,6 +1142,11 @@ pub enum BatchEffect {
     SplitClose,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static OBSERVATION_PAUSE: std::sync::Arc<tokio::sync::Barrier>;
+}
+
 impl SqliteEventStore {
     /// Wrap an already-migrated `Connection`. Callers must invoke
     /// [`migrate_add_session_events`] on the connection before use; the
@@ -3317,6 +3322,11 @@ impl SessionEventStore for SqliteEventStore {
         after: Option<RunObservationCut>,
     ) -> Result<RunObservation, SessionError> {
         let session_key = session_id_to_string(session_id)?;
+        #[cfg(test)]
+        if let Ok(pause) = OBSERVATION_PAUSE.try_with(Clone::clone) {
+            pause.wait().await;
+            pause.wait().await;
+        }
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction().map_err(recovery_sql_error)?;
         let observation = observation::read(&tx, &session_key, after)?;
@@ -4275,6 +4285,7 @@ const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
         | SessionEvent::ToolExecutionAdmitted { key, .. }
         | SessionEvent::ToolExecutionSettled { key, .. } => Some(key.turn_id),
         SessionEvent::TurnStarted { turn_id, .. }
+        | SessionEvent::ScratchpadReconcile { turn_id, .. }
         | SessionEvent::UserMessage { turn_id, .. }
         | SessionEvent::AssistantMessage { turn_id, .. }
         | SessionEvent::SystemMessage { turn_id, .. }
@@ -4338,6 +4349,7 @@ pub(crate) const fn event_type_tag(event: &SessionEvent) -> &'static str {
         SessionEvent::ResumeAttempted { .. } => "resume_attempted",
         SessionEvent::SeedProvenance { .. } => "seed_provenance",
         SessionEvent::TurnStarted { .. } => "turn_started",
+        SessionEvent::ScratchpadReconcile { .. } => "scratchpad_reconcile",
         SessionEvent::UserMessage { .. } => "user_message",
         SessionEvent::AssistantMessage { .. } => "assistant_message",
         SessionEvent::AssistantRunMeta { .. } => "assistant_run_meta",
@@ -4507,6 +4519,11 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "src/diagnostics/mod.rs",
         "`core/projection-holes` and `core/session-log` are registered with `None` and report \
          UNKNOWN (two builder sites)",
+    ),
+    (
+        "src/gateway/continuation_lifecycle.rs",
+        "`handoff_block` returns `Ok(None)` after the loop and goal checks pass, skipping \
+         the recovery-event check",
     ),
     (
         "src/gateway/execution_engine/run_loop/inner.rs",
@@ -5856,6 +5873,7 @@ mod tests {
         let meta = |run: &str| SessionEvent::AssistantRunMeta {
             turn_id: tid,
             run_id: run.into(),
+            author_agent_id: None,
             context_tokens: None,
             context_window: None,
             total_tokens: None,

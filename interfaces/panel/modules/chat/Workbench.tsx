@@ -1,7 +1,7 @@
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
-import { PanelAction, PanelStatus, PanelTabs } from "../../ui";
+import { PanelAction, PanelStatus, PanelTabs, type BandWorkspace } from "../../ui";
 import { WorkspacePane } from "../../shell/WorkspacePane";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import type { ViewId, WorkspaceViewSpec } from "../../shell/view";
@@ -44,8 +44,11 @@ type Scope = { endpoint: string; subject: string; connection: string; project: s
   session: string; run: string | null; generation: number };
 type ViewData = { designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
+// Context is a local tab of the Files directory, never a Core view ID.
+type WorkspaceTab = ViewId | "context";
 type Context = {
   sdk: PanelSdk;
+  fullTranscript(): boolean;
   session(): string | null;
   project(): string | null;
   ready(): boolean;
@@ -106,6 +109,7 @@ export function createWorkbench(ctx: Context) {
   const { sdk } = ctx;
   const model = new WorkbenchModel();
   const current = signal<ViewId | null>(null);
+  const contextSelected = signal(false);
   const instance = signal(0);
   const hint = signal<Resource | null>(null);
   const error = signal<string | null>(null);
@@ -119,6 +123,7 @@ export function createWorkbench(ctx: Context) {
   let scope: Scope | null = null;
   const activation = signal<Scope | null>(null);
   let generation = 0;
+  let offerEpoch = 0;
   let revision = 0;
   let frame = 0;
   let viewport: Viewport | null = null;
@@ -129,7 +134,13 @@ export function createWorkbench(ctx: Context) {
     (row.availability !== "session" || row.id === "canvas" || ctx.ready()) &&
     (row.id !== "design" || ctx.ready()));
   const available = (view: ViewId) => visibleViewer(view, views(), true) !== null;
-  const visible = () => visibleViewer(current(), views(), !ctx.hidden() && !ctx.fullscreen() && !ctx.team() && sdk.chatForeground());
+  const contextAvailable = () => ctx.fullTranscript() && available("files");
+  const selectedTab = (view: ViewId): WorkspaceTab =>
+    view === "files" && contextSelected() && ctx.fullTranscript() ? "context" : view;
+  const visible = () => {
+    const view = visibleViewer(current(), views(), !ctx.hidden() && !ctx.fullscreen() && !ctx.team() && sdk.chatForeground());
+    return view && selectedTab(view);
+  };
   function snapshot() {
     if (!capture) return;
     viewport = capture();
@@ -158,6 +169,7 @@ export function createWorkbench(ctx: Context) {
   function closeUnavailable() {
     const wasOpen = current() !== null;
     clear();
+    contextSelected.set(false);
     if (wasOpen && sdk.active() && sdk.chatForeground() && !ctx.hidden() && !ctx.team() && !ctx.fullscreen()) ctx.focusComposer();
   }
   function hide(dismiss = false) {
@@ -167,6 +179,7 @@ export function createWorkbench(ctx: Context) {
   }
   function reset() {
     hide();
+    contextSelected.set(false);
     remembered.clear();
     last = opener = null;
     ctx.onReset();
@@ -181,9 +194,10 @@ export function createWorkbench(ctx: Context) {
       restoreOpener(!origin || (available(origin) && ctx.openerVisible(origin)), button && (() => button.focus()), ctx.focusComposer);
     });
   }
-  function show(view: ViewId) {
+  function show(view: ViewId, context = false) {
     ++revision;
-    if (opener !== view) opener = null;
+    if (opener !== view || context) opener = null;
+    contextSelected.set(context);
     last = view;
     instance.set(revision);
     current.set(view);
@@ -193,8 +207,9 @@ export function createWorkbench(ctx: Context) {
     ctx.onShow();
   }
   const remembered = new Map<ViewId, ResourceKey>();
-  function directory(view: ViewId, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }) {
-    if (!scope || !available(view)) return;
+  function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }) {
+    const view = tab === "context" ? "files" : tab;
+    if (!scope || !available(view) || (tab === "context" && !ctx.fullTranscript())) return;
     save();
     const result = dispatch({ type: "directory", scope, view });
     if (result.effect !== "show_directory") return;
@@ -202,12 +217,17 @@ export function createWorkbench(ctx: Context) {
       clear();
       remembered.delete(result.view);
       if (browser) loaded.set(browser);
-      show(result.view);
+      show(result.view, tab === "context" && result.view === "files");
     });
     return true;
   }
+  function invalidateOffers() {
+    ++offerEpoch;
+    hint.set(null);
+  }
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read) {
     const origin = scope;
+    const epoch = offerEpoch;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
     const view = key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
@@ -222,6 +242,8 @@ export function createWorkbench(ctx: Context) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
     if (!sdk.active() || scope !== origin || !available(view)) return;
+    // Recovery can retain the same run. Discard stale offers before they update the model, but still apply access denials.
+    if (run !== undefined && epoch !== offerEpoch && status === "granted") return;
     save();
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     const writable = views().some(row => row.id === "design_draft" && row.permissions?.includes("workbench.create"));
@@ -236,7 +258,11 @@ export function createWorkbench(ctx: Context) {
     if (result.effect === "hint") hint.set(result.resource);
     if (result.effect === "close" || result.effect === "explain") {
       if (result.effect === "close") closeUnavailable();
-      if (status === "denied") remembered.delete(view);
+      if (status === "denied") {
+        remembered.delete(view);
+        const pending = hint()?.key;
+        if (pending?.session === key.session && pending.kind === key.kind && pending.id === key.id) hint.set(null);
+      }
       if (!run) {
         error.set(ctx.chinese() ? "无法打开此资源" : "Cannot open this resource");
         retry.set(status === "failed" ? key : null);
@@ -269,7 +295,8 @@ export function createWorkbench(ctx: Context) {
   }
   function openResource(key: ResourceKey, preferred?: ViewId): void { void resolve(key, preferred); }
   function offerResource(key: ResourceKey, runId: string): void { void resolve(key, undefined, runId); }
-  function select(view: ViewId) {
+  function select(view: WorkspaceTab) {
+    if (view === "context") return directory(view);
     const key = remembered.get(view);
     if (key) openResource(key, view);
     else directory(view);
@@ -278,7 +305,7 @@ export function createWorkbench(ctx: Context) {
     if (current()) return close();
     opener = null;
     const id = last && available(last) ? last : views()[0]?.id;
-    if (id) select(id);
+    if (id) select(selectedTab(id));
   }
   function activate() {
     let prior = "";
@@ -313,21 +340,23 @@ export function createWorkbench(ctx: Context) {
           suspended = null;
         }
         scope = { ...next, generation: ++generation };
-        hint.set(null);
+        // A completed run may leave an unread result. Opening it checks access again.
+        const pending = hint();
+        if (!foreground || (pending && !available(pending.view))) hint.set(null);
         const change = dispatch({ type: session ? "switch" : "switch_library", scope, workspace });
         activation.set(scope);
         retry.set(null);
         for (const view of remembered.keys()) if (!available(view)) remembered.delete(view);
         if (change.effect === "close" || (current() && !available(current()!))) closeUnavailable();
         if (!foreground && current()) { suspended = current(); hide(); }
-        else if (foreground && suspended) { const id = suspended; suspended = null; select(id); }
+        else if (foreground && suspended) { const id = suspended; suspended = null; select(selectedTab(id)); }
       });
     });
     cleanup(() => { snapshot(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
-  return { activate, instance, rememberBrowser, openBrowser, openResource, offerResource, visible, available, views, select, directory, toggle, close, reset, hide,
+  return { activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close, reset, hide,
     hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
-    open: () => current() !== null, revision: () => revision, scope: activation,
+    contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },
     remember: (view: ViewId) => (node: ViewRef) => { openers.set(view, node); },
     button: (node: ViewRef) => { toggleButton = node; } };
@@ -340,34 +369,49 @@ type WorkbenchProps = {
   chinese: boolean;
   preferredWidth: number | null;
   onCommitWidth(width: number | null): void;
+  /** Lets the pane reach the window top edge and follow the native window buttons. */
+  windowTop?: boolean;
+  /** Workspace band state (unread badge, toggle button) claimed by the pane itself. */
+  band: Omit<BandWorkspace, "open" | "edge"> | null;
   main: JSX.Element;
-  render: Record<ViewId, () => JSX.Element>;
+  render: Record<WorkspaceTab, () => JSX.Element>;
 };
 
 export function Workbench(props: WorkbenchProps): JSX.Element {
   const controller = props.controller;
   const text = (offset: number) => {
     const id = controller.visible();
-    return (id && labels[id][offset + Number(props.chinese)]) || (props.chinese ? "关闭工作区" : "Close workspace");
+    if (id === "context" && offset === 2) return props.chinese ? "上下文" : "Context";
+    return (id && id !== "context" && labels[id][offset + Number(props.chinese)]) || (props.chinese ? "关闭工作区" : "Close workspace");
   };
-  const tabs = () => controller.views().map(({ id }) => ({ key: id, label: labels[id][Number(props.chinese)] }));
+  const tabs = () => [
+    ...controller.views().map(({ id }) => ({ key: id, label: labels[id][Number(props.chinese)] })),
+    ...(controller.contextAvailable() ? [{ key: "context" as const, label: props.chinese ? "上下文" : "Context" }] : []),
+  ];
   const mounted = () => {
     const view = controller.visible();
     return view ? [{ view, instance: controller.instance() }] : [];
   };
-  return <View class={props.hidden ? "hidden" : "flex-1 min-w-0"}>
+  const notices = () => <View class="shrink-0">
     <If when={controller.error()}>{(message) => <PanelStatus message={message()} />}</If>
     <If when={controller.retry()}>{key => <PanelAction label={props.chinese ? "重试" : "Retry"}
       onPress={() => controller.openResource(key())} />}</If>
     <If when={controller.hint()}>{(offer) => <PanelAction
       label={`${props.chinese ? "打开" : "Open"} ${labels[offer().view][Number(props.chinese)]} · ${offer().key.id}`}
       onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
+  </View>;
+  return <View class={props.hidden ? "hidden" : "flex-1 min-w-0"}>
     <WorkspacePane open={controller.visible() !== null} hidden={props.hidden}
+      windowTop={props.windowTop} band={props.band}
       preferredWidth={props.preferredWidth} onCommitWidth={props.onCommitWidth}
       title={text(2)} closeLabel={text(4)} chinese={props.chinese} close={controller.close}
       closeText={controller.visible() === "design" || controller.visible() === "browser" ? text(4) : undefined}
-      main={props.main}>
+      main={<View class="flex-1 min-h-0 min-w-0">
+        {props.main}
+        <If when={controller.visible() === null}>{notices()}</If>
+      </View>}>
       <If when={controller.visible() !== null}>
+        {notices()}
         <View class="shrink-0 border-b border-border px-2">
           <PanelTabs label={props.chinese ? "工作区视图" : "Workspace views"} items={tabs()}
             selected={controller.visible() ?? "canvas"} select={controller.select} />

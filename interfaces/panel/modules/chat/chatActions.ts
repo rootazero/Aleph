@@ -1,4 +1,5 @@
 import { PanelModel } from "aleph/panel";
+import { newIdempotencyKey } from "../chatIdempotency";
 import type { CommandGroup } from "./ChatCommands";
 
 export type ChatAction = {
@@ -93,7 +94,9 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
     case "new": {
       if (arg === "--help" || arg === "-h") return "/new [closing topic]";
       if (!session_key && !arg) return host.view(name, arg);
-      const reply = await invoke("sessions.new", { ...session(), topic: arg || null }) as { new_session_key?: string };
+      const reply = await invoke("sessions.new", {
+        ...session(), topic: arg || null, idempotency_key: newIdempotencyKey(),
+      }) as { new_session_key?: string };
       if (!reply?.new_session_key?.trim() || reply.new_session_key === session_key) throw new Error("Missing new session");
       return host.select(reply.new_session_key);
     }

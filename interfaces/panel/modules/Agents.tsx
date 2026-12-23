@@ -1,3 +1,4 @@
+import type { Density } from "../shell/prefs";
 import { batch, cleanup, effect, horizontalSizeClass, List, signal, Text, untracked, View } from "nsh";
 import {
   NavigationRow, PaneFrame, PANEL_NAVIGATION, PANEL_PAGE_BODY, PanelAction, PanelBadge, PanelEmpty, PanelSegmented, PanelSelect,
@@ -28,6 +29,7 @@ function modelLabel(model: AgentDetail["definition"]["model"]) {
 }
 
 export function Agents(props: {
+  density?: () => Density;
   sdk: PanelSdk;
   chinese: () => boolean;
   route?: () => AgentRoute | null;
@@ -379,7 +381,7 @@ export function Agents(props: {
     <If when={loading() && agents() === null}><PanelStatus message={label("正在加载智能体…", "Loading agents…")} /></If>
     <If when={agents()}>{(rows) => <List each={directoryRows(rows())} keyExtractor={(agent) => agent.id}
       empty={<PanelEmpty text={rows().length ? label("此分类没有智能体", "No agents in this category") : label("没有智能体", "No agents")} />} class="flex-1">
-      {(agent) => <NavigationRow label={label(`打开智能体 ${agent().name || agent().id}`, `Open agent ${agent().name || agent().id}`)}
+      {(agent) => <NavigationRow density={props.density?.()} label={label(`打开智能体 ${agent().name || agent().id}`, `Open agent ${agent().name || agent().id}`)}
         selected={selected()?.id === agent().id} onPress={() => select(agent(), selected()?.id === agent().id ? page() : "overview")}>
         <If when={agent().emoji}><Text class="shrink-0 text-sm">{agent().emoji}</Text></If>
         <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{agent().name || agent().id}</Text>

@@ -175,7 +175,7 @@ where
         // Serialize removal of waiting tickets with their claim of the slot.
         // Hold the active map's read guard through cancellation to keep its
         // authorization snapshot and the exact handles tied to the same run.
-        let _admission = self.session_run_registry.lock_admission(&key).await;
+        let _admission = self.session_run_registry.lock_after_clear(&key).await;
         let active_runs = self.active_runs.read().await;
         let claimed_id = self.session_run_registry.run_id_for(&key);
         let target = exact_force_target(
@@ -187,10 +187,7 @@ where
         )?;
         let ticket = busy_queue::register_panel_draft(request, issuer, max_per_session, true)?;
         if let Some(target) = target {
-            if let Some(tx) = &target.cancel_tx {
-                let _ = tx.try_send(());
-            }
-            target.cancel_token.cancel();
+            target.signal_cancel();
         }
         Ok(ticket)
     }
@@ -204,7 +201,7 @@ where
         key: &str,
     ) -> Result<serde_json::Value, &'static str> {
         let canonical = session.to_key_string();
-        let _admission = self.session_run_registry.lock_admission(&canonical).await;
+        let _admission = self.session_run_registry.lock_after_clear(&canonical).await;
         // The claim becomes visible before the runner joins active_runs.
         if self
             .session_run_registry
@@ -226,7 +223,7 @@ where
     pub(super) async fn admit_run(
         &self,
         request: &RunRequest,
-        run_id: &str,
+        btw_main_session: Option<&SessionKey>,
         agent: &Arc<AgentInstance>,
         cancel_tx: mpsc::Sender<()>,
         cancel_rx: &mut mpsc::Receiver<()>,
@@ -236,6 +233,7 @@ where
         if let Some(cancellation) = chat_cancellation {
             cancellation.check()?;
         }
+        let run_id = request.run_id.as_str();
         let loop_origin = crate::looping::wakeups::current_origin();
         if loop_origin.as_ref().is_some_and(|origin| {
             origin.run_id != run_id || origin.key.session_id != request.session_key.to_key_string()
@@ -254,7 +252,14 @@ where
         // ordering (its own per-agent `try_start_run` gate, untouched).
         let claimed = self
             .session_run_registry
-            .admit(&request.session_key, run_id, chat_cancellation)
+            .admit_run(
+                &request.session_key,
+                btw_main_session,
+                run_id,
+                chat_cancellation,
+                Some(agent),
+                cancel_token.clone(),
+            )
             .await?;
         if !claimed {
             if loop_origin.is_some() {
@@ -350,17 +355,26 @@ where
                     // message may only supersede a run that was already
                     // admitted when the message began waiting; see
                     // `steering::interrupt_targets_an_unseen_run`.
+                    let session = request.session_key.to_key_string();
                     let cancel_target = sibling.as_ref().filter(|s| {
                         super::steering::has_steering_content(request)
                             && !super::steering::interrupt_targets_an_unseen_run(
                                 s.admitted_at,
-                                crate::gateway::busy_queue::waiting_since(
-                                    &request.session_key.to_key_string(),
-                                    run_id,
-                                ),
+                                crate::gateway::busy_queue::waiting_since(&session, run_id),
                             )
                     });
                     if let Some(target) = cancel_target {
+                        #[cfg(test)]
+                        tokio::task::yield_now().await;
+                        let admission = self
+                            .session_run_registry
+                            .lock_turn(&request.session_key, btw_main_session, run_id, Some(agent))
+                            .await?;
+                        if self.session_run_registry.run_id_for(&session).as_deref()
+                            != Some(target.run_id.as_str())
+                        {
+                            return Err(ExecutionError::AgentBusy(agent.id().to_string()));
+                        }
                         let inline = chat_cancellation
                             .map(|cancellation| cancellation.begin_inline_attempt())
                             .transpose()?;
@@ -373,9 +387,11 @@ where
                         // `<system-reminder>` interruption note (covers /stop,
                         // Panel chat.abort and this Interrupt mode alike) — single
                         // source, nothing stored twice.
-                        if let Err(e) = self.cancel_session(&request.session_key).await {
+                        let cancelled = self.cancel_session(&request.session_key).await;
+                        drop(admission);
+                        if let Err(e) = cancelled {
                             warn!(
-                                session = %request.session_key.to_key_string(),
+                                session = %session,
                                 error = %e,
                                 "busy-input interrupt: cancel_session failed"
                             );
@@ -388,7 +404,7 @@ where
                             cancellation.check()?;
                         }
                         info!(
-                            session = %request.session_key.to_key_string(),
+                            session = %session,
                             superseded = %target.run_id,
                             "busy-input interrupt: cancelled running sibling and any delegated children; message will restart as a fresh run via the busy queue",
                         );
@@ -413,8 +429,8 @@ where
                     // message waits its turn in the lane.
                     let joined_run_id = match sibling.as_ref() {
                         Some(s) => super::steering::try_inject_steering(
-                            self.config.mid_turn_steering,
-                            self.config.max_pending_steering,
+                            &self.config,
+                            &self.session_run_registry,
                             s,
                             self.orchestrator.as_ref(),
                             request,
@@ -521,6 +537,7 @@ where
                         steps_completed: 0,
                         current_tool: None,
                         cancel_tx: Some(cancel_tx),
+                        wake_cancellation: crate::looping::wakeups::WakeCancellation::current(),
                         cancel_token: cancel_token.clone(),
                         seq_counter: crate::sync_primitives::AtomicU64::new(0),
                         chunk_counter: crate::sync_primitives::AtomicU32::new(0),
@@ -538,19 +555,22 @@ where
         // While parked we also select on the run's cancellation channel so
         // that a `/stop` request is honoured without waiting for an unrelated
         // run to release its permit.
-        let agent_id = request.session_key.agent_id().to_string();
+        let agent_id = agent.id().to_string();
         slot._permit = match self.concurrency.try_acquire(&agent_id) {
             Some(permit) => Some(permit),
             None => tokio::select! {
                 biased;
                 _ = cancel_rx.recv() => None,
-                _ = cancel_token.cancelled(), if chat_cancellation.is_some() => None,
+                _ = cancel_token.cancelled() => None,
                 permit = self.concurrency.acquire(&agent_id) => Some(permit),
             },
         };
-        if slot._permit.is_none() || (chat_cancellation.is_some() && cancel_token.is_cancelled()) {
+        if slot._permit.is_none() || cancel_token.is_cancelled() {
             // Do not leave a registered run behind if neither the execution nor the permit wait will own it.
-            self.active_runs.write().await.remove(run_id);
+            let run = self.active_runs.write().await.remove(run_id);
+            if let Some(wake) = run.and_then(|run| run.wake_cancellation) {
+                wake.permit_wait_cancelled();
+            }
             return Err(ExecutionError::Cancelled);
         }
 
@@ -596,6 +616,118 @@ mod tests {
     use crate::gateway::busy_queue;
     use crate::gateway::caller_identity::{CALLER_ROLE, CALLER_USER, CALLER_VERIFIED_USER};
     use crate::gateway::handlers::chat::ChatQueueMode::{ForceInsert, Queue};
+
+    #[tokio::test]
+    async fn handoff_admission_wake_and_switch_share_one_run_claim() {
+        use crate::gateway::{
+            agent_instance::{AgentInstanceConfig, AgentRegistry},
+            event_bus::GatewayEventBus,
+            handlers::agent::AgentRunManager,
+            handoff::HandoffError,
+            router::{AgentRouter, DesktopChat},
+        };
+        use aleph_protocol::chat_handoff::{SwitchAgent, SwitchBlock};
+        let temp = tempfile::tempdir().unwrap();
+        let agent = super::super::tests::gate_test_agent(&temp, "main").await;
+        let store = agent.session_store();
+        let agents = Arc::new(AgentRegistry::new());
+        agents
+            .register_config(
+                AgentInstanceConfig {
+                    agent_id: "second".into(),
+                    workspace: temp.path().join("second"),
+                    agent_dir: temp.path().join("second-agent"),
+                    ..Default::default()
+                },
+                store.clone(),
+            )
+            .await;
+        let engine = Arc::new(test_engine());
+        let runs = Arc::new(
+            AgentRunManager::new(
+                Arc::new(AgentRouter::new()),
+                Arc::new(GatewayEventBus::new()),
+                agents,
+                engine.clone(),
+            )
+            .with_session_store(store.clone()),
+        );
+        crate::gateway::caller_identity::with_verified_caller_identity(
+            Some("member".into()),
+            Some("alice".into()),
+            true,
+            None,
+            Some("alice".into()),
+            async {
+                let key = store
+                    .create_desktop_chat(DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap();
+                let change = SwitchAgent {
+                    session_key: key.to_key_string(),
+                    agent_id: "second".into(),
+                    expected_revision: 0,
+                    request_id: "switch".into(),
+                };
+                let registry = &engine.session_run_registry;
+                let service = runs.handoff().unwrap();
+                let side = crate::gateway::btw::side_key_for(&key);
+                let lane = side.to_key_string();
+                let _ticket = busy_queue::register(&lane, 1, "side").unwrap();
+                assert!(registry
+                    .admit_run(
+                        &side,
+                        Some(&key),
+                        "side",
+                        None,
+                        Some(&agent),
+                        Default::default()
+                    )
+                    .await
+                    .unwrap());
+                assert!(busy_queue::waiting_since(&lane, "side").is_none());
+                assert_eq!(
+                    service.switch_agent(change.clone()).await,
+                    Err(HandoffError::Blocked(SwitchBlock::Running))
+                );
+                registry.release(&side, "side");
+
+                let start = tokio::sync::Barrier::new(2);
+                let wake = async {
+                    start.wait().await;
+                    registry
+                        .admit_run(&key, None, "wake", None, Some(&agent), Default::default())
+                        .await
+                };
+                let switch = async {
+                    start.wait().await;
+                    service.switch_agent(change.clone()).await
+                };
+                let (woke, switched) = tokio::join!(wake, switch);
+                assert_eq!(
+                    u8::from(matches!(woke, Ok(true))) + u8::from(switched.is_ok()),
+                    1
+                );
+                if switched.is_err() {
+                    assert_eq!(switched, Err(HandoffError::Blocked(SwitchBlock::Running)));
+                    assert_eq!(
+                        registry.run_id_for(&key.to_key_string()).as_deref(),
+                        Some("wake")
+                    );
+                    registry.release(&key, "wake");
+                    service.switch_agent(change).await.unwrap();
+                }
+                assert!(matches!(
+                    registry
+                        .admit_run(&key, None, "late", None, Some(&agent), Default::default())
+                        .await,
+                    Err(ExecutionError::Cancelled)
+                ));
+                assert!(registry.run_id_for(&key.to_key_string()).is_none());
+            },
+        )
+        .await;
+    }
 
     fn draft(session: &SessionKey, id: &str, issuer: &str, text: &str) -> RunRequest {
         let mut request = gate_test_request(session, id);
@@ -646,7 +778,8 @@ mod tests {
             "first",
         ));
         assert!(futures::poll!(&mut withdrawing).is_pending());
-        let mut admission = Box::pin(registry.admit(&session, "withdraw-first", None));
+        let mut admission =
+            Box::pin(registry.admit(&session, "withdraw-first", None, Default::default()));
         assert!(futures::poll!(&mut admission).is_pending());
         drop(permit);
         let receipt = withdrawing.await.unwrap();
@@ -662,7 +795,7 @@ mod tests {
             receipt
         );
         let permit = registry.lock_admission(&key).await;
-        let mut admission = Box::pin(registry.admit(&session, "other", None));
+        let mut admission = Box::pin(registry.admit(&session, "other", None, Default::default()));
         assert!(futures::poll!(&mut admission).is_pending());
         let mut withdrawing =
             Box::pin(engine.withdraw_panel_draft(&session, "bob", "other", Edit, "late"));
@@ -826,7 +959,8 @@ mod tests {
         let mut force_submission =
             Box::pin(engine.register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None));
         assert!(futures::poll!(&mut force_submission).is_pending());
-        let mut attempting = Box::pin(registry.admit(&session, "waiting", None));
+        let mut attempting =
+            Box::pin(registry.admit(&session, "waiting", None, Default::default()));
         assert!(futures::poll!(&mut attempting).is_pending());
         drop(permit);
         let _replacement = force_submission.await.unwrap();
@@ -840,7 +974,10 @@ mod tests {
             .register_panel_draft(&mut admitted, "alice".into(), 3, Queue, None)
             .await
             .unwrap();
-        assert!(registry.admit(&session, "admitted", None).await.unwrap());
+        assert!(registry
+            .admit(&session, "admitted", None, Default::default())
+            .await
+            .unwrap());
         let mut late = draft(&session, "late", "alice", "late draft");
         assert!(engine
             .register_panel_draft(&mut late, "alice".into(), 3, ForceInsert, None)
@@ -928,6 +1065,7 @@ mod tests {
             steps_completed: 0,
             current_tool: None,
             cancel_tx: Some(cancel_tx),
+            wake_cancellation: None,
             cancel_token: tokio_util::sync::CancellationToken::new(),
             seq_counter: Default::default(),
             chunk_counter: Default::default(),

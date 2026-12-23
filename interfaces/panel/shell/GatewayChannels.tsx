@@ -11,8 +11,9 @@ import type { SettingsSection } from "./settingsSections";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 import {
   NavigationRow, PANEL_CONTENT, PANEL_NAVIGATION, PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelMeta,
-  PanelSection, PanelSelect, PanelStatus, PanelSwitch,
+  PanelSection, PanelSelect, PanelStatus, PanelSwitch, touchLayout,
 } from "../ui";
+import { claimBandTitle } from "../ui/titleBandModel";
 
 type Field = {
   key: string;
@@ -53,6 +54,8 @@ export function GatewayChannels(props: {
   const platform = platforms.find(entry => entry.id === props.initialPlatform);
   const overview = props.initialPlatform === null;
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const title = () => overview ? t("Channels", "频道管理") : platform?.name ?? t("Channel platform unavailable", "频道平台不可用");
+  claimBandTitle(title);
   const describe = (entry: Platform) => props.chinese() ? channelDescriptionsZh[entry.id] ?? entry.description : entry.description;
   const bodyWidth = () => windowSize().width >= 620 ? windowSize().width - 220 : windowSize().width;
   const columns = () => bodyWidth() >= 830 ? 3 : bodyWidth() >= 490 ? 2 : 1;
@@ -219,12 +222,12 @@ export function GatewayChannels(props: {
   return <View class="gap-3">
     <If when={!overview}><PanelAction class="self-start" onPress={() => props.onNavigate("channels")} label={t("Back to channels", "返回频道管理")} /></If>
     <If when={overview}>
-      <PanelHeading level={1}>{t("Channels", "频道管理")}</PanelHeading>
+      <If when={touchLayout()}><PanelHeading level={1}>{title()}</PanelHeading></If>
       <Text class="text-muted-foreground">{t("Connect Aleph to a messaging platform and manage its configured instances.", "连接消息平台并管理已配置的频道实例。")}</Text>
     </If>
-    <If when={!overview && !platform}><PanelHeading level={1}>{t("Channel platform unavailable", "频道平台不可用")}</PanelHeading></If>
+    <If when={touchLayout() && !overview && !platform}><PanelHeading level={1}>{title()}</PanelHeading></If>
     <If when={platform}>{entry => <View class="gap-2">
-      <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><PanelHeading level={1}>{entry().name}</PanelHeading></View>
+      <If when={touchLayout()}><View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><PanelHeading level={1}>{title()}</PanelHeading></View></If>
       <Text class="text-muted-foreground">{describe(entry())}</Text>
       <If when={entry().docs_url}><PanelAction class="self-start" onPress={() => showDocs(entry().docs_url)} label={t("Open setup guide", "打开配置指南")} /></If>
     </View>}</If>

@@ -103,10 +103,10 @@ export type Prefs = {
 
 // Row padding and gaps per density. NSH fixes its spacing unit at build
 // time, so density is a class choice rather than a theme token.
-export const DENSITY_CLASSES: Record<Density, { row: string; gap: string }> = {
-  compact: { row: "px-2 py-1", gap: "gap-1" },
-  cozy: { row: "px-3 py-1.5", gap: "gap-1.5" },
-  spacious: { row: "px-3 py-2", gap: "gap-2" },
+export const DENSITY_CLASSES: Record<Density, { row: string; gap: string; navigationHeight: number }> = {
+  compact: { row: "px-2 py-1", gap: "gap-1", navigationHeight: 30 },
+  cozy: { row: "px-3 py-1", gap: "gap-1.5", navigationHeight: 34 },
+  spacious: { row: "px-3 py-1.5", gap: "gap-2", navigationHeight: 38 },
 };
 
 /** Absence is safe to migrate. A failed read must not seed defaults. */
@@ -134,7 +134,12 @@ export async function loadStored(): Promise<string | null | undefined> {
 
 /** The preferences a stored text (or none) gives, repaired if needed. */
 export function readPrefs(stored: string | null): Prefs {
-  return PanelModel.prefs(stored, backdropBlurred()) as Prefs;
+  const prefs = PanelModel.prefs(stored, backdropBlurred()) as Prefs & {
+    theme: Theme & { desktop: Pick<Theme["cssVars"], "light" | "dark"> };
+  };
+  const { cssVars, desktop } = prefs.theme;
+  const native = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
+  return { ...prefs, theme: { cssVars: native ? { ...cssVars, ...desktop } : cssVars } };
 }
 
 // Writes run one after another, so the last edit is the one that stays

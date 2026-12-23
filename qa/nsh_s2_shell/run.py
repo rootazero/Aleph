@@ -1400,6 +1400,13 @@ def desktop_nebula_action(desktop, native_view, fixture, evidence, *, from_menu=
     return action
 
 
+def verify_desktop_identity(endpoint):
+    with desktop_rpc(endpoint, name='desktop-identity-qa') as call:
+        user = call('users.me', {})['user']
+        require(user is not None and user['user_id'] == 'u-owner' and user['display_name'] == 'Owner',
+                'users.me did not return the isolated desktop owner and display name')
+
+
 def desktop_phases(desktop, gateway, phases, report, nebula, native_view=None, *, memory_menu=False):
     if memory_menu:
         gateway.start('gw-1.sock')
@@ -1416,6 +1423,7 @@ def desktop_phases(desktop, gateway, phases, report, nebula, native_view=None, *
     phases.append(desktop.run('unavailable', {}, settle=4))
 
     gateway.start('gw-1.sock')
+    verify_desktop_identity(gateway.endpoint)
     phases.append(desktop.run('connected', {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}, settle=8))
     key, first = desktop.layout()
     shell_tabs = tabs('overview', 'sessions', 'chat', 'capabilities')

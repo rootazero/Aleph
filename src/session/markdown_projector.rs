@@ -344,6 +344,32 @@ mod tests {
     use tempfile::TempDir;
 
     #[tokio::test]
+    async fn scratchpad_reminder_stays_out_of_the_markdown_transcript() {
+        use crate::gateway::execution_engine::{reconciled_steering, REMINDER_TEXT};
+
+        let temp = TempDir::new().unwrap();
+        let store = MarkdownSessionStore::new(temp.path()).await.unwrap();
+        let session_id = SessionId::ephemeral("markdown-scratchpad");
+        for record in reconciled_steering() {
+            process_task(
+                &store,
+                ProjectionTask {
+                    session_id: session_id.clone(),
+                    record,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let (transcript, _) = store
+            .read_transcript_preview(&session_id.to_string())
+            .await
+            .unwrap();
+        assert_eq!(transcript.matches(REMINDER_TEXT).count(), 1);
+        assert!(transcript.contains("promoted /btw"));
+    }
+
+    #[tokio::test]
     async fn test_projector_creates_session() {
         let temp_dir = TempDir::new().unwrap();
         let store = Arc::new(MarkdownSessionStore::new(temp_dir.path()).await.unwrap());

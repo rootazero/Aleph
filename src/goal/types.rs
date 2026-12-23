@@ -169,6 +169,10 @@ pub struct Goal {
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
+    /// Server admission at creation. A wake starts a new input, never a replay of a human turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) handoff: Option<crate::session::events::RunHandoff>,
     /// P1 data isolation: the user id that created this goal, stamped once
     /// at `goal(action='set')` time from `scope::current_scope()` inside the
     /// creating run. Owned by the claim pipeline exactly like `workspace` —
@@ -259,6 +263,7 @@ impl Goal {
             completed_at_ms: None,
             workspace: None,
             workspace_evidence: None,
+            handoff: None,
             owner_user_id: None,
             scope_id: None,
             author_user_id: None,

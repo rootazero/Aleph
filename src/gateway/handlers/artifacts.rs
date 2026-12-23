@@ -629,6 +629,7 @@ pub async fn handle_export_html(
         request.id,
         json!({
             "url": artifact_url(&cap, &record),
+            "id": record.id,
             "filename": record.filename,
             "size": record.size,
         }),
@@ -940,6 +941,88 @@ mod tests {
             .await
             .expect("put");
         (tmp, store, record.id)
+    }
+
+    #[tokio::test]
+    async fn export_receipt_reads_the_full_visible_markdown_and_keeps_default_html() {
+        use crate::gateway::session_store::types::MessageRecord;
+        use aleph_protocol::artifact::{ReadChunkResult, READ_CHUNK_METHOD};
+
+        let session_key = "agent:main:main";
+        let key = SessionKey::from_key_string(session_key).unwrap();
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(ArtifactStore::new(tmp.path().join("artifacts")));
+        let sessions = session_store(&tmp);
+        create_session(&sessions, session_key, Some("u-alice")).await;
+        for i in 0..=201 {
+            let (role, content) = match i {
+                0 => ("system", "hidden context".into()),
+                201 => ("assistant", "最后一条🧑".into()),
+                _ => ("user", format!("turn {i}")),
+            };
+            sessions
+                .append_message(
+                    &key,
+                    MessageRecord {
+                        id: format!("m{i}"),
+                        role: role.into(),
+                        content,
+                        timestamp: i + 1,
+                        metadata: None,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tool_call_id: None,
+                        tool_name: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let export = |caller: &str, params| {
+            CALLER_USER.scope(
+                Some(caller.to_owned()),
+                handle_export_html(
+                    req("session.export_html", params),
+                    store.clone(),
+                    sessions.clone(),
+                ),
+            )
+        };
+        let params = json!({"session_key": session_key, "format": "markdown"});
+        let denied = export("u-bob", params.clone()).await;
+        assert_eq!(denied.error.unwrap().code, RESOURCE_NOT_FOUND);
+        let html = export("u-alice", json!({"session_key": session_key}))
+            .await
+            .result
+            .unwrap();
+        assert!(html["filename"].as_str().unwrap().ends_with(".html"));
+        assert!(html["url"].is_string() && html["size"].as_u64().unwrap() > 0);
+
+        let receipt = export("u-alice", params).await.result.unwrap();
+        assert!(receipt["filename"].as_str().unwrap().ends_with(".md"));
+        assert!(receipt["url"].is_string());
+        assert!(receipt["id"].is_string());
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                handle_read_chunk(
+                    req(
+                        READ_CHUNK_METHOD,
+                        json!({"session_key": session_key, "id": receipt["id"], "offset": 0}),
+                    ),
+                    store,
+                    sessions,
+                ),
+            )
+            .await;
+        let chunk: ReadChunkResult = serde_json::from_value(response.result.unwrap()).unwrap();
+        let text = String::from_utf8(STANDARD.decode(chunk.data).unwrap()).unwrap();
+        assert_eq!(receipt["filename"], chunk.filename);
+        assert_eq!(receipt["size"], text.len());
+        assert!(!text.contains("hidden context"));
+        assert_eq!(text.matches("## 🧑 User").count(), 200);
+        assert!(text.contains("turn 1\n"));
+        assert!(text.ends_with("最后一条🧑\n\n"));
     }
 
     #[tokio::test]

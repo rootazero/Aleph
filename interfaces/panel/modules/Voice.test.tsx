@@ -16,8 +16,12 @@ const REPLY = "Fixture final answer never rendered";
 const SYNTHESIS = { audio_base64: "UklGRg==", mime_type: "audio/wav" };
 
 type Params = Record<string, unknown>;
-function fixture({ voiceAvailable = true, available = true, deferSynthesis = false } = {}) {
+function fixture({ voiceAvailable = true, available = true, deferSynthesis = false, deferCapture = false } = {}) {
   let serviceEnabled = true;
+  let markCaptureStarted!: () => void;
+  const captureStarted = new Promise<void>(resolve => { markCaptureStarted = resolve; });
+  let finishCapture: (() => void) | undefined;
+  const cancelledCaptures: unknown[] = [];
   let finishSynthesis: (() => void) | undefined;
   let markSynthesisStarted!: () => void;
   const synthesisStarted = new Promise<void>((resolve) => { markSynthesisStarted = resolve; });
@@ -39,7 +43,15 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
     "voice.status": () => ({ enabled: serviceEnabled, state: serviceEnabled ? "Cold" : "Disabled" }),
     "voice.turn.capture": ({ capture_id }) => {
       captured.push(capture_id);
-      return { capture_id, limit_reached: false };
+      const clip = { capture_id, limit_reached: false };
+      return deferCapture ? new Promise(resolve => {
+        finishCapture = () => resolve(clip);
+        markCaptureStarted();
+      }) : clip;
+    },
+    "voice.turn.capture_cancel": ({ capture_id }) => {
+      cancelledCaptures.push(capture_id);
+      finishCapture?.();
     },
     "voice.turn.capture_ready": () => ({ ready: true }),
     "voice.turn.transcribe": (params) => {
@@ -91,8 +103,9 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
     },
   });
   return {
-    openPanel, captured, transcribed, sent, activeRuns, synthesized, synthesisStarted, played, aborted,
+    openPanel, captured, captureStarted, cancelledCaptures, transcribed, sent, activeRuns, synthesized, synthesisStarted, played, aborted,
     setServiceEnabled(enabled: boolean) { serviceEnabled = enabled; },
+    finishCapture() { finishCapture?.(); },
     finishSynthesis() { finishSynthesis?.(); },
   };
 }
@@ -146,10 +159,11 @@ for (const [layout, width] of [["wide", 1024], ["compact", 390]] as const) {
 test("Core availability gates voice in chat, with no Voice tab or automatic capture", async () => {
   const unavailable = fixture({ available: false });
   const app = await unavailable.openPanel();
-  await app.press("label:Chat tools and pages");
+  await app.press("label:More");
   await app.waitFor("label:More: Dashboard");
   expect(app.count("label:More: Voice")).toBe(0);
   await app.keyboard.press("escape");
+  await app.waitFor("label:More: Dashboard", { state: "gone" });
   await app.press(VOICE_BUTTON);
   await app.waitFor("Microphone and playback are not available in this host");
   expect(app.count(START)).toBe(0);
@@ -229,14 +243,49 @@ test("Voice hide and module removal stop their owned run, without auto-start on 
 
   await app.press(START);
   await app.waitUntil(() => host.activeRuns.has("voice-run-2"));
-  await app.press("label:Chat tools and pages");
+  await app.press("label:More");
   await app.press("label:More: Dashboard");
   await app.waitFor("Gateway: healthy");
   await app.waitUntil(() => host.activeRuns.size === 0);
+  expect(host.aborted).toEqual(["voice-run-1", "voice-run-2"]);
   await app.host.send("aleph.event", terminal("voice-run-2"));
   expect(host.synthesized).toEqual([]);
   expect(host.played).toEqual([]);
   expect(app.count(START)).toBe(0);
+});
+
+test("Leaving Chat cancels a live microphone capture and returning requires an explicit start", async () => {
+  const host = fixture({ deferCapture: true });
+  const app = await openVoice(host);
+  await app.waitFor(START);
+  const starting = app.press(START);
+  try {
+    await Promise.race([host.captureStarted, starting]);
+    await app.waitFor("Listening");
+    expect(host.captured).toHaveLength(1);
+    expect(typeof host.captured[0]).toBe("string");
+    expect(host.cancelledCaptures).toEqual([]);
+    await app.press("label:More");
+    await app.waitFor("label:More: Dashboard");
+    expect(app.count("label:More: Voice")).toBe(0);
+    await app.press("label:More: Dashboard");
+    await app.waitFor("Gateway: healthy");
+    expect(host.cancelledCaptures).toEqual([host.captured[0]]);
+    expect(app.count(STOP)).toBe(0);
+  } finally {
+    host.finishCapture();
+    await starting;
+  }
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Chat");
+  await app.waitFor(VOICE_BUTTON);
+  expect(app.count(START)).toBe(0);
+  expect(app.count(STOP)).toBe(0);
+  await app.press(VOICE_BUTTON);
+  await app.waitFor(START);
+  expect(host.captured).toHaveLength(1);
+  expect(host.transcribed).toEqual([]);
+  expect(host.sent).toEqual([]);
 });
 
 test("Voice disable drops stale synthesis and a later enable requires an explicit start", async () => {

@@ -1,3 +1,6 @@
+use super::types::ChatBindingRecord;
+use crate::gateway::router::DesktopChat;
+use aleph_protocol::chat_handoff::{AgentBinding, SwitchAgent};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use tracing::{debug, info, warn};
@@ -52,6 +55,11 @@ fn archive_rename_failure(
     ArchiveRenameFailure::Terminal
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static WINDOWS_SESSION_DIRS: ();
+}
+
 /// Sanitize a session key into a filesystem-safe directory name.
 ///
 /// Path separators and NUL are replaced on every platform. On Windows the
@@ -64,6 +72,10 @@ fn archive_rename_failure(
 /// startup directory-name normalization migration
 /// (`session_store::migration::normalize_session_dir_names`).
 pub(crate) fn sanitize_key_for_dir(key: &str) -> String {
+    #[cfg(all(test, not(windows)))]
+    if WINDOWS_SESSION_DIRS.try_with(|_| ()).is_ok() {
+        return epoch_tests::sanitize_windows_style(key).to_ascii_lowercase();
+    }
     // Path separators + NUL are unsafe in a dir name on every platform.
     #[cfg(not(windows))]
     {
@@ -77,6 +89,14 @@ pub(crate) fn sanitize_key_for_dir(key: &str) -> String {
         key.replace(['/', '\\', '\0'], "_")
             .replace([':', '*', '?', '"', '<', '>', '|'], "_")
     }
+}
+
+fn directory_comparison_name(name: String) -> String {
+    #[cfg(windows)]
+    let name = name.trim_end_matches(['.', ' ']).to_owned();
+    #[cfg(any(windows, target_os = "macos"))]
+    let name = name.to_lowercase();
+    name
 }
 
 /// A session directory name does NOT identify its session key on Windows, and
@@ -102,15 +122,7 @@ pub(crate) fn sanitize_key_for_dir(key: &str) -> String {
 /// false on every real input — the same thing as not being there, but shaped
 /// like a feature.
 ///
-/// The consequence is that `migration::rebuild_metadata_from_transcript` cannot
-/// label a repaired Windows session by its key, and falls back to generic
-/// agent/type labels. That is the honest answer to an unanswerable question.
-/// Making it answerable means a reversible forward map (percent-escaping `:`
-/// rather than collapsing it) plus a rename migration for existing directories
-/// — a real change, not a patch to the reader.
-///
-/// Recorded here, beside the forward map, because this is a property OF that
-/// map and the next person to need an inverse will look here first.
+/// Startup repair preserves ambiguous histories separately under `.recovered`.
 
 /// Read the epoch of a session directory `name` given the already-sanitized
 /// base `pattern`. Returns `Some(n)` only when `name` is `pattern` followed by
@@ -152,16 +164,22 @@ fn transcript_file(base_dir: &std::path::Path, session_key: &str) -> PathBuf {
 /// The transcript under `base_dir` a hook can open, if there is one.
 ///
 /// `Some` only when the file exists — nothing is on disk before the first
-/// line is written, and a hook handed a path must be able to open it. Pure:
-/// one `stat`, no directory creation. The store answers through this with
+/// line is written, and a hook must only see the exact session it requested.
+/// The store answers through this with
 /// its OWN `base_dir` ([`SessionStore::transcript_file`]), never a
 /// re-derived default location.
 pub(crate) fn transcript_path_under(
     base_dir: &std::path::Path,
     session_key: &str,
 ) -> Option<PathBuf> {
-    let p = transcript_file(base_dir, session_key);
-    p.is_file().then_some(p)
+    let dir = session_dir_for(base_dir, session_key);
+    let path = dir.join("transcript.jsonl");
+    if !path.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(dir.join("metadata.json")).ok()?;
+    let meta: SessionMetadata = serde_json::from_slice(&bytes).ok()?;
+    (meta.key == session_key).then_some(path)
 }
 
 #[derive(Debug, Clone)]
@@ -196,8 +214,9 @@ pub struct FileSessionStore {
     /// profile synthesis. `None` (the default) keeps the legacy behaviour.
     raw_memory_writer: Option<Arc<dyn crate::memory::store::raw_memory::RawMemoryStore>>,
     memory_runtime: Option<std::sync::Weak<crate::memory::runtime::MemoryRuntime>>,
-    /// Per-session-key locks for `metadata.json`. Everything that writes goes
+    /// Per-directory locks for `metadata.json`. Everything that writes goes
     /// through these — see the [`meta`] module doc for why.
+    compression: crate::sync_primitives::KeyedAsyncLocks<u64>,
     metadata_locks: meta::MetaLocks,
     transcript_indexes: transcript_index::TranscriptIndexes,
     #[cfg(test)]
@@ -226,6 +245,7 @@ impl FileSessionStore {
             event_bus: crate::sync_primitives::RwLock::new(None),
             raw_memory_writer: None,
             memory_runtime: None,
+            compression: Default::default(),
             metadata_locks: meta::MetaLocks::new(),
             transcript_indexes: transcript_index::TranscriptIndexes::default(),
             #[cfg(test)]
@@ -386,6 +406,32 @@ impl FileSessionStore {
         }
     }
 
+    async fn remove_expired(&self, listed: &SessionMetadata) -> Result<bool, SessionStoreError> {
+        let key = &listed.key;
+        let Some((current, permit)) = self
+            .metadata_locks
+            .acquire_for_removal(key, &self.metadata_path(key))
+            .await?
+        else {
+            return Ok(false);
+        };
+        if current.session_type != listed.session_type
+            || current.created_at != listed.created_at
+            || current.last_active_at != listed.last_active_at
+        {
+            return Ok(false);
+        }
+        thinking::before_revision_change(&self.config.base_dir, &self.thinking, key)?;
+        self.transcript_indexes.invalidate(key);
+        let dir = self.session_dir(key);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            std::fs::remove_dir_all(dir).is_ok()
+        })
+        .await
+        .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))
+    }
+
     fn session_dir(&self, key: &str) -> PathBuf {
         session_dir_for(&self.config.base_dir, key)
     }
@@ -452,7 +498,11 @@ impl FileSessionStore {
         &self,
         key: &str,
     ) -> Result<Option<SessionMetadata>, SessionStoreError> {
-        meta::read(&self.metadata_path(key)).await
+        let meta = meta::read(&self.metadata_path(key)).await?;
+        if meta.as_ref().is_some_and(|m| m.key != key) {
+            return Err(SessionStoreError::NotFound(key.to_owned()));
+        }
+        Ok(meta)
     }
 
     /// Take a session's metadata lock and read the document under it.
@@ -824,6 +874,61 @@ impl SessionStore for FileSessionStore {
         Ok(meta)
     }
 
+    async fn create_desktop_chat(
+        &self,
+        chat: DesktopChat,
+    ) -> Result<SessionKey, SessionStoreError> {
+        let (key, draft) = chat.into_parts();
+        let mut meta = new_session_meta(&key, 0, None);
+        meta.owner_user_id = draft.owner_user_id;
+        meta.scope_id = draft.scope_id;
+        meta.identity_meta = draft.identity_meta;
+        let mut guard = self.lock_metadata(&meta.key).await?;
+        guard.insert_desktop_chat(meta, ChatBindingRecord::new(&key))?;
+        let meta = guard.commit().await?;
+        self.emit_session_changed(&meta.key, "create", Some(&meta));
+        Ok(key)
+    }
+
+    async fn chat_binding(
+        &self,
+        key: &SessionKey,
+    ) -> Result<Option<AgentBinding>, SessionStoreError> {
+        let key = key.to_key_string();
+        let mut guard = self.lock_metadata(&key).await?;
+        Ok(guard
+            .chat_binding(&key)
+            .map(|record| record.binding.clone()))
+    }
+
+    fn compression_slot(&self, session: &str) -> Option<std::sync::Arc<tokio::sync::Mutex<u64>>> {
+        Some(self.compression.slot(session))
+    }
+
+    async fn switch_chat_agent(
+        &self,
+        change: &SwitchAgent,
+    ) -> Result<AgentBinding, SessionStoreError> {
+        let _compression = self
+            .compression
+            .slot(&change.session_key)
+            .lock_owned()
+            .await;
+        let key = &change.session_key;
+        if !SessionKey::parse(key).is_some_and(|parsed| parsed.to_key_string() == *key) {
+            return Err(SessionStoreError::Unsupported);
+        }
+        let mut guard = self.lock_metadata(key).await?;
+        let record = guard
+            .chat_binding(key)
+            .ok_or(SessionStoreError::Unsupported)?;
+        let (receipt, changed) = record.switch(change)?;
+        if changed {
+            guard.commit().await?;
+        }
+        Ok(receipt)
+    }
+
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError> {
         let key_str = key.to_key_string();
         // The lock is held across the "does it exist? no — create it" pair as
@@ -981,18 +1086,16 @@ impl SessionStore for FileSessionStore {
                 .map_err(|e| {
                     SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
                 })?;
-        let mut permit = self.metadata_locks.acquire_for_removal(&key_str).await;
+        let Some((metadata, mut permit)) = self
+            .metadata_locks
+            .acquire_for_removal(&key_str, &self.metadata_path(&key_str))
+            .await?
+        else {
+            return Ok(DeleteResult { deleted: false });
+        };
         thinking::before_revision_change(&self.config.base_dir, &self.thinking, &key_str)?;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
-        if !dir.try_exists().map_err(|e| {
-            SessionStoreError::DatabaseError(format!("Check session directory failed: {e}"))
-        })? {
-            return Ok(DeleteResult { deleted: false });
-        }
-        // Read under the same lock as the archive move. Once the directory
-        // is moved, a cold visibility index cannot look up this attribution.
-        let metadata = self.read_metadata(&key_str).await.ok().flatten();
         let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
         // The archive directory name must be spelled the SAME way the session
         // directory is (`sanitize_key_for_dir`), not with the raw key: a raw
@@ -1073,7 +1176,7 @@ impl SessionStore for FileSessionStore {
             }
         }
         drop(permit);
-        self.emit_session_changed(&key_str, "delete", metadata.as_ref());
+        self.emit_session_changed(&key_str, "delete", Some(&metadata));
         Ok(DeleteResult { deleted: true })
     }
 
@@ -1200,6 +1303,21 @@ impl SessionStore for FileSessionStore {
             .unwrap_or_else(chrono::Utc::now);
         msg.timestamp = at.timestamp_millis();
         let mut guard = self.lock_metadata(&key_str).await?;
+        if guard.existing().is_none() {
+            // Only a durable spawn relation can supply a child's parent and ACL.
+            // The projector retries the row after ensure_child_session succeeds.
+            if matches!(
+                key,
+                SessionKey::Ephemeral { .. } | SessionKey::Subagent { .. }
+            ) {
+                return Err(SessionStoreError::NotFound(key_str));
+            }
+            let mut meta = new_session_meta(key, 0, None);
+            meta.stamp_attribution();
+            guard.insert(meta);
+            // A crash after the append must not leave a transcript another key can claim.
+            guard.write_back().await?;
+        }
         let source_seq = crate::session::projection::parse_source_seq(&msg.id, &key_str);
         let mut index = if source_seq.is_some() {
             Some(match self.transcript_indexes.take(&key_str) {
@@ -1303,7 +1421,12 @@ impl SessionStore for FileSessionStore {
         key: &SessionKey,
         limit: Option<usize>,
     ) -> Result<Vec<MessageRecord>, SessionStoreError> {
-        self.read_transcript(&key.to_key_string(), limit).await
+        let key = key.to_key_string();
+        let guard = self.lock_metadata(&key).await?;
+        if guard.existing().is_none() {
+            return Ok(Vec::new());
+        }
+        self.read_transcript(&key, limit).await
     }
 
     async fn search_messages(
@@ -1314,6 +1437,10 @@ impl SessionStore for FileSessionStore {
         let sessions = self.list_sessions(SessionFilter::default()).await?;
         let mut hits = Vec::new();
         for meta in sessions {
+            let guard = self.lock_metadata(&meta.key).await?;
+            if guard.existing().is_none() {
+                continue;
+            }
             let messages = self.read_transcript(&meta.key, None).await?;
             for msg in messages {
                 if msg.content.to_lowercase().contains(&query.to_lowercase()) {
@@ -1423,7 +1550,13 @@ impl SessionStore for FileSessionStore {
     ) -> Result<SessionMetadata, SessionStoreError> {
         let key_str = key.to_key_string();
         let new_key_str = new_key.to_key_string();
-        let checkpoint_messages = self.read_checkpoint(&key_str, checkpoint_id).await?;
+        let checkpoint_messages = {
+            let source = self.lock_metadata(&key_str).await?;
+            if source.existing().is_none() {
+                return Err(SessionStoreError::NotFound(key_str));
+            }
+            self.read_checkpoint(&key_str, checkpoint_id).await?
+        };
         if checkpoint_messages.is_empty() {
             return Err(SessionStoreError::NotFound(format!(
                 "Checkpoint {checkpoint_id} not found or empty"
@@ -1759,25 +1892,51 @@ impl SessionStore for FileSessionStore {
     }
 
     async fn get_current_epoch(&self, base_key_pattern: &str) -> Result<u32, SessionStoreError> {
-        let mut max_epoch = 0u32;
-        // Directory names are sanitized in `session_dir`; match the same
-        // sanitized form so epoch detection works on Windows (where ':' is
-        // replaced by '_') as well as POSIX.
-        let sanitized_pattern = sanitize_key_for_dir(base_key_pattern);
-        let mut entries = tokio::fs::read_dir(&self.config.base_dir)
-            .await
-            .map_err(|e| SessionStoreError::DatabaseError(format!("Read dir failed: {e}")))?;
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|e| SessionStoreError::DatabaseError(format!("Dir entry failed: {e}")))?
-        {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(n) = epoch_from_dir_name(&sanitized_pattern, &name) {
-                max_epoch = max_epoch.max(n);
+        let base = self.config.base_dir.clone();
+        let pattern = directory_comparison_name(sanitize_key_for_dir(base_key_pattern));
+        tokio::task::spawn_blocking(move || -> std::io::Result<u32> {
+            let mut highest = 0;
+            let mut observe = |entry: std::fs::DirEntry| {
+                let name =
+                    directory_comparison_name(entry.file_name().to_string_lossy().into_owned());
+                if let Some(epoch) = epoch_from_dir_name(&pattern, &name) {
+                    highest = highest.max(epoch);
+                }
+            };
+            for entry in std::fs::read_dir(&base)? {
+                observe(entry?);
             }
-        }
-        Ok(max_epoch)
+            // The quarantine rename preserves the original name atomically. It
+            // proves only an epoch floor, never ownership of the moved history.
+            let recovered = base.join(".recovered");
+            match recovered.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(highest),
+                Err(e) => return Err(e),
+                Ok(meta) if meta.is_file() => {
+                    // A regular file cannot contain any recovery batches.
+                    tracing::warn!(
+                        highest,
+                        "Session recovery path is a file, using live epochs"
+                    );
+                    return Ok(highest);
+                }
+                Ok(_) => {}
+            }
+            for batch in std::fs::read_dir(recovered)? {
+                let batch = batch?;
+                if uuid::Uuid::parse_str(&batch.file_name().to_string_lossy()).is_ok()
+                    && batch.file_type()?.is_dir()
+                {
+                    for entry in std::fs::read_dir(batch.path())? {
+                        observe(entry?);
+                    }
+                }
+            }
+            Ok(highest)
+        })
+        .await
+        .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))?
+        .map_err(SessionStoreError::from)
     }
 
     async fn reserve_next_epoch(&self, base_key_pattern: &str) -> Result<u32, SessionStoreError> {
@@ -1832,13 +1991,7 @@ impl SessionStore for FileSessionStore {
                 && meta.last_active_at < expiry_threshold
                 && meta.created_at < expiry_threshold
             {
-                let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
-                thinking::before_revision_change(&self.config.base_dir, &self.thinking, &meta.key)?;
-                self.transcript_indexes.invalidate(&meta.key);
-                let dir = self.session_dir(&meta.key);
-                if tokio::fs::remove_dir_all(&dir).await.is_ok() {
-                    deleted += 1;
-                }
+                deleted += usize::from(self.remove_expired(&meta).await?);
             }
         }
         Ok(deleted)
@@ -1875,13 +2028,7 @@ impl SessionStore for FileSessionStore {
             // `.archive/` would just relocate the bloat. The run's summary row
             // in `cron_job_runs` is reaped on the same horizon, keeping audit
             // state and transcripts consistent.
-            let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
-            thinking::before_revision_change(&self.config.base_dir, &self.thinking, &meta.key)?;
-            self.transcript_indexes.invalidate(&meta.key);
-            let dir = self.session_dir(&meta.key);
-            if tokio::fs::remove_dir_all(&dir).await.is_ok() {
-                deleted += 1;
-            }
+            deleted += usize::from(self.remove_expired(&meta).await?);
         }
         Ok(deleted)
     }
@@ -2028,8 +2175,13 @@ impl SessionStore for FileSessionStore {
         message_limit: usize,
     ) -> Result<SessionPreview, SessionStoreError> {
         let key_str = key.to_key_string();
-        let meta = self.read_metadata(&key_str).await?;
-        let messages = self.read_transcript(&key_str, Some(message_limit)).await?;
+        let guard = self.lock_metadata(&key_str).await?;
+        let meta = guard.existing().cloned();
+        let messages = if meta.is_some() {
+            self.read_transcript(&key_str, Some(message_limit)).await?
+        } else {
+            Vec::new()
+        };
         Ok(SessionPreview { meta, messages })
     }
 
@@ -2244,7 +2396,7 @@ mod epoch_tests {
     /// Deliberately not exported: production has exactly one forward map and
     /// this must not become a second one. The test below is what stops it
     /// drifting away from the real one.
-    fn sanitize_windows_style(key: &str) -> String {
+    pub(super) fn sanitize_windows_style(key: &str) -> String {
         key.replace(['/', '\\', '\0'], "_")
             .replace([':', '*', '?', '"', '<', '>', '|'], "_")
     }
@@ -2995,6 +3147,25 @@ mod reap_tests {
             ..Default::default()
         };
         (FileSessionStore::new(config).expect("store"), dir)
+    }
+
+    #[tokio::test]
+    async fn lossy_windows_recovery_reaper_skips_a_directory_reclaimed_by_an_alias() {
+        WINDOWS_SESSION_DIRS
+            .scope((), async {
+                let (store, _tmp) = temp_store();
+                let previous = SessionKey::main("main").with_epoch(1);
+                let alias = SessionKey::parse("agent:main_main:s1").unwrap();
+                let listed = store.get_or_create(&previous).await.unwrap();
+                assert!(store.delete_session(&previous).await.unwrap().deleted);
+                store.get_or_create(&alias).await.unwrap();
+                assert!(!store.remove_expired(&listed).await.unwrap());
+                assert_eq!(
+                    store.get_metadata(&alias).await.unwrap().unwrap().key,
+                    alias.to_key_string()
+                );
+            })
+            .await;
     }
 
     /// A session that has BEEN there for `age_secs` and been quiet the whole
@@ -4186,7 +4357,7 @@ mod transcript_path_tests {
             id: Some(serde_json::json!(1)),
         };
         use crate::gateway::handlers::{chat::handle_clear, session::handle_reset_db};
-        let clear = handle_clear(request("chat.clear"), store.clone()).await;
+        let clear = handle_clear(request("chat.clear"), store.clone(), None).await;
         assert_eq!(
             clear.error.unwrap().code,
             crate::gateway::protocol::INTERNAL_ERROR

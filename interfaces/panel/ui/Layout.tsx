@@ -3,8 +3,8 @@ import { Dialog, Popover, Tab, Tabs, type OpenChangeReason, type PopoverProps } 
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
 import { springTo, springTransition } from "./motion";
-import { PaneFrame, PANEL_CARD, PANEL_POPOVER } from "./Surface";
-import { bandInset, bandScrollOffset } from "./titleBandModel";
+import { PaneFrame, PANEL_CARD, PANEL_POPOVER, touchLayout } from "./Surface";
+import { bandInset, bandScrollOffset, claimBandTitle } from "./titleBandModel";
 import { PanelScrollEdge } from "./TitleBand";
 
 // The structures every page is made of: a header, sections of rows,
@@ -111,9 +111,10 @@ export function PanelListDetail(props: {
 }
 
 export function PanelWorkspace(props: { title: () => string; children: JSX.Element }) {
+  claimBandTitle(props.title);
   return (
     <PaneFrame role="page">
-      <PanelHeader title={props.title()} />
+      <If when={touchLayout()}><PanelHeader title={props.title()} /></If>
       {props.children}
     </PaneFrame>
   );

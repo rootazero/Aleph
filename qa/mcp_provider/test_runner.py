@@ -1,10 +1,12 @@
 """Local runner checks that require no Aleph build."""
 
 import asyncio
+import hashlib
 import json
 import os
 import platform
 import select
+import struct
 import subprocess
 import tempfile
 import threading
@@ -29,6 +31,7 @@ from drive import (
     process_table,
     provider_process_path,
     read_traffic,
+    run_project_scope,
     sample,
     stage_gateway,
     stage_provider,
@@ -120,6 +123,28 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(config['skills'], {'provider': {'enabled': False}})
         self.assertEqual(config['unified_tools']['mcp'][SERVER_ID], fixture_config(self.root))
         self.assertEqual(config['providers']['qa-local']['base_url'], 'http://127.0.0.1:12346')
+
+    def test_project_scope_trusts_only_both_generated_qa_vis_instances(self):
+        class GatewayStartup(Exception):
+            pass
+
+        root = self.root / '项目'
+        home = self.root / 'ambient-home'
+        home.mkdir()
+        with (patch.dict(os.environ, HOME=str(home), ALEPH_HOME=str(home / '.aleph')),
+              patch('drive.gateway', side_effect=GatewayStartup), self.assertRaises(GatewayStartup)):
+            asyncio.run(run_project_scope(root, None, True))
+
+        state = root / 'home/.aleph/data/plugins.toml'
+        self.assertEqual(list(self.root.rglob('plugins.toml')), [state])
+        project = os.fsencode((root / 'project').resolve(strict=True))
+        selector = hashlib.sha256(b'aleph/plugin-instance/v1\0' + struct.pack('<Q', len(project)) + project
+                                  + struct.pack('<Q', 6) + b'qa-vis').hexdigest()
+        self.assertEqual(tomllib.loads(state.read_text()), {
+            'trust': {'enforce': True},
+            'entries': {'qa-vis': {'trusted': True}},
+            'instances': {f'p:{selector}': {'trusted': True}},
+        })
 
     def test_configured_baseline_has_same_fixture_without_provider_policy(self):
         configure(self.root, 12345, None, model_port=12346, outbound_fixture=True)

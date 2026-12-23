@@ -78,6 +78,81 @@ mod admission_tests {
     }
 
     #[tokio::test]
+    async fn handoff_revocation_during_primary_stops_summary_failover() {
+        use crate::context::compact::{
+            compactor::ContextCompactor,
+            request::{
+                tests::{small_budget, switched_session},
+                RequestHistory,
+            },
+        };
+        use crate::gateway::handoff::AdmittedTurn;
+        use crate::utils::paths::IsolatedAlephHome;
+        let _home = IsolatedAlephHome::new();
+        for revoke in [false, true] {
+            let (f, turn, service, fabric) = switched_session(12).await;
+            AdmittedTurn::scope(Some(turn), "live".into(), async {
+                let mut history = RequestHistory::load(&service, Some(&fabric), &f.key)
+                    .await
+                    .unwrap();
+                let primary = Arc::new(Recording {
+                    name: "primary",
+                    ..Default::default()
+                });
+                let target = Arc::new(Recording {
+                    name: "beta",
+                    ..Default::default()
+                });
+                let chain = FailoverProvider::new(
+                    Arc::new(StaticDefault::new(primary.clone())),
+                    vec![FailoverNode::new("beta".into(), vec![], target.clone())],
+                    HashMap::new(),
+                    FailoverHealth::default(),
+                    FailoverConfig {
+                        max_retries: 0,
+                        ..Default::default()
+                    },
+                );
+                let compactor = ContextCompactor::new(Arc::new(chain), Default::default());
+                let budget = tokio::sync::Mutex::new(small_budget());
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let prepare = history.prepare_grace(
+                    &service,
+                    &f.key,
+                    "finish",
+                    Some(&budget),
+                    "system",
+                    &[],
+                    Some(&compactor),
+                    &cancel,
+                );
+                let release = async {
+                    primary.started.notified().await;
+                    if revoke {
+                        assert!(
+                            f.agents
+                                .set_allowed_users("main", Some(vec!["bob".into()]))
+                                .await
+                        );
+                    }
+                    primary.release.notify_one();
+                };
+                let (prepared, ()) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        tokio::join!(prepare, release)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(target.calls.load(Ordering::SeqCst), usize::from(!revoke));
+                if revoke {
+                    assert!(prepared.unwrap().is_none());
+                }
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
     async fn llm_failover_rechecks_target() {
         let recording = |name| {
             Arc::new(Recording {
@@ -913,6 +988,7 @@ impl FailoverProvider {
                 'model: for model in models {
                     let mut attempt: u32 = 0;
                     loop {
+                        crate::providers::dispatch::before_provider(cand.provider.as_ref()).await?;
                         let inner = RequestPayload {
                             messages,
                             system_prompt,

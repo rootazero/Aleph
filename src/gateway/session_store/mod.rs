@@ -12,7 +12,7 @@ pub mod sqlite_backend;
 pub mod thinking;
 pub mod types;
 
-use crate::gateway::router::SessionKey;
+use crate::gateway::router::{DesktopChat, SessionKey};
 use crate::gateway::session_store::error::SessionStoreError;
 use crate::gateway::session_store::types::{
     stamp_millis, CheckpointSummary, DeleteResult, HistoryPage, HistoryRead, MessageRecord,
@@ -20,12 +20,15 @@ use crate::gateway::session_store::types::{
     TruncateResult,
 };
 use crate::projects::{DirectoryBinding, SelectedDirectory};
+use aleph_protocol::chat_handoff::{AgentBinding, SwitchAgent};
 use async_trait::async_trait;
 
 mod child;
 pub(crate) mod directory;
 #[cfg(test)]
 mod directory_cas;
+#[cfg(test)]
+mod handoff_cas;
 
 /// What [`SessionStore::stamp_and_bill_in_range`] did.
 ///
@@ -136,6 +139,36 @@ pub trait SessionStore: Send + Sync {
         &self,
         _relation: &crate::session::store::SubagentRelation,
     ) -> Result<SessionMetadata, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
+    /// Create a new personal session and its initial binding as one write.
+    async fn create_desktop_chat(
+        &self,
+        _chat: DesktopChat,
+    ) -> Result<SessionKey, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
+    /// Shared only while a history read or a competing mutation is in flight.
+    #[doc(hidden)]
+    fn compression_slot(&self, _session: &str) -> Option<std::sync::Arc<tokio::sync::Mutex<u64>>> {
+        None
+    }
+
+    /// None means the session has no trusted desktop creation record.
+    async fn chat_binding(
+        &self,
+        _key: &SessionKey,
+    ) -> Result<Option<AgentBinding>, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
+    }
+
+    /// Compare the binding revision, or replay a previously accepted exact request.
+    async fn switch_chat_agent(
+        &self,
+        _change: &SwitchAgent,
+    ) -> Result<AgentBinding, SessionStoreError> {
         Err(SessionStoreError::Unsupported)
     }
 

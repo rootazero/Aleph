@@ -51,6 +51,11 @@ On Linux, each stdio process tree has a separate guardian that can reap its desc
 
 - [Linux guardian](../../crates/aleph-mcp-provider/src/transport/process/linux.rs) · [Gateway cleanup receipts](../../src/gateway/provider_process/guardian_linux.rs) · [Production QA](../../qa/mcp_provider/README.md)
 
+## 出站工具验证
+
+- [原有回归](../../qa/mcp_provider/run.sh)由 [drive.py](../../qa/mcp_provider/drive.py) 验证按需启动、目录与调用、停用回收和项目隔离。
+- [PR 只读基线](../../qa/mcp_provider/baseline.py)在目录预热后比较[折叠与延迟发现](TOOL_SYSTEM.md#折叠与延迟发现)。搜索后停用 Provider，模型仍可见旧定义，实际派发返回 `tool not found`，服务未收到读取。见[构建、运行与重放](../../qa/mcp_provider/README.md#pr-检查只读基线)及[一期实测](../superpowers/runs/2026-12-22-agent-tool-phase-01.md)。
+
 ## Panel settings / Panel 设置
 
 共享 NSH Panel 的「设置 → MCP」按稳定服务 ID 展示持久定义、调用用量和 Capability 可用性。定义读写使用 `mcp_config.list`、`get`、`create`、`update` 和 `delete`，由 Core 执行管理员权限检查。`mcp:<id>` 的可用性使用 `capabilities.settings.list` 和 `capabilities.settings.set`。服务定义中的 `enabled` 字段沿用自动发现的含义。读取列表、详情和可用性保持冷态。

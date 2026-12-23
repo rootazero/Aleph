@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::compact::manual::{ManualCompactOptions, ManualCompactOutcome};
 use crate::error::Result;
+use crate::gateway::session_store::SessionStore;
 use crate::tools::{execution_journal::ExecutionJournal, AlephTool};
 
 /// Arguments for the `session_compact` tool
@@ -58,17 +59,18 @@ impl AlephTool for SessionCompactTool {
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         let host = Host::current()?;
         Ok(render(
-            &run(&host, args, None, ExecutionJournal::in_handler()).await?,
+            &run(&host, args, None, ExecutionJournal::in_handler(), None).await?,
         ))
     }
 }
 
 /// The RPC has already checked metadata visibility. Tool callers use Host::current.
 pub(crate) async fn compact_rpc(
+    store: &dyn SessionStore,
     id: crate::session::service::SessionId,
     args: SessionCompactArgs,
 ) -> Result<ManualCompactOutcome> {
-    run(&Host::authorized(id)?, args, None, None).await
+    run(&Host::authorized(id)?, args, None, None, Some(store)).await
 }
 
 pub async fn run_manual_compaction(
@@ -85,6 +87,7 @@ pub async fn run_manual_compaction(
         },
         opts.keep_tokens,
         None,
+        None,
     )
     .await
 }
@@ -99,8 +102,12 @@ async fn run(
     args: SessionCompactArgs,
     keep_tokens: Option<usize>,
     journal: Option<ExecutionJournal>,
+    rpc_store: Option<&dyn SessionStore>,
 ) -> Result<ManualCompactOutcome> {
     host.check()?;
+    crate::gateway::handoff::guard::require_original(&host.id, rpc_store)
+        .await
+        .map_err(failure)?;
     let dependencies = || {
         (
             crate::session::service::global_session_service(),
@@ -140,6 +147,7 @@ async fn run(
         &host.cancel,
         crate::context::compact::folds::FoldTrigger::ManualCommand,
         dispatch,
+        rpc_store,
     )
     .await
     .map_err(failure)

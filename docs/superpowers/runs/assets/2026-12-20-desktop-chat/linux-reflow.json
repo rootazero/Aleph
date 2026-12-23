@@ -1,0 +1,539 @@
+{
+  "host": "c568df71d5123b4d1e08c53d924ae1a3a305b8f0",
+  "server": "11e73d46fffe",
+  "host_sha256": "e9114b4f92e041f7d09518daced1530ac7b0d71b1b60bc40a4bc56527d277a75",
+  "server_sha256": "eda694fd5e232b6dd36a339ef6910de83676f3f0da1e43b9b5eb1d8373d60286",
+  "runs": {
+    "light": {
+      "sha256": {
+        "summary.json": "05c6bb6d0c211676d3793d2f3e62405749c47b3cd98bb0b5a86f61ed784da6eb",
+        "motion.jsonl": "b28fd614dd6d735f6deec116486bc14a2539b747c5c619a2d923fb1fb4251c9f"
+      },
+      "first_row_y": {
+        "draft": -23,
+        "maximized": 106,
+        "restored": -74,
+        "bottom": -23,
+        "top": 105,
+        "top-again": 105,
+        "back": -23
+      },
+      "reverse_notification_toggle_stable": [
+        [
+          1000,
+          1028,
+          true
+        ],
+        [
+          973,
+          1001,
+          true
+        ],
+        [
+          924,
+          1001,
+          false
+        ],
+        [
+          924,
+          952,
+          false
+        ],
+        [
+          881,
+          909,
+          true
+        ],
+        [
+          "click",
+          909
+        ],
+        [
+          845,
+          909,
+          false
+        ],
+        [
+          844,
+          872,
+          false
+        ],
+        [
+          969,
+          997,
+          false
+        ],
+        [
+          1000,
+          1028,
+          true
+        ]
+      ],
+      "checks": {
+        "normal": {
+          "scale": true,
+          "draft/order": true,
+          "draft/native": true,
+          "initial/draft": true,
+          "left-hide/order": true,
+          "left-hide/native": true,
+          "left-hide/direction": true,
+          "left-hide/content": true,
+          "left-type/order": true,
+          "left-type/native": true,
+          "left-type/intermediate": true,
+          "left-type/draft": true,
+          "left-type/direction": true,
+          "left-reverse/order": true,
+          "left-reverse/native": true,
+          "left-reverse/intermediate": true,
+          "left-reverse/returned": true,
+          "right-open/order": true,
+          "right-open/native": true,
+          "right-open/direction": true,
+          "right-open/pair": true,
+          "right-close/order": true,
+          "right-close/native": true,
+          "right-close/direction": true,
+          "right-close/pair": true,
+          "right-reverse/order": true,
+          "right-reverse/native": true,
+          "right-reverse/intermediate": true,
+          "right-reverse/returned": false,
+          "both/order": true,
+          "both/native": true,
+          "980/order": true,
+          "980/native": true,
+          "980/width": true,
+          "980/draft": true,
+          "980-closed/order": true,
+          "980-closed/native": true,
+          "980/follow": true,
+          "980-open/order": true,
+          "980-open/native": true,
+          "1600/order": true,
+          "1600/native": true,
+          "1600/width": true,
+          "1600/draft": true,
+          "1600-closed/order": true,
+          "1600-closed/native": true,
+          "1600/follow": true,
+          "1600-open/order": true,
+          "1600-open/native": true,
+          "maximized/order": true,
+          "maximized/native": true,
+          "maximize": true,
+          "restored/order": true,
+          "restored/native": true,
+          "restore": true,
+          "bottom/order": true,
+          "bottom/native": true,
+          "edge/order": true,
+          "edge/native": true,
+          "top/order": true,
+          "top/native": true,
+          "top-again/order": true,
+          "top-again/native": true,
+          "scroll-top": true,
+          "back/order": true,
+          "back/native": true,
+          "scroll-back": true,
+          "edge-fade": true,
+          "final/draft": true,
+          "minimized": true,
+          "unminimized/order": true,
+          "unminimized/native": true
+        },
+        "reduced": {
+          "scale": true,
+          "left-hide/order": true,
+          "left-hide/native": true,
+          "left-hide/direction": true,
+          "left-hide/no-intermediate": true,
+          "right-open/order": true,
+          "right-open/native": true,
+          "right-open/direction": true,
+          "right-open/no-intermediate": true,
+          "left-hide/earlier": true,
+          "right-open/earlier": true
+        },
+        "scale2": {
+          "scale": true,
+          "scaled-closed/order": true,
+          "scaled-closed/native": true,
+          "scaled-collapse": true,
+          "scaled-open/order": true,
+          "scaled-open/native": true,
+          "scaled-open": true
+        }
+      },
+      "untested": [
+        "IME preedit",
+        "Close",
+        "fractional scale",
+        "frame-perfect timing",
+        "exact gradient opacity",
+        "system-wide motion preference"
+      ]
+    },
+    "dark": {
+      "sha256": {
+        "summary.json": "f10e9cd770be7a4806b0c41904a5fd9a05fd0375f7375cdd127ddb3ce9d8ce1e",
+        "motion.jsonl": "c0d362b28b2a6d40170655b3e71fa6bc2a9cd82be66a6ac8207664182d5ded8c"
+      },
+      "first_row_y": {
+        "draft": -23,
+        "maximized": 106,
+        "restored": -74,
+        "bottom": -23,
+        "top": 105,
+        "top-again": 105,
+        "back": -23
+      },
+      "reverse_notification_toggle_stable": [
+        [
+          1000,
+          1028,
+          true
+        ],
+        [
+          973,
+          1028,
+          false
+        ],
+        [
+          973,
+          1001,
+          true
+        ],
+        [
+          924,
+          952,
+          true
+        ],
+        [
+          "click",
+          952
+        ],
+        [
+          924,
+          952,
+          false
+        ],
+        [
+          881,
+          909,
+          true
+        ],
+        [
+          867,
+          895,
+          false
+        ],
+        [
+          944,
+          972,
+          true
+        ],
+        [
+          975,
+          1003,
+          true
+        ],
+        [
+          1000,
+          1003,
+          false
+        ],
+        [
+          1000,
+          1028,
+          true
+        ]
+      ],
+      "checks": {
+        "normal": {
+          "scale": true,
+          "draft/order": true,
+          "draft/native": true,
+          "initial/draft": true,
+          "left-hide/order": true,
+          "left-hide/native": true,
+          "left-hide/direction": true,
+          "left-hide/content": true,
+          "left-type/order": true,
+          "left-type/native": true,
+          "left-type/intermediate": true,
+          "left-type/draft": true,
+          "left-type/direction": true,
+          "left-reverse/order": true,
+          "left-reverse/native": true,
+          "left-reverse/intermediate": true,
+          "left-reverse/returned": true,
+          "right-open/order": true,
+          "right-open/native": true,
+          "right-open/direction": true,
+          "right-open/pair": true,
+          "right-close/order": true,
+          "right-close/native": true,
+          "right-close/direction": true,
+          "right-close/pair": true,
+          "right-reverse/order": true,
+          "right-reverse/native": true,
+          "right-reverse/intermediate": true,
+          "right-reverse/returned": true,
+          "both/order": true,
+          "both/native": true,
+          "980/order": true,
+          "980/native": true,
+          "980/width": true,
+          "980/draft": true,
+          "980-closed/order": true,
+          "980-closed/native": true,
+          "980/follow": true,
+          "980-open/order": true,
+          "980-open/native": true,
+          "1600/order": true,
+          "1600/native": true,
+          "1600/width": true,
+          "1600/draft": true,
+          "1600-closed/order": true,
+          "1600-closed/native": true,
+          "1600/follow": true,
+          "1600-open/order": true,
+          "1600-open/native": true,
+          "maximized/order": true,
+          "maximized/native": true,
+          "maximize": true,
+          "restored/order": true,
+          "restored/native": true,
+          "restore": true,
+          "bottom/order": true,
+          "bottom/native": true,
+          "edge/order": true,
+          "edge/native": true,
+          "top/order": true,
+          "top/native": true,
+          "top-again/order": true,
+          "top-again/native": true,
+          "scroll-top": true,
+          "back/order": true,
+          "back/native": true,
+          "scroll-back": true,
+          "edge-fade": true,
+          "final/draft": true,
+          "minimized": true,
+          "unminimized/order": true,
+          "unminimized/native": true
+        },
+        "reduced": {
+          "scale": true,
+          "left-hide/order": true,
+          "left-hide/native": true,
+          "left-hide/direction": true,
+          "left-hide/no-intermediate": true,
+          "right-open/order": true,
+          "right-open/native": true,
+          "right-open/direction": true,
+          "right-open/no-intermediate": true,
+          "left-hide/earlier": true,
+          "right-open/earlier": true
+        },
+        "scale2": {
+          "scale": true,
+          "scaled-closed/order": true,
+          "scaled-closed/native": true,
+          "scaled-collapse": true,
+          "scaled-open/order": true,
+          "scaled-open/native": true,
+          "scaled-open": true
+        }
+      },
+      "untested": [
+        "IME preedit",
+        "Close",
+        "fractional scale",
+        "frame-perfect timing",
+        "exact gradient opacity",
+        "system-wide motion preference"
+      ]
+    },
+    "light2": {
+      "sha256": {
+        "summary.json": "3820789b69eba384dfb54da16388be49657eb94848e2074c220440803af2b9a4",
+        "motion.jsonl": "01735862051d004f35a0b31ebb92285caf4761432012940a5acb364c6e58e838"
+      },
+      "first_row_y": {
+        "draft": -23,
+        "maximized": 106,
+        "restored": -74,
+        "bottom": -23,
+        "top": 105,
+        "top-again": 105,
+        "back": -23
+      },
+      "reverse_notification_toggle_stable": [
+        [
+          1000,
+          1028,
+          true
+        ],
+        [
+          973,
+          1001,
+          true
+        ],
+        [
+          973,
+          1001,
+          false
+        ],
+        [
+          924,
+          952,
+          true
+        ],
+        [
+          "click",
+          952
+        ],
+        [
+          881,
+          909,
+          true
+        ],
+        [
+          867,
+          895,
+          false
+        ],
+        [
+          957,
+          985,
+          true
+        ],
+        [
+          957,
+          985,
+          false
+        ],
+        [
+          983,
+          1011,
+          true
+        ],
+        [
+          1000,
+          1028,
+          true
+        ]
+      ],
+      "checks": {
+        "normal": {
+          "scale": true,
+          "draft/order": true,
+          "draft/native": true,
+          "initial/draft": true,
+          "left-hide/order": true,
+          "left-hide/native": true,
+          "left-hide/direction": true,
+          "left-hide/content": true,
+          "left-type/order": true,
+          "left-type/native": true,
+          "left-type/intermediate": true,
+          "left-type/draft": true,
+          "left-type/direction": true,
+          "left-reverse/order": true,
+          "left-reverse/native": true,
+          "left-reverse/intermediate": true,
+          "left-reverse/returned": true,
+          "right-open/order": true,
+          "right-open/native": true,
+          "right-open/direction": true,
+          "right-open/pair": true,
+          "right-close/order": true,
+          "right-close/native": true,
+          "right-close/direction": true,
+          "right-close/pair": true,
+          "right-reverse/order": true,
+          "right-reverse/native": true,
+          "right-reverse/intermediate": true,
+          "right-reverse/returned": true,
+          "both/order": true,
+          "both/native": true,
+          "980/order": true,
+          "980/native": true,
+          "980/width": true,
+          "980/draft": true,
+          "980-closed/order": true,
+          "980-closed/native": true,
+          "980/follow": true,
+          "980-open/order": true,
+          "980-open/native": true,
+          "1600/order": true,
+          "1600/native": true,
+          "1600/width": true,
+          "1600/draft": true,
+          "1600-closed/order": true,
+          "1600-closed/native": true,
+          "1600/follow": true,
+          "1600-open/order": true,
+          "1600-open/native": true,
+          "maximized/order": true,
+          "maximized/native": true,
+          "maximize": true,
+          "restored/order": true,
+          "restored/native": true,
+          "restore": true,
+          "bottom/order": true,
+          "bottom/native": true,
+          "edge/order": true,
+          "edge/native": true,
+          "top/order": true,
+          "top/native": true,
+          "top-again/order": true,
+          "top-again/native": true,
+          "scroll-top": true,
+          "back/order": true,
+          "back/native": true,
+          "scroll-back": true,
+          "edge-fade": true,
+          "final/draft": true,
+          "minimized": true,
+          "unminimized/order": true,
+          "unminimized/native": true
+        },
+        "reduced": {
+          "scale": true,
+          "left-hide/order": true,
+          "left-hide/native": true,
+          "left-hide/direction": true,
+          "left-hide/no-intermediate": true,
+          "right-open/order": true,
+          "right-open/native": true,
+          "right-open/direction": true,
+          "right-open/no-intermediate": true,
+          "left-hide/earlier": true,
+          "right-open/earlier": true
+        },
+        "scale2": {
+          "scale": true,
+          "scaled-closed/order": true,
+          "scaled-closed/native": true,
+          "scaled-collapse": true,
+          "scaled-open/order": true,
+          "scaled-open/native": true,
+          "scaled-open": true
+        }
+      },
+      "untested": [
+        "IME preedit",
+        "Close",
+        "fractional scale",
+        "frame-perfect timing",
+        "exact gradient opacity",
+        "system-wide motion preference"
+      ]
+    }
+  }
+}

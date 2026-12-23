@@ -41,6 +41,46 @@ Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable car
 
 `--restoration` 使用回环脚本模型和两个 Agent。原生壳通过 Desktop IPC 自由选员建群，加载团队交付物并进入 Aleph Hub。配对 Chromium 读取原生历史，检查系统剪贴板，并通过 Web v1 创建群聊和取回等待草稿。`--native-composer baseline|restored` 单独测七次原生工作目录菜单，并保存输入框截图。 / `--restoration` uses a loopback scripted model and two agents. The native shell creates a group from the roster over Desktop IPC, loads team deliverables, and opens Aleph Hub. Paired Chromium reads native history, verifies the system clipboard, creates a team, and recovers a waiting draft over Web v1. Run `--native-composer baseline|restored` separately to measure seven native directory-menu opens and capture the composer. [第二轮验收 / Second-pass verification](../../docs/superpowers/runs/2026-12-08-nsh-chat-restoration-pass2-verification.md)
 
+## P6 桌面对话 A 版稳态采集与离线复验
+
+在对应平台的隔离测试会话中运行。将 `SERVER` 和 `SHELL_BIN` 指向同机的 `aleph-server` 和 `aleph-nsh-shell`。每次采集使用新的 `RUN` 目录。`--theme` 可选 `light` 或 `dark`，默认 `light`。程序会拒绝主机系统与 `--platform` 不符的请求。
+
+macOS 使用原生桌面会话。Linux 使用独立的 Xvfb 和 D-Bus 会话。
+
+```sh
+python3 qa/nsh_s3_chat/desktop_light.py --platform macos --server "$SERVER" --shell "$SHELL_BIN" --theme light --out "$RUN"
+
+LIGHT_XVFB=1 xvfb-run -a dbus-run-session -- python3 qa/nsh_s3_chat/desktop_light.py --platform linux --server "$SERVER" --shell "$SHELL_BIN" --theme light --out "$RUN"
+```
+
+Windows 在活动控制台会话内使用 PowerShell 7。两个可执行文件名均带 `.exe`。
+
+```powershell
+python qa/nsh_s3_chat/desktop_light.py --platform windows --server $env:SERVER --shell $env:SHELL_BIN --theme dark --out $env:RUN
+```
+
+离线复验时，将 `ACTUAL` 指向 `geometry.json` 中 `trace.frames[trace.frame].file` 对应的原始 PNG。将 `REPLAY` 指向另一个新目录，保留采集时的 `report.json` 和原图。
+
+```sh
+python3 qa/nsh_s3_chat/desktop_light.py --compare-only --geometry "$RUN/geometry.json" --actual "$ACTUAL" --out "$REPLAY"
+python3 -m unittest discover -s qa/nsh_s3_chat -p 'test_desktop_light*.py'
+```
+
+`desktop_light_scene.json` 固定西湖四条消息和 1200 × 815 逻辑像素基准。输入框外宽为 758.39，末条操作行底边至功能排顶边为 48.17，容差为 2 个逻辑像素。保留完整截图和原生外框记录，客户区与外框尺寸分列。不要裁图、补边或改用主机信息行的顶边。尺寸不符或跨机转发 Gateway 的样本不能通过主基准。
+
+查看 `report.json` 的 `passed`、`checks` 和 `error`。退出码 1 表示采集或比较失败。尺寸检查失败时不会生成叠图和差异图。`--compare-only` 始终写入 `native_passed=false`。实机采集通过只说明本次稳态几何检查通过，构建来源、视觉细节和动态交互需另行验证。
+
+## P6 Linux X11 原生对话交接
+
+在隔离的 Linux 会话中准备同一版本的 `SERVER` 和 `SHELL_BIN`，将 `RUN` 指向尚不存在的目录。使用现有 Linux 采集环境和交接夹具，确保 `python3` 能导入 `pyatspi`、`gi`、`websockets.sync`，且 `PATH` 包含 Openbox、`wmctrl`、`xdotool` 和 ImageMagick 的 `import`。主题可选 `light` 或 `dark`。
+
+```sh
+LIGHT_XVFB=1 xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- \
+  python3 -B qa/nsh_s3_chat/desktop_light_handoff_linux.py "$SERVER" "$SHELL_BIN" "$RUN" light
+```
+
+命令用鼠标和键盘发出首条消息，输入 `@explore` 切换 Agent，连续发送两条消息，再新建聊天发送第四条。成功时 `handoff.json` 记录四次模型请求的工作区 Agent 和消息、三次历史读回结果以及进程和窗口 ID。核对 `build.json` 中两个二进制的 SHA-256。各阶段保留同名 AT-SPI 快照和 PNG。
+
 ## macOS native attachment / macOS 原生附件
 
 使用 `--attachment png` 或 `--attachment jpeg` 验证系统选取框、归档和预览像素。这两种模式需要 Pillow，可用 `uv run --with Pillow` 运行。 / The PNG and JPEG modes compare the archived file and both color bands in the native preview. Run these modes with Pillow installed.

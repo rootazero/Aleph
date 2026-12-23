@@ -156,6 +156,10 @@ impl NativeProof {
 }
 
 /// An unavailable or ambiguous read must never trigger a second external grant.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Boxing NativeProof would change the public Observation::Present constructor"
+)]
 pub enum Observation {
     Unknown,
     Absent,

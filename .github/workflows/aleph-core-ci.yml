@@ -54,8 +54,16 @@ on:
       - 'qa/nsh_s2_shell/run.py'
       - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
+      - 'qa/nsh_s3_chat/*handoff*.py'
+      - 'qa/nsh_s3_chat/*desktop_light*.py'
+      - 'qa/nsh_s3_chat/desktop_light_scene.json'
+      - 'qa/nsh_s3_chat/motion_video.py'
+      - 'qa/nsh_s3_chat/run.py'
       - 'qa/workflow_*.py'
       - 'qa/test_workflow_*.py'
+      - 'qa/nsh_s3_chat/motion_gateway.py'
+      - 'docs/superpowers/specs/assets/2026-12-20-desktop-chat-a-*.png'
+      - 'qa/nsh_s3_chat/test_fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
@@ -109,8 +117,16 @@ on:
       - 'qa/nsh_s2_shell/run.py'
       - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
+      - 'qa/nsh_s3_chat/*handoff*.py'
+      - 'qa/nsh_s3_chat/*desktop_light*.py'
+      - 'qa/nsh_s3_chat/desktop_light_scene.json'
+      - 'qa/nsh_s3_chat/motion_video.py'
+      - 'qa/nsh_s3_chat/run.py'
       - 'qa/workflow_*.py'
       - 'qa/test_workflow_*.py'
+      - 'qa/nsh_s3_chat/motion_gateway.py'
+      - 'docs/superpowers/specs/assets/2026-12-20-desktop-chat-a-*.png'
+      - 'qa/nsh_s3_chat/test_fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
 
 env:
@@ -243,8 +259,29 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          python -m pip install --target "$RUNNER_TEMP/viewer-deps" 'websockets>=15,<17' 'Pillow>=11,<13'
+          python -m pip install --target "$RUNNER_TEMP/viewer-deps" 'websockets>=15,<17' 'Pillow>=11,<13' --only-binary=numpy 'numpy>=2,<3'
           PYTHONPATH="$RUNNER_TEMP/viewer-deps" python -m unittest discover -s qa/browser_live -p test_provider_authorization.py -v
+
+      - name: Check offline chat handoff and desktop replay
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: qa/nsh_s3_chat
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/viewer-deps" python - <<'PY'
+          import unittest
+
+          for name in (
+              'test_handoff_bench', 'test_handoff_checks', 'test_handoff_matrix', 'test_handoff_trace',
+              'test_handoff_live.OracleTests', 'test_handoff_lifecycle.LifecycleOracleTests',
+              'test_fixture_provider', 'test_handoff_sampling.SyntheticSessionTests',
+              'test_desktop_light', 'test_desktop_light_linux', 'test_desktop_light_macos', 'test_desktop_light_windows',
+              'test_desktop_light_handoff_linux',
+          ):
+              suite = unittest.defaultTestLoader.loadTestsFromName(name)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if not result.wasSuccessful() or not result.testsRun or result.skipped:
+                  raise SystemExit(f'{name}: expected a nonempty passing suite without skips')
+          PY
 
       - name: Verify regression gate and embedded resources
         shell: bash
@@ -635,6 +672,8 @@ jobs:
           export PYTHONPATH="$RUNNER_TEMP/mode-deps"
           cargo test --locked -p aleph-cli --test memory_delete
           python qa/standalone_generation_probe.py target/debug/aleph-server
+          ALEPH_TEST_SERVER="$PWD/target/debug/aleph-server" python -m unittest discover \
+            -s qa/nsh_s3_chat -p 'test_handoff_team.py'
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python -m unittest discover -s qa/sandbox -p 'test_*.py'
           PYTHONPATH="qa:$PYTHONPATH" python -m unittest test_workbench_dual

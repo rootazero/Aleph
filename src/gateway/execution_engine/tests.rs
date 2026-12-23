@@ -14,8 +14,102 @@ use crate::sync_primitives::Arc;
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 
+mod desktop_btw;
 mod goal_origin_effects;
 mod goal_origin_race;
+
+pub(crate) async fn open_fast_command(
+    store: Arc<dyn crate::session::SessionEventStore>,
+    key: SessionKey,
+    proof: crate::session::events::RunHandoff,
+) {
+    let service = Arc::new(crate::session::InProcessActorSessionService::new(store));
+    open_fast_tool(
+        service,
+        key,
+        proof,
+        "search",
+        "/search rust",
+        serde_json::json!({"query": "rust"}),
+    )
+    .await;
+}
+
+async fn open_fast_tool(
+    service: Arc<dyn crate::session::SessionService>,
+    key: SessionKey,
+    mut proof: crate::session::events::RunHandoff,
+    tool: &str,
+    text: &str,
+    input: serde_json::Value,
+) -> (String, crate::tools::execution_journal::ExecutionJournal) {
+    use crate::session::events::{HandoffInput, RunEnvelopeSnapshot, WorkspaceEvidence};
+    let mut journal = fast_path::FastPathJournal::new(service, key, tool);
+    journal.workspace_evidence = Some(WorkspaceEvidence::NoWorkspace);
+    proof.input = HandoffInput::FastCommand;
+    proof.seed_turn_id = Some(journal.turn_id);
+    let (_, execution) = journal
+        .open(
+            text.into(),
+            None,
+            RunEnvelopeSnapshot {
+                handoff: Some(proof),
+                human_turn_id: Some(journal.turn_id),
+                ..Default::default()
+            },
+            input,
+        )
+        .await
+        .unwrap();
+    (journal.run_id, execution)
+}
+
+pub(crate) async fn interrupt_fast_compact(
+    key: SessionKey,
+    proof: crate::session::events::RunHandoff,
+    turn: Option<crate::gateway::handoff::AdmittedTurn>,
+) {
+    use crate::builtin_tools::sessions::compact_tool::{SessionCompactTool, FIXTURE};
+    use crate::gateway::handoff::AdmittedTurn;
+    use crate::session::tool_execution::ToolExecutionInputEvidence;
+    use crate::tools::{execution_journal::ExecutionJournal, AlephTool};
+    let service = FIXTURE.with(|(service, _, _)| service.clone());
+    let (run, journal) = open_fast_tool(
+        service,
+        key,
+        proof,
+        SessionCompactTool::NAME,
+        "/compact",
+        serde_json::json!({}),
+    )
+    .await;
+    let (committed, stop) = tokio::sync::oneshot::channel();
+    let invoke = ExecutionJournal::invoke(
+        Some(journal),
+        crate::capability::descriptor::CapabilityId {
+            namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+            name: SessionCompactTool::NAME.into(),
+        },
+        ToolExecutionInputEvidence::Withheld,
+        None,
+        || Ok(()),
+        async move {
+            let output = SessionCompactTool::new()
+                .call(Default::default())
+                .await
+                .unwrap();
+            assert!(output.tokens_saved > 0);
+            committed.send(()).unwrap();
+            std::future::pending::<()>().await;
+            Ok(())
+        },
+    );
+    // Drop the invocation after the fold commits but before journal settlement.
+    tokio::select! {
+        result = AdmittedTurn::scope(turn, run, invoke) => panic!("unexpected settlement: {result:?}"),
+        result = stop => result.unwrap(),
+    }
+}
 
 /// Test event emitter that collects events
 pub(super) struct TestEmitter {
@@ -70,7 +164,7 @@ fn test_session_manager(
 /// reads it — and, since cargo runs tests in parallel, out from under a
 /// concurrent one. That was harmless while exactly one test used the global; it
 /// stops being harmless the moment a second one does.
-fn goal_store_global() -> Arc<crate::goal::GoalStore> {
+pub(super) fn goal_store_global() -> Arc<crate::goal::GoalStore> {
     // `OnceLock<TempDir>` never drops (statics don't), so the directory is
     // registered for removal at process exit instead of abandoned.
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -638,7 +732,7 @@ async fn two_sessions_same_agent_run_in_parallel() {
     let outcome_a = engine
         .admit_run(
             &req_a,
-            "run-a",
+            None,
             &agent,
             tx_a,
             &mut rx_a,
@@ -661,7 +755,7 @@ async fn two_sessions_same_agent_run_in_parallel() {
     let outcome_b = engine
         .admit_run(
             &req_b,
-            "run-b",
+            None,
             &agent,
             tx_b,
             &mut rx_b,
@@ -707,7 +801,7 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
     let _slot_a = match engine
         .admit_run(
             &req_a,
-            "run-a",
+            None,
             &agent,
             tx_a,
             &mut rx_a,
@@ -731,7 +825,7 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
         engine_b
             .admit_run(
                 &req_b,
-                "run-b",
+                None,
                 &agent_b,
                 tx_b,
                 &mut rx_b,
@@ -790,6 +884,113 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
         "the cancel must reach the run's own channel, so the loop sees it the \
          moment the permit lands instead of executing a turn the user stopped"
     );
+}
+
+#[tokio::test]
+async fn clear_cancels_ordinary_permit_waiter_with_one_scoped_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent_id = "clear-capped-agent";
+    let agent = gate_test_agent(&temp, agent_id).await;
+    let engine = test_engine_with_config(ExecutionEngineConfig {
+        max_runs_per_agent: 1,
+        ..Default::default()
+    });
+    let _permit = engine.concurrency.try_acquire(agent_id).unwrap();
+    let session = SessionKey::peer(agent_id, "waiting");
+    let key = session.to_key_string();
+    let run_id = "clear-parked";
+    let emitter = Arc::new(TestEmitter::new());
+    let request = gate_test_request(&session, run_id);
+    let mut run = std::pin::pin!(engine.execute(request, agent, emitter.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while engine.get_status(run_id).await.is_none() {
+            assert!(futures::poll!(&mut run).is_pending());
+            tokio::task::yield_now().await;
+        }
+        let (clear, result) = tokio::join!(
+            engine.session_run_registry.lock_session_for_clear(&key),
+            run
+        );
+        drop(clear.unwrap());
+        assert!(matches!(result, Err(ExecutionError::Cancelled)));
+    })
+    .await
+    .unwrap();
+    assert!(engine.get_status(run_id).await.is_none());
+    let events = emitter.get_events().await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [StreamEvent::RunError {
+                run_id: id, error_code: Some(code), session_key: Some(scope), ..
+            }] if id == run_id && code == "CANCELLED" && scope == &key
+        ),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn clear_during_steering_read_refuses_the_late_append() {
+    use crate::gateway::{busy_queue, handlers::flow_admin::tests::mk_test_orchestrator};
+    use tokio_util::sync::CancellationToken;
+
+    let temp = tempfile::tempdir().unwrap();
+    let agent = gate_test_agent(&temp, "clear-steer").await;
+    let engine = test_engine();
+    let orchestrator = mk_test_orchestrator();
+    assert!(engine.orchestrator_cell().set(orchestrator.clone()).is_ok());
+    let session = SessionKey::peer("clear-steer", "conv");
+    let key = session.to_key_string();
+    orchestrator
+        .session_service
+        .attach(session.clone())
+        .await
+        .unwrap();
+    let leader = gate_test_request(&session, "clear-leader");
+    let (tx, mut rx) = mpsc::channel(1);
+    let token = CancellationToken::new();
+    let slot = engine
+        .admit_run(&leader, None, &agent, tx, &mut rx, token.clone(), None)
+        .await
+        .unwrap();
+    assert!(matches!(slot, GateOutcome::Admitted(_)));
+    let steer = gate_test_request(&session, "clear-follower");
+    let _ticket = busy_queue::register(&key, 1, &steer.run_id).unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut attempt = std::pin::pin!(engine.admit_run(
+        &steer,
+        None,
+        &agent,
+        tx,
+        &mut rx,
+        CancellationToken::new(),
+        None
+    ));
+    // The current-thread actor cannot answer the history read until this task yields.
+    assert!(futures::poll!(&mut attempt).is_pending());
+    let mut clear = std::pin::pin!(engine.session_run_registry.lock_session_for_clear(&key));
+    assert!(futures::poll!(&mut clear).is_pending());
+    assert!(token.is_cancelled());
+    drop(slot);
+    let permit = clear.await.unwrap();
+    let history_before_unlock = orchestrator
+        .session_service
+        .get_events(&session, None, None)
+        .await
+        .unwrap();
+    assert!(history_before_unlock.is_empty());
+    assert!(futures::poll!(&mut attempt).is_pending());
+    drop(permit);
+    assert!(matches!(attempt.await, Err(ExecutionError::Cancelled)));
+    let events = orchestrator
+        .session_service
+        .get_events(&session, None, None)
+        .await
+        .unwrap();
+    assert!(!events.iter().any(|row| matches!(
+        &row.event,
+        crate::session::events::SessionEvent::UserMessage { .. }
+    )));
 }
 
 #[tokio::test]
@@ -912,7 +1113,7 @@ async fn second_message_same_session_takes_busy_path() {
     let outcome1 = engine
         .admit_run(
             &req1,
-            "run-1",
+            None,
             &agent,
             tx1,
             &mut rx1,
@@ -931,7 +1132,7 @@ async fn second_message_same_session_takes_busy_path() {
     let outcome2 = engine
         .admit_run(
             &req2,
-            "run-2",
+            None,
             &agent,
             tx2,
             &mut rx2,
@@ -969,7 +1170,7 @@ async fn run_slot_drop_releases_session_for_reclaim() {
     let outcome1 = engine
         .admit_run(
             &req1,
-            "run-1",
+            None,
             &agent,
             tx1,
             &mut rx1,
@@ -988,7 +1189,7 @@ async fn run_slot_drop_releases_session_for_reclaim() {
     let outcome2 = engine
         .admit_run(
             &req2,
-            "run-2",
+            None,
             &agent,
             tx2,
             &mut rx2,
@@ -1039,7 +1240,7 @@ async fn cancel_session_cancels_in_flight_delegated_child() {
     let member_outcome = engine
         .admit_run(
             &member_req,
-            member_run_id,
+            None,
             &agent,
             member_tx,
             &mut member_rx,
@@ -1144,7 +1345,7 @@ async fn cancel_session_cancels_own_run_and_in_flight_delegated_child() {
     let leader_outcome = engine
         .admit_run(
             &leader_req,
-            leader_run_id,
+            None,
             &agent,
             leader_tx,
             &mut leader_rx,
@@ -1163,7 +1364,7 @@ async fn cancel_session_cancels_own_run_and_in_flight_delegated_child() {
     let member_outcome = engine
         .admit_run(
             &member_req,
-            member_run_id,
+            None,
             &agent,
             member_tx,
             &mut member_rx,
@@ -1209,6 +1410,86 @@ async fn cancel_session_cancels_own_run_and_in_flight_delegated_child() {
     drop(member_outcome);
 }
 
+#[tokio::test]
+async fn clear_during_interrupt_spares_the_new_run() {
+    interrupt_after_target_replacement(true).await;
+}
+
+#[tokio::test]
+async fn interrupt_after_normal_completion_spares_the_new_run() {
+    interrupt_after_target_replacement(false).await;
+}
+
+async fn interrupt_after_target_replacement(clear: bool) {
+    use crate::gateway::busy_queue;
+    use tokio_util::sync::CancellationToken;
+
+    let temp = tempfile::tempdir().unwrap();
+    let agent = gate_test_agent(&temp, "interrupt-agent").await;
+    let engine = test_engine();
+    let session = SessionKey::peer("interrupt-agent", if clear { "clear" } else { "finish" });
+    let key = session.to_key_string();
+    let original = gate_test_request(&session, "original");
+    let (tx, mut rx) = mpsc::channel(1);
+    let token = CancellationToken::new();
+    let slot = engine
+        .admit_run(&original, None, &agent, tx, &mut rx, token.clone(), None)
+        .await
+        .unwrap();
+    assert!(matches!(slot, GateOutcome::Admitted(_)));
+
+    let mut interrupt = gate_test_request(&session, "interrupt");
+    interrupt.metadata.insert(
+        BUSY_INPUT_MODE_KEY.to_string(),
+        BusyInputMode::Interrupt.as_wire().to_string(),
+    );
+    let _ticket = clear.then(|| busy_queue::register(&key, 1, &interrupt.run_id).unwrap());
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut attempt = std::pin::pin!(engine.admit_run(
+        &interrupt,
+        None,
+        &agent,
+        tx,
+        &mut rx,
+        CancellationToken::new(),
+        None,
+    ));
+    assert!(futures::poll!(&mut attempt).is_pending());
+    let mut clearing = std::pin::pin!(engine.session_run_registry.lock_session_for_clear(&key));
+    if clear {
+        assert!(futures::poll!(&mut clearing).is_pending());
+        assert!(token.is_cancelled());
+    }
+    engine.active_runs.write().await.remove(&original.run_id);
+    drop(slot);
+    if clear {
+        drop(clearing.await.unwrap());
+    }
+
+    let next = gate_test_request(&session, "next");
+    let _next_ticket = clear.then(|| {
+        let ticket = busy_queue::register(&key, 1, &next.run_id).unwrap();
+        assert!(ticket.is_front());
+        ticket
+    });
+    let (tx, mut rx) = mpsc::channel(1);
+    let next_token = CancellationToken::new();
+    let next_slot = engine
+        .admit_run(&next, None, &agent, tx, &mut rx, next_token.clone(), None)
+        .await
+        .unwrap();
+    assert!(matches!(next_slot, GateOutcome::Admitted(_)));
+
+    let outcome = attempt.await;
+    assert!(!next_token.is_cancelled());
+    assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    if clear {
+        assert!(matches!(outcome, Err(ExecutionError::Cancelled)));
+    } else {
+        assert!(matches!(outcome, Err(ExecutionError::AgentBusy(_))));
+    }
+}
+
 /// Item 1 follow-up (demote → real cancel): a busy-input `Interrupt` that lands
 /// on a session driving an in-flight sub-agent fan-out must now CANCEL the
 /// running sibling AND its delegated children (then restart via the busy queue),
@@ -1233,7 +1514,7 @@ async fn interrupt_on_fanout_session_cancels_parent_and_children() {
     let leader_outcome = engine
         .admit_run(
             &leader_req,
-            leader_run_id,
+            None,
             &agent,
             leader_tx,
             &mut leader_rx,
@@ -1252,7 +1533,7 @@ async fn interrupt_on_fanout_session_cancels_parent_and_children() {
     let member_outcome = engine
         .admit_run(
             &member_req,
-            member_run_id,
+            None,
             &agent,
             member_tx,
             &mut member_rx,
@@ -1288,7 +1569,7 @@ async fn interrupt_on_fanout_session_cancels_parent_and_children() {
     let outcome = engine
         .admit_run(
             &interrupt_req,
-            "interrupt-run",
+            None,
             &agent,
             int_tx,
             &mut int_rx,
@@ -2874,6 +3155,170 @@ async fn thinking_queued_slash_records_only_authenticated_default() {
     }
 }
 
+#[tokio::test]
+async fn handoff_fast_command_reenters_the_session_for_a_late_steer() {
+    use crate::gateway::handlers::flow_admin::tests::mk_test_orchestrator;
+    use crate::gateway::handoff::AdmittedTurn;
+    use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
+    use crate::session::SessionEvent;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct CommandEmitter {
+        response: Notify,
+        resume: Notify,
+        accepted: std::sync::Mutex<Vec<(String, Option<uuid::Uuid>)>>,
+        seq: AtomicU64,
+    }
+
+    #[async_trait]
+    impl EventEmitter for CommandEmitter {
+        async fn emit(&self, event: StreamEvent) -> Result<(), EventEmitError> {
+            match event {
+                StreamEvent::ResponseChunk { run_id, .. } if run_id == "slash-run" => {
+                    self.response.notify_one();
+                    self.resume.notified().await;
+                }
+                StreamEvent::RunAccepted {
+                    run_id,
+                    session_key,
+                    ..
+                } => {
+                    let key = SessionKey::from_key_string(&session_key).unwrap();
+                    let turn = AdmittedTurn::capture(&run_id, &key).unwrap();
+                    self.accepted
+                        .lock()
+                        .unwrap()
+                        .push((run_id, turn.seed_turn_id));
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn next_seq(&self) -> u64 {
+            self.seq.fetch_add(1, Ordering::SeqCst)
+        }
+    }
+
+    let (fixture, turn) = crate::gateway::handoff::HandoffFixture::switched().await;
+    let agent = fixture.agents.get("second").await.unwrap();
+    let session = &fixture.key;
+    let registry = Arc::new(WitnessToolRegistry::new(session.clone()));
+    let engine = slash_engine(registry.clone());
+    let mut orchestrator = mk_test_orchestrator();
+    Arc::get_mut(&mut orchestrator).unwrap().session_service =
+        crate::session::in_process::install_test_session_service();
+    let service = orchestrator.session_service.clone();
+    service.attach(session.clone()).await.unwrap();
+    assert!(engine.orchestrator_cell().set(orchestrator).is_ok());
+    let emitter = Arc::new(CommandEmitter::default());
+    let mut command = slash_request(session, None);
+    command.input = "/search hello".into();
+    command
+        .metadata
+        .insert(SLASH_COMMAND_MODE_KEY.into(), slash_mode("search", "hello"));
+    super::turn_mode::mark_user_turn(&mut command.metadata);
+    let mut steer = gate_test_request(session, "late-steer");
+    steer.input = "what did you find?".into();
+    super::turn_mode::mark_user_turn(&mut steer.metadata);
+    let run = AdmittedTurn::scope(
+        Some(turn.clone()),
+        command.run_id.clone(),
+        engine.execute(command, agent.clone(), emitter.clone()),
+    );
+    let inject = async {
+        emitter.response.notified().await;
+        AdmittedTurn::scope(
+            Some(turn),
+            steer.run_id.clone(),
+            engine.execute(steer, agent, Arc::new(TestEmitter::new())),
+        )
+        .await
+        .unwrap();
+        let log = service.get_events(session, None, None).await.unwrap();
+        let SessionEvent::UserMessage {
+            turn_id, content, ..
+        } = &log.last().unwrap().event
+        else {
+            panic!("late steer was not persisted");
+        };
+        assert_eq!(content.text, "what did you find?");
+        emitter.resume.notify_one();
+        *turn_id
+    };
+    let seed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (result, seed) = tokio::join!(run, inject);
+        result.unwrap();
+        seed
+    })
+    .await
+    .unwrap();
+    assert_eq!(registry.calls(), 1);
+    let accepted = emitter.accepted.lock().unwrap();
+    assert_eq!(
+        accepted.len(),
+        2,
+        "command and rescue must both be admitted: {accepted:?}"
+    );
+    assert_eq!(accepted[0].0, "slash-run");
+    assert_ne!(accepted[1].0, accepted[0].0);
+    assert_ne!(accepted[1].0, "late-steer");
+    assert_eq!(accepted[1].1, Some(seed));
+}
+
+#[tokio::test]
+async fn handoff_slash_tool_sees_the_admitted_run_and_seed_before_invocation() {
+    use crate::gateway::handoff::AdmittedTurn;
+    use crate::session::SessionEvent;
+
+    let _svc = crate::session::in_process::install_test_session_service();
+    let (fixture, turn) = crate::gateway::handoff::HandoffFixture::switched().await;
+    let agent = fixture.agents.get("second").await.unwrap();
+    let session = fixture.key.clone();
+    let registry = Arc::new(WitnessToolRegistry::new(session.clone()));
+    let engine = slash_engine(registry.clone());
+    let mut request = slash_request(&session, None);
+    request.input = "/search hello".to_string();
+    super::turn_mode::mark_user_turn(&mut request.metadata);
+    AdmittedTurn::scope(
+        Some(turn),
+        request.run_id.clone(),
+        engine.execute_slash_command_fast_path(
+            &request.run_id,
+            &slash_mode("search", "hello"),
+            &request,
+            agent,
+            Arc::new(TestEmitter::new()),
+            None,
+        ),
+    )
+    .await
+    .expect("direct tool should run");
+    let log = registry.seen().unwrap();
+    let SessionEvent::UserMessage { turn_id, .. } = &log[2].event else {
+        panic!("missing command")
+    };
+    let SessionEvent::RunStarted {
+        run_id,
+        envelope: Some(snapshot),
+        ..
+    } = &log[3].event
+    else {
+        panic!("missing run marker")
+    };
+    assert!(matches!(&log[1].event, SessionEvent::SeedProvenance {
+        source_run_id: Some(source), turn_id: seed, handoff, loop_wakeup:None, ..
+    } if source == run_id && seed == turn_id && handoff == &snapshot.handoff));
+    assert_eq!(run_id, &request.run_id);
+    assert_eq!(snapshot.human_turn_id, Some(*turn_id));
+    let handoff = serde_json::to_value(snapshot).unwrap();
+    assert_eq!(
+        handoff["handoff"],
+        serde_json::json!({"agent_id":"second", "revision":1, "owner_user_id":"alice", "input":"fast_command", "seed_turn_id":turn_id})
+    );
+}
+
 /// (a) The rows are in the log when the tool body starts — asserted from
 /// inside the body — and the run marker's envelope carries the gate's REAL
 /// knob resolution, spelled with each knob's own `.id()`. Four distinct
@@ -3251,6 +3696,7 @@ async fn goal_continuation_inherits_the_originating_runs_project_root() {
         None,
         super::execute::ContinuationKind::Goal { wake_ms },
         None,
+        None,
     );
 
     let request = adapter
@@ -3345,6 +3791,7 @@ async fn goal_continuation_inherits_the_originating_runs_public_telecom_context(
         None,
         super::execute::ContinuationKind::Goal { wake_ms },
         Some(public.clone()),
+        None,
     );
 
     let request = adapter
@@ -3545,6 +3992,7 @@ async fn a_refused_goal_continuation_blocks_the_goal_with_the_reason() {
         crate::scope::authority::RefusalReason::Gone,
         "principal gone",
         None,
+        None,
     )
     .await;
 
@@ -3572,7 +4020,7 @@ async fn a_refused_goal_continuation_blocks_the_goal_with_the_reason() {
 // only then discovers the agent belongs to the other test's registry — by which
 // point the wake is already spent and unrecoverable. Serialize the sweeping
 // tests rather than hoping their windows miss.
-static GOAL_SWEEP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static GOAL_SWEEP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A transient provider failure parks the pursuit and pushes "retrying in ~N" —
 /// and something has to make that retry happen.
@@ -3626,6 +4074,7 @@ async fn a_transiently_parked_goal_is_actually_woken() {
         &ExecutionError::Failed(
             "provider x: Rate limit error: 429 rate limited; retry after 1 seconds".to_string(),
         ),
+        None,
         None,
     )
     .await;
@@ -3728,6 +4177,7 @@ async fn a_spend_exhausted_failure_blocks_the_goal_instead_of_parking_it() {
             limit: crate::spend::Limit::Total,
             reset_ms: 1_000,
         },
+        None,
         None,
     )
     .await;
@@ -3952,7 +4402,14 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
     let stamp = at("super::helpers::stamp_run_meta(");
     let continuation = at("super::goal_continuation::post_run(");
     let err_first_statement = at("let task_status = match e {");
-    let rescue = at("build_steering_rescue_request(");
+    let fast_finish = at("self.finalize_fast_path_success(");
+    let [fast_rescue, rescue] = code
+        .match_indices("self.post_run_steering_rescue(")
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("expected fast and ordinary steering rescue calls");
+    };
     assert!(
         result_match < ok_arm && ok_arm < stamp && stamp < continuation,
         "the Ok-arm anchors are in the order the source has them"
@@ -3976,15 +4433,13 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
         .match_indices("drop(_run_slot)")
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(
-        releases.len(),
-        2,
-        "one explicit release per terminal arm — a third would be a use after \
-         move, a single one means an arm holds the slot into the re-entry \
-         below; found {}",
-        releases.len()
+    let [fast_release, ok_release, err_release] = releases[..] else {
+        panic!("expected one release on fast success and each terminal arm: {releases:?}");
+    };
+    assert!(
+        fast_finish < fast_release && fast_release < fast_rescue && fast_rescue < result_match,
+        "fast command must finish before releasing the slot and re-entering the session"
     );
-    let (ok_release, err_release) = (releases[0], releases[1]);
 
     assert!(
         stamp < ok_release,
@@ -4008,4 +4463,21 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
         "both releases precede the post-run steering rescue, the other \
          re-entry point"
     );
+}
+
+#[test]
+fn completed_run_passes_the_final_directory_phase_to_steering_rescue() {
+    use crate::utils::source_scan::{production_prefix, strip_comment_lines};
+    let code = strip_comment_lines(&production_prefix(include_str!("execute.rs")));
+    let completed = code
+        .rsplit_once("if matches!(final_state, RunState::Completed) {")
+        .unwrap()
+        .1;
+    let call = completed
+        .split_once("self.post_run_steering_rescue(")
+        .unwrap()
+        .1;
+    assert!(call
+        .trim_start()
+        .starts_with("output.final_request(&request)"));
 }

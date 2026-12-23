@@ -1,0 +1,457 @@
+{
+  "narrow": {
+    "platform": "Debian-test",
+    "theme": "dark",
+    "client": [
+      980,
+      815
+    ],
+    "before": {
+      "bundle_sha256": "c52753723bdbf00aa3b032d51059d638891a7356512ff4a06b20794a8e9baf96",
+      "events_sha256": "789354f84f113b815bcc1a6c7dbba9ec4db970a51ca05f4e8e47c050e789d4dc",
+      "open": {
+        "first_message_y": [
+          -118,
+          -303,
+          -118,
+          -118,
+          -303,
+          -118,
+          -118,
+          -303,
+          -118,
+          -303,
+          -303,
+          -118,
+          -303,
+          -118,
+          -118,
+          -303,
+          -303,
+          -118,
+          -118,
+          -303
+        ],
+        "jump_button_visible_at": [
+          1,
+          3,
+          4,
+          6,
+          7,
+          9,
+          12,
+          14,
+          15,
+          18,
+          19
+        ],
+        "failures": 11
+      },
+      "closed": {
+        "first_message_y": [
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91
+        ],
+        "jump_button_visible_at": [],
+        "failures": 0
+      }
+    },
+    "after": {
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "events_sha256": "e6c4026236d42f3738ddeba118d8ee3ed641a27965fd78853d46063192dfa80a",
+      "open": {
+        "first_message_y": [
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303,
+          -303
+        ],
+        "jump_button_visible_at": [],
+        "failures": 0
+      },
+      "closed": {
+        "first_message_y": [
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91,
+          -91
+        ],
+        "jump_button_visible_at": [],
+        "failures": 0
+      }
+    }
+  },
+  "capture": [
+    {
+      "platform": "macos",
+      "theme": "light",
+      "bundle_sha256": "c52753723bdbf00aa3b032d51059d638891a7356512ff4a06b20794a8e9baf96",
+      "binaries": {
+        "aleph-server": "f8d237a619e152c10764128aa7770488add53186e6da5ac755281ce6134f753c",
+        "aleph-nsh-shell": "5e6caee31960a3ce72d0a5bce1803b57115cde031ca31d52bef9635149b9b7be"
+      },
+      "checks_passed": 53,
+      "report_sha256": "28c0d867171c50780c07a9977f9bb101d57f47b60e8b1fa33cd61bc278f046a7",
+      "image.control_clearance": 0
+    },
+    {
+      "platform": "windows",
+      "theme": "light",
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "binaries": {
+        "aleph-server.exe": "33e28f8035812b0886d1937b14b5639e9442c2fc60da1f01acfad63e4362caa3",
+        "aleph-nsh-shell.exe": "7e1f9f5bec6bc55f0fc6c6067223f49514740c9e8ba661d504b37e5f6702c7d2"
+      },
+      "checks_passed": 42,
+      "report_sha256": "ca7144f14ba9b57805f56534118f62fdef4e93801d257262ee0cc940139775be"
+    },
+    {
+      "platform": "windows-short",
+      "theme": "light",
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "binaries": {
+        "aleph-server.exe": "33e28f8035812b0886d1937b14b5639e9442c2fc60da1f01acfad63e4362caa3",
+        "aleph-nsh-shell.exe": "7e1f9f5bec6bc55f0fc6c6067223f49514740c9e8ba661d504b37e5f6702c7d2"
+      },
+      "checks_passed": 42,
+      "report_sha256": "378dbba7266ca38d5683da284db69b3c78f7a5e0e267597ca124fa96f33701df"
+    },
+    {
+      "platform": "linux",
+      "theme": "light",
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "binaries": {
+        "aleph-nsh-shell": "ea66633d00305120db4f1a86cd9ff688304f93e236132125c39d06bd5ec9bdc8",
+        "aleph-server": "29a9270412b589608477eba2ce1be7921fad63806ee0c08d0b57982d884ad659"
+      },
+      "checks_passed": 55,
+      "report_sha256": "766446324d5a680caa23721c3fdbc46f42840935568fd578dda47e48c9058163",
+      "image.control_clearance": 0
+    },
+    {
+      "platform": "macos",
+      "theme": "dark",
+      "bundle_sha256": "c52753723bdbf00aa3b032d51059d638891a7356512ff4a06b20794a8e9baf96",
+      "binaries": {
+        "aleph-server": "f8d237a619e152c10764128aa7770488add53186e6da5ac755281ce6134f753c",
+        "aleph-nsh-shell": "5e6caee31960a3ce72d0a5bce1803b57115cde031ca31d52bef9635149b9b7be"
+      },
+      "checks_passed": 53,
+      "report_sha256": "fea2e6d950bb868e89c4833e3735f37975fd190b527cb0bb3ee92866eb69907c",
+      "image.control_clearance": 0
+    },
+    {
+      "platform": "windows",
+      "theme": "dark",
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "binaries": {
+        "aleph-server.exe": "33e28f8035812b0886d1937b14b5639e9442c2fc60da1f01acfad63e4362caa3",
+        "aleph-nsh-shell.exe": "7e1f9f5bec6bc55f0fc6c6067223f49514740c9e8ba661d504b37e5f6702c7d2"
+      },
+      "checks_passed": 42,
+      "report_sha256": "0985153f141deba3be3a17cc75b6d428ad500e3a3234df041863aff10f6ee6df"
+    },
+    {
+      "platform": "windows-short",
+      "theme": "dark",
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "binaries": {
+        "aleph-server.exe": "33e28f8035812b0886d1937b14b5639e9442c2fc60da1f01acfad63e4362caa3",
+        "aleph-nsh-shell.exe": "7e1f9f5bec6bc55f0fc6c6067223f49514740c9e8ba661d504b37e5f6702c7d2"
+      },
+      "checks_passed": 42,
+      "report_sha256": "4b65036e574e4d09a72cbf4684789cf7d8aa08e136ebddf88f82bb7251e995c1"
+    },
+    {
+      "platform": "linux",
+      "theme": "dark",
+      "bundle_sha256": "8975d46c83fb2f259b72cdd0711a632464b52f56ad1bd987bc01d8b190bcf7b1",
+      "binaries": {
+        "aleph-nsh-shell": "ea66633d00305120db4f1a86cd9ff688304f93e236132125c39d06bd5ec9bdc8",
+        "aleph-server": "29a9270412b589608477eba2ce1be7921fad63806ee0c08d0b57982d884ad659"
+      },
+      "checks_passed": 55,
+      "report_sha256": "2f3ace5d78a40452c9658b99a4d154d8471200948ed52027919376d4ff630988",
+      "image.control_clearance": 0
+    }
+  ],
+  "web": [
+    {
+      "check_prompt": true,
+      "requests_by_client": [
+        61,
+        37
+      ]
+    },
+    {
+      "check_prompt": false,
+      "requests_by_client": [
+        60,
+        37
+      ]
+    },
+    {
+      "check_prompt": true,
+      "requests_by_client": [
+        64,
+        37
+      ]
+    },
+    {
+      "check_prompt": false,
+      "requests_by_client": [
+        59,
+        37
+      ]
+    }
+  ],
+  "debian_motion": [
+    {
+      "run": "r16a",
+      "theme": "light",
+      "summary_sha256": "f9f2a91ee2961bfc62cd4572cff1f584e754fd173e7f15f40d86f18db256da19",
+      "modes": {
+        "normal": {
+          "checks": 84,
+          "failed": []
+        },
+        "reduced": {
+          "checks": 11,
+          "failed": []
+        },
+        "scale2": {
+          "checks": 7,
+          "failed": []
+        }
+      }
+    },
+    {
+      "run": "r16a",
+      "theme": "dark",
+      "summary_sha256": "fbb868f436a4eb7c137c8d7e252cc541515e3ed7ef9afe7e8d67e2e6fd67c457",
+      "modes": {
+        "normal": {
+          "checks": 86,
+          "failed": [
+            "left-reverse/returned"
+          ]
+        },
+        "reduced": {
+          "checks": 11,
+          "failed": []
+        },
+        "scale2": {
+          "checks": 7,
+          "failed": []
+        }
+      }
+    },
+    {
+      "run": "r16c",
+      "theme": "light",
+      "summary_sha256": "154c97651c6c6074b2cb147e4759ec9dac0920db851ada5f751ebcb78f36de43",
+      "modes": {
+        "normal": {
+          "checks": 84,
+          "failed": []
+        },
+        "reduced": {
+          "checks": 11,
+          "failed": []
+        },
+        "scale2": {
+          "checks": 7,
+          "failed": []
+        }
+      }
+    },
+    {
+      "run": "r16c",
+      "theme": "dark",
+      "summary_sha256": "14181485dec4fbb1da87d7514837b8c4f042326d0ae5c95e46748ee8f0777cc7",
+      "modes": {
+        "normal": {
+          "checks": 86,
+          "failed": [
+            "left-reverse/returned"
+          ]
+        },
+        "reduced": {
+          "checks": 11,
+          "failed": []
+        },
+        "scale2": {
+          "checks": 7,
+          "failed": []
+        }
+      }
+    },
+    {
+      "run": "r16d",
+      "theme": "dark",
+      "summary_sha256": "430e92015bcd13fe33f670fae669a329ffe8bd4cf64c735c2b003ce6eae9bca5",
+      "modes": {
+        "normal": {
+          "checks": 84,
+          "failed": []
+        },
+        "reduced": {
+          "checks": 11,
+          "failed": []
+        },
+        "scale2": {
+          "checks": 7,
+          "failed": []
+        }
+      }
+    }
+  ],
+  "debian_dark_pointer_trials": [
+    {
+      "min_progress": 0.56,
+      "button_x_at_sample": 86,
+      "click_x": 88,
+      "min_button_x": 24,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.16,
+      "button_x_at_sample": 150,
+      "click_x": 152,
+      "min_button_x": 78,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.7,
+      "button_x_at_sample": 55,
+      "click_x": 57,
+      "min_button_x": 12,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.56,
+      "button_x_at_sample": 84,
+      "click_x": 86,
+      "min_button_x": 25,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.16,
+      "button_x_at_sample": 173,
+      "click_x": 175,
+      "min_button_x": 75,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.7,
+      "button_x_at_sample": 59,
+      "click_x": 61,
+      "min_button_x": 22,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.56,
+      "button_x_at_sample": 83,
+      "click_x": 85,
+      "min_button_x": 24,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.16,
+      "button_x_at_sample": 151,
+      "click_x": 153,
+      "min_button_x": 79,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.7,
+      "button_x_at_sample": 43,
+      "click_x": 45,
+      "min_button_x": 7,
+      "end_button_x": 215,
+      "reversed_before_end": false
+    },
+    {
+      "min_progress": 0.56,
+      "button_x_at_sample": 88,
+      "click_x": 90,
+      "min_button_x": 30,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.16,
+      "button_x_at_sample": 150,
+      "click_x": 152,
+      "min_button_x": 81,
+      "end_button_x": 215,
+      "reversed_before_end": true
+    },
+    {
+      "min_progress": 0.7,
+      "button_x_at_sample": 57,
+      "click_x": 59,
+      "min_button_x": 9,
+      "end_button_x": 215,
+      "reversed_before_end": false
+    }
+  ]
+}

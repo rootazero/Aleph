@@ -57,6 +57,10 @@ impl LocalRestart {
         self.changed.subscribe()
     }
 
+    #[cfg_attr(
+        all(test, not(feature = "tsx-panel")),
+        expect(dead_code, reason = "Only the TSX panel subscribes to restart progress")
+    )]
     pub(crate) fn service_phase(&self) -> watch::Receiver<crate::local_service::ServerPhase> {
         self.service.subscribe()
     }

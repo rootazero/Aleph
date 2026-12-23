@@ -201,7 +201,7 @@ impl SessionCompactor {
         agent_id: &str,
         source_depth: u32,
         target_depth: u32,
-        _min_fanout: usize,
+        history: &crate::gateway::handoff::guard::CompressionRead<'_>,
     ) -> Result<u32, AlephError> {
         tracing::info!(target: "session_compactor", source_depth, target_depth, "condense");
 
@@ -209,7 +209,7 @@ impl SessionCompactor {
             .fetch_valid_facts_at_depth(session_id, agent_id, source_depth)
             .await?;
 
-        if source_facts.is_empty() {
+        if source_facts.is_empty() || history.commit().await.is_none() {
             return Ok(0);
         }
 
@@ -221,6 +221,9 @@ impl SessionCompactor {
 
         let summary_text = self.generate_summary(&messages, target_depth, None).await;
 
+        let Some(_permit) = history.commit().await else {
+            return Ok(0);
+        };
         let existing_target = self
             .count_valid_facts_at_depth(session_id, agent_id, target_depth)
             .await?;

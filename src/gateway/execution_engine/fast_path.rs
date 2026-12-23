@@ -90,8 +90,18 @@ impl FastPathJournal {
             author_user_id,
             at,
         );
-        let events = vec![
-            turn,
+        let mut events = vec![turn];
+        if let Some(proof) = &envelope.handoff {
+            events.push(SessionEvent::SeedProvenance {
+                turn_id: self.turn_id,
+                handoff: Some(proof.clone()),
+                source_run_id: Some(self.run_id.clone()),
+                loop_wakeup: None,
+                telecom_provenance: self.telecom_provenance.clone(),
+                at,
+            });
+        }
+        events.extend([
             user,
             SessionEvent::RunStarted {
                 workspace_evidence: self.workspace_evidence.clone(),
@@ -101,7 +111,7 @@ impl FastPathJournal {
                 envelope: Some(envelope),
                 telecom_provenance: self.telecom_provenance.clone(),
             },
-        ];
+        ]);
         let request = SessionEvent::ToolCallRequested {
             identity: None,
             turn_id: self.turn_id,
@@ -256,9 +266,6 @@ where
             }
         };
 
-        // Session claim + concurrency permit release: handled by `_run_slot`'s
-        // `Drop` when `execute()` returns right after this call (Task 6 — the
-        // per-agent `AgentState::Idle` reset that used to sit here is gone).
         let duration_ms = (chrono::Utc::now() - started_at).num_milliseconds().max(0) as u64;
         if task_persisted {
             self.persist_run_task_status(run_id, TaskStatus::Completed)

@@ -290,6 +290,36 @@ async fn execute(
     sessions: &dyn crate::gateway::session_store::SessionStore,
     registry: Option<&crate::agents::AgentRegistry>,
 ) -> Result<Value> {
+    let mut result = execute_one(method, p, teams, tasks, sessions, registry).await?;
+    if p["include_pending"] == true
+        && p["session"].as_str().is_some_and(|s| !s.is_empty())
+        && p["team_id"].is_null()
+        && p["include_teams"] != true
+    {
+        let pending_method = match method {
+            "workflow.list_runs" => "workflow.pending",
+            "swarm.list_runs" => "swarm.pending",
+            _ => return Ok(result),
+        };
+        // Use the same visibility checks as a standalone read. Omission lets
+        // the client retry pending independently without losing a valid list.
+        if let Ok(mut pending) =
+            execute_one(pending_method, p, teams, tasks, sessions, registry).await
+        {
+            result["pending"] = pending["pending"].take();
+        }
+    }
+    Ok(result)
+}
+
+async fn execute_one(
+    method: &str,
+    p: &Value,
+    teams: &dyn TeamStore,
+    tasks: &dyn CoordTaskStore,
+    sessions: &dyn crate::gateway::session_store::SessionStore,
+    registry: Option<&crate::agents::AgentRegistry>,
+) -> Result<Value> {
     let (source, op) = method.split_once('.').ok_or_else(denied)?;
     let kind = match source {
         "workflow" => RunKind::Workflow,
@@ -667,6 +697,21 @@ mod tests {
                     INVALID_PARAMS
                 );
                 tasks.migrate().await.unwrap();
+                for kind in ["workflow", "swarm"] {
+                    let response = handle(
+                        JsonRpcRequest::new(
+                            &format!("{kind}.list_runs"),
+                            Some(json!({"session":"s1","include_pending":true})),
+                            Some(json!(2)),
+                        ),
+                        teams.clone(),
+                        tasks.clone(),
+                        sessions.clone(),
+                        Arc::new(None),
+                    )
+                    .await;
+                    assert_eq!(response.result.unwrap(), json!({"runs":[],"pending":[]}));
+                }
                 assert_eq!(
                     rpc("workflow.list_runs").await.result.unwrap(),
                     json!({"runs":[]})
@@ -714,6 +759,10 @@ mod tests {
             let list=rpc("swarm.pending",json!({})).await;
             let pending=&list["pending"][0];
             assert_eq!(pending["request_id"],receipt["request_id"]);
+            let combined = rpc("swarm.list_runs", json!({"session":pending["session"],"include_pending":true})).await;
+            assert_eq!(combined["pending"], list["pending"]);
+            let other = rpc("swarm.list_runs", json!({"session":"other","include_pending":true})).await;
+            assert_eq!(other["pending"], json!([]));
             let confirmed=rpc("swarm.confirm",json!({"pending_id":pending["pending_id"],"accepted":true})).await;
             let id=confirmed["run_id"].as_str().unwrap();
             tasks.wait_for_budget(id,None).await.unwrap();

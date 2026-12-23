@@ -331,6 +331,7 @@ impl Default for SessionManagerConfig {
 ///
 #[derive(Clone)]
 pub struct SessionManager {
+    pub(super) compression: Arc<crate::sync_primitives::KeyedAsyncLocks<u64>>,
     pub(super) config: SessionManagerConfig,
     pub(super) thinking: super::session_store::thinking::Cache,
     pub(super) conn: Arc<Mutex<Connection>>,
@@ -363,6 +364,7 @@ impl SessionManager {
 
         Ok(Self {
             config,
+            compression: Default::default(),
             thinking: super::session_store::thinking::load_sqlite(&conn)
                 .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?,
             conn: Arc::new(Mutex::new(conn)),
@@ -400,7 +402,16 @@ impl SessionManager {
 
     /// Create with default configuration
     pub fn with_defaults() -> Result<Self, SessionManagerError> {
-        Self::new(SessionManagerConfig::default())
+        let config = SessionManagerConfig::default();
+        #[cfg(feature = "handoff-bench")]
+        let config = SessionManagerConfig {
+            max_messages: super::handoff::bench::session_max_messages(
+                std::env::var("ALEPH_HANDOFF_MAX_MESSAGES").ok().as_deref(),
+                config.max_messages,
+            ),
+            ..config
+        };
+        Self::new(config)
     }
 
     /// Initialize database schema
@@ -513,6 +524,7 @@ impl SessionManager {
     fn run_migrations(conn: &Connection) -> Result<(), SessionManagerError> {
         let migrations: &[(&str, &str, &str)] = &[
             ("sessions", "state", "TEXT DEFAULT 'created'"),
+            ("sessions", "chat_binding", "TEXT"),
             ("sessions", "label", "TEXT"),
             ("sessions", "input_tokens", "INTEGER DEFAULT 0"),
             ("sessions", "output_tokens", "INTEGER DEFAULT 0"),

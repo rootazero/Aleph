@@ -4,6 +4,7 @@ use super::{ExecutionEngine, ExecutionError, RunRequest, RunState};
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::{EventEmitter, StreamEvent};
 use crate::gateway::execution_adapter::ChatRunCancellation;
+use crate::gateway::handoff::AdmittedTurn;
 use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
 use crate::resilience::TaskStatus;
 use crate::sync_primitives::Arc;
@@ -475,42 +476,55 @@ where
         //   who asked for the answer to cross would get nothing until that run
         //   ended.
         //
-        // What "not a run" does and does NOT cover, because the two halves live
-        // in different files and only one of them is here:
-        //
-        // * **No engine admission.** No `SessionRunRegistry::try_claim`, so no
-        //   run slot, no `RunSlot`, no concurrency permit, and no
-        //   `mark_admitted` — a promote cannot displace or be displaced by the
-        //   run holding the side session.
-        // * **The busy-queue ARRIVAL ticket still applies**, and it is taken
-        //   before `execute()` is ever called: `busy_queue::spawn_queued_run`
-        //   → `register_run` keys the lane on `btw::execution_session`, i.e.
-        //   the side key, for any stamped request including this one. A full
-        //   side lane therefore rejects a promote, and side questions already
-        //   waiting there make it wait FIFO. Nothing leaks (`TicketGuard` is
-        //   RAII and `deliver_with_ticket` runs the attempt as soon as the
-        //   ticket is at the front — the lane is a waiting room, not a run
-        //   registry), and a *running* side question holds no ticket at all,
-        //   so the ordinary case reaches here immediately. Serving promote
-        //   ahead of ticketing would mean a second dispatch path outside the
-        //   queue, which costs more than the corner it removes.
-        //
-        // `promote_is_bound_by_the_same_ceiling` stays green and stays
-        // meaningful: it pins the read-only tier a promote still resolves to,
-        // which is what governs any path that reaches the loop with this stamp
-        // rather than being served here.
+        // A desktop promote settles its side ticket under the chat's admission
+        // lock, without claiming the side run slot or a concurrency permit.
         if let Some(main) = btw_main_session.as_ref() {
             if crate::gateway::btw::is_promote(&request.metadata) {
-                if let Some(cancellation) = chat_cancellation {
-                    cancellation.commit_inline()?;
+                let admission = async {
+                    let permit = if crate::gateway::handoff::desktop_key(main) {
+                        Some(
+                            self.session_run_registry
+                                .lock_turn(&request.session_key, Some(main), &run_id, Some(&agent))
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(cancellation) = chat_cancellation {
+                        cancellation.commit_inline()?;
+                    }
+                    if permit.is_some() {
+                        crate::gateway::busy_queue::try_mark_admitted(
+                            &request.session_key.to_key_string(),
+                            &run_id,
+                        )?;
+                    }
+                    Ok::<_, ExecutionError>(permit)
                 }
+                .await;
+                let admission = match admission {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        if chat_cancellation.is_none() {
+                            self.emit_pre_admission_run_error(
+                                emitter.as_ref(),
+                                &run_id,
+                                main,
+                                &request,
+                                &error,
+                            )
+                            .await;
+                        }
+                        return Err(error);
+                    }
+                };
                 return self
                     .serve_btw_promote(
                         main,
                         &request,
                         &agent,
                         emitter.as_ref(),
-                        &run_id,
+                        admission,
                         chat_cancellation.is_none(),
                     )
                     .await;
@@ -579,7 +593,7 @@ where
         let admission = self
             .admit_run(
                 &request,
-                &run_id,
+                btw_main_session.as_ref(),
                 &agent,
                 cancel_tx,
                 &mut cancel_rx,
@@ -591,17 +605,18 @@ where
             Ok(GateOutcome::Admitted(slot)) => slot,
             Err(error) => {
                 if chat_cancellation.is_none()
-                    && (matches!(&error, ExecutionError::DeliveryUnconfirmed)
-                        || (matches!(&error, ExecutionError::Cancelled)
-                            && crate::gateway::busy_queue::panel_draft_cancelled(
-                                &request.session_key.to_key_string(),
-                                &run_id,
-                            )))
+                    && matches!(
+                        &error,
+                        ExecutionError::DeliveryUnconfirmed | ExecutionError::Cancelled
+                    )
                 {
                     self.emit_pre_admission_run_error(
                         emitter.as_ref(),
                         &run_id,
-                        &request.session_key,
+                        btw_main_session
+                            .as_ref()
+                            .filter(|main| crate::gateway::handoff::desktop_key(main))
+                            .unwrap_or(&request.session_key),
                         &request,
                         &error,
                     )
@@ -947,7 +962,7 @@ where
         // on non-scoped paths. The smart-recall map is keyed per agent, so a
         // concurrent run of another agent writes its own entry instead of
         // clobbering this run's profile.
-        let env_agent_id = request.session_key.agent_id().to_string();
+        let env_agent_id = agent.id().to_string();
         if let Some(ws_handle) = self.tool_registry.workspace_handle() {
             *ws_handle.write().await = env_agent_id.clone();
         }
@@ -1024,6 +1039,7 @@ where
                         trace_task_persisted,
                     )
                     .await?;
+                    drop(_run_slot);
                     // Same post-run steering rescue as the normal completion
                     // path: a side question steered into this command was
                     // acknowledged into the log but never answered.
@@ -1158,7 +1174,9 @@ where
         );
         tokio::pin!(run);
         let wait_for_cleanup = || {
-            owned_worktree
+            self.session_run_registry
+                .clearing_run(&request.session_key, &run_id)
+                || owned_worktree
                 || output
                     .directory_turn
                     .get()
@@ -1371,7 +1389,11 @@ where
                 Ok(())
             }
             Err(e) => {
-                // No meta on this arm (see the release note above the match).
+                let clear_cancellation_reported = matches!(e, ExecutionError::Cancelled)
+                    && output.cancellation_complete_sent.get().is_some()
+                    && self
+                        .session_run_registry
+                        .clearing_run(&request.session_key, &run_id);
                 drop(_run_slot);
                 let task_status = match e {
                     ExecutionError::Cancelled => TaskStatus::Interrupted,
@@ -1388,7 +1410,7 @@ where
                 // internal callers; only the channel presentation changes.
                 // `ExecutionError::user_receipt` is the single source of truth,
                 // shared with the bin-crate RPC handlers (agent.run / chat.send).
-                if chat_cancellation.is_none() {
+                if chat_cancellation.is_none() && !clear_cancellation_reported {
                     let (error_code, error_message) = e.user_receipt(
                         crate::gateway::i18n::Locale::from_run_metadata(&request.metadata),
                     );
@@ -1462,7 +1484,7 @@ where
         // interaction instead of restarting the loop they just killed.
         if matches!(final_state, RunState::Completed) {
             let mode = output.mode.get().cloned().unwrap_or_default();
-            self.post_run_steering_rescue(&request, &agent, &emitter, &mode)
+            self.post_run_steering_rescue(output.final_request(&request), &agent, &emitter, &mode)
                 .await;
         }
 
@@ -1488,43 +1510,53 @@ where
     /// re-execute the already-answered original message. Log and swallow; the
     /// burst is never dropped — at worst it defers to the next interaction.
     /// Box::pin breaks the infinitely-sized recursive future.
-    async fn post_run_steering_rescue<E: EventEmitter + Send + Sync + 'static>(
+    pub(super) async fn post_run_steering_rescue<E: EventEmitter + Send + Sync + 'static>(
         &self,
         request: &RunRequest,
         agent: &Arc<AgentInstance>,
         emitter: &Arc<E>,
         mode: &super::turn_mode::ResolvedMode,
     ) {
+        let mut turn = AdmittedTurn::capture(&request.run_id, &request.session_key);
         let Some(rescue) = super::steering::build_steering_rescue_request(
             self.orchestrator.as_ref(),
             request,
             mode,
+            turn.as_mut(),
         )
         .await
         else {
             return;
+        };
+        let agent = match &turn {
+            Some(turn) => match turn.current_agent().await {
+                Ok(current) => current,
+                Err(error) => {
+                    warn!(session = %request.session_key.to_key_string(), ?error,
+                        "post-run steering rescue: chat admission refused");
+                    return;
+                }
+            },
+            None => agent.clone(),
         };
         info!(
             session = %request.session_key.to_key_string(),
             rescue_run = %rescue.run_id,
             "post-run steering rescue: unanswered steering burst detected; re-driving loop",
         );
-        let result = if let Some(receipt) =
-            crate::gateway::inbound_router::current_ingress_receipt()
-        {
-            let cancellation = crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
-                &receipt.cancellation,
-            );
+        let cancellation = crate::gateway::inbound_router::current_ingress_receipt()
+            .map(|receipt| ChatRunCancellation::for_ingress(&receipt.cancellation));
+        let result = AdmittedTurn::scope(
+            turn,
+            rescue.run_id.clone(),
             Box::pin(self.execute_with_chat_cancellation(
                 rescue,
-                agent.clone(),
+                agent,
                 emitter.clone(),
-                Some(&cancellation),
-            ))
-            .await
-        } else {
-            Box::pin(self.execute(rescue, agent.clone(), emitter.clone())).await
-        };
+                cancellation.as_ref(),
+            )),
+        )
+        .await;
         if let Err(e) = result {
             warn!(
                 session = %request.session_key.to_key_string(),
@@ -1748,9 +1780,9 @@ pub(super) fn spawn_continuation_run(
     delay_ms: Option<u64>,
     kind: ContinuationKind,
     telecom_public: Option<crate::gateway::telecom::TelecomPublicContext>,
+    desktop_goal: Option<Arc<crate::goal::Goal>>,
 ) {
-    // Prompt cloned (not moved) so the AgentBusy retry below can re-enqueue
-    // the same continuation prompt without recomputing it.
+    use crate::gateway::handoff::{desktop_key, AdmittedTurn, HandoffError};
     let cont_request = continuation_request(
         &session_key,
         prompt.clone(),
@@ -1759,6 +1791,7 @@ pub(super) fn spawn_continuation_run(
         telecom_public.clone(),
     );
     let cont_agent_id = session_key.agent_id().to_string();
+    let continuation_run = cont_request.run_id.clone();
     let receipt = crate::gateway::inbound_router::current_ingress_receipt();
     let inherited = receipt.clone();
     let continuation = async move {
@@ -1770,6 +1803,26 @@ pub(super) fn spawn_continuation_run(
         if let Some(d) = delay_ms {
             tokio::time::sleep(std::time::Duration::from_millis(d)).await;
         }
+        // Resolve after the delay, before the atomic confirm. A replacement
+        // during this lookup must keep its own marker and continuation.
+        let restored = if desktop_key(&session_key) {
+            let Some(goal) = desktop_goal.as_deref() else {
+                warn!(session = %session_key_str, "goal pursuit: missing desktop goal snapshot");
+                return;
+            };
+            Some((
+                goal,
+                super::goal_wait::restore_desktop_goal(
+                    session_manager.as_ref(),
+                    &registry,
+                    &cont_request,
+                    goal,
+                )
+                .await,
+            ))
+        } else {
+            None
+        };
         // Fire-time gate: the stored state may have changed during the delay —
         // loop(stop) / a cap stop / a fresh start supersede a tick; goal(clear),
         // a completion, or a stale-grace re-claim supersede a continuation.
@@ -1786,12 +1839,18 @@ pub(super) fn spawn_continuation_run(
         match kind {
             ContinuationKind::Goal { wake_ms } => {
                 let decision = crate::goal::global().map(|store| {
-                    store.confirm_fire_for_origin(
-                        &session_key_str,
-                        wake_ms,
-                        super::goal_continuation::now_ms(),
-                        telecom_public.as_ref(),
-                    )
+                    let now = super::goal_continuation::now_ms();
+                    match desktop_goal.as_deref() {
+                        Some(goal) => {
+                            store.confirm_desktop_fire(goal, wake_ms, now, telecom_public.as_ref())
+                        }
+                        None => store.confirm_fire_for_origin(
+                            &session_key_str,
+                            wake_ms,
+                            now,
+                            telecom_public.as_ref(),
+                        ),
+                    }
                 });
                 match decision {
                     Some(Ok(crate::goal::FireDecision::Proceed)) => {}
@@ -1806,7 +1865,60 @@ pub(super) fn spawn_continuation_run(
                 }
             }
         }
-        let Some(cont_agent) = registry.get(&cont_agent_id).await else {
+        let retry = async |cause: &'static str, origin: Option<&OriginRoute>| {
+            if desktop_goal.is_some() && receipt.as_ref().is_some_and(|receipt| !receipt.is_live())
+            {
+                return;
+            }
+            if let Some((delay_ms, wake_ms)) = super::goal_continuation::rearm_goal_after_busy(
+                &session_key_str,
+                origin,
+                telecom_public.as_ref(),
+                cause,
+                desktop_goal.as_deref(),
+            )
+            .await
+            {
+                spawn_continuation_run(
+                    registry.clone(),
+                    adapter.clone(),
+                    session_key.clone(),
+                    session_key_str.clone(),
+                    prompt.clone(),
+                    policy_meta.clone(),
+                    workspace_override.clone(),
+                    event_bus.clone(),
+                    session_manager.clone(),
+                    Some(delay_ms),
+                    ContinuationKind::Goal { wake_ms },
+                    telecom_public.clone(),
+                    desktop_goal.clone(),
+                );
+            }
+        };
+        let restore_failed = async |goal: &crate::goal::Goal,
+                                    error: HandoffError,
+                                    origin: Option<&OriginRoute>| {
+            let note = match error {
+                HandoffError::Unavailable => return retry("desktop admission unavailable", origin).await,
+                HandoffError::Conflict => "The saved chat assignment no longer matches. Set the goal again in this chat.",
+                HandoffError::Forbidden | HandoffError::Blocked(_) => "This chat or agent no longer permits the original goal owner to run. Check access before resuming.",
+            };
+            super::goal_wait::block_desktop_wake(goal, None, note);
+        };
+        let (turn, cont_agent) = match restored {
+            Some(_) if goal_out_of_bounds_note.is_some() => {
+                super::goal_continuation::clear_goal_welded_strategy(&session_key_str);
+                return;
+            }
+            Some((_, Ok((turn, agent)))) => (Some(turn), Some(agent)),
+            Some((goal, Err(error))) => {
+                restore_failed(goal, error, None).await;
+                return;
+            }
+            None => (None, registry.get(&cont_agent_id).await),
+        };
+        let Some(cont_agent) = cont_agent else {
             // The agent was deleted between claim and fire. A bare skip would
             // leave the goal/loop Active-forever: the pending marker was just
             // cleared by confirm_fire, claims only happen post-run, and no run
@@ -1922,8 +2034,15 @@ pub(super) fn spawn_continuation_run(
             Err(ContinuationStop::Refused { why, reason }) => {
                 warn!(session = %session_key_str, kind = ?kind, reason = %reason,
                     "continuation: authority refused at fire time; halting");
-                halt_on_refused_authority(kind, &session_key_str, why, &reason, origin.as_ref())
-                    .await;
+                halt_on_refused_authority(
+                    kind,
+                    &session_key_str,
+                    why,
+                    &reason,
+                    origin.as_ref(),
+                    desktop_goal.as_deref(),
+                )
+                .await;
                 return;
             }
             Err(ContinuationStop::Unknown(reason)) => {
@@ -1931,53 +2050,14 @@ pub(super) fn spawn_continuation_run(
                 // failure routing, no halt — re-arm the same claimed step.
                 warn!(session = %session_key_str, kind = ?kind, reason = %reason,
                     "continuation: authority unknown at fire time; re-arming the same step");
-                let rearmed = match kind {
-                    ContinuationKind::Goal { .. } => {
-                        super::goal_continuation::rearm_goal_after_busy(
-                            &session_key_str,
-                            origin.as_ref(),
-                            telecom_public.as_ref(),
-                            "authority unknown",
-                        )
-                        .await
-                        .map(|(d, w)| (d, ContinuationKind::Goal { wake_ms: w }))
-                    }
-                };
-                if let Some((delay_ms, next_kind)) = rearmed {
-                    // The UNSTAMPED policy map: the next fire resolves again
-                    // from the carried facts.
-                    spawn_continuation_run(
-                        registry.clone(),
-                        adapter.clone(),
-                        session_key.clone(),
-                        session_key_str.clone(),
-                        prompt.clone(),
-                        policy_meta.clone(),
-                        workspace_override.clone(),
-                        event_bus.clone(),
-                        session_manager.clone(),
-                        Some(delay_ms),
-                        next_kind,
-                        telecom_public.clone(),
-                    );
-                }
+                retry("authority unknown", origin.as_ref()).await;
                 return;
             }
         };
-        // Kept for the AgentBusy retry re-spawn (the original is consumed by
-        // the emitter construction just below). `policy_meta` must be carried
-        // too — without it the FIRST busy-retry silently drops the inherited
-        // clamp and channel permission layer. Same for the project root: a
-        // busy-retried tick that rebuilds it as `None` lands outside the project
-        // just as surely as the first spawn did.
-        let retry_bus = event_bus.clone();
-        let retry_policy_meta = policy_meta;
-        let retry_workspace = workspace_override;
-        let retry_telecom_public = telecom_public;
         // G1: broadcast the continuation live (Panel + `aleph watch`) via the
         // gateway event bus when one is wired; fall back to collect-and-drop in
         // tests / non-gateway contexts so those paths stay behavior-identical.
-        let base: Arc<dyn EventEmitter + Send + Sync> = match event_bus {
+        let base: Arc<dyn EventEmitter + Send + Sync> = match event_bus.clone() {
             Some(bus) => Arc::new(crate::gateway::event_emitter::GatewayEventEmitter::new(bus)),
             None => Arc::new(crate::gateway::event_emitter::CollectingEventEmitter::new()),
         };
@@ -2002,94 +2082,52 @@ pub(super) fn spawn_continuation_run(
             crate::gateway::busy_queue::PendingDirectory::Continuation { granted },
         )
         .await;
-        let result = if let Err(error) = directory {
-            Err(error)
-        } else if let Some(receipt) = receipt {
-            let cancellation = crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
-                &receipt.cancellation,
-            );
-            adapter
-                .execute_chat_run(cont_request, cont_agent, emitter, cancellation)
-                .await
-        } else {
-            adapter.execute(cont_request, cont_agent, emitter).await
-        };
-        if let Err(e) = result {
-            // A cancelled run means the user interrupted — leave the goal/loop
-            // as-is so the next interaction resumes (same rationale as the
-            // post-run steering rescue's Completed-only guard). Any other
-            // failure ends the silent stall: block the goal / stop the loop and
-            // notify, so unattended work never dies as a stuck `Active`.
-            // Set by whichever arm decided this continuation should fire again
-            // after a wait — a busy-collision re-arm, or a transient-provider
-            // park. Both go through the ONE `spawn_continuation_run` call at
-            // the end of this block, so a second re-arm reason can never grow a
-            // second, subtly different scheduler call.
-            let mut respawn: Option<(u64, ContinuationKind)> = None;
-            if matches!(e, ExecutionError::Cancelled) {
+        let result = AdmittedTurn::scope(turn.clone(), continuation_run, async {
+            if let Err(error) = directory {
+                Err(error)
+            } else if let Some(receipt) = receipt.as_ref() {
+                let cancellation =
+                    crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
+                        &receipt.cancellation,
+                    );
+                adapter
+                    .execute_chat_run(cont_request, cont_agent, emitter, cancellation)
+                    .await
+            } else {
+                adapter.execute(cont_request, cont_agent, emitter).await
+            }
+        })
+        .await;
+        match (result, desktop_goal.as_deref(), turn) {
+            (Ok(()), _, _) => {}
+            (Err(ExecutionError::Cancelled), _, _) => {
                 info!(session = %session_key_str, kind = ?kind,
                     "continuation cancelled by user");
-            } else if matches!(e, ExecutionError::AgentBusy(_)) {
-                // A scheduling collision, not a pursuit failure: another run of
-                // this session held the slot when this one fired (commonly a
-                // queued user message that won the race for the just-freed
-                // slot). The iteration was already spent at claim time, so
-                // BOTH kinds re-arm the SAME claimed run with a short retry
-                // delay (atomic in the store/registry, no second bump) and
-                // re-enqueue. Dropping it instead — what goals used to do —
-                // burned an autonomous step for zero work, and stalled the
-                // pursuit outright whenever the colliding run then failed (a
-                // failed run never reaches the continuation hook, so nothing
-                // re-armed the goal).
-                let (delay_ms, next_kind) = match kind {
-                    ContinuationKind::Goal { .. } => {
-                        match super::goal_continuation::rearm_goal_after_busy(
-                            &session_key_str,
-                            origin.as_ref(),
-                            retry_telecom_public.as_ref(),
-                            "agent busy",
-                        )
-                        .await
-                        {
-                            Some((delay_ms, wake_ms)) => {
-                                (Some(delay_ms), ContinuationKind::Goal { wake_ms })
-                            }
-                            None => (None, kind),
-                        }
-                    }
-                };
-                if let Some(delay_ms) = delay_ms {
-                    respawn = Some((delay_ms, next_kind));
-                }
-            } else {
-                match kind {
-                    ContinuationKind::Goal { .. } => {
-                        warn!(error = %e, session = %session_key_str,
-                            "goal pursuit: continuation run failed; blocking goal for user guidance");
-                        super::goal_continuation::block_goal_on_failure(
-                            &session_key_str,
-                            &e,
-                            origin.as_ref(),
-                        )
-                        .await;
-                    }
-                }
             }
-            if let Some((delay_ms, next_kind)) = respawn {
-                spawn_continuation_run(
-                    registry.clone(),
-                    adapter.clone(),
-                    session_key.clone(),
-                    session_key_str.clone(),
-                    prompt.clone(),
-                    retry_policy_meta.clone(),
-                    retry_workspace.clone(),
-                    retry_bus.clone(),
-                    session_manager.clone(),
-                    Some(delay_ms),
-                    next_kind,
-                    retry_telecom_public.clone(),
-                );
+            (
+                Err(ExecutionError::GoalRegistrationRejected(HandoffError::Conflict)),
+                Some(goal),
+                Some(turn),
+            ) => match turn.current_agent().await {
+                Ok(_) => retry("desktop agent replaced", origin.as_ref()).await,
+                Err(error) => restore_failed(goal, error, origin.as_ref()).await,
+            },
+            (Err(ExecutionError::GoalRegistrationRejected(error)), Some(goal), _) => {
+                restore_failed(goal, error, origin.as_ref()).await;
+            }
+            (Err(ExecutionError::AgentBusy(_)), _, _) => {
+                retry("agent busy", origin.as_ref()).await;
+            }
+            (Err(error), goal, _) => {
+                warn!(%error, session = %session_key_str,
+                    "goal pursuit: continuation run failed; blocking goal for user guidance");
+                super::goal_continuation::block_goal_on_failure(
+                    &session_key_str,
+                    &error,
+                    origin.as_ref(),
+                    goal,
+                )
+                .await;
             }
         }
     };
@@ -2120,6 +2158,7 @@ pub(super) async fn halt_on_refused_authority(
     why: crate::scope::authority::RefusalReason,
     reason: &str,
     origin: Option<&OriginRoute>,
+    desktop_goal: Option<&crate::goal::Goal>,
 ) {
     use crate::scope::authority::RefusalReason;
     match kind {
@@ -2138,8 +2177,12 @@ pub(super) async fn halt_on_refused_authority(
                      user."
                 ),
             };
-            match store.block_if_active(session_key_str, &note, super::goal_continuation::now_ms())
-            {
+            match store.block_if_current(
+                session_key_str,
+                &note,
+                super::goal_continuation::now_ms(),
+                desktop_goal.map(|goal| (goal, None)),
+            ) {
                 Ok(true) => notify_origin(origin, format!("⏹ {note}")).await,
                 Ok(false) => {}
                 Err(e) => warn!(error = %e, session = %session_key_str,

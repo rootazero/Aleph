@@ -45,10 +45,7 @@ pub(super) fn watch_signing(
                             io::ErrorKind::Interrupted
                                 | io::ErrorKind::WouldBlock
                                 | io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        ()
-                    }
+                        ) => {}
                     Err(_) => break,
                 }
             }

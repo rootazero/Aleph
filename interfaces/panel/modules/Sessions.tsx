@@ -3,11 +3,12 @@
 // `session_key` intent (Overview's usage queue and subagents do) to show that
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
-import { cleanup, computed, effect, List, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, context, effect, keymap, List, signal, Text, token, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
-import type { Intent, PanelSdk } from "../shell/sdk";
+import type { Density } from "../shell/prefs";
+import type { Intent, PanelSdk, SessionRefresh } from "../shell/sdk";
 import {
-  NavigationRow, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowSurface, springNextLayout,
+  EdgeFade, NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
 } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { SessionActivityBadge, type SessionActivity } from "./chat/SessionActivity";
@@ -15,10 +16,17 @@ import { TeamDetails } from "./TeamDetails";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
+export const SidebarFocus = context<{
+  open: () => boolean;
+  ready: () => boolean;
+  interaction: () => number;
+} | null>(null);
+
 export type SessionRow = {
   activity?: SessionActivity | null;
   key: string;
   agent_id?: string | null;
+  channel?: string | null;
   label?: string | null;
   topic?: string | null;
   message_count?: number;
@@ -30,6 +38,11 @@ export type SessionRow = {
 
 const navigationKeys = ["arrowup", "arrowdown", "home", "end"];
 const rowKeys = [...navigationKeys, "enter"];
+
+function localDate(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
 
 function activity(value?: string) {
   if (!value) return null;
@@ -68,6 +81,7 @@ const teamAvatarColors = ["#247dbd", "#1c8c80", "#6654a8", "#ae544d"];
 export function Sessions(props: {
   sdk: PanelSdk;
   desktop?: boolean;
+  density?: () => Density;
   directory?: boolean;
   landing?: Intent | null;
   chinese?: () => boolean;
@@ -82,7 +96,7 @@ export function Sessions(props: {
   focusRequest?: () => { search: boolean } | null;
   onFocusHandled?: () => void;
   registerFilterFocus?: FilterFocusRegistration;
-  workspace?: { selected(): string | null; disabled(): boolean; select(key: string, title: string): void; deleted(key: string): void; openTeam(team: TeamConversation): void };
+  workspace?: { selected(): string | null; localRun(): string | null; disabled(): boolean; select(key: string, title: string): void; deleted(key: string): void; openTeam(team: TeamConversation): void };
 }) {
   const sessions = signal<SessionRow[] | null>(null);
   const teams = signal<TeamConversation[] | null>(null);
@@ -107,13 +121,23 @@ export function Sessions(props: {
   const needle = computed(() => query().trim().toLowerCase());
   const scopedSessions = computed(() => {
     const rows = sessions();
-    const agent = filterAgentId() ?? (props.workspace ? props.teamAgent?.() : null);
+    const agent = filterAgentId() ?? (!desktop && props.workspace ? props.teamAgent?.() : null);
     return agent ? rows?.filter((row) => !row.agent_id || row.agent_id === agent) : rows;
   });
+  function untitledChat(row: SessionRow) {
+    if (!desktop || row.topic || row.label) return null;
+    if (row.channel != null && row.channel !== "gui:chat") return null;
+    const match = /^agent:([^:\s]+):main:s(\d+)$/.exec(row.key);
+    if (!match) return null;
+    const [, agent, number] = match;
+    const name = label(`未命名聊天 ${number}`, `Untitled chat ${number}`);
+    return agent === "main" ? name : `${name} · ${agent}`;
+  }
   const displayedSessions = computed(() => {
     const rows = scopedSessions();
     const search = needle();
-    return search ? rows?.filter((row) => title(row).toLowerCase().includes(search)) : rows;
+    return search ? rows?.filter((row) => title(row).toLowerCase().includes(search)
+      || untitledChat(row)?.toLowerCase().includes(search)) : rows;
   });
   const displayedTeams = computed(() => {
     const search = needle();
@@ -172,22 +196,40 @@ export function Sessions(props: {
     return index >= 0 ? index : undefined;
   };
   const loading = signal(false);
-  // Set when another window changed a listed conversation while a read was
-  // already in flight: that read may predate the change, so read again after.
+  let deferredActivity: string | null = null;
+  let sessionRead: SessionRefresh | null = null;
   let sessionsStale = false;
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
+  const sidebar = SidebarFocus();
+  let stillRequested: (() => boolean) | undefined;
+  cleanup(() => { if (stillRequested) props.onFocusHandled?.(); });
   const restoreFocus = () => {
     const request = props.focusRequest?.();
     if (!request || !search || !active()) return;
     const selected = props.workspace?.selected();
+    if (sidebar && !request.search) {
+      // Activating a native text field can block the display loop while macOS starts the input method.
+      if (!stillRequested) {
+        const interaction = sidebar.interaction();
+        stillRequested = () => sidebar.open() && sidebar.interaction() === interaction && props.workspace?.selected() === selected;
+      }
+      if (!stillRequested()) {
+        stillRequested = undefined;
+        props.onFocusHandled?.();
+        return;
+      }
+      if (!sidebar.ready()) return;
+    }
     const rows = displayedSessions();
     if (!request.search && selected && !rows && !error()) return;
+    const pending = request.search ? undefined : stillRequested;
+    stillRequested = undefined;
     props.onFocusHandled?.();
     const index = !request.search && selected ? (rows?.findIndex((row) => row.key === selected) ?? -1) : -1;
     requestAnimationFrame(() => {
-      if (!active()) return;
+      if (!active() || (pending && !pending())) return;
       if (index === -1 || !selected || !list) {
         search?.focus();
         return;
@@ -199,10 +241,10 @@ export function Sessions(props: {
   };
   effect(restoreFocus);
 
-  async function load(teamDirectory = showTeams()) {
+  async function load(teamDirectory = showTeams(), refresh = false) {
     if (!active()) return;
     if (loading()) {
-      if (!teamDirectory) sessionsStale = true;
+      if (!teamDirectory && !sessionRead?.queued) sessionsStale = true;
       return;
     }
     if (!teamDirectory) sessionsStale = false;
@@ -215,7 +257,10 @@ export function Sessions(props: {
       } else {
         // The Core scope stays authoritative: the filter is only an extra RPC argument.
         const scoped = filterAgentId();
-        const result = await props.sdk.invoke("sessions.list", scoped ? { agent_id: scoped } : undefined) as { sessions?: SessionRow[] } | null;
+        const params = scoped ? { agent_id: scoped } : undefined;
+        deferredActivity = null;
+        sessionRead = refresh ? props.sdk.refreshSession("sessions.list", params) : null;
+        const result = await (sessionRead?.result ?? props.sdk.invoke("sessions.list", params)) as { sessions?: SessionRow[] } | null;
         if (active() && !sessionsStale && scoped === filterAgentId()) {
           const rows = result?.sessions ?? [];
           sessions.set(rows);
@@ -229,21 +274,40 @@ export function Sessions(props: {
       if (active()) error.set((failure as Error).message);
     } finally {
       if (active()) {
+        sessionRead = null;
         loading.set(false);
-        if (sessionsStale) void load(false);
+        if (sessionsStale) invalidate();
       }
     }
   }
 
   // Mutations change titles or membership. Settled turns change activity,
   // message counts, and the last-run disposition for rows already shown.
-  const invalidate = () => { void load(false); };
+  const invalidate = () => { void load(false, true); };
+  const hiddenActivity = () => props.selectedTeam?.() ? null : props.workspace?.selected();
+  effect(() => {
+    const selected = hiddenActivity();
+    if (deferredActivity && deferredActivity !== selected) invalidate();
+  });
   const stopUpdates = props.sdk.on("stream.", ({ topic, data }) => {
-    if (topic === "stream.running_set_changed" || topic === "stream.ask_user" || topic === "stream.clarification_ended") return invalidate();
+    if (topic === "stream.ask_user" || topic === "stream.clarification_ended") return invalidate();
+    if (topic === "stream.running_set_changed") {
+      const selected = hiddenActivity();
+      const running = (data as { running?: unknown } | null)?.running;
+      if (!loading() && selected && Array.isArray(running) && running.every(key => key === selected) &&
+        sessions()?.every(row => row.key === selected || (row.activity?.kind !== "running" && row.activity?.kind !== "queued"))) {
+        deferredActivity = selected;
+      } else invalidate();
+      return;
+    }
     if (topic !== "stream.session_updated" && topic !== "stream.session_receipt_changed") return;
-    const key = (data as { session_key?: unknown } | null)?.session_key;
+    const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
+    const key = update?.session_key;
     if (typeof key !== "string" || !key) return;
-    if ((props.workspace && topic === "stream.session_updated") || sessions()?.some((row) => row.key === key)) invalidate();
+    if (key === hiddenActivity() && (topic === "stream.session_receipt_changed" ||
+      (update?.origin_run_id && update.origin_run_id === props.workspace?.localRun()))) {
+      deferredActivity = key;
+    } else if ((props.workspace && topic === "stream.session_updated") || sessions()?.some((row) => row.key === key)) invalidate();
   });
   const stopApprovals = props.sdk.on("approval.", invalidate);
   // Frames are not replayed: after a gap, a rename made meanwhile is only
@@ -264,6 +328,7 @@ export function Sessions(props: {
   });
   const actionDisabled = () => updating() || (props.workspace?.disabled() ?? false);
   function open(row: SessionRow) {
+    if (desktop) cancelAction();
     if (actionDisabled() || action()) return;
     const name = title(row);
     if (props.workspace) props.workspace.select(row.key, name);
@@ -307,8 +372,129 @@ export function Sessions(props: {
     }
   }
 
+  const today = signal(new Date(Date.now()));
+  if (desktop) {
+    let rollover: ReturnType<typeof setTimeout>;
+    function scheduleMidnight() {
+      const next = new Date(Date.now());
+      next.setHours(24, 0, 0, 0);
+      rollover = setTimeout(() => {
+        today.set(new Date(Date.now()));
+        scheduleMidnight();
+      }, next.getTime() - Date.now());
+    }
+    scheduleMidnight();
+    cleanup(() => clearTimeout(rollover));
+  }
+  const headings = computed(() => {
+    const date = today();
+    const current = localDate(date);
+    const yesterday = localDate(new Date(date.getFullYear(), date.getMonth(), date.getDate() - 1));
+    const result = new Map<string, string>();
+    let previous = "";
+    for (const row of displayedSessions() ?? []) {
+      const time = Date.parse(row.last_active_at ?? "");
+      const day = Number.isFinite(time) ? localDate(new Date(time)) : "";
+      if (day && day !== previous) result.set(row.key, day === current ? label("今天", "Today") :
+        day === yesterday ? label("昨天", "Yesterday") : day);
+      previous = day;
+    }
+    return result;
+  });
+  const cancelAction = () => {
+    if (!action() || updating()) return;
+    action.set(null);
+    error.set(null);
+  };
+  if (desktop) effect(() => {
+    const edit = action();
+    if (!edit || updating()) return;
+    if (!displayedSessions()?.some(row => row.key === edit.key)) {
+      cancelAction();
+      return;
+    }
+    return keymap.bind("escape", cancelAction, { when: "always" });
+  });
+
+  function historyRow(row: () => SessionRow) {
+    const key = row().key;
+    const hovered = signal(false);
+    const focused = signal(false);
+    const edit = () => action()?.key === key ? action()?.kind : null;
+    const armed = () => edit() === "delete";
+    const selected = () => isSelected(key) && !props.selectedTeam?.();
+    const controls = () => hovered() || focused() || selected() || armed();
+    const fallback = computed(() => untitledChat(row()));
+    const name = () => fallback() ?? title(row());
+    const removeLabel = () => armed() ? label(`确认删除 ${name()}`, `Confirm delete ${name()}`)
+      : label(`删除 ${name()}`, `Delete ${name()}`);
+    let remove: ViewRef | undefined;
+    const activateDelete = (clickCount: number) => {
+      if (actionDisabled() || loading() || clickCount > 1) return;
+      if (armed()) {
+        void save();
+        return;
+      }
+      error.set(null);
+      action.set({ key, kind: "delete" });
+      remove?.focus();
+    };
+    return <View>
+      <If when={headings().get(key)}>{day => <Text class="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">{day()}</Text>}</If>
+      <View testID={`history-${key}`} class="relative flex-row items-center rounded-(--radius)" style={{
+        minHeight: navigationRowHeight(props.density?.()), backgroundColor: controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
+      }} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
+        onFocusIn={() => focused.set(true)} onFocusOut={() => {
+          focused.set(false);
+          if (armed()) cancelAction();
+        }}>
+        <If when={edit() === "rename"} else={
+          <View role="button" ref={node => rowRefs.set(key, node)} onLayout={() => focusRow(key)}
+            class={rowActionClass("row")}
+            disabled={actionDisabled()} focusable captureKeys={rowKeys} onKeyDown={event => {
+              if (event.key.toLowerCase() === "enter") {
+                if (!event.repeat) open(row());
+              } else moveFocus(key, event.key);
+            }} onPress={() => open(row())} tooltip={name()}
+            accessibilityLabel={fallback() && props.chinese?.() ? `打开聊天 ${name()}` : `Open chat ${name()}`}
+            accessibilityState={{ selected: selected() }}>
+            <If when={row().activity && !selected()}>
+              <SessionActivityBadge session={key} chinese={() => props.chinese?.() ?? false}
+                foreground={props.sdk.chatForeground} activity={() => row().activity ?? null} />
+            </If>
+            <View class="flex-1 min-w-0" style={controls() ? {
+              maskImage: "linear-gradient(90deg, black 55%, transparent 69%)",
+            } : undefined}>
+              <Text class={`truncate text-sm text-sidebar-foreground ${selected() ? "font-semibold" : ""}`}>{name()}</Text>
+            </View>
+          </View>
+        }>
+          <PanelInput class="flex-1" value={topic()} onChange={({ value }) => topic.set(value)} autoFocus readonly={updating()}
+            accessibilityLabel={label("会话标题", "Conversation title")} submitBehavior="submit" onSubmit={() => void save()} />
+        </If>
+        <If when={controls() && edit() !== "rename"}>
+          <View class="absolute right-1 flex-row items-center">
+            <PanelAction tone="quiet" icon disabled={actionDisabled()} accessibilityLabel={label(`重命名 ${name()}`, `Rename ${name()}`)}
+              onPress={() => { error.set(null); topic.set(fallback() ? "" : title(row())); action.set({ key, kind: "rename" }); }}>
+              <WorkbenchIcon name="edit" color="muted-foreground" />
+            </PanelAction>
+            <View role="button" focusable ref={node => { remove = node; }} disabled={actionDisabled() && !armed()}
+              accessibilityState={{ busy: armed() && updating() }}
+              class={rowActionClass("icon")}
+              accessibilityLabel={removeLabel()} tooltip={removeLabel()} onPress={event => activateDelete(event.clickCount)}
+              captureKeys={["enter", "space"]} onKeyDown={event => {
+                if (!event.repeat && ["enter", "space"].includes(event.key.toLowerCase())) activateDelete(0);
+              }}>
+              <WorkbenchIcon name={armed() ? "check" : "trash"} color={armed() ? "destructive" : "muted-foreground"} />
+            </View>
+          </View>
+        </If>
+      </View>
+    </View>;
+  }
+
   let teamRequest = 0;
-  async function loadTeamGroups() {
+  async function refreshTeams() {
     if (!active()) return;
     const request = ++teamRequest;
     const current = () => active() && request === teamRequest;
@@ -332,11 +518,6 @@ export function Sessions(props: {
     } catch {
       if (current()) teamPreviews.set(new Map());
     }
-  }
-
-  function refreshTeams() {
-    void loadTeamGroups();
-    if (props.workspace) void loadTeamPreviews(props.teamAgent?.() ?? null);
   }
 
   function openTeam(team: TeamConversation) {
@@ -391,9 +572,9 @@ export function Sessions(props: {
   }
 
   void load();
-  if (grouped) void loadTeamGroups();
+  if (grouped) refreshTeams();
   if (props.workspace) effect(() => {
-    const agentId = props.teamAgent?.() ?? null;
+    const agentId = teams()?.length ? props.teamAgent?.() ?? null : null;
     teamPreviews.set(new Map());
     void loadTeamPreviews(agentId);
   });
@@ -440,7 +621,7 @@ export function Sessions(props: {
       <If when={!showTeams() && targetMissing()}>
         <PanelStatus message="That conversation is no longer in your sessions." />
       </If>
-      <If when={action()?.kind === "rename"}>
+      <If when={!desktop && action()?.kind === "rename"}>
         <PanelSection>
           <PanelInput value={topic()} onChange={({ value }) => topic.set(value)}
             accessibilityLabel="Conversation title" onSubmit={() => void save()} />
@@ -451,7 +632,7 @@ export function Sessions(props: {
           </View>
         </PanelSection>
       </If>
-      <If when={action()?.kind === "delete"}>
+      <If when={!desktop && action()?.kind === "delete"}>
         <PanelDialog title="Delete conversation"
           confirm={{ label: "Delete conversation", tone: "danger", disabled: actionDisabled() || loading(), run: save }}
           cancel={{ label: "Cancel", run: () => action.set(null) }}>
@@ -473,7 +654,7 @@ export function Sessions(props: {
       </If>
       <If when={grouped && (displayedTeams()?.length ?? 0) > 0}>
         <View class={`gap-1 border-b ${PANEL_DIVIDER} pb-2`}>
-          <NavigationRow label={label("群聊列表", "Team chat list")} expanded={groupsExpanded()}
+          <NavigationRow density={props.density?.()} label={label("群聊列表", "Team chat list")} expanded={groupsExpanded()}
             onPress={() => groupsExpanded.update(value => !value)}>
             <WorkbenchIcon name={groupsExpanded() ? "expand" : "collapse"} color="muted-foreground" />
             <Text class="text-xs text-muted-foreground">{label("群聊", "Team chats")} {displayedTeams()?.length}</Text>
@@ -497,58 +678,63 @@ export function Sessions(props: {
         <If when={!showTeams() && loading()}><PanelStatus message={label("正在加载会话…", "Loading sessions…")} /></If>
       }>
         {(rows) => (
-          <List
-            ref={(node) => { list = node; }}
-            each={rows()}
-            keyExtractor={(row) => row.key}
-            initialScrollIndex={targetIndex(rows())}
-            empty={<PanelEmpty text={needle() ? label("没有匹配的会话", "No matching conversations") : label("暂无会话", "No sessions yet")} />}
-            class="flex-1"
-          >
-            {(row) => {
-              const key = row().key;
-              cleanup(() => { rowRefs.delete(key); });
-              return <View class={desktop ? "flex-row items-center gap-1" : "flex-row items-center gap-1 border-b border-border"}>
-                <View role="button"
-                  ref={(node) => { rowRefs.set(key, node); }}
-                  onLayout={() => focusRow(key)}
-                  disabled={actionDisabled()}
-                  focusable
-                  captureKeys={rowKeys} onKeyDown={(event) => {
-                    if (event.key.toLowerCase() === "enter") {
-                      if (!event.repeat) open(row());
-                    } else moveFocus(key, event.key);
-                  }}
-                  onPress={() => open(row())}
-                  accessibilityLabel={`Open chat ${title(row())}`}
-                  accessibilityState={{ selected: isSelected(key) }}
-                  class={`flex-1 min-w-0 flex-col items-start gap-1 px-2 py-2 ${rowSurface(isSelected(key))}`}
-                >
-                  <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>{title(row())}</Text>
-                  <View class="flex-row flex-wrap gap-x-2">
-                    <Text class="text-xs tabular-nums text-muted-foreground">{row().message_count ?? 0} messages</Text>
-                    <If when={activity(row().last_active_at)}>{(when) => <Text class="text-xs text-muted-foreground">{when()}</Text>}</If>
-                    <If when={statusLabel(row())}>{(status) => <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{status()}</Text>}</If>
+          <View class="relative flex-1 min-h-0">
+            <List
+              footer={desktop ? <View class="h-6" /> : undefined}
+              ref={(node) => { list = node; }}
+              each={rows()}
+              keyExtractor={(row) => row.key}
+              initialScrollIndex={targetIndex(rows())}
+              empty={<PanelEmpty text={needle() ? label("没有匹配的会话", "No matching conversations") : label("暂无会话", "No sessions yet")} />}
+              class="flex-1"
+            >
+              {(row) => {
+                const key = row().key;
+                cleanup(() => { rowRefs.delete(key); });
+                if (desktop) return historyRow(row);
+                return <View class="flex-row items-center gap-1 border-b border-border">
+                  <View role="button"
+                    ref={(node) => { rowRefs.set(key, node); }}
+                    onLayout={() => focusRow(key)}
+                    disabled={actionDisabled()}
+                    focusable
+                    captureKeys={rowKeys} onKeyDown={(event) => {
+                      if (event.key.toLowerCase() === "enter") {
+                        if (!event.repeat) open(row());
+                      } else moveFocus(key, event.key);
+                    }}
+                    onPress={() => open(row())}
+                    accessibilityLabel={`Open chat ${title(row())}`}
+                    accessibilityState={{ selected: isSelected(key) }}
+                    class={`flex-1 min-w-0 flex-col items-start gap-1 px-2 py-2 ${rowSurface(isSelected(key))}`}
+                  >
+                    <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>{title(row())}</Text>
+                    <View class="flex-row flex-wrap gap-x-2">
+                      <Text class="text-xs tabular-nums text-muted-foreground">{row().message_count ?? 0} messages</Text>
+                      <If when={activity(row().last_active_at)}>{(when) => <Text class="text-xs text-muted-foreground">{when()}</Text>}</If>
+                      <If when={statusLabel(row())}>{(status) => <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{status()}</Text>}</If>
+                    </View>
                   </View>
-                </View>
-                <SessionActivityBadge session={key} chinese={() => props.chinese?.() ?? false}
-                  foreground={props.sdk.chatForeground}
-                  activity={() => props.workspace?.selected() === key && !props.selectedTeam?.() ? null : row().activity ?? null} />
-                <If when={!directory}>
-                  <View class="shrink-0 flex-col">
-                    <PanelAction tone="quiet" icon={desktop} disabled={actionDisabled()} accessibilityLabel={`Rename ${title(row())}`}
-                      onPress={() => { topic.set(title(row())); action.set({ key, kind: "rename" }); }}>
-                      <Text class="text-xs text-muted-foreground">{desktop ? "✎" : "Rename"}</Text>
-                    </PanelAction>
-                    <PanelAction tone="quiet" icon={desktop} disabled={actionDisabled()} accessibilityLabel={`Delete ${title(row())}`}
-                      onPress={() => action.set({ key, kind: "delete" })}>
-                      <Text class="text-xs text-muted-foreground">{desktop ? "×" : "Delete"}</Text>
-                    </PanelAction>
-                  </View>
-                </If>
-              </View>;
-            }}
-          </List>
+                  <SessionActivityBadge session={key} chinese={() => props.chinese?.() ?? false}
+                    foreground={props.sdk.chatForeground}
+                    activity={() => props.workspace?.selected() === key && !props.selectedTeam?.() ? null : row().activity ?? null} />
+                  <If when={!directory}>
+                    <View class="shrink-0 flex-col">
+                      <PanelAction tone="quiet" disabled={actionDisabled()} accessibilityLabel={`Rename ${title(row())}`}
+                        onPress={() => { topic.set(title(row())); action.set({ key, kind: "rename" }); }}>
+                        <Text class="text-xs text-muted-foreground">Rename</Text>
+                      </PanelAction>
+                      <PanelAction tone="quiet" disabled={actionDisabled()} accessibilityLabel={`Delete ${title(row())}`}
+                        onPress={() => action.set({ key, kind: "delete" })}>
+                        <Text class="text-xs text-muted-foreground">Delete</Text>
+                      </PanelAction>
+                    </View>
+                  </If>
+                </View>;
+              }}
+            </List>
+            <If when={desktop}><EdgeFade edge="bottom" height={24} color={token("ground-4")} /></If>
+          </View>
         )}
       </If>
       <If when={managing()}>{group => <PanelSheet title={label("Manage team chat", "管理群聊")} height="tall" close={closeManagement}

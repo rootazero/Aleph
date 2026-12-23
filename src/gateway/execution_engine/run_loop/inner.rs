@@ -373,7 +373,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             None => t,
         };
         let mut t = t
-            .with_parent_agent_id(request.session_key.agent_id().to_string())
+            .with_parent_agent_id(request.execution_key().agent_id().to_string())
             .with_parent_session_id(request.session_key.to_key_string())
             .with_provider_overrides(agent_overrides)
             .with_sandbox_factory(orchestrator.sandbox_factory.clone());
@@ -526,6 +526,29 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         Ok(t.with_session_mode(session_mode))
     }
 
+    async fn batch_admission(
+        &self,
+        request: &RunRequest,
+        agent: &AgentInstance,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::agents::subagent_tool::BackgroundLaunchError,
+    > {
+        use crate::agents::subagent_tool::BackgroundLaunchError;
+        let key = &request.session_key;
+        if !crate::gateway::handoff::desktop_key(key) {
+            return Ok(None);
+        }
+        let permit = self
+            .session_run_registry
+            .lock_admission(&key.to_key_string())
+            .await;
+        crate::gateway::handoff::check_registered_turn(key, &request.run_id, agent)
+            .await
+            .map_err(|_| BackgroundLaunchError::Cancelled)?;
+        Ok(Some(permit))
+    }
+
     pub(in crate::gateway::execution_engine) async fn launch_native_loop_batch_item(
         &self,
         request: &RunRequest,
@@ -541,7 +564,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if cancel.is_cancelled() {
             return Err(ExecutionError::Cancelled);
         }
-        if request.session_key.agent_id() != agent.id() || super::request_scope(request).is_none() {
+        if request.execution_key().agent_id() != agent.id()
+            || super::request_scope(request).is_none()
+        {
             return Err(ExecutionError::Failed(
                 "native batch requires the authorized session and agent".into(),
             ));
@@ -621,7 +646,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     None,
                     Some(context.without_telecom_authority()),
                     hook_executor,
-                    request.session_key.to_key_string(),
+                    request.execution_key().to_key_string(),
                     policy,
                     turn.tier,
                     true,
@@ -648,13 +673,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .map(|value| serde_json::from_str(value))
                 .transpose()
                 .map_err(|_| ExecutionError::Failed("Invalid workflow role".into()))?;
-            tool.launch_supervised(dispatch_id, input, pin.as_ref(), cancel)
-                .await
-                .map_err(|error| match error {
-                    BackgroundLaunchError::BeforeDispatch(reason) => ExecutionError::Failed(reason),
-                    BackgroundLaunchError::ExistingDispatch => ExecutionError::DeliveryUnconfirmed,
-                    BackgroundLaunchError::Cancelled => ExecutionError::Cancelled,
-                })
+            tool.launch_supervised(
+                dispatch_id,
+                input,
+                pin.as_ref(),
+                cancel,
+                tool.acquire_worker(cancel),
+                self.batch_admission(request, agent),
+            )
+            .await
+            .map_err(|error| match error {
+                BackgroundLaunchError::BeforeDispatch(reason) => ExecutionError::Failed(reason),
+                BackgroundLaunchError::ExistingDispatch => ExecutionError::DeliveryUnconfirmed,
+                BackgroundLaunchError::Cancelled => ExecutionError::Cancelled,
+            })
         };
 
         super::with_request_scope(
@@ -1092,7 +1124,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         // Load conversation history from session (for multi-turn context)
         let before_compress = tokio::time::Instant::now();
-        let history = if continuing {
+        let original_history = crate::gateway::handoff::guard::original_turn(&request.session_key);
+        let history = if continuing || !original_history {
             Vec::new()
         } else if let Some(ref sc) = self.session_compactor {
             sc.prepare_history(
@@ -1117,7 +1150,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // interceptors contribute context. SessionStart ignores block/deny,
         // matching Claude Code.
         let mut session_start_blocks: Vec<String> = Vec::new();
-        if !continuing && history.is_empty() {
+        if !continuing && original_history && history.is_empty() {
             let blocks = fire_session_start(
                 extension_manager.as_deref(),
                 hook_executor.as_deref(),
@@ -1498,7 +1531,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     None,
                     Some(turn_context.clone().without_telecom_authority()),
                     hook_executor.clone(),
-                    hook_session_id.clone(),
+                    request.execution_key().to_key_string(),
                     turn_permissions
                         .explicit
                         .as_ref()
@@ -1595,7 +1628,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 Some(subagent_tool),
                 Some(turn_context.clone()),
                 hook_executor.clone(),
-                hook_session_id.clone(),
+                request.execution_key().to_key_string(),
                 turn_permissions.explicit.clone(),
                 exec_tier,
                 unattended,
@@ -1649,7 +1682,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .await
                     .map(|h| h == 0)
                     .unwrap_or(false);
-                if events_empty {
+                if original_history && events_empty {
                     if let Ok(legacy_msgs) = agent
                         .session_store()
                         .get_history(&request.session_key, None)
@@ -1670,7 +1703,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // session event log already holds the full trajectory. The
             // `ResumeCoordinator` sets `metadata["resume"] = "true"`; the
             // harness bridge then skips seeding and replays the log.
-            let flow_input = if continuing || request.is_resume() {
+            let retry = attempt > 1
+                && crate::gateway::handoff::AdmittedTurn::capture(run_id, &request.session_key)
+                    .is_some();
+            let resume = continuing || request.is_resume() || retry;
+            let flow_input = if resume {
                 crate::orchestrator::FlowInput::Resume
             } else if pending_media.is_some() || !attachment_markers.is_empty() {
                 // Prior turns already exist in the event log. Seed only this
@@ -1781,7 +1818,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     exec_tier: Some(exec_tier),
                     session_mode: Some(session_mode),
                     mode_route_reason: decision.reason.clone(),
-                    human_turn: super::super::turn_mode::is_human_turn(request),
+                    human_turn: !resume && super::super::turn_mode::is_human_turn(request),
                     mode_binding: decision.binding.clone(),
                     mode_instruction: decision.instruction.clone(),
                     //   - `memory_mode` is the mode `prompt_build` gates the
@@ -1858,7 +1895,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 run_id,
                 cancel_token.clone(),
                 locale,
-                &output.occupancy,
+                &output,
                 // Whether THIS attempt still has a successor. It gates whether a
                 // transient failure gets to broadcast a terminal frame: the last
                 // attempt's failure is the run's answer, an earlier one's is not.
@@ -2362,3 +2399,64 @@ pub(super) fn mcp_handler_admitted(
 
 /// Shared MCP-server visibility derivation used by the run loop and MCP face.
 pub(super) use crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers;
+
+#[cfg(test)]
+#[tokio::test]
+async fn batch_revoked_while_waiting_for_worker_never_registers() {
+    use super::super::tests::{gate_test_request, test_engine};
+    use crate::agents::subagent_tool::{BackgroundLaunchError, SubagentTool};
+    use crate::gateway::{
+        handoff::{AdmittedTurn, HandoffFixture},
+        subagents::Lease,
+    };
+
+    let (fixture, turn) = HandoffFixture::switched().await;
+    let agent = fixture.agents.get("second").await.unwrap();
+    let request = gate_test_request(&fixture.key, "batch-wake");
+    let engine = test_engine();
+    let tracker = engine.subagents.tracker().clone();
+    let tool = engine.subagents.attach(
+        SubagentTool::for_batch_test(tracker.clone(), &fixture.key.to_key_string())
+            .with_parent_agent_id("second".to_owned()),
+        &request.run_id,
+    );
+    let (lease, mut started) = Lease::for_test();
+    let cancel = CancellationToken::new();
+    let dispatch = uuid::Uuid::new_v4().to_string();
+    let input = serde_json::json!({"task":"review", "context":"summary"});
+    let (entered, mut acquiring) = tokio::sync::oneshot::channel();
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let acquire = async {
+        entered.send(()).unwrap();
+        waiting.await.unwrap();
+        Ok(lease)
+    };
+    let launch = AdmittedTurn::scope(
+        Some(turn),
+        request.run_id.clone(),
+        tool.launch_supervised(
+            &dispatch,
+            &input,
+            None,
+            &cancel,
+            acquire,
+            engine.batch_admission(&request, &agent),
+        ),
+    );
+    tokio::pin!(launch);
+    assert!(futures::poll!(&mut launch).is_pending());
+    acquiring.try_recv().unwrap();
+    assert!(
+        fixture
+            .agents
+            .set_allowed_users("second", Some(vec!["bob".into()]))
+            .await
+    );
+    release.send(()).unwrap();
+    assert!(matches!(
+        launch.await,
+        Err(BackgroundLaunchError::Cancelled)
+    ));
+    assert!(tracker.flat_nodes(None).is_empty());
+    assert!(started().is_none());
+}

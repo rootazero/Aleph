@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelRow, PanelSection, PanelStatus } from "../ui";
+import { PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelRow, PanelSection, PanelStatus, touchLayout } from "../ui";
 import { TerminalSettings } from "./TerminalSettings";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
@@ -264,7 +264,7 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
   void refreshGrants();
   return (
     <View class="gap-4">
-      <PanelHeading level={1}>{t("Policies", "策略")}</PanelHeading>
+      <If when={touchLayout()}><PanelHeading level={1}>{t("Policies", "策略")}</PanelHeading></If>
       <If when={canEdit()}><TerminalSettings sdk={sdk} chinese={chinese} /></If>
       <PanelSection title="Standing execution grants">
         <PanelRow><PanelAction label="Refresh standing grants" disabled={grantsPending()}

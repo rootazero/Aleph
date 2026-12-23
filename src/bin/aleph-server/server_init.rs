@@ -183,6 +183,13 @@ where
         return alephcore::gateway::visibility::not_found_response(request.id);
     }
 
+    if alephcore::gateway::handlers::chat::requires_chat_admission(&session_key) {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Independent chats require chat.send",
+        );
+    }
     let accepted_at = chrono::Utc::now().to_rfc3339();
 
     // Resolve agent from session_key (which encodes the correct agent_id)
@@ -313,7 +320,6 @@ pub async fn handle_chat_send_with_engine<P, R>(
     shell_owners: Option<PanelShellOwners>,
     engine: Arc<ExecutionEngine<P, R>>,
     event_bus: Arc<GatewayEventBus>,
-    router: Arc<AgentRouter>,
     agent_registry: Arc<AgentRegistry>,
     app_config: Arc<tokio::sync::RwLock<alephcore::Config>>,
     _workspace_manager: Option<Arc<alephcore::gateway::AgentEnvStore>>,
@@ -348,6 +354,8 @@ where
         pub message_id: Option<String>,
     }
 
+    #[cfg(feature = "handoff-bench")]
+    let install_timer = alephcore::gateway::handlers::chat::chat_send_timer();
     let catalog = request
         .params
         .as_ref()
@@ -394,12 +402,8 @@ where
     if let Err(error) = decoded.validate_queue_params() {
         return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error);
     }
-    let ChatSendParams {
-        agent: params,
-        run_only,
-        queue_mode,
-        interrupt_run_id,
-    } = decoded;
+    let queue_mode = decoded.queue_mode;
+    let params = &decoded.agent;
     let queue_controls = chat_queue_controls_available();
     if queue_mode.is_some() && !queue_controls {
         return alephcore::gateway::JsonRpcResponse::error(
@@ -420,16 +424,22 @@ where
     // Generate run ID
     let run_id = uuid::Uuid::new_v4().to_string();
 
-    // Resolve session key (with explicit agent_id from Panel if provided)
-    let session_key = router
-        .route(
-            params.session_key.as_deref(),
-            params.channel.as_deref(),
-            None,
-            params.agent_id.as_deref(),
-        )
-        .await;
-
+    let route = match run_manager.route_chat(&decoded).await {
+        Ok(route) => route,
+        Err(error) => return error.into_response(request.id),
+    };
+    let session_key = route.session_key;
+    let mut admission = route.admission;
+    #[cfg(feature = "handoff-bench")]
+    {
+        admission = admission.map(install_timer);
+    }
+    let ChatSendParams {
+        agent: params,
+        run_only,
+        interrupt_run_id,
+        ..
+    } = decoded;
     let session_key_str = session_key.to_key_string();
 
     // P1 visibility chokepoint: a caller-supplied session_key that already
@@ -493,10 +503,10 @@ where
             );
         }
 
-        // Resolve agent from session_key (which now encodes the correct agent_id)
-        let resolved_agent_id = session_key.agent_id().to_string();
-
-        let agent = {
+        let agent = if let Some(admission) = admission.as_ref() {
+            admission.agent()
+        } else {
+            let resolved_agent_id = session_key.agent_id().to_string();
             let agent_opt = agent_registry.get(&resolved_agent_id).await;
             match agent_opt.or(agent_registry.get_default().await) {
                 Some(a) => a,
@@ -566,21 +576,22 @@ where
             );
         }
 
-        // Publish the addressed session before acknowledging success. The request
-        // scope is derived from the same metadata used by the queued engine, so
-        // the returned incumbent is the canonical ownership record rather than a
-        // second readiness flag.
-        let metadata = match alephcore::gateway::execution_engine::prepare_session_for_run(
-            &agent,
-            &run_request,
-        )
-        .await
-        {
-            Ok(metadata) if alephcore::gateway::visibility::session_visible(&metadata) => metadata,
-            Ok(_) => return alephcore::gateway::visibility::not_found_response(request.id),
-            Err(_) => return session_preparation_error_response(request.id),
+        let metadata = if let Some(first) = admission.as_ref().and_then(|a| a.first_session()) {
+            first.clone()
+        } else {
+            match alephcore::gateway::execution_engine::prepare_session_for_run(
+                &agent,
+                &run_request,
+            )
+            .await
+            {
+                Ok(metadata) if alephcore::gateway::visibility::session_visible(&metadata) => {
+                    metadata
+                }
+                Ok(_) => return alephcore::gateway::visibility::not_found_response(request.id),
+                Err(_) => return session_preparation_error_response(request.id),
+            }
         };
-        let _ = metadata;
         let slash_workspace = run_request
             .workspace_path()
             .map(std::path::Path::to_path_buf);
@@ -614,10 +625,11 @@ where
                 return response;
             }
         }
-        let accepted = match alephcore::gateway::handlers::agent::accept_message(
+        let accepted = match alephcore::gateway::handlers::agent::accept_chat_message(
             &run_request,
             &metadata,
             retry.as_deref(),
+            admission.as_ref(),
         ) {
             Ok(message) => message,
             Err(error) => {
@@ -628,71 +640,84 @@ where
                 )
             }
         };
+        if let Some(admission) = &mut admission {
+            if let Err(error) = admission.publish_first_send(&run_request, &event_bus).await {
+                return error.into_response(request.id);
+            }
+        }
         let message_id = accepted.message_id();
-        accepted
-            .scope(async {
-                // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
-                if let Some(mode) = queue_mode {
-                    if let Err(error) = spawn_panel_draft(
-                        engine,
-                        run_request,
-                        agent,
-                        emitter,
-                        busy_cfg,
-                        locale,
-                        mode,
-                        interrupt_run_id.as_deref(),
-                        run_only.then_some(run_manager.as_ref()),
-                        shell_owners,
-                    )
-                    .await
-                    {
-                        return alephcore::gateway::JsonRpcResponse::error(
-                            request.id,
-                            INVALID_PARAMS,
-                            error,
-                        );
-                    }
-                } else if run_only {
-                    spawn_queued_chat_run(
-                        engine.clone(),
-                        run_request,
-                        agent,
-                        emitter,
-                        busy_cfg,
-                        locale,
-                        "Chat run",
-                        &run_manager,
-                        shell_owners,
-                    )
-                    .await;
-                } else {
-                    spawn_panel_queued_run(
-                        engine.clone(),
-                        run_request,
-                        agent,
-                        emitter,
-                        busy_cfg,
-                        locale,
-                        "Chat run",
-                        shell_owners,
+        let agent_binding = admission.as_ref().map(|a| a.binding());
+        let registration_id = run_id.clone();
+        let registration = accepted.scope(async {
+            // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
+            if let Some(mode) = queue_mode {
+                if let Err(error) = spawn_panel_draft(
+                    engine,
+                    run_request,
+                    agent,
+                    emitter,
+                    busy_cfg,
+                    locale,
+                    mode,
+                    interrupt_run_id.as_deref(),
+                    run_only.then_some(run_manager.as_ref()),
+                    shell_owners,
+                )
+                .await
+                {
+                    return alephcore::gateway::JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        error,
                     );
                 }
+            } else if run_only {
+                spawn_queued_chat_run(
+                    engine.clone(),
+                    run_request,
+                    agent,
+                    emitter,
+                    busy_cfg,
+                    locale,
+                    "Chat run",
+                    &run_manager,
+                    shell_owners,
+                )
+                .await;
+            } else {
+                spawn_panel_queued_run(
+                    engine.clone(),
+                    run_request,
+                    agent,
+                    emitter,
+                    busy_cfg,
+                    locale,
+                    "Chat run",
+                    shell_owners,
+                );
+            }
 
-                // Auto-topic generation is now handled by ExecutionEngine on first message
+            // Auto-topic generation is now handled by ExecutionEngine on first message
 
-                // Return immediate response
-                let result = ChatSendResult {
-                    message_id,
-                    run_id,
-                    session_key: session_key_str,
-                    streaming: stream,
-                    queue_controls,
-                };
+            // Return immediate response
+            let result = ChatSendResult {
+                message_id,
+                run_id,
+                session_key: session_key_str,
+                streaming: stream,
+                queue_controls,
+            };
 
-                alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))
-            })
-            .await
+            let mut receipt = json!(result);
+            if let Some(binding) = agent_binding {
+                receipt["agent_binding"] = json!(binding);
+            }
+            alephcore::gateway::JsonRpcResponse::success(request.id, receipt)
+        });
+        match admission {
+            Some(admission) => admission.register(registration_id, registration).await,
+            None => registration.await,
+        }
     };
     alephcore::gateway::handlers::coordination::ChatOrigin::Personal(route_store.as_ref())
         .dispatch(rpc_id, reply, &route_session, None, send)
@@ -757,5 +782,227 @@ mod tests {
                  must call {guard} before doing so (final-review C1)"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn handoff_admission_real_send_rejects_stale_before_registration_and_accepts_current() {
+        use super::*;
+        use alephcore::gateway::{
+            agent_instance::AgentInstanceConfig,
+            caller_identity::{CALLER_ROLE, CALLER_USER, CALLER_VERIFIED_USER},
+            handlers::{chat::handle_switch_agent, session::handle_create_db},
+            protocol::JsonRpcRequest,
+            session_store::{
+                file_backend::{FileSessionStore, FileSessionStoreConfig},
+                SessionStore,
+            },
+        };
+        use serde_json::{json, Value};
+        let root = tempfile::tempdir().unwrap();
+        // The receipt key belongs to the process home. Isolate it from other tests.
+        const CHILD: &str = "ALEPH_TEST_HANDOFF_SEND";
+        if std::env::var_os(CHILD).is_none() {
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--test-threads=1"])
+                .env(CHILD, "1")
+                .env("ALEPH_HOME", root.path())
+                .env("HOME", root.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        struct NoTools;
+        impl alephcore::executor::ToolRegistry for NoTools {
+            fn get_tool(&self, _: &str) -> Option<&alephcore::tool_metadata::UnifiedTool> {
+                None
+            }
+            fn execute_tool(
+                &self,
+                _: &str,
+                _: Value,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = alephcore::error::Result<Value>> + Send + '_>,
+            > {
+                unreachable!("admission does not invoke tools")
+            }
+        }
+        // The isolated server must have the same journal as a booted Gateway.
+        let journal = rusqlite::Connection::open_in_memory().unwrap();
+        alephcore::session::store::migrate_add_session_events(&journal).unwrap();
+        let events = Arc::new(alephcore::session::store::SqliteEventStore::new(journal));
+        alephcore::session::service::set_global_session_service(Arc::new(
+            alephcore::session::InProcessActorSessionService::new(events),
+        ));
+        let sessions: Arc<dyn SessionStore> = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: root.path().join("chats"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let agents = Arc::new(AgentRegistry::new());
+        for id in ["main", "second"] {
+            agents
+                .register_config(
+                    AgentInstanceConfig {
+                        agent_id: id.into(),
+                        workspace: root.path().join(id),
+                        agent_dir: root.path().join("agents").join(id),
+                        ..Default::default()
+                    },
+                    sessions.clone(),
+                )
+                .await;
+        }
+        let providers = Arc::new(alephcore::thinker::SingleProviderRegistry::new(
+            alephcore::providers::create_mock_provider(),
+        ));
+        let engine = Arc::new(ExecutionEngine::new(
+            Default::default(),
+            providers.clone(),
+            Arc::new(NoTools),
+        ));
+        let bus = Arc::new(GatewayEventBus::new());
+        let router = Arc::new(AgentRouter::new());
+        let runs = Arc::new(
+            AgentRunManager::new(router, bus.clone(), agents.clone(), engine.clone())
+                .with_session_store(sessions.clone()),
+        );
+        let request =
+            |method: &str, params| JsonRpcRequest::with_id(method, Some(params), json!(1));
+        let tasks = Arc::new(
+            alephcore::tasks::coordination::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            ),
+        );
+        let check = async {
+            let dispatch = |params| {
+                handle_chat_send_with_engine(
+                    request("chat.send", params),
+                    None,
+                    engine.clone(),
+                    bus.clone(),
+                    agents.clone(),
+                    Arc::new(tokio::sync::RwLock::new(Default::default())),
+                    None,
+                    providers.clone(),
+                    sessions.clone(),
+                    None,
+                    runs.clone(),
+                    (None, tasks.clone()),
+                )
+            };
+            for params in [
+                json!({"message":"hi", "independent_chat":true,
+                    "model_override":{"kind":"qualified","provider":"missing","model":"removed"}}),
+                json!({"message":"/workflow run", "independent_chat":true}),
+            ] {
+                assert!(dispatch(params).await.error.is_some());
+                assert!(sessions
+                    .list_sessions(Default::default())
+                    .await
+                    .unwrap()
+                    .is_empty());
+            }
+            let first = dispatch(json!({"message":"hello", "independent_chat":true}))
+                .await
+                .result
+                .unwrap();
+            let first_key = first["session_key"].as_str().unwrap();
+            let original = first["message_id"].as_str().unwrap();
+            let retry = |revision| {
+                json!({"message":"hello", "session_key":first_key,
+                "expected_revision":revision, "retry_message_id":original})
+            };
+            assert_eq!(
+                dispatch(retry(0)).await.result.unwrap()["message_id"],
+                original
+            );
+            // Install later revisions without depending on the mock worker's completion time.
+            for (revision, agent) in [(1, "second"), (2, "main")] {
+                sessions
+                    .switch_chat_agent(&aleph_protocol::chat_handoff::SwitchAgent {
+                        session_key: first_key.into(),
+                        agent_id: agent.into(),
+                        expected_revision: revision - 1,
+                        request_id: format!("retry-{revision}"),
+                    })
+                    .await
+                    .unwrap();
+                assert!(dispatch(retry(revision)).await.error.is_some());
+                let fallback = alephcore::gateway::handlers::chat::handle_send(
+                    request("chat.send", retry(revision)),
+                    runs.clone(),
+                )
+                .await;
+                assert!(fallback.error.is_some());
+                let fresh = dispatch(json!({"message":"hello", "session_key":first_key,
+                    "expected_revision":revision}))
+                .await
+                .result
+                .unwrap();
+                assert_eq!(fresh["agent_binding"]["agent_id"], agent);
+                assert_ne!(fresh["message_id"].as_str().unwrap(), original);
+            }
+            let created = handle_create_db(
+                request("session.create", json!({"independent_chat":true})),
+                sessions.clone(),
+                Some(runs.clone()),
+            )
+            .await
+            .result
+            .unwrap();
+            let key = created["session_key"].as_str().unwrap();
+            let changed = handle_switch_agent(request("chat.switch_agent", json!({"session_key":key, "agent_id":"second", "expected_revision":0, "request_id":"change"})), runs.clone()).await.result.unwrap();
+            agents.remove("main").await;
+            let send = |expected| {
+                handle_chat_send_with_engine(
+                    request(
+                        "chat.send",
+                        json!({"session_key":key, "message":"hello", "expected_revision":expected}),
+                    ),
+                    None,
+                    engine.clone(),
+                    bus.clone(),
+                    agents.clone(),
+                    Arc::new(tokio::sync::RwLock::new(Default::default())),
+                    None,
+                    providers.clone(),
+                    sessions.clone(),
+                    None,
+                    runs.clone(),
+                    (None, tasks.clone()),
+                )
+            };
+            assert_eq!(
+                send(0).await.error.unwrap().data.unwrap()["reason"],
+                "conflict"
+            );
+            assert!(alephcore::gateway::busy_queue::pending_for(key).is_empty());
+            assert!(runs.active_run_for_session(key).is_none());
+            let accepted = send(1).await.result.unwrap();
+            assert_eq!(accepted["agent_binding"], changed);
+            assert_eq!(accepted["agent_binding"]["agent_id"], "second");
+            assert_eq!(accepted["session_key"], key);
+            assert!(accepted["run_id"].is_string());
+        };
+        alephcore::scope::with_scope(
+            Some(alephcore::scope::ScopeAttribution::personal("alice")),
+            CALLER_ROLE.scope(
+                Some("member".into()),
+                CALLER_USER.scope(
+                    Some("alice".into()),
+                    CALLER_VERIFIED_USER.scope(Some("alice".into()), check),
+                ),
+            ),
+        )
+        .await;
     }
 }

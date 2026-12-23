@@ -632,9 +632,8 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
         .unwrap_or_else(|_| panic!("install fixture orchestrator"));
     let mut router = AgentRouter::new();
     router.set_session_store(store.clone());
-    let router = Arc::new(router);
     let runs = Arc::new(AgentRunManager::new(
-        router.clone(),
+        Arc::new(router),
         bus.clone(),
         agents.clone(),
         engine.clone(),
@@ -670,7 +669,6 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                 Some(owners.clone()),
                 engine.clone(),
                 bus.clone(),
-                router.clone(),
                 agents.clone(),
                 config.clone(),
                 None,

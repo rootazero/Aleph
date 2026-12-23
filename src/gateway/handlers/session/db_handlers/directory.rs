@@ -355,6 +355,15 @@ pub(crate) async fn commit_directory(
     bus: Option<&GatewayEventBus>,
 ) -> Result<DirectoryBinding, SessionStoreError> {
     let next = store.compare_directory(key, expected, selection).await?;
+    directory_committed(key, &next, bus);
+    Ok(next)
+}
+
+pub(crate) fn directory_committed(
+    key: &SessionKey,
+    next: &DirectoryBinding,
+    bus: Option<&GatewayEventBus>,
+) {
     if let Some(bus) = bus {
         let _ = bus.publish_json(&TopicEvent::new(
             "sessions.directory.changed",
@@ -371,7 +380,6 @@ pub(crate) async fn commit_directory(
             register_recent(&path, owner.as_deref(), bus.as_ref(), &session, revision);
         });
     }
-    Ok(next)
 }
 
 fn register_recent(

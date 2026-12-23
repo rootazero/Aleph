@@ -1,3 +1,6 @@
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -24,6 +27,43 @@ class NshWebNonceTests(unittest.TestCase):
             for extension in (".br", ".gz"):
                 file.with_name(file.name + extension).write_bytes(b"stale compressed body")
         return index, root, runtime
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("cargo"), "requires Bash and Cargo")
+    def test_stage_core_from_clean_nsh_010_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in ("nsh_web_package.sh", "patch_nsh_web_nonce.py"):
+                shutil.copy(Path(__file__).resolve().parents[1] / name, scripts)
+            (root / "Cargo.lock").write_text("version = 4\n")
+            fixture = root / "fixture"
+            fixture.mkdir()
+            self.fixture(fixture)
+            nsh = root / "nsh"
+            nsh.write_text('''#!/usr/bin/env bash
+set -eu
+workspace=interfaces/panel/.nsh/rust-describe
+case "$1" in
+    check)
+        mkdir -p "$workspace/src"
+        touch "$workspace/src/lib.rs"
+        printf '[package]\\nname = "panel-web"\\nversion = "0.1.0"\\n' > "$workspace/Cargo.toml" ;;
+    --version) echo 'nsh 0.10.0' ;;
+    package)
+        grep -q 'name = "panel-web"' "$workspace/Cargo.lock"
+        mkdir -p "$5"
+        mv fixture "$5/Aleph Panel" ;;
+    *) exit 2 ;;
+esac
+''')
+            nsh.chmod(0o755)
+            env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"], CARGO_NET_OFFLINE="true")
+            subprocess.run(["bash", "scripts/nsh_web_package.sh", "--stage-core"], cwd=root, env=env, check=True)
+            staged = root / "target/nsh-web-panel"
+            self.assertIn(b"data-aleph-nsh-boot", (staged / "index.html").read_bytes())
+            runtime, = staged.glob("browser.*/runtime.js")
+            self.assertIn(b"?.nonce", runtime.read_bytes())
 
     def test_patch_readdresses_assets_and_removes_stale_bodies(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -465,12 +465,13 @@ impl AiProvider for OllamaProvider {
                 "Sending chat request to Ollama"
             );
 
-            let response = self
+            let request = self
                 .client
                 .post(&self.endpoint)
                 .header("Content-Type", "application/json")
-                .json(&body)
-                .send()
+                .json(&body);
+            crate::providers::dispatch::before_attempt().await?;
+            let response = request.send()
                 .await
                 .map_err(|e| {
                     if e.is_timeout() {

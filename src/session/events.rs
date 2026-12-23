@@ -392,6 +392,35 @@ pub enum RunOutcome {
     Abandoned,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffInput {
+    #[default]
+    Unverified,
+    Human,
+    FastCommand,
+    Steering,
+}
+
+impl HandoffInput {
+    fn is_unverified(&self) -> bool {
+        *self == Self::Unverified
+    }
+}
+
+/// Identity admitted for this run. A replay must recheck ownership and binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunHandoff {
+    #[serde(default, skip_serializing_if = "HandoffInput::is_unverified")]
+    pub input: HandoffInput,
+    pub agent_id: String,
+    pub revision: u64,
+    pub owner_user_id: String,
+    /// Input boundary for recovery, independent of new human ingress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_turn_id: Option<TurnId>,
+}
+
 /// The session-knob envelope a run started under, frozen onto its
 /// `RunStarted` marker so a resume replays the crashed run's configuration
 /// instead of re-deriving it from whatever the knobs say now.
@@ -418,6 +447,8 @@ pub enum RunOutcome {
 /// which `ResumeReport::unsnapshotted` counts rather than papers over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunEnvelopeSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<RunHandoff>,
     /// `ExecTier::id()` — the tier the run was executing under. On resume this
     /// is a **ceiling**, never a request: recovery may only tighten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,7 +536,8 @@ impl RunEnvelopeSnapshot {
     /// one means the capture happened and the gateway had resolved nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.exec_tier.is_none()
+        self.handoff.is_none()
+            && self.exec_tier.is_none()
             && self.session_mode.is_none()
             && self.mode_route_reason.is_none()
             && self.human_turn_id.is_none()
@@ -611,7 +643,9 @@ pub enum SessionEvent {
     SeedProvenance {
         /// `turn_id` of the seed `UserMessage` this marker vouches for.
         turn_id: TurnId,
-        /// Gateway run receipt for a single attachment seed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<RunHandoff>,
+        /// Gateway receipt for an admitted chat or a single attachment seed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_run_id: Option<String>,
         /// Identity issued by the session wakeup store before Gateway admission.
@@ -634,6 +668,11 @@ pub enum SessionEvent {
     TurnStarted {
         turn_id: TurnId,
         trigger: TurnTrigger,
+        at: Timestamp,
+    },
+    /// Request a model-only reminder for the matching steering input in this turn.
+    ScratchpadReconcile {
+        turn_id: TurnId,
         at: Timestamp,
     },
     UserMessage {
@@ -726,6 +765,8 @@ pub enum SessionEvent {
     AssistantRunMeta {
         turn_id: TurnId,
         run_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author_agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_tokens: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1050,6 +1091,7 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         // losing both reads "no unanswered seed" (Clean) — the safe side.
         | SessionEvent::SeedProvenance { .. }
         | SessionEvent::TurnStarted { .. }
+        | SessionEvent::ScratchpadReconcile { .. }
         | SessionEvent::AssistantMessage { .. }
         | SessionEvent::AssistantRunMeta { .. }
         | SessionEvent::SystemMessage { .. }
@@ -1161,6 +1203,7 @@ pub(crate) mod fixtures {
             (
                 "SeedProvenance",
                 SessionEvent::SeedProvenance {
+                    handoff: None,
                     turn_id: t,
                     source_run_id: None,
                     loop_wakeup: None,
@@ -1176,6 +1219,10 @@ pub(crate) mod fixtures {
                     trigger: TurnTrigger::SubagentRequest,
                     at: 0,
                 },
+            ),
+            (
+                "ScratchpadReconcile",
+                SessionEvent::ScratchpadReconcile { turn_id: t, at: 0 },
             ),
             (
                 "UserMessage",
@@ -1324,6 +1371,7 @@ pub(crate) mod fixtures {
                 SessionEvent::AssistantRunMeta {
                     turn_id: t,
                     run_id: "r".into(),
+                    author_agent_id: None,
                     context_tokens: Some(0),
                     context_window: Some(0),
                     total_tokens: Some(0),
@@ -1520,6 +1568,7 @@ mod tests {
         use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker as M;
         let t = uuid::Uuid::new_v4();
         let ev = SessionEvent::SeedProvenance {
+            handoff: None,
             turn_id: t,
             source_run_id: Some("attachment-run".into()),
             loop_wakeup: None,
@@ -1555,6 +1604,7 @@ mod tests {
             other => panic!("expected SeedProvenance, got {other:?}"),
         }
         let legacy = SessionEvent::SeedProvenance {
+            handoff: None,
             turn_id: t,
             source_run_id: None,
             loop_wakeup: None,
@@ -1879,6 +1929,7 @@ mod tests {
             at: 1_700_000_000_000,
             project_root: Some("/p".into()),
             envelope: Some(RunEnvelopeSnapshot {
+                handoff: None,
                 exec_tier: Some("full".into()),
                 session_mode: Some("code".into()),
                 mode_route_reason: Some("model".into()),
@@ -1991,6 +2042,13 @@ mod tests {
     fn the_envelope_carries_exactly_the_published_knob_keys() {
         use crate::gateway::resume_coordinator::RUN_ENVELOPE_FACT_KEYS;
         let all = RunEnvelopeSnapshot {
+            handoff: Some(RunHandoff {
+                input: HandoffInput::Human,
+                agent_id: "second".into(),
+                revision: 1,
+                owner_user_id: "owner".into(),
+                seed_turn_id: Some(TurnId::nil()),
+            }),
             exec_tier: Some("a".into()),
             session_mode: Some("b".into()),
             mode_route_reason: Some("model".into()),
@@ -2212,6 +2270,7 @@ mod tests {
         let meta = SessionEvent::AssistantRunMeta {
             turn_id: uuid::Uuid::new_v4(),
             run_id: "r-no-gauge".into(),
+            author_agent_id: None,
             context_tokens: None,
             context_window: None,
             total_tokens: None,

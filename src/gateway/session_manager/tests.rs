@@ -84,6 +84,52 @@ async fn test_message_operations() {
 }
 
 #[tokio::test]
+async fn projected_message_survives_writer_contention_and_replay() {
+    use crate::gateway::session_store::types::MessageRecord;
+    use crate::gateway::session_store::SessionStore;
+    use crate::session::projection::row_id;
+
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("test.db");
+    let manager = SessionManager::new(test_config(path.clone())).unwrap();
+    let key = SessionKey::main("projection");
+    manager.get_or_create(&key).await.unwrap();
+
+    // rusqlite takes a function pointer. Drop the other connection on the first
+    // busy callback to release its write lock and allow exactly one retry.
+    static WRITER: std::sync::Mutex<Option<Connection>> = std::sync::Mutex::new(None);
+    let writer = Connection::open(path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    *WRITER.lock().unwrap() = Some(writer);
+    manager
+        .conn
+        .lock()
+        .unwrap()
+        .busy_handler(Some(|_| WRITER.lock().unwrap().take().is_some()))
+        .unwrap();
+
+    let reply = MessageRecord {
+        id: row_id(&key.to_key_string(), 7),
+        role: "assistant".into(),
+        content: "Reply".into(),
+        timestamp: chrono::Utc::now().timestamp_millis(),
+        metadata: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        tool_call_id: None,
+        tool_name: None,
+    };
+    for message in [reply.clone(), reply] {
+        manager.append_message(&key, message).await.unwrap();
+        let history = manager.get_history(&key, None).await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].role, "assistant");
+        assert_eq!(history[0].content, "Reply");
+        assert_eq!(manager.get_or_create(&key).await.unwrap().message_count, 1);
+    }
+}
+
+#[tokio::test]
 async fn history_page_cursor_filters_by_timestamp() {
     use crate::gateway::session_store::types::HistoryRead;
 

@@ -1,7 +1,12 @@
 //! Durable transitions for the single in-flight wake of a session loop.
 
+use std::cell::Cell;
+use std::future::Future;
+use std::sync::OnceLock;
+
 use aleph_protocol::loop_wakeups::LoopKey;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{schedule::next_after, Cadence, LoopRegistry, LoopState, LoopStatus};
@@ -44,12 +49,62 @@ pub struct LoopWakeOrigin {
     pub run_id: String,
 }
 
+struct WakeDispatch {
+    origin: LoopWakeOrigin,
+    stopping: CancellationToken,
+    user_cancelled: Cell<bool>,
+}
+
 tokio::task_local! {
-    pub(crate) static WAKE_ORIGIN: LoopWakeOrigin;
+    static WAKE_DISPATCH: WakeDispatch;
+}
+
+pub(super) async fn dispatch_wake<F: Future>(
+    origin: LoopWakeOrigin,
+    stopping: CancellationToken,
+    run: F,
+) -> (F::Output, bool) {
+    let dispatch = WakeDispatch {
+        origin,
+        stopping,
+        user_cancelled: Cell::new(false),
+    };
+    WAKE_DISPATCH
+        .scope(dispatch, async {
+            let result = run.await;
+            (result, WAKE_DISPATCH.with(|wake| wake.user_cancelled.get()))
+        })
+        .await
 }
 
 pub(crate) fn current_origin() -> Option<LoopWakeOrigin> {
-    WAKE_ORIGIN.try_with(Clone::clone).ok()
+    WAKE_DISPATCH.try_with(|wake| wake.origin.clone()).ok()
+}
+
+pub(crate) struct WakeCancellation {
+    stopping: CancellationToken,
+    user_cancelled: OnceLock<bool>,
+}
+
+impl WakeCancellation {
+    pub(crate) fn current() -> Option<Self> {
+        WAKE_DISPATCH
+            .try_with(|wake| Self {
+                stopping: wake.stopping.clone(),
+                user_cancelled: OnceLock::new(),
+            })
+            .ok()
+    }
+
+    pub(crate) fn record_cancellation(&self) -> bool {
+        *self
+            .user_cancelled
+            .get_or_init(|| !self.stopping.is_cancelled())
+    }
+
+    pub(crate) fn permit_wait_cancelled(self) {
+        WAKE_DISPATCH.with(|wake| wake.user_cancelled.set(self.record_cancellation()));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +415,33 @@ impl LoopRegistry {
         })
     }
 
+    pub(super) fn cancel_pending(&self, dispatched: &WakeIntent, now: u64) -> Result<()> {
+        let origin = &dispatched.origin;
+        self.store.change(&origin.key.session_id, |row| {
+            if let Some(state) = row
+                .as_mut()
+                .filter(|state| state.is_active() && matches_wake(state, origin, false))
+            {
+                state.status = LoopStatus::Paused;
+                state.stop_reason = Some("Session wakeup cancelled before admission".into());
+                state.last_wake = Some(ClosedWake {
+                    origin: origin.clone(),
+                    at_ms: now,
+                });
+                let pending = state.wakeup.take();
+                state.wakeup = state.deferred_wake.take();
+                state.next_wake_ms = None;
+                for reason in pending.into_iter().flat_map(|wake| wake.reasons) {
+                    if !matches!(reason, WakeReason::Schedule { .. })
+                        && !dispatched.reasons.contains(&reason)
+                    {
+                        record(state, reason);
+                    }
+                }
+            }
+        })
+    }
+
     pub(super) fn pause_pending(&self, origin: &LoopWakeOrigin, reason: String) -> Result<()> {
         self.store.change(&origin.key.session_id, |row| {
             if let Some(state) = row
@@ -368,6 +450,13 @@ impl LoopRegistry {
             {
                 state.status = LoopStatus::Paused;
                 state.stop_reason = Some(reason);
+                // A refused desktop admission consumed neither the input nor the iteration.
+                if SessionKey::from_key_string(&state.session_id)
+                    .as_ref()
+                    .is_some_and(crate::gateway::handoff::desktop_key)
+                {
+                    return;
+                }
                 state.wakeup = None;
                 state.deferred_wake = None;
                 state.next_wake_ms = None;
@@ -571,6 +660,36 @@ mod tests {
         assert_eq!(replacement.reasons, vec![reason]);
         assert_ne!(pending.origin, replacement.origin);
         assert!(registry.admit_wakeup(&replacement.origin, 111).unwrap());
+    }
+
+    #[test]
+    fn rejected_desktop_wake_keeps_input_until_resume() {
+        let registry = LoopRegistry::default();
+        let session =
+            SessionKey::desktop_chat("main", "123456789abcdef0123456789abcdef0").to_key_string();
+        let mut state = LoopState::new(&session, "check", Cadence::Fixed { interval_ms: 10 }, 100);
+        state.creator_principal = Some("creator".into());
+        state.next_wake_ms = Some(110);
+        let instance = registry
+            .try_put(state, None)
+            .unwrap()
+            .unwrap()
+            .state
+            .instance;
+        let (_, due) = registry
+            .clock_due(&session, instance, 110)
+            .unwrap()
+            .unwrap();
+        registry
+            .pause_pending(&due.origin, "agent unavailable".into())
+            .unwrap();
+        assert!(!registry.admit_wakeup(&due.origin, 111).unwrap());
+        let paused = registry.get(&session).unwrap();
+        assert_eq!(paused.wakeup.as_ref(), Some(&due));
+        assert_eq!(paused.iterations_used, 0);
+        registry.transition_for(&session, instance, LoopStatus::Active, None);
+        assert!(registry.admit_wakeup(&due.origin, 112).unwrap());
+        assert!(!registry.admit_wakeup(&due.origin, 113).unwrap());
     }
 
     #[test]

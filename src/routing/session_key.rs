@@ -159,6 +159,15 @@ fn default_main_key() -> String {
 pub const DEFAULT_AGENT_ID: &str = "main";
 /// Default main key constant
 pub const DEFAULT_MAIN_KEY: &str = "main";
+const DESKTOP_CHAT_PREFIX: &str = "desktop.";
+
+fn is_desktop_chat_hex(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() % 2 == 0
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+}
 
 impl SessionKey {
     /// Create a main session key
@@ -166,6 +175,16 @@ impl SessionKey {
         Self::Main {
             agent_id: normalize_agent_id(&agent_id.into()),
             main_key: DEFAULT_MAIN_KEY.to_string(),
+            epoch: 0,
+        }
+    }
+
+    /// Stable personal chat key. Only the store's creation record proves origin.
+    #[must_use]
+    pub fn desktop_chat(agent_id: &str, chat_id: &str) -> Self {
+        Self::Main {
+            agent_id: normalize_agent_id(agent_id),
+            main_key: format!("{DESKTOP_CHAT_PREFIX}{}", hex::encode(chat_id)),
             epoch: 0,
         }
     }
@@ -466,15 +485,19 @@ impl SessionKey {
         cloned
     }
 
-    /// Return the base key string WITHOUT epoch suffix (for SQL LIKE queries).
+    /// Prefix for epoch lookups. Desktop epoch zero keeps its original one-part key
+    /// because appending `:sN` to it would alias an existing Task.
     #[must_use]
     pub fn base_key_pattern(&self) -> String {
         match self {
             Self::Main {
                 agent_id, main_key, ..
-            } => {
-                format!("agent:{agent_id}:{main_key}")
-            }
+            } => match main_key.strip_prefix(DESKTOP_CHAT_PREFIX) {
+                Some(id) if is_desktop_chat_hex(id) => {
+                    format!("agent:{agent_id}:desktop:chat:{id}")
+                }
+                _ => format!("agent:{agent_id}:{main_key}"),
+            },
             Self::DirectMessage {
                 agent_id,
                 channel,
@@ -529,11 +552,9 @@ impl SessionKey {
             Self::Main {
                 agent_id,
                 main_key,
-                epoch,
-            } => {
-                let base = format!("agent:{agent_id}:{main_key}");
-                Self::append_epoch(base, *epoch)
-            }
+                epoch: 0,
+            } => format!("agent:{agent_id}:{main_key}"),
+            Self::Main { epoch, .. } => Self::append_epoch(self.base_key_pattern(), *epoch),
             Self::DirectMessage {
                 agent_id,
                 channel,
@@ -645,6 +666,18 @@ impl SessionKey {
 
         let rest = parts.get(2..)?;
 
+        if let ["desktop", "chat", id, suffix] = rest {
+            let digits = suffix.strip_prefix('s')?;
+            if !is_desktop_chat_hex(id) || !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+                return None;
+            }
+            return Some(Self::Main {
+                agent_id,
+                main_key: format!("{DESKTOP_CHAT_PREFIX}{id}"),
+                epoch: digits.parse().ok()?,
+            });
+        }
+
         if let Some((rest_no_epoch, epoch)) = Self::strip_epoch(rest) {
             if let Some(key) = Self::parse_rest(&agent_id, rest_no_epoch, epoch) {
                 // Epochs are only ever serialized onto Main (2-segment rest) and
@@ -677,13 +710,11 @@ impl SessionKey {
         // Accept epoch 0 (s0) so that keys like agent:id:main:s0 are
         // parsed as Main with epoch 0 rather than falling through to
         // the [task_type, task_id] catch-all and becoming a Task.
-        // Only treat a trailing `:sN` as an epoch when the stripped rest
-        // is a known epoch-bearing shape. For 2-segment rests, the first
-        // segment must be `main` (Main) or a DM marker; otherwise a Task
-        // whose `task_id` happens to match `s[0-9]+` (e.g. `cron:s7`)
-        // would round-trip as Main and break routing.
-        if rest.len() == 2 && !matches!(rest.first().copied(), Some("main" | "peer" | "dm")) {
-            return None;
+        // Other two-part keys, including desktop.<hex>:sN, are legacy Tasks.
+        if let [kind] = prefix {
+            if !matches!(*kind, "main" | "peer" | "dm") {
+                return None;
+            }
         }
         Some((prefix, n))
     }

@@ -98,8 +98,36 @@ impl Gatherer {
             .map(|c| c.id.clone())
             .collect();
         pool.extend(notes);
-        pool.extend(snapshot);
-        pool.extend(raws);
+        let mut sources = crate::gateway::handoff::guard::MemorySources::current();
+        for candidate in snapshot.into_iter().chain(raws) {
+            let session = match &candidate.source {
+                ItemSource::Summary { session_id, .. } => session_id,
+                ItemSource::Raw {
+                    session_id, path, ..
+                } => {
+                    if input
+                        .session_id
+                        .as_ref()
+                        .is_some_and(|sid| sid != session_id)
+                        || path
+                            .as_deref()
+                            .and_then(|path| path.strip_prefix("aleph://session/"))
+                            .is_some_and(|tail| {
+                                !tail
+                                    .strip_prefix(session_id.as_str())
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                            })
+                    {
+                        continue;
+                    }
+                    session_id
+                }
+                ItemSource::Note { .. } => continue,
+            };
+            if sources.allows(session).await {
+                pool.push(candidate);
+            }
+        }
         pool.extend(daily_insight);
         for entry in feedback_floor {
             let id = format!("note://{}", entry.path);

@@ -108,6 +108,40 @@ fn supervised_input_reuses_native_single_run_validation() {
 }
 
 impl SubagentTool {
+    pub(crate) async fn acquire_worker(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<crate::gateway::subagents::Lease, BackgroundLaunchError> {
+        use BackgroundLaunchError::{BeforeDispatch, Cancelled};
+
+        let capability = self.capability.as_ref().ok_or_else(|| {
+            BeforeDispatch("native Subagents capability is unavailable".to_owned())
+        })?;
+        capability
+            .ensure_enabled()
+            .await
+            .map_err(|error| BeforeDispatch(format!("{error:?}")))?;
+        let ready = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Cancelled),
+            ready = capability.ensure_initialized() => ready,
+        };
+        if !ready {
+            return Err(BeforeDispatch("Subagents is shutting down".to_owned()));
+        }
+        capability
+            .acquire(cancel)
+            .await
+            .map_err(|error| {
+                if cancel.is_cancelled() {
+                    Cancelled
+                } else {
+                    BeforeDispatch(format!("{error:?}"))
+                }
+            })?
+            .ok_or_else(|| BeforeDispatch("native Subagents worker is unavailable".to_owned()))
+    }
+
     /// Dispatch an already-authorized single item through the native worker.
     /// Session supervision owns delivery; the native tracker owns the child.
     pub(crate) async fn launch_supervised(
@@ -116,8 +150,14 @@ impl SubagentTool {
         input: &serde_json::Value,
         expected: Option<&crate::agents::RolePin>,
         cancel: &CancellationToken,
+        acquire: impl std::future::Future<
+            Output = Result<crate::gateway::subagents::Lease, BackgroundLaunchError>,
+        >,
+        admission: impl std::future::Future<
+            Output = Result<Option<tokio::sync::OwnedMutexGuard<()>>, BackgroundLaunchError>,
+        >,
     ) -> Result<(), BackgroundLaunchError> {
-        use BackgroundLaunchError::{BeforeDispatch, Cancelled};
+        use BackgroundLaunchError::BeforeDispatch;
 
         if !uuid::Uuid::parse_str(dispatch_id).is_ok_and(|id| id.to_string() == dispatch_id) {
             return Err(BeforeDispatch("invalid subagent dispatch ID".to_owned()));
@@ -172,6 +212,7 @@ impl SubagentTool {
             })?;
         #[cfg(test)]
         if self.capability.is_none() && LOCAL_SUPERVISED.try_with(|_| ()).is_ok() {
+            let _admission = admission.await?;
             self.spawn_background_with_dispatch(
                 agent_def,
                 args.task,
@@ -189,32 +230,7 @@ impl SubagentTool {
             )?;
             return Ok(());
         }
-        let capability = self.capability.as_ref().ok_or_else(|| {
-            BeforeDispatch("native Subagents capability is unavailable".to_owned())
-        })?;
-        capability
-            .ensure_enabled()
-            .await
-            .map_err(|error| BeforeDispatch(format!("{error:?}")))?;
-        let ready = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(Cancelled),
-            ready = capability.ensure_initialized() => ready,
-        };
-        if !ready {
-            return Err(BeforeDispatch("Subagents is shutting down".to_owned()));
-        }
-        let lease = capability
-            .acquire(cancel)
-            .await
-            .map_err(|error| {
-                if cancel.is_cancelled() {
-                    Cancelled
-                } else {
-                    BeforeDispatch(format!("{error:?}"))
-                }
-            })?
-            .ok_or_else(|| BeforeDispatch("native Subagents worker is unavailable".to_owned()))?;
+        let lease = acquire.await?;
         let workflow = crate::gateway::subagents::check_workflow_dispatch(
             dispatch_id,
             self.memory.parent_session_id.as_deref(),
@@ -223,6 +239,7 @@ impl SubagentTool {
         )
         .await
         .map_err(BeforeDispatch)?;
+        let _admission = admission.await?;
         self.spawn_background_with_dispatch(
             agent_def,
             args.task,
@@ -997,7 +1014,17 @@ impl SubagentTool {
         cancel: &CancellationToken,
     ) -> Result<(), BackgroundLaunchError> {
         LOCAL_SUPERVISED
-            .scope((), self.launch_supervised(id, input, Some(pin), cancel))
+            .scope(
+                (),
+                self.launch_supervised(
+                    id,
+                    input,
+                    Some(pin),
+                    cancel,
+                    self.acquire_worker(cancel),
+                    async { Ok(None) },
+                ),
+            )
             .await
     }
 }

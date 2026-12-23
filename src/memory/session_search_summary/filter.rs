@@ -82,12 +82,13 @@ mod integration_tests {
     use crate::sync_primitives::Arc;
     use async_trait::async_trait;
 
-    struct NeverCalledReranker;
+    struct CheckedReranker;
 
     #[async_trait]
-    impl LlmReranker for NeverCalledReranker {
-        async fn complete(&self, _: &str, _: Option<&str>) -> Result<String, AlephError> {
-            Err(AlephError::config("NeverCalledReranker".to_string()))
+    impl LlmReranker for CheckedReranker {
+        async fn complete(&self, prompt: &str, _: Option<&str>) -> Result<String, AlephError> {
+            assert!(!prompt.contains("PRIVATE_HANDOFF"));
+            Err(AlephError::config("CheckedReranker".to_string()))
         }
     }
 
@@ -125,14 +126,14 @@ mod integration_tests {
         let snapshots = Arc::new(SnapshotReader::new(&snap_dir));
         let feedback_floor = FeedbackFloorLoader::new(notes_dir.clone());
         let profile = UserProfileLoader::new(notes_dir);
-        let reranker: Arc<dyn LlmReranker> = Arc::new(NeverCalledReranker);
+        let reranker: Arc<dyn LlmReranker> = Arc::new(CheckedReranker);
         let cfg = crate::config::types::memory::AssemblerConfig {
             enabled: true,
             candidate_pool_limit: 20,
             rerank_timeout_ms: 200,
             rerank_model: None,
             render_style: Default::default(),
-            force_fallback: true, // skeleton path — no LLM needed
+            force_fallback: false,
             fallback_skeleton: Default::default(),
             project_scoped: false,
             retrieval_scoring: Default::default(),
@@ -149,6 +150,58 @@ mod integration_tests {
             reranker,
             cfg,
         )
+    }
+
+    #[tokio::test]
+    async fn handoff_unverified_raws_never_reach_rerank_or_injection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend: MemoryBackend =
+            Arc::new(SqliteMemoryBackend::new(&tmp.path().join("mem.db")).unwrap());
+        let store = Arc::new(
+            crate::memory::store::markdown::MarkdownSessionStore::new(tmp.path())
+                .await
+                .unwrap(),
+        );
+        let agent = "agent-filter-test";
+        let key = crate::routing::SessionKey::desktop_chat(agent, "restricted").to_key_string();
+        for i in 0..3 {
+            for (session, text) in [
+                (key.as_str(), "PRIVATE_HANDOFF"),
+                ("allowed", "public deployment"),
+            ] {
+                let raw = RawMemory::new(format!("{text} {i}"), RawMemorySource::SessionCompressed)
+                    .with_agent(agent)
+                    .with_session(session)
+                    .with_path(format!("aleph://session/{session}/raw/{i}"));
+                store.insert_raw_memory(&raw).await.unwrap();
+            }
+        }
+        let assembler = build_assembler(backend, store, tmp.path().join("notes"));
+        for (sid, filter) in [
+            (None, FactSourceFilter::Only(FactSource::SessionCompressed)),
+            (Some(key.as_str()), FactSourceFilter::Any),
+        ] {
+            let env = assembler
+                .assemble(
+                    "deployment",
+                    agent,
+                    sid,
+                    AssemblyBudget { total_tokens: 4000 },
+                    filter,
+                )
+                .await
+                .unwrap();
+            let content: Vec<_> = env
+                .slots
+                .iter()
+                .flat_map(|s| &s.items)
+                .map(|i| i.content.as_str())
+                .collect();
+            assert!(!content.iter().any(|s| s.contains("PRIVATE_HANDOFF")));
+            if sid.is_none() {
+                assert!(content.iter().any(|s| s.contains("public deployment")));
+            }
+        }
     }
 
     /// Seed: 2 Transcript raw memories + 1 SessionCompressed raw memory.

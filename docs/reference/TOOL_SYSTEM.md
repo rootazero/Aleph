@@ -828,6 +828,12 @@ that the `Ask` tier stops to ask about.
 
 ---
 
+## 折叠与延迟发现
+
+- **有名称，缺参数。** [默认配置](../../src/config/types/tools.rs#L265)使用 `default_core_tools()`，关闭描述截断。启用[折叠](../../src/tools/scoped/progressive_disclosure.rs#L94)时，非核心工具保留名称，参数换成开放对象。可用 `get_tool_schema` 按名取完整参数。生效的 `core` 为空或包含 `"*"` 时关闭折叠。
+- **首轮无名称。** `[tools] defer_mcp_tools` 默认关闭。[回合入口](../../src/gateway/execution_engine/run_loop/inner.rs#L245)把开关选中的 MCP 名称与呈现策略延迟的名称合并。集合非空才注册 `tool_search`，搜索范围取自折叠前的工具目录。
+- **搜索后。** [BM25 排序](../../src/tools/tool_search.rs#L202)按名称和描述检索，返回完整参数。通过取消检查后，仅将实际返回的命中移出本回合的[延迟集合](../../src/tools/scoped/deferred.rs#L101)。集合变化使[目录缓存失效](../../src/tools/scoped/mod.rs#L876)，下一轮仍按 `core` 折叠。新回合重建集合，提升不授予执行权限。见 [MCP 停用对照](MCP_CAPABILITY.md#出站工具验证)。
+
 ## Tool Filtering
 
 Current tool availability is enforced by `src/tools/scoped/mod.rs`. The filter sketch and configuration below are historical:

@@ -26,7 +26,10 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{notify_tool_result, notify_tool_start};
+use super::{
+    notify_tool_result, notify_tool_start,
+    sessions::context_view::{failure, Host},
+};
 use crate::error::Result;
 use crate::session::store::global_session_event_store;
 use crate::tools::AlephTool;
@@ -88,6 +91,48 @@ impl RecallEventsTool {
     }
 }
 
+fn search_projected(
+    rows: &[crate::session::events::SessionEventRecord],
+    session: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<crate::session::store::SessionEventHit>> {
+    let index = crate::context::retrieval::ContentIndex::open_in_memory().map_err(failure)?;
+    for (i, row) in rows.iter().enumerate() {
+        if let Some((label, content)) = crate::session::store::event_content_text(&row.event) {
+            let mut text = Vec::new();
+            content.write_to(&mut text).map_err(failure)?;
+            index
+                .index_text(
+                    session,
+                    &i.to_string(),
+                    label,
+                    std::str::from_utf8(&text).map_err(failure)?,
+                )
+                .map_err(failure)?;
+        }
+    }
+    let mut hits = Vec::new();
+    for hit in index.search(session, query, limit).map_err(failure)? {
+        let row = rows
+            .get(hit.source.parse::<usize>().map_err(failure)?)
+            .ok_or_else(|| failure("invalid projected event"))?;
+        if hits
+            .iter()
+            .any(|h: &crate::session::store::SessionEventHit| h.seq == row.seq)
+        {
+            continue;
+        }
+        hits.push(crate::session::store::SessionEventHit {
+            seq: row.seq,
+            event_type: crate::session::store::event_type_tag(&row.event).into(),
+            created_at_ms: row.created_at_ms,
+            snippet: hit.snippet,
+        });
+    }
+    Ok(hits)
+}
+
 #[async_trait]
 impl AlephTool for RecallEventsTool {
     const NAME: &'static str = "recall_events";
@@ -107,10 +152,21 @@ impl AlephTool for RecallEventsTool {
             note: Some(note.to_string()),
         };
 
-        let Some(session_id) = crate::sandbox::context::current_session() else {
-            let note = "No active session context — recall_events is unavailable here.";
-            notify_tool_result(Self::NAME, note, false);
-            return Ok(empty(note));
+        use crate::gateway::handoff::guard::{original_turn, require_original};
+        let frame = crate::context::fabric::tool_admission::context_access().map_err(failure)?;
+        let session_id = match frame {
+            Some(frame) => {
+                crate::session::service::SessionId::from_key_string(frame.caller.session_id())
+                    .ok_or_else(|| failure("invalid host session"))?
+            }
+            None => {
+                let Some(session) = crate::sandbox::context::current_session() else {
+                    let note = "No active session context — recall_events is unavailable here.";
+                    notify_tool_result(Self::NAME, note, false);
+                    return Ok(empty(note));
+                };
+                session
+            }
         };
         let Some(store) = global_session_event_store() else {
             let note = "Session event log is not available in this deployment.";
@@ -118,23 +174,21 @@ impl AlephTool for RecallEventsTool {
             return Ok(empty(note));
         };
 
-        // BT-D-R4-10: distinguish DB / store failure from a clean "no match".
-        // unwrap_or_default() silently turned an error into an empty
-        // result, which the empty-match arm then reported as "No
-        // earlier events matched" — the model (and the user) would
-        // hear a confident "no match" when the truth was "the database
-        // failed to answer". Return a tool error so the caller can
-        // retry or surface a real failure.
-        let raw_hits = match store.search_events(&session_id, &args.query, limit).await {
-            Ok(h) => h,
-            Err(e) => {
-                let note = format!(
-                    "session event store search failed: {e}; recall_events is unavailable \
-                     for this call. Retry or fall back to session_search / ctx_search."
-                );
+        let raw_hits = if !original_turn(&session_id) {
+            let host = Host::current()?;
+            host.handoff_search(|rows| {
+                search_projected(rows, host.caller.session_id(), &args.query, limit)
+            })
+            .await?
+        } else {
+            require_original(&session_id, None).await.map_err(failure)?;
+            let hits = store.search_events(&session_id, &args.query, limit).await.map_err(|e| {
+                let note = format!("session event store search failed: {e}; recall_events is unavailable for this call. Retry or fall back to session_search / ctx_search.");
                 notify_tool_result(Self::NAME, &note, false);
-                return Err(crate::error::AlephError::tool(note));
-            }
+                crate::error::AlephError::tool(note)
+            })?;
+            require_original(&session_id, None).await.map_err(failure)?;
+            hits
         };
         let hits: Vec<RecallEventsHit> = raw_hits
             .into_iter()

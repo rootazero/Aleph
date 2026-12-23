@@ -1,13 +1,22 @@
 //! Request-local history. Execution and follow-up detection always use the live log.
 use super::{
     commit::{read_model_folds, CommittedFolds},
+    compaction_window::select_window_end,
     compactor::{CompactorConfig, ContextCompactor},
     event_snap::{child_calls, replies_for},
     folds::FoldTrigger,
-    manual::{compact_ranges_with_trigger, view_cost, view_revision, ManualCompactOptions},
-    summary_utils::SUMMARIZER_INPUT_TOKEN_BUDGET,
-    view::{manual_span, project, project_screened, HydratedSnapshot, ViewBudget, ViewFold},
+    manual::{
+        compact_ranges_with_trigger, framed_summary, view_cost, view_revision, ManualCompactOptions,
+    },
+    session_split::event_to_message,
+    summary_utils::{cap_summary_lines, MAX_SUMMARY_LINES, SUMMARIZER_INPUT_TOKEN_BUDGET},
+    view::{
+        historical, manual_span, project, project_screened, HydratedSnapshot, HydrationSource,
+        ViewBudget, ViewFold,
+    },
 };
+#[cfg(feature = "handoff-bench")]
+use crate::gateway::handoff::bench;
 use crate::{
     context::{
         budget::{pressure::tool_schema_tokens, ContextBudget, ContextPressure, PromptMeasurement},
@@ -16,6 +25,7 @@ use crate::{
             ContextMode, ContextPhase, PolicySnapshot,
         },
     },
+    gateway::handoff::{model_prefix, ModelPrefix},
     guardrails::{GuardrailRegistry, SessionInputScreen},
     harness::agent::{latest_turn_id, prompt::build_projected_prompt, tail_start_index},
     providers::message::UnifiedMessage,
@@ -23,12 +33,37 @@ use crate::{
         events::{RunOutcome, SessionEvent, SessionEventRecord},
         raw_view::{authorize, authorized_snapshot},
         service::{SessionError, SessionId, SessionService},
-        store::projection_events,
+        store::{projection_events, SessionEventStore},
+        RawSnapshot,
     },
 };
 use tokio_util::sync::CancellationToken;
 
+struct RequestSnapshot {
+    raw: RawSnapshot,
+    events: Vec<SessionEventRecord>,
+    prefix: Option<ModelPrefix>,
+}
+
+// Keep the complete grant comparable even after screening and summarization.
+#[derive(PartialEq)]
+struct PrefixProof {
+    first_live_seq: u64,
+    digest: [u8; 32],
+}
+
+impl PrefixProof {
+    fn of(prefix: &ModelPrefix) -> anyhow::Result<Self> {
+        use sha2::{Digest, Sha256};
+        Ok(Self {
+            first_live_seq: prefix.first_live_seq,
+            digest: Sha256::digest(serde_json::to_vec(&prefix.rows)?).into(),
+        })
+    }
+}
+
 struct Durable {
+    handoff: Option<PrefixProof>,
     policy: Option<PolicySnapshot>,
     native_lease: Option<std::sync::Arc<CancellationToken>>,
     token: Option<String>,
@@ -38,14 +73,29 @@ struct Durable {
 }
 
 impl Durable {
+    fn model_log<'a>(&'a self, events: &'a [SessionEventRecord]) -> &'a [SessionEventRecord] {
+        if self.handoff.is_some() {
+            &self.live
+        } else {
+            events
+        }
+    }
+
     fn budget<'a>(
         &'a self,
         available: u64,
         cost: &'a (dyn Fn(&[SessionEventRecord]) -> u64 + Sync),
     ) -> ViewBudget<'a> {
+        let mut pinned = self.raw.manual_pins();
+        if let Some(proof) = &self.handoff {
+            pinned.insert(proof.first_live_seq);
+            if let Some(first) = self.raw.originals().first() {
+                pinned.insert(first.seq);
+            }
+        }
         ViewBudget {
             available,
-            pinned: self.raw.manual_pins(),
+            pinned,
             live_events: &self.live,
             cost,
         }
@@ -105,6 +155,58 @@ impl FittedRequest {
     }
 }
 
+pub(crate) struct RequestAssembly<'a> {
+    service: &'a dyn SessionService,
+    id: &'a SessionId,
+    #[cfg(feature = "handoff-bench")]
+    run: Option<String>,
+}
+
+impl<'a> RequestAssembly<'a> {
+    pub(crate) fn run<T, F: AsyncFnOnce(RequestAssembly<'_>) -> T>(
+        service: &'a dyn SessionService,
+        id: &'a SessionId,
+        build: F,
+    ) -> impl std::future::Future<Output = T> + use<'a, T, F> {
+        #[cfg(feature = "handoff-bench")]
+        let (run, timer) = crate::gateway::handoff::AdmittedTurn::take_timer(id).unzip();
+        let assemble = build(Self {
+            service,
+            id,
+            #[cfg(feature = "handoff-bench")]
+            run,
+        });
+        #[cfg(feature = "handoff-bench")]
+        let assemble = bench::scope(timer, assemble);
+        assemble
+    }
+
+    pub(crate) async fn confirm(
+        &self,
+        history: &RequestHistory<'_>,
+        _messages: &[UnifiedMessage],
+        _transient_tail: usize,
+    ) -> anyhow::Result<bool> {
+        #[cfg(feature = "handoff-bench")]
+        bench::start_prefix();
+        if !history.current(self.service, self.id).await? {
+            #[cfg(feature = "handoff-bench")]
+            bench::discard_prefix();
+            return Ok(false);
+        }
+        #[cfg(feature = "handoff-bench")]
+        if let Some(run) = self.run.as_deref() {
+            bench::ready(
+                run,
+                self.id,
+                &_messages[.._messages.len() - _transient_tail],
+            )
+            .map_err(|_| anyhow::anyhow!("handoff measurement failed"))?;
+        }
+        Ok(true)
+    }
+}
+
 pub(crate) struct RequestHistory<'a> {
     pub(crate) events: Vec<SessionEventRecord>,
     rows: Vec<SessionEventRecord>,
@@ -112,6 +214,56 @@ pub(crate) struct RequestHistory<'a> {
     caller: AuthenticatedCaller,
     durable: Option<Durable>,
     rewritten: bool,
+    registry: Option<&'a GuardrailRegistry>,
+}
+
+pub(crate) struct HandoffCheck<'a> {
+    history: &'a RequestHistory<'a>,
+    service: &'a dyn SessionService,
+    id: &'a SessionId,
+}
+
+impl HandoffCheck<'_> {
+    pub(crate) async fn dispatch<F: std::future::Future>(
+        check: Option<&Self>,
+        call: F,
+    ) -> Result<F::Output, ContextFabricError> {
+        let Some(check) = check else {
+            return Ok(call.await);
+        };
+        crate::providers::dispatch::scope(
+            check.watch_access()?,
+            ContextFabricError::PolicyChanged,
+            || check.verify(),
+            call,
+        )
+        .await
+    }
+
+    fn watch_access(&self) -> Result<tokio::sync::watch::Receiver<()>, ContextFabricError> {
+        crate::gateway::handoff::AdmittedTurn::for_continuation(self.id)
+            .and_then(|turn| turn.watch_access())
+            .ok_or_else(|| ContextFabricError::Policy("missing handoff admission".into()))
+    }
+
+    pub(crate) async fn delivery_lease(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<()>, ContextFabricError> {
+        let lease = self.watch_access()?;
+        self.verify().await?;
+        if !matches!(lease.has_changed(), Ok(false)) {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        Ok(lease)
+    }
+
+    async fn verify(&self) -> Result<(), ContextFabricError> {
+        match self.history.current(self.service, self.id).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ContextFabricError::PolicyChanged),
+            Err(error) => Err(ContextFabricError::Policy(error.to_string())),
+        }
+    }
 }
 
 // Run markers are not original message bodies. Rejoin only cancellation
@@ -135,6 +287,36 @@ fn restore_interruptions(rows: &mut Vec<SessionEventRecord>, live: &[SessionEven
     if rows.len() != original {
         rows.sort_unstable_by_key(|r| r.seq);
     }
+}
+
+fn as_summary_input(row: &mut SessionEventRecord) -> Option<SessionEvent> {
+    let SessionEvent::AssistantMessage {
+        content,
+        turn_id,
+        at,
+        ..
+    } = &row.event
+    else {
+        return None;
+    };
+    let history = SessionEvent::SystemMessage {
+        content: content.text.clone(),
+        turn_id: *turn_id,
+        at: *at,
+    };
+    Some(std::mem::replace(&mut row.event, history))
+}
+
+fn restore_summary(row: &mut SessionEventRecord, original: SessionEvent) {
+    let screened = std::mem::replace(&mut row.event, original);
+    let (
+        SessionEvent::AssistantMessage { content, .. },
+        SessionEvent::SystemMessage { content: text, .. },
+    ) = (&mut row.event, screened)
+    else {
+        unreachable!("summary screening preserves the historical role");
+    };
+    content.text = text;
 }
 
 impl<'a> RequestHistory<'a> {
@@ -168,9 +350,46 @@ impl<'a> RequestHistory<'a> {
                     caller,
                     durable: None,
                     rewritten: false,
+                    registry: None,
                 });
             }
         };
+        #[cfg(feature = "handoff-bench")]
+        let storage = bench::storage();
+        let raw = authorized_snapshot(service, &caller, id).await?;
+        let events = service.get_events(id, None, None).await?;
+        #[cfg(feature = "handoff-bench")]
+        drop(storage);
+        let prefix = model_prefix(service, id, &raw, &events).await?;
+        Self::load_snapshot(
+            service,
+            fabric,
+            id,
+            originals_only,
+            caller,
+            store,
+            RequestSnapshot {
+                raw,
+                events,
+                prefix,
+            },
+        )
+        .await
+    }
+
+    async fn load_snapshot(
+        service: &dyn SessionService,
+        fabric: Option<&'a ContextFabric>,
+        id: &SessionId,
+        originals_only: bool,
+        caller: AuthenticatedCaller,
+        store: std::sync::Arc<dyn SessionEventStore>,
+        RequestSnapshot {
+            raw: mut snapshot,
+            events,
+            prefix,
+        }: RequestSnapshot,
+    ) -> anyhow::Result<Self> {
         let policy = match fabric {
             Some(f) => {
                 anyhow::ensure!(
@@ -182,8 +401,32 @@ impl<'a> RequestHistory<'a> {
             }
             None => None,
         };
-        let snapshot = authorized_snapshot(service, &caller, id).await?;
         let revision = snapshot.revision.clone();
+        let handoff = prefix.as_ref().map(PrefixProof::of).transpose()?;
+        if let Some(ModelPrefix {
+            first_live_seq,
+            rows,
+        }) = prefix
+        {
+            let cut = snapshot.events.partition_point(|r| r.seq < first_live_seq);
+            anyhow::ensure!(
+                snapshot
+                    .events
+                    .get(cut)
+                    .is_some_and(|r| r.seq == first_live_seq
+                        && matches!(r.event, SessionEvent::UserMessage { .. })),
+                "missing handoff turn boundary"
+            );
+            anyhow::ensure!(
+                rows.last().is_none_or(|r| r.seq < first_live_seq),
+                "overlapping handoff prefix"
+            );
+            snapshot.events.splice(..cut, rows);
+            snapshot.gaps.retain_mut(|(start, end)| {
+                *start = (*start).max(first_live_seq);
+                *end >= first_live_seq
+            });
+        }
         let needs_native = || {
             snapshot.events.iter().any(|row| {
                 let SessionEvent::ToolResult { output, .. } = &row.event else {
@@ -206,9 +449,11 @@ impl<'a> RequestHistory<'a> {
         } else {
             None
         };
+        #[cfg(feature = "handoff-bench")]
+        let storage = bench::storage();
         let read = async {
             let (committed, token) = match (fabric, policy.as_ref()) {
-                (Some(f), Some(p)) if enabled(p, ContextPhase::Compaction) => {
+                (Some(f), Some(p)) if handoff.is_none() && enabled(p, ContextPhase::Compaction) => {
                     let mut committed = read_model_folds(f, &caller, id, p, &revision).await?;
                     if originals_only {
                         // Keep verified tool receipts, but hydrate every original and
@@ -222,12 +467,16 @@ impl<'a> RequestHistory<'a> {
                 }
                 _ => (CommittedFolds::default(), None),
             };
-            drop(snapshot);
+            let source = if handoff.is_some() {
+                HydrationSource::Handoff(snapshot)
+            } else {
+                drop(snapshot);
+                HydrationSource::Store(store.as_ref(), &revision)
+            };
             let raw = HydratedSnapshot::hydrate_model(
-                store.as_ref(),
+                source,
                 &caller,
                 id,
-                &revision,
                 &committed.folds,
                 &committed.model_receipts,
                 if originals_only {
@@ -239,9 +488,11 @@ impl<'a> RequestHistory<'a> {
                 },
             )
             .await?;
-            let live = projection_events(store.as_ref(), id, &revision).await?;
-            let events = service.get_events(id, None, None).await?;
-            anyhow::Ok((raw, live, events, committed.folds, token))
+            let mut live = projection_events(store.as_ref(), id, &revision).await?;
+            if let Some(proof) = &handoff {
+                live.retain(|row| row.seq >= proof.first_live_seq);
+            }
+            anyhow::Ok((raw, live, committed.folds, token))
         }
         .await;
         // A concurrent append may surface as an unavailable body or fold. Retry
@@ -254,8 +505,11 @@ impl<'a> RequestHistory<'a> {
         {
             return Err(SessionError::FoldChanged.into());
         }
-        let (raw, live, events, folds, token) = read?;
+        #[cfg(feature = "handoff-bench")]
+        drop(storage);
+        let (raw, live, folds, token) = read?;
         let source = Durable {
+            handoff,
             native_lease: native.map(|(_, lease)| lease),
             policy,
             token,
@@ -263,8 +517,10 @@ impl<'a> RequestHistory<'a> {
             live,
             folds,
         };
+        #[cfg(feature = "handoff-bench")]
+        let _projection = bench::projection();
         let mut rows = project(&source.raw, &source.folds, &source.budget(u64::MAX, &|_| 0))?.rows;
-        restore_interruptions(&mut rows, &events);
+        restore_interruptions(&mut rows, source.model_log(&events));
         Ok(Self {
             events,
             rows,
@@ -272,6 +528,7 @@ impl<'a> RequestHistory<'a> {
             caller,
             durable: Some(source),
             rewritten: false,
+            registry: None,
         })
     }
 
@@ -280,28 +537,89 @@ impl<'a> RequestHistory<'a> {
         service: &dyn SessionService,
         id: &SessionId,
     ) -> anyhow::Result<bool> {
+        match self.check_current(service, id).await {
+            Err(error) if matches!(error.downcast_ref(), Some(SessionError::FoldChanged)) => {
+                Ok(false)
+            }
+            result => result,
+        }
+    }
+
+    // The fitted request has passed `current`. Keep its proof only for further attempts.
+    pub(crate) async fn dispatch_model<F: std::future::Future>(
+        self,
+        service: &dyn SessionService,
+        id: &SessionId,
+        call: F,
+    ) -> Result<Option<F::Output>, crate::error::AlephError> {
+        if self
+            .durable
+            .as_ref()
+            .is_none_or(|source| source.handoff.is_none())
+        {
+            drop(self);
+            return Ok(Some(call.await));
+        }
+        let check = HandoffCheck {
+            history: &self,
+            service,
+            id,
+        };
+        match HandoffCheck::dispatch(Some(&check), call).await {
+            Ok(output) => Ok(Some(output)),
+            Err(ContextFabricError::PolicyChanged) => Ok(None),
+            Err(error) => Err(crate::error::AlephError::other(error.to_string())),
+        }
+    }
+
+    async fn check_current(
+        &self,
+        service: &dyn SessionService,
+        id: &SessionId,
+    ) -> anyhow::Result<bool> {
         let Some(source) = &self.durable else {
             return Ok(true);
         };
+        #[cfg(feature = "handoff-bench")]
+        let storage = bench::storage();
         let snapshot = authorized_snapshot(service, &self.caller, id).await?;
+        #[cfg(feature = "handoff-bench")]
+        drop(storage);
         Ok(&snapshot.revision == source.raw.revision()
             && !source
                 .native_lease
                 .as_ref()
                 .is_some_and(|lease| lease.is_cancelled())
-            && policy_current(self.fabric, &self.caller, source.policy.as_ref()).await?)
+            && policy_current(self.fabric, &self.caller, source.policy.as_ref()).await?
+            && model_prefix(service, id, &snapshot, &self.events)
+                .await?
+                .as_ref()
+                .map(PrefixProof::of)
+                .transpose()?
+                == source.handoff)
+    }
+
+    fn model_log(&self) -> &[SessionEventRecord] {
+        self.durable
+            .as_ref()
+            .map_or(&self.events, |source| source.model_log(&self.events))
     }
 
     fn tail(&self) -> usize {
-        let live_tail = tail_start_index(&self.events);
-        if live_tail == 0 {
-            return 0;
+        let live = self.model_log();
+        let tail = tail_start_index(live);
+        if tail > 0 {
+            return self.rows.partition_point(|r| r.seq <= live[tail - 1].seq);
         }
-        self.rows
-            .partition_point(|r| r.seq <= self.events[live_tail - 1].seq)
+        self.durable
+            .as_ref()
+            .and_then(|s| s.handoff.as_ref())
+            .map_or(0, |proof| {
+                self.rows.partition_point(|r| r.seq < proof.first_live_seq)
+            })
     }
 
-    pub(crate) async fn screen(&mut self, registry: &GuardrailRegistry) -> Result<(), String> {
+    pub(crate) async fn screen(&mut self, registry: &'a GuardrailRegistry) -> Result<(), String> {
         self.screen_from(registry, self.tail()).await
     }
 
@@ -309,16 +627,17 @@ impl<'a> RequestHistory<'a> {
     // the latest one, by leaving no new input in the blocking suffix.
     pub(crate) async fn screen_grace(
         &mut self,
-        registry: &GuardrailRegistry,
+        registry: &'a GuardrailRegistry,
     ) -> Result<(), String> {
         self.screen_from(registry, self.rows.len()).await
     }
 
     async fn screen_from(
         &mut self,
-        registry: &GuardrailRegistry,
+        registry: &'a GuardrailRegistry,
         tail: usize,
     ) -> Result<(), String> {
+        self.registry = Some(registry);
         if !registry.is_enabled() {
             return Ok(());
         }
@@ -331,21 +650,9 @@ impl<'a> RequestHistory<'a> {
                     .rows
                     .binary_search_by_key(&fold.record.from_seq, |r| r.seq)
                 {
-                    let SessionEvent::AssistantMessage {
-                        content,
-                        turn_id,
-                        at,
-                        ..
-                    } = &self.rows[i].event
-                    else {
-                        continue;
-                    };
-                    let history = SessionEvent::SystemMessage {
-                        content: content.text.clone(),
-                        turn_id: *turn_id,
-                        at: *at,
-                    };
-                    summaries.push((i, std::mem::replace(&mut self.rows[i].event, history)));
+                    if let Some(original) = as_summary_input(&mut self.rows[i]) {
+                        summaries.push((i, original));
+                    }
                 }
             }
         }
@@ -382,49 +689,145 @@ impl<'a> RequestHistory<'a> {
                 _ => true,
             }
         });
-        for (i, mut original) in summaries {
-            if let (
-                SessionEvent::AssistantMessage { content, .. },
-                SessionEvent::SystemMessage {
-                    content: screened, ..
-                },
-            ) = (&mut original, &self.rows[i].event)
-            {
-                content.text.clone_from(screened);
-            }
-            self.rows[i].event = original;
+        for (i, original) in summaries {
+            restore_summary(&mut self.rows[i], original);
         }
         Ok(())
+    }
+
+    // Use the screened middle, never a durable summary or the unscreened log.
+    async fn summarize_handoff(
+        &self,
+        check: &HandoffCheck<'_>,
+        fabric: &ContextFabric,
+        compactor: Option<&ContextCompactor>,
+        end: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(usize, SessionEventRecord), ContextFabricError> {
+        let middle = self.rows[1..end]
+            .iter()
+            .map(|r| event_to_message(&r.event))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(ContextFabricError::NoSummary)?;
+        let limit = compactor.map_or(
+            SUMMARIZER_INPUT_TOKEN_BUDGET,
+            ContextCompactor::summarizer_input_budget,
+        );
+        let count = select_window_end(&middle, 0, middle.len(), middle.len(), limit);
+        if count < 2 {
+            return Err(ContextFabricError::NoSummary);
+        }
+        let (body, _) = fabric
+            .summarize_slice_checked(
+                &middle[..count],
+                None,
+                None,
+                compactor,
+                &self.caller,
+                Some(cancel),
+                Some(check),
+            )
+            .await?;
+        let body = cap_summary_lines(body, MAX_SUMMARY_LINES);
+        if body.trim().is_empty() {
+            return Err(ContextFabricError::NoSummary);
+        }
+        let framed = framed_summary(FoldTrigger::PressureEscalation, &body);
+        let mut summary = historical(self.rows[1].seq, format!("[Historical summary]\n{framed}"));
+        if let Some(registry) = self.registry {
+            let original = as_summary_input(&mut summary).expect("historical assistant");
+            let mut screened = registry.redact_session_input(vec![summary]).await;
+            summary = screened.pop().expect("screening preserves rows");
+            restore_summary(&mut summary, original);
+        }
+        Ok((1 + count, summary))
     }
 
     /// Run only on the screened model view. A policy race invalidates the
     /// whole projection, including any folds loaded under the old grants.
     pub(crate) async fn preflight(
-        &self,
+        &mut self,
+        service: &dyn SessionService,
+        id: &SessionId,
         messages: &mut Vec<UnifiedMessage>,
         transient: usize,
         budget: Option<&tokio::sync::Mutex<ContextBudget>>,
         system: &str,
         tools: usize,
+        compactor: Option<&ContextCompactor>,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Preflight> {
         let Some(fabric) = self.fabric else {
             return Ok(Preflight::Ready(None));
         };
-        let policy = self.durable.as_ref().and_then(|s| s.policy.as_ref());
-        if policy.is_some_and(|p| !enabled(p, ContextPhase::Preflight)) {
+        let source = self.durable.as_ref();
+        let policy = source.and_then(|s| s.policy.as_ref());
+        let preflight = policy.is_none_or(|p| enabled(p, ContextPhase::Preflight));
+        let handoff = source
+            .and_then(|s| s.handoff.as_ref())
+            .map(|p| p.first_live_seq);
+        let compact =
+            handoff.is_some() && policy.is_some_and(|p| enabled(p, ContextPhase::Compaction));
+        if !preflight && !compact {
             return Ok(Preflight::Ready(None));
         }
         // Release the budget before invoking any plugin. Only reuse the
         // measurement if Fabric guarantees the original payload survived.
         let (pressure, fresh, measurement) = if let Some(budget) = budget {
             let guard = budget.lock().await;
-            let measured = guard.measure_prompt(messages, system, tools);
-            (
-                guard.pressure_from(&measured),
-                guard.fresh_tail_count(),
-                Some(measured),
-            )
+            let mut measured = guard.measure_prompt(messages, system, tools);
+            let mut pressure = guard.pressure_from(&measured);
+            let fresh = guard.fresh_tail_count();
+            if let Some(first_live_seq) = handoff {
+                let prefix = self.rows.partition_point(|row| row.seq < first_live_seq);
+                if prefix > 0
+                    && pressure.used_tokens <= pressure.budget_tokens
+                    && self.rows[..prefix]
+                        .iter()
+                        .filter(|r| matches!(r.event, SessionEvent::UserMessage { .. }))
+                        .nth(10)
+                        .is_none()
+                {
+                    return Ok(Preflight::Ready(Some(measured)));
+                }
+                let end = prefix.saturating_sub(fresh.max(1));
+                if compact && end > 2 && guard.reached_warning(&pressure) {
+                    drop(guard);
+                    let check = HandoffCheck {
+                        history: self,
+                        service,
+                        id,
+                    };
+                    match self
+                        .summarize_handoff(&check, fabric, compactor, end, cancel)
+                        .await
+                    {
+                        Err(ContextFabricError::PolicyChanged) => return Ok(Preflight::Reload),
+                        Err(ContextFabricError::NoSummary) => (),
+                        Err(error) => return Err(error.into()),
+                        Ok((end, summary)) => {
+                            let guard = budget.lock().await;
+                            let replaced: Vec<_> = self.rows.splice(1..end, [summary]).collect();
+                            let (mut rendered, notices) = self.render();
+                            rendered.truncate(rendered.len() - notices);
+                            rendered.extend_from_slice(&messages[messages.len() - transient..]);
+                            let candidate = guard.measure_prompt(&rendered, system, tools);
+                            let after = guard.pressure_from(&candidate);
+                            pressure = guard.pressure_from(&measured);
+                            if after.used_tokens < pressure.used_tokens {
+                                let source = self.durable.as_mut().expect("handoff snapshot");
+                                source.raw.summarize_prefix(end, &self.rows[1]);
+                                *messages = rendered;
+                                measured = candidate;
+                                pressure = after;
+                            } else {
+                                self.rows.splice(1..2, replaced);
+                            }
+                        }
+                    }
+                }
+            }
+            (pressure, fresh, Some(measured))
         } else {
             (
                 ContextPressure {
@@ -438,6 +841,15 @@ impl<'a> RequestHistory<'a> {
                 None,
             )
         };
+        if !preflight {
+            return Ok(Preflight::Ready(measurement));
+        }
+        let policy = self.durable.as_ref().and_then(|s| s.policy.as_ref());
+        let check = handoff.map(|_| HandoffCheck {
+            history: self,
+            service,
+            id,
+        });
         let protected = transient + fresh.max(self.latest_exchange_len(messages.len() - transient));
         match fabric
             .preflight_for_policy(
@@ -447,6 +859,7 @@ impl<'a> RequestHistory<'a> {
                 &self.caller,
                 Some(cancel),
                 policy,
+                check.as_ref(),
             )
             .await
         {
@@ -495,16 +908,26 @@ impl<'a> RequestHistory<'a> {
             return persisted;
         }
         let rows = &self.rows[start..];
-        let (exchange, notices) =
-            build_projected_prompt(rows, rows.len(), &self.events, latest_turn_id(&self.events));
+        let (exchange, notices) = build_projected_prompt(
+            rows,
+            rows.len(),
+            self.model_log(),
+            latest_turn_id(&self.events),
+        );
         exchange.len() - notices
+    }
+
+    pub(crate) fn render_for_request(&self) -> (Vec<UnifiedMessage>, usize) {
+        #[cfg(feature = "handoff-bench")]
+        let _projection = bench::projection();
+        self.render()
     }
 
     pub(crate) fn render(&self) -> (Vec<UnifiedMessage>, usize) {
         build_projected_prompt(
             &self.rows,
             self.tail(),
-            &self.events,
+            self.model_log(),
             latest_turn_id(&self.events),
         )
     }
@@ -586,13 +1009,14 @@ impl<'a> RequestHistory<'a> {
     }
 
     pub(crate) async fn prepare_grace(
-        &self,
+        &mut self,
         service: &dyn SessionService,
         id: &SessionId,
         nudge: &str,
         budget: Option<&tokio::sync::Mutex<ContextBudget>>,
         system: &str,
         schema: &[crate::tool_metadata::ToolDefinition],
+        compactor: Option<&ContextCompactor>,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Option<FittedRequest>> {
         let (mut messages, tail) = self.render();
@@ -602,7 +1026,17 @@ impl<'a> RequestHistory<'a> {
             None => 0,
         };
         if let Preflight::Reload = self
-            .preflight(&mut messages, tail + 1, budget, system, tools, cancel)
+            .preflight(
+                service,
+                id,
+                &mut messages,
+                tail + 1,
+                budget,
+                system,
+                tools,
+                compactor,
+                cancel,
+            )
             .await?
         {
             return Ok(None);
@@ -657,7 +1091,7 @@ impl<'a> RequestHistory<'a> {
         let current_turn = latest_turn_id(&self.events);
         let cost = |rows: &[SessionEventRecord]| {
             let (messages, _) =
-                build_projected_prompt(rows, rows.len(), &self.events, current_turn);
+                build_projected_prompt(rows, rows.len(), self.model_log(), current_turn);
             budget.peek_pressure(&messages, "", 0).used_tokens as u64
         };
         let screened = self.rewritten.then_some(self.rows.as_slice());
@@ -678,9 +1112,9 @@ impl<'a> RequestHistory<'a> {
                     "{e}. Recover originals with session_decompress or use a larger context window"
                 )
             })?;
-            restore_interruptions(&mut view.rows, &self.events);
+            restore_interruptions(&mut view.rows, self.model_log());
             let (mut messages, _) =
-                build_projected_prompt(&view.rows, view.rows.len(), &self.events, current_turn);
+                build_projected_prompt(&view.rows, view.rows.len(), self.model_log(), current_turn);
             messages.extend_from_slice(tail);
             let used = budget.peek_pressure(&messages, system, tools).used_tokens;
             if used <= ceiling {
@@ -697,3 +1131,7 @@ impl<'a> RequestHistory<'a> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "request_tests.rs"]
+pub(crate) mod tests;

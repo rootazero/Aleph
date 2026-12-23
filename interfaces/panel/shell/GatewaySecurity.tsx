@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { PanelAction, PanelDialog, PanelHeading, PanelRow, PanelSection, PanelStatus } from "../ui";
+import { PanelAction, PanelDialog, PanelHeading, PanelRow, PanelSection, PanelStatus, touchLayout } from "../ui";
 import { GatewayCredentials } from "./GatewayCredentials";
 import {
   configOf, draftOf, GatewaySecurityEditors, SecurityField,
@@ -119,7 +119,7 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
 
   void perform();
   return <View class="gap-4">
-    <PanelHeading level={1}>{t("Security", "安全")}</PanelHeading>
+    <If when={touchLayout()}><PanelHeading level={1}>{t("Security", "安全")}</PanelHeading></If>
     <PanelRow>
       <PanelAction label={dirty() ? t("Reload security settings and discard draft", "重新载入安全设置并放弃草稿")
         : t("Refresh security settings", "刷新安全设置")}

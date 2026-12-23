@@ -1,12 +1,14 @@
-import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, effect, List, signal, Text, View, type InputRef, type ViewRef } from "nsh";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { RunActivity } from "./RunActivity";
 import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
-import { claimBandWorkspace, PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../../ui";
+import { PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../../ui";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 import { dispatchAppearanceCommand, isAppearanceCommand } from "./appearanceCommand";
+import { AgentSuggestions, type AgentSuggestion } from "./AgentSuggestions";
+import { editTeamDraft, insertTeamMention, matchMention, prepareTeamPaste, teamMessage, type TeamDraft } from "./mention";
 import { TeamDeliverables } from "./TeamDeliverables";
 
 export type TeamConversation = { id: string; name: string; description?: string; status?: string; created_at?: number };
@@ -17,19 +19,28 @@ type Message = {
   author_display_name: string | null;
 };
 
+async function teamMemberIds(sdk: PanelSdk, teamId: string) {
+  const result = await sdk.invoke("teams.get", { team_id: teamId, include_tasks: false }) as {
+    team?: { id: string };
+    members?: { agent_id: string }[];
+  };
+  if (result.team?.id !== teamId || !Array.isArray(result.members)) throw new Error("Invalid team details");
+  return new Set(result.members.map((member) => member.agent_id)
+    .filter((id) => typeof id === "string" && /^[\w-]+$/.test(id) && !["all", "everyone", "user"].includes(id)));
+}
+
 function TeamMentions(props: {
   sdk: PanelSdk;
   team: () => TeamConversation;
   query: () => string;
   focused: () => boolean;
   dismiss(): void;
-  select(id: string): void;
+  chinese: () => boolean;
+  select(id: string, display: string): void;
 }) {
   const members = signal<string[] | null>(null);
   const names = signal(new Map<string, string>());
   const failed = signal(false);
-  const selected = signal(0);
-  let list: ListRef | undefined;
   let request = 0;
   async function load(id: string) {
     const current = ++request;
@@ -37,14 +48,8 @@ function TeamMentions(props: {
     names.set(new Map());
     failed.set(false);
     try {
-      const result = await props.sdk.invoke("teams.get", { team_id: id, include_tasks: false }) as {
-        team?: { id: string };
-        members?: { agent_id: string }[];
-      };
-      if (result.team?.id !== id || !Array.isArray(result.members)) throw new Error("Invalid team details");
+      const ids = await teamMemberIds(props.sdk, id);
       if (current !== request || !props.sdk.active()) return;
-      const ids = new Set(result.members.map((member) => member.agent_id)
-        .filter((agent) => typeof agent === "string" && /^[\w-]+$/.test(agent) && agent !== "all"));
       members.set(ids.size ? ["all", ...ids] : []);
       if (!ids.size) return;
       try {
@@ -66,61 +71,89 @@ function TeamMentions(props: {
     if (!changed || changed === id) void load(id);
   });
   cleanup(() => { request++; unsubscribe(); });
-  const matches = computed(() => {
-    const query = props.query().toLowerCase();
-    const displayNames = names();
-    return (members() ?? []).filter((id) => id.toLowerCase().includes(query)
-      || displayNames.get(id)?.toLowerCase().includes(query));
-  });
-  const activeMember = computed(() => matches()[Math.min(selected(), matches().length - 1)]);
-  effect(() => {
-    props.query();
-    selected.set(0);
-  });
-  effect(() => {
-    if (!props.focused()) return;
-    const cancel = keymap.bind("escape", props.dismiss, { when: "always" });
-    if (!matches().length) return cancel;
-    const move = (delta: number) => {
-      const count = matches().length;
-      if (!count) return;
-      const index = (Math.min(selected(), count - 1) + delta + count) % count;
-      selected.set(index);
-      list?.scrollToIndex({ index, animated: false });
-    };
-    const previous = keymap.bind("up", () => move(-1), { when: "always", repeat: true });
-    const next = keymap.bind("down", () => move(1), { when: "always", repeat: true });
-    const accept = keymap.bind("enter", () => {
-      const member = activeMember();
-      if (member) props.select(member);
-    }, { when: "always" });
-    return () => { cancel(); previous(); next(); accept(); };
-  });
+  const agents = computed(() => members()?.map((id) => ({ id, name: names().get(id)?.trim() })) ?? null);
+  function select({ id, name }: AgentSuggestion) {
+    const roster = agents();
+    if (!roster?.some((agent) => agent.id === id)) return;
+    const duplicate = name && roster.some((agent) => agent.id !== id
+      && (agent.name === name || (agent.id !== "all" && agent.id === name)));
+    const display = name && !/[@`\\\r\n]/.test(name) ? name : id;
+    const label = /^(all|everyone|user)(?![\w-])/.test(display) && name ? `[${display}]` : display;
+    props.select(id, duplicate ? `${label} (${id})` : label);
+  }
   return <PanelFloat inset class="max-h-40 gap-1 p-2">
     <If when={failed()}>
-      <PanelAction onPress={() => void load(props.team().id)} label="Couldn’t load team members. Retry" />
+      <PanelAction onPress={() => void load(props.team().id)} label={props.chinese() ? "加载团队成员失败，重试" : "Couldn’t load team members. Retry"} />
     </If>
-    <If when={members()} else={<If when={!failed()}><PanelStatus message="Loading team members…" /></If>}>
-      <List each={matches()} keyExtractor={(id) => id} ref={(ref) => { list = ref; }}
-        style={{ height: Math.max(1, Math.min(4, matches().length)) * 30 }}
-        empty={<Text class="text-sm text-muted-foreground">No matching team members</Text>}>
-        {(member) => {
-          const name = () => names().get(member());
-          const display = () => name() ? `${name()} (@${member()})` : `@${member()}`;
-          const active = () => activeMember() === member();
-          return <PanelAction tone="quiet" class="h-[30px] items-start justify-center px-2 selected:bg-sidebar-accent"
-            selected={active()} accessibilityState={{ selected: active() }} accessibilityLabel={`Mention ${display()}`}
-            onPress={() => props.select(member())}><Text class="text-sm text-foreground">{display()}</Text></PanelAction>;
-        }}
-      </List>
-    </If>
+    <If when={!members() && !failed()}><PanelStatus message={props.chinese() ? "正在加载团队成员…" : "Loading team members…"} /></If>
+    <AgentSuggestions kind="team" agents={agents} query={props.query} focused={props.focused} chinese={props.chinese}
+      dismiss={props.dismiss} select={select} />
   </PanelFloat>;
+}
+
+export function createTeamDraftInput() {
+  const teamDraft = signal<TeamDraft>({ text: "", mentions: [] });
+  const draft = () => teamDraft().text;
+  const selection = signal({ start: 0, end: 0 });
+  const dismissedMention = signal<string | null>(null);
+  let previousSelection = selection();
+  type TeamPaste = ReturnType<typeof prepareTeamPaste>;
+  let pendingPaste: TeamPaste | undefined;
+  let lastPaste: TeamPaste["edit"] | undefined;
+  function paste(text: string) {
+    const next = prepareTeamPaste(teamDraft(), selection(), text);
+    lastPaste = undefined;
+    pendingPaste = next;
+    // Windows skips ChangeText when replacing a selection with identical text.
+    if (next.draft.text === draft()) changeText(draft());
+    return next.inserted;
+  }
+  function cancelPaste() {
+    pendingPaste = undefined;
+  }
+  function selectionChanged(next: { start: number; end: number }) {
+    const caret = next.start === next.end ? next.start : undefined;
+    if (pendingPaste && caret !== pendingPaste.edit.end) cancelPaste();
+    previousSelection = selection();
+    selection.set(next);
+  }
+  function changeText(value: string) {
+    const current = selection();
+    const pasted = pendingPaste?.draft.text === value ? pendingPaste : undefined;
+    if (pasted) {
+      lastPaste = value && value !== draft() ? pasted.edit : undefined;
+      dismissedMention.set(value);
+      teamDraft.set(pasted.draft);
+      selection.set({ start: pasted.edit.end, end: pasted.edit.end });
+    } else {
+      const delta = value.length - draft().length;
+      const before = previousSelection.start !== previousSelection.end && current.start === current.end
+        && previousSelection.end + delta === current.start ? previousSelection : current;
+      if (value !== draft()) dismissedMention.set(null);
+      teamDraft.set(editTeamDraft(teamDraft(), value, before, lastPaste));
+      lastPaste = undefined;
+      if (!value) selection.set({ start: 0, end: 0 });
+    }
+    cancelPaste();
+    previousSelection = selection();
+  }
+  function choose(match: NonNullable<ReturnType<typeof matchMention>>, id: string, display: string) {
+    const result = insertTeamMention(teamDraft(), match, id, display);
+    cancelPaste();
+    lastPaste = undefined;
+    teamDraft.set(result.draft);
+    selection.set({ start: result.caret, end: result.caret });
+    previousSelection = selection();
+    return result;
+  }
+  return { teamDraft, draft, selection, dismissedMention, selectionChanged, changeText, paste, cancelPaste, choose };
 }
 
 export function TeamConversationView(props: {
   sdk: PanelSdk;
   team: () => TeamConversation;
   chinese: () => boolean;
+  windowTop: boolean;
   preferredWorkspaceWidth: number | null;
   onWorkspaceWidth: (width: number | null) => void;
   unreadRevision?: (id: string) => number;
@@ -154,43 +187,22 @@ export function TeamConversationView(props: {
       if (active && !workspace()) (trigger ?? (fromSummary && salientTask() ? summaryButton ?? workspaceButton : workspaceButton))?.focus();
     });
   }
-  const draft = signal("");
-  let draftRevision = 0;
-  effect(() => { draft(); ++draftRevision; });
-  const selection = signal({ start: 0, end: 0 });
+  const { teamDraft, draft, selection, dismissedMention, selectionChanged, changeText: changeDraft,
+    paste, cancelPaste, choose } = createTeamDraftInput();
   const focused = signal(false);
   const composing = signal(false);
-  const dismissedMention = signal<string | null>(null);
   const mention = () => {
-    if (composing() || draft() === dismissedMention()) return null;
-    const value = draft();
-    const { start: caret, end } = selection();
-    if (caret !== end) return null;
-    const left = /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(value.slice(0, caret));
-    if (!left) return null;
-    const right = /^[\p{L}\p{N}_-]*/u.exec(value.slice(caret))?.[0] ?? "";
-    return { query: left[1], start: caret - left[1].length - 1, end: caret + right.length };
+    const { start, end } = selection();
+    if (start !== end || draft() === dismissedMention()) return null;
+    return matchMention(draft(), start, composing());
   };
   let composer: InputRef | undefined;
-  function changeDraft(value: string) {
-    const previous = draft();
-    const next = Math.max(0, Math.min(value.length, selection().end + value.length - previous.length));
-    draft.set(value);
-    selection.set({ start: next, end: next });
-    dismissedMention.set(null);
-  }
-  function selectMention(id: string) {
+  function selectMention(id: string, display: string) {
     const match = mention();
     if (!match) return;
-    const tail = draft().slice(match.end);
-    const insertion = `@${id}${/^\s/.test(tail) ? "" : " "}`;
-    const next = `${draft().slice(0, match.start)}${insertion}${tail}`;
-    const caret = match.start + insertion.length + (/^\s/.test(tail) ? 1 : 0);
-    dismissedMention.set(next);
-    draft.set(next);
-    selection.set({ start: caret, end: caret });
+    const { draft: next, caret } = choose(match, id, display);
     composer?.focus();
-    requestAnimationFrame(() => composer?.setSelection(caret));
+    requestAnimationFrame(() => { if (active && teamDraft() === next) composer?.setSelection(caret); });
   }
   const pending = signal(false);
   const run = signal<string | null>(null);
@@ -347,18 +359,22 @@ export function TeamConversationView(props: {
     const version = generation;
     const valid = () => current(id) && generation === version;
     if (!valid() || composing()) return;
-    const input = retry?.body ?? draft();
-    const appearance = dispatchAppearanceCommand(sdk, input, props.chinese());
+    const input = teamDraft();
+    const appearance = dispatchAppearanceCommand(sdk, input.text, props.chinese());
     if (appearance) {
-      const revision = draftRevision;
       const result = await appearance;
-      if (valid() && revision === draftRevision) {
+      if (valid() && teamDraft() === input) {
         changeDraft("");
         notice.set(result);
       }
       return;
     }
-    const body = input.trim();
+    const mentionBody = retry ? retry.body : teamMessage(input);
+    if (mentionBody === null) {
+      notice.set(props.chinese() ? "点名位置已变更，请重新选择成员。" : "Mention changed. Choose the member again.");
+      return;
+    }
+    const body = mentionBody.trim();
     if (!body || pending() || (!retry && (unknown() || sdk.teamCommand(id))) || run()) return;
     pending.set(true);
     notice.set(null);
@@ -366,15 +382,24 @@ export function TeamConversationView(props: {
     const request = retry?.request ?? newIdempotencyKey();
     const command = /^\/(workflow|swarm)\b/.test(body);
     if (command) sdk.rememberTeamCommand(id, { request, body });
-    const submitted = draftRevision;
+    let submitted = false;
     try {
+      if (!retry && input.mentions.length) {
+        const ids = await teamMemberIds(sdk, id);
+        if (!valid() || teamDraft() !== input || composing()) return;
+        if (input.mentions.some((member) => !ids.has(member.id))) {
+          notice.set(props.chinese() ? "团队成员已变更，请重新选择成员。" : "Team membership changed. Choose the member again.");
+          return;
+        }
+      }
+      submitted = true;
       const result = await sdk.invokeOnConnection("teams.chat.send", {
         team_id: id, message: body, request_id: request, idempotency_key: request,
       }) as { run_id: string | null; workflow_answer?: { run_id: string; task_id: string }; orchestration?: { kind: string; run_id?: string; pending_id?: string } };
       if (!valid()) return;
       if (command) sdk.rememberTeamCommand(id, undefined);
       unknown.set(false);
-      if (submitted === draftRevision && draft().trim() === body) changeDraft("");
+      if (teamDraft() === input) changeDraft("");
       if (result.workflow_answer) revision.update(n => n + 1);
       if (result.orchestration) {
         orchestration.set(result.orchestration.run_id ?? result.orchestration.pending_id);
@@ -384,7 +409,8 @@ export function TeamConversationView(props: {
       void load();
     } catch (error) {
       if (!valid()) return;
-      if (!(error instanceof RpcError) || error.code === HOST_UNAVAILABLE) {
+      const rpc = error instanceof RpcError ? error : null;
+      if (submitted && (!rpc || rpc.code === HOST_UNAVAILABLE)) {
         unknownRequest = request;
         unknownCommand.set(command ? body : "");
         unknown.set(true);
@@ -395,17 +421,17 @@ export function TeamConversationView(props: {
       } else {
         // Only the send RPC can reject the command. A status lookup cannot
         // establish whether a previous submission committed.
-        if (command && error.code === -32602) {
+        if (command && rpc && rpc.code === -32602) {
           sdk.rememberTeamCommand(id, undefined);
           unknownRequest = "";
           unknownCommand.set("");
           unknown.set(false);
-        } else if (command) {
+        } else if (command && submitted) {
           unknownRequest = request;
           unknownCommand.set(body);
           unknown.set(true);
         }
-        notice.set(error.message);
+        notice.set((error as Error).message);
       }
     } finally {
       if (valid()) { pending.set(false); settled.clear(); }
@@ -438,20 +464,11 @@ export function TeamConversationView(props: {
     if (workspace()) closeWorkspace();
     else workspace.set("tasks");
   };
-  effect(() => {
-    if (touchLayout()) return;
-    claimBandWorkspace({
-      open: workspaceOpen,
-      unread: () => 0,
-      toggle: toggleWorkspace,
-      buttonRef: workspaceButtonRef,
-      openLabel: workspaceOpenLabel(),
-      closeLabel: workspaceCloseLabel(),
-    });
-  });
 
   return (
-    <WorkspacePane open={workspaceOpen()} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
+    <WorkspacePane windowTop={props.windowTop} open={workspaceOpen()} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
+      band={{ unread: () => 0, toggle: toggleWorkspace, buttonRef: workspaceButtonRef,
+        openLabel: workspaceOpenLabel(), closeLabel: workspaceCloseLabel() }}
       title={props.chinese() ? "团队工作区" : "Team workspace"}
       closeLabel={workspace() === "deliverables"
         ? (props.chinese() ? "关闭团队交付物" : "Close team deliverables")
@@ -494,7 +511,7 @@ export function TeamConversationView(props: {
         </If>
       </If>
       <If when={mention() !== null}>
-        <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}
+        <TeamMentions sdk={sdk} team={props.team} chinese={props.chinese} query={() => mention()?.query ?? ""} focused={focused}
           dismiss={() => dismissedMention.set(draft())} select={selectMention} />
       </If>
       <If when={salientTask()}>{(task) =>
@@ -511,8 +528,11 @@ export function TeamConversationView(props: {
       </If>
       <View class="flex-row gap-2">
         <PanelInput ref={(node) => { composer = node; }} class="flex-1" value={draft()}
-          onChange={({ value }) => changeDraft(value)} onSelectionChange={selection.set}
-          onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
+          pasteBehavior="report" onPaste={({ text }) => {
+            if (text && !composing()) composer?.insertText(paste(text));
+          }}
+          onChange={({ value }) => changeDraft(value)} onSelectionChange={selectionChanged}
+          onFocus={() => focused.set(true)} onBlur={() => { cancelPaste(); focused.set(false); }}
           onCompositionChange={({ composing: active }) => composing.set(active)} submitBehavior="submit"
           accessibilityLabel="Message team" placeholder="Message team" onSubmit={() => { if (!composing()) void send(); }} />
         <PanelAction tone="primary" disabled={!draft().trim() || (!isAppearanceCommand(draft()) && (pending() || unknown() || Boolean(run())))}

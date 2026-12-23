@@ -293,17 +293,18 @@ impl ToolResultStore {
         })
     }
 
-    /// Construct a store rooted at an arbitrary base directory. The
-    /// caller must create the directory before this returns. Exposed
-    /// for tests in adjacent modules (e.g. `result_processing`,
-    /// `scoped`) that need a `ToolResultStore` without touching
-    /// `~/.aleph/`.
+    /// Construct a test store without touching `~/.aleph/`. The raw archive
+    /// shares the cache's parent, which must exist even when the cache is gone.
     #[doc(hidden)]
     #[must_use]
     pub fn with_dir_for_tests(base_dir: PathBuf) -> Self {
+        let raw_root = base_dir.parent().and_then(|parent| {
+            let cache = parent.canonicalize().ok()?.join(base_dir.file_name()?);
+            Some(cache.with_extension("tool_sources"))
+        });
         Self {
             inner: Arc::new(StoreInner {
-                raw_root: Some(base_dir.with_extension("tool_sources")),
+                raw_root,
                 base_dir,
                 index: Mutex::new(None),
             }),
@@ -1833,6 +1834,22 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let store = ToolResultStore::with_dir_for_tests(base.clone());
         (scratch, store, base)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raw_archive_roundtrip_through_aliased_cache_parent() {
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        std::fs::create_dir(&base).unwrap();
+        let alias = base.with_file_name("alias");
+        std::os::unix::fs::symlink(&base, &alias).unwrap();
+        let root = Arc::new(ToolResultStore::with_dir_for_tests(alias.join("cache")));
+        let store = ToolResultStore::for_session(&root, "agent:main:a");
+        let source = store
+            .archive_raw("new", "file_read", "currentneedle")
+            .unwrap();
+        assert!(store.raw_present(&source));
+        assert_eq!(store.read_raw(&source).unwrap(), "currentneedle");
     }
 
     #[test]

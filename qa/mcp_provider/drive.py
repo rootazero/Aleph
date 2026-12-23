@@ -1125,6 +1125,16 @@ async def run_project_scope(root, server, provider):
                 'command': definition['command'], 'args': definition['args'],
             }}}))
 
+        instance = hashlib.sha256(b'aleph/plugin-instance/v1\0')
+        for part in (os.fsencode(project.resolve(strict=True)), b'qa-vis'):
+            instance.update(len(part).to_bytes(8, 'little'))
+            instance.update(part)
+        state = root / 'home/.aleph/data/plugins.toml'
+        state.parent.mkdir()
+        with state.open('x', encoding='utf-8') as file:
+            file.write('[trust]\nenforce = true\n[entries.qa-vis]\ntrusted = true\n'
+                       f'[instances."p:{instance.hexdigest()}"]\ntrusted = true\n')
+
         async with (gateway(root, server, port, 'gateway-register.log'),
                     connected(HOST, port, {'client_type': 'cli'}) as owner):
             registered = await owner.result('projects.add', {'path': str(project), 'name': 'qa-vis'})

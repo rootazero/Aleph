@@ -232,8 +232,20 @@ where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    use crate::gateway::handoff::AdmittedTurn;
+
     let grant = current_user_turn().as_ref().map(std::sync::Arc::downgrade);
-    crate::memory::runtime::carry(USER_GRANT.scope(grant, future))
+    let future = USER_GRANT.scope(grant, future);
+    let admitted = TURN_CONTEXT.try_with(|turn| {
+        AdmittedTurn::capture_tool(&turn.run_id, &turn.session_key)
+            .map(|proof| (turn.run_id.clone(), proof))
+    });
+    match admitted {
+        Ok(Some((run, proof))) => {
+            crate::memory::runtime::carry(AdmittedTurn::scope(Some(proof), run, future))
+        }
+        _ => crate::memory::runtime::carry(future),
+    }
 }
 
 pub(crate) fn current_user_turn() -> Option<std::sync::Arc<crate::workflow::admission::UserTurn>> {
@@ -320,6 +332,90 @@ mod caller_tier_tests {
             side_question: false,
             telecom_authority: None,
         }
+    }
+
+    #[tokio::test]
+    async fn desktop_loop_tool_task_keeps_only_its_registered_turn() {
+        use crate::gateway::{
+            agent_instance::AgentRegistry,
+            caller_identity::with_verified_caller_identity,
+            handoff::{AdmittedTurn, HandoffService},
+            router::DesktopChat,
+            session_store::{
+                file_backend::{FileSessionStore, FileSessionStoreConfig},
+                SessionStore,
+            },
+        };
+        use std::sync::Arc;
+
+        async fn forwarded(turn: TurnContext, key: SessionKey) -> Option<AdmittedTurn> {
+            TURN_CONTEXT
+                .scope(turn, async {
+                    tokio::spawn(carry_tool_invocation(async move {
+                        assert!(current_user_turn().is_none());
+                        assert!(tokio::spawn(async { AdmittedTurn::author("run") })
+                            .await
+                            .unwrap()
+                            .is_none());
+                        AdmittedTurn::capture("run", &key)
+                    }))
+                    .await
+                    .unwrap()
+                })
+                .await
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let sessions: Arc<dyn SessionStore> = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: dir.path().to_owned(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let service = HandoffService::new(
+            sessions.clone(),
+            Arc::new(AgentRegistry::new()),
+            Default::default(),
+        );
+        let admitted = with_verified_caller_identity(
+            Some("member".into()),
+            Some("alice".into()),
+            true,
+            None,
+            Some("alice".into()),
+            async {
+                let key = sessions
+                    .create_desktop_chat(DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap();
+                sessions
+                    .switch_chat_agent(&aleph_protocol::chat_handoff::SwitchAgent {
+                        session_key: key.to_key_string(),
+                        agent_id: "second".into(),
+                        expected_revision: 0,
+                        request_id: "switch".into(),
+                    })
+                    .await
+                    .unwrap();
+                service.admit_turn(&key, Some(1)).await.unwrap()
+            },
+        )
+        .await;
+        let key = admitted.chat_key.clone();
+        let mut turn = ctx(Some("member"));
+        turn.run_id = "run".into();
+        turn.session_key = admitted.execution_key.clone();
+        assert!(forwarded(turn.clone(), key.clone()).await.is_none());
+        AdmittedTurn::scope(Some(admitted.clone()), "run".into(), async {
+            assert_eq!(forwarded(turn.clone(), key.clone()).await, Some(admitted));
+            let mut other = turn.clone();
+            other.run_id = "other".into();
+            assert!(forwarded(other, key.clone()).await.is_none());
+            turn.session_key = key.clone();
+            assert!(forwarded(turn, key).await.is_none());
+        })
+        .await;
     }
 
     #[test]

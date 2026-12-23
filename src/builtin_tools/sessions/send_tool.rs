@@ -33,6 +33,7 @@ use crate::error::Result;
 use crate::gateway::context::GatewayContext;
 use crate::gateway::event_emitter::NoOpEventEmitter;
 use crate::gateway::execution_engine::RunRequest;
+use crate::gateway::handoff::{guard::admit_delegation, AdmittedTurn};
 use crate::gateway::router::SessionKey;
 use crate::tools::AlephTool;
 
@@ -232,13 +233,23 @@ impl SessionsSendTool {
     async fn fetch_last_reply(
         agent: &crate::gateway::agent_instance::AgentInstance,
         session_key: &crate::routing::session_key::SessionKey,
-    ) -> Option<String> {
+    ) -> std::result::Result<Option<String>, &'static str> {
+        use crate::gateway::handoff::guard::{original_session, RAW_HISTORY_DENIED};
         let key = session_key_to_gateway(session_key);
-        let history = agent.get_history(&key, Some(1)).await;
-        if crate::research::is_private_session(&key.to_key_string()) {
-            return Some(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+        let store = agent.session_store();
+        if !original_session(store.as_ref(), &key).await {
+            return Err(RAW_HISTORY_DENIED);
         }
-        history
+        let history = agent.get_history(&key, Some(1)).await;
+        if !original_session(store.as_ref(), &key).await {
+            return Err(RAW_HISTORY_DENIED);
+        }
+        if crate::research::is_private_session(&key.to_key_string()) {
+            return Ok(Some(
+                crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into(),
+            ));
+        }
+        Ok(history
             .last()
             .filter(|msg| {
                 matches!(
@@ -246,7 +257,7 @@ impl SessionsSendTool {
                     crate::gateway::agent_instance::MessageRole::Assistant
                 )
             })
-            .map(|msg| msg.content.clone())
+            .map(|msg| msg.content.clone()))
     }
 
     /// Execute the tool (internal implementation)
@@ -428,6 +439,15 @@ impl SessionsSendTool {
 
         // Convert routing::SessionKey to gateway::router::SessionKey
         let gateway_session_key = session_key_to_gateway(&target_session_key);
+        let admission = match admit_delegation(context, &gateway_session_key, &target_agent).await {
+            Ok(turn) => turn,
+            Err(_) => {
+                return SessionsSendOutput::forbidden(
+                    run_id,
+                    "Desktop chat delegation is not authorized".into(),
+                )
+            }
+        };
 
         // Inherit the parent run's project root so a sub-agent invoked
         // mid-flow (e.g. main → coder during a project-scoped chat) lands
@@ -549,7 +569,13 @@ impl SessionsSendTool {
             let run_id_clone = run_id.clone();
 
             tokio::spawn(async move {
-                if let Err(e) = adapter.execute(request, agent, emitter_clone).await {
+                if let Err(e) = AdmittedTurn::scope(
+                    admission,
+                    request.run_id.clone(),
+                    adapter.execute(request, agent, emitter_clone),
+                )
+                .await
+                {
                     warn!(
                         run_id = %run_id_clone,
                         error = %e,
@@ -574,7 +600,11 @@ impl SessionsSendTool {
         // Execute with timeout
         let execution_result = tokio::time::timeout(
             timeout_duration,
-            execution_adapter.execute(request, target_agent.clone(), emitter),
+            AdmittedTurn::scope(
+                admission,
+                request.run_id.clone(),
+                execution_adapter.execute(request, target_agent.clone(), emitter),
+            ),
         )
         .await;
 
@@ -584,7 +614,8 @@ impl SessionsSendTool {
                 let reply = Self::fetch_last_reply(&target_agent, &target_session_key).await;
 
                 match reply {
-                    Some(content) => {
+                    Err(error) => SessionsSendOutput::error(run_id, error.into()),
+                    Ok(Some(content)) => {
                         // Check if the sub-agent's response was truncated (contains truncation marker)
                         // If so, automatically send a continuation request once
                         let content = if content.contains("[output truncated") {
@@ -611,12 +642,31 @@ impl SessionsSendTool {
                             let continue_emitter: Arc<
                                 dyn crate::gateway::event_emitter::EventEmitter + Send + Sync,
                             > = Arc::new(NoOpEventEmitter::new());
+                            let continuation = match admit_delegation(
+                                context,
+                                &continue_request.session_key,
+                                &target_agent,
+                            )
+                            .await
+                            {
+                                Ok(turn) => turn,
+                                Err(_) => {
+                                    return SessionsSendOutput::forbidden(
+                                        run_id,
+                                        "Desktop chat continuation is not authorized".into(),
+                                    )
+                                }
+                            };
                             let continue_result = tokio::time::timeout(
                                 timeout_duration,
-                                execution_adapter.execute(
-                                    continue_request,
-                                    target_agent.clone(),
-                                    continue_emitter,
+                                AdmittedTurn::scope(
+                                    continuation,
+                                    continue_request.run_id.clone(),
+                                    execution_adapter.execute(
+                                        continue_request,
+                                        target_agent.clone(),
+                                        continue_emitter,
+                                    ),
                                 ),
                             )
                             .await;
@@ -628,10 +678,13 @@ impl SessionsSendTool {
                                         Self::fetch_last_reply(&target_agent, &target_session_key)
                                             .await;
                                     match continuation {
-                                        Some(cont_text) => {
+                                        Err(error) => {
+                                            return SessionsSendOutput::error(run_id, error.into())
+                                        }
+                                        Ok(Some(cont_text)) => {
                                             format!("{content}{cont_text}")
                                         }
-                                        None => content,
+                                        Ok(None) => content,
                                     }
                                 }
                                 _ => {
@@ -654,7 +707,7 @@ impl SessionsSendTool {
                         );
                         SessionsSendOutput::ok(run_id, target_key_str, content)
                     }
-                    None => {
+                    Ok(None) => {
                         warn!(
                             run_id = %run_id,
                             target = %target_key_str,
@@ -757,6 +810,8 @@ pub fn claim_session_key(raw: &str) -> Option<String> {
 /// continues the visible conversation instead of forking.
 fn session_key_to_gateway(key: &crate::routing::session_key::SessionKey) -> SessionKey {
     match key {
+        // Keep the same destination for dispatch, continuation and reply, including /new.
+        SessionKey::Main { main_key, .. } if main_key.starts_with("desktop.") => key.clone(),
         crate::routing::session_key::SessionKey::Main { agent_id, .. } => {
             SessionKey::main(agent_id.clone())
         }
@@ -1075,6 +1130,19 @@ mod tests {
             agent: Arc<crate::gateway::agent_instance::AgentInstance>,
             _emitter: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
         ) -> std::result::Result<(), crate::gateway::execution_engine::ExecutionError> {
+            use crate::gateway::handoff::{desktop_key, model_prefix, AdmittedTurn};
+            use crate::session::SessionService;
+            if desktop_key(&request.session_key) {
+                let service = crate::session::in_process::new_test_session_service();
+                let view = service.raw_snapshot(&request.session_key).await.unwrap();
+                assert!(
+                    model_prefix(service.as_ref(), &request.session_key, &view, &view.events)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(AdmittedTurn::capture(&request.run_id, &request.session_key).is_some());
+            }
             let reply = if request.run_id.ends_with("-continue") {
                 "tail"
             } else {
@@ -1146,23 +1214,14 @@ mod tests {
                         agent_dir: tmp.path().join("agent"),
                         ..AgentInstanceConfig::default()
                     },
-                    store,
+                    store.clone(),
                 )
                 .unwrap(),
             )
             .await;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let manager = Arc::new(
-            crate::gateway::SessionManager::new(
-                crate::gateway::session_manager::SessionManagerConfig {
-                    db_path: tmp.path().join("sessions.db"),
-                    ..Default::default()
-                },
-            )
-            .unwrap(),
-        );
         let context = GatewayContext::new(
-            manager,
+            store,
             registry,
             Arc::new(ProvenanceAdapter { seen: tx }),
             Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
@@ -1189,6 +1248,135 @@ mod tests {
             message: "delegate".to_string(),
             timeout_seconds,
         }
+    }
+
+    #[tokio::test]
+    async fn handoff_sessions_send_rejects_an_agent_named_like_the_desktop_owner() {
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+
+        let (tool, mut seen, _tmp) = provenance_tool().await;
+        let store = tool.context.as_ref().unwrap().session_store();
+        let chat = crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("main")),
+            async {
+                store
+                    .create_desktop_chat(crate::gateway::router::DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap()
+            },
+        )
+        .await;
+        let turn = TurnContext {
+            session_key: SessionKey::main("main"),
+            run_id: "agent-only".into(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        };
+        TURN_CONTEXT
+            .scope(turn, async {
+                for timeout in [30, 0] {
+                    let out = tool
+                        .call(SessionsSendArgs {
+                            session_key: Some(chat.to_key_string()),
+                            ..send_args(timeout)
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(out.status, SessionsSendStatus::Forbidden);
+                    assert!(seen.try_recv().is_err());
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn handoff_sessions_send_keeps_desktop_chat_and_successor_separate_from_main() {
+        let (tool, mut seen, _tmp) = provenance_tool().await;
+        let agent = tool
+            .context
+            .as_ref()
+            .unwrap()
+            .agent_registry()
+            .get("main")
+            .await
+            .unwrap();
+        let store = agent.session_store();
+        let chat = crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            async {
+                store
+                    .create_desktop_chat(crate::gateway::router::DesktopChat::new("main").unwrap())
+                    .await
+                    .unwrap()
+            },
+        )
+        .await;
+        let main = SessionKey::main("main");
+        store.get_or_create(&main).await.unwrap();
+        store
+            .append_message(
+                &main,
+                crate::gateway::session_store::types::MessageRecord {
+                    id: "unrelated".into(),
+                    role: "assistant".into(),
+                    content: "MAIN_ONLY".into(),
+                    timestamp: chrono::Utc::now().timestamp(),
+                    metadata: None,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    tool_call_id: None,
+                    tool_name: None,
+                },
+            )
+            .await
+            .unwrap();
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            async {
+                for key in [chat.clone(), chat.with_next_epoch()] {
+                    let out = tool
+                        .call(SessionsSendArgs {
+                            session_key: Some(key.to_key_string()),
+                            ..send_args(30)
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(out.reply.as_deref(), Some("head [output truncatedtail"));
+                    for request in drain(&mut seen, 2).await {
+                        assert_eq!(request.session_key, key);
+                    }
+                }
+                let background = || SessionsSendArgs {
+                    session_key: Some(chat.to_key_string()),
+                    ..send_args(0)
+                };
+                let accepted = tool.call(background()).await.unwrap();
+                assert_eq!(accepted.status, SessionsSendStatus::Accepted);
+                assert_eq!(drain(&mut seen, 1).await[0].run_id, accepted.run_id);
+                store
+                    .switch_chat_agent(&aleph_protocol::chat_handoff::SwitchAgent {
+                        session_key: chat.to_key_string(),
+                        agent_id: "second".into(),
+                        expected_revision: 0,
+                        request_id: "switch".into(),
+                    })
+                    .await
+                    .unwrap();
+                let denied = tool.call(background()).await.unwrap();
+                assert_eq!(denied.status, SessionsSendStatus::Forbidden);
+                assert!(seen.try_recv().is_err());
+            },
+        )
+        .await;
+        let main_history = agent.get_history(&main, None).await;
+        assert_eq!(main_history.len(), 1);
+        assert_eq!(main_history[0].content, "MAIN_ONLY");
     }
 
     #[tokio::test]

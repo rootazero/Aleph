@@ -10,6 +10,21 @@ permissions:
   contents: read
 
 jobs:
+  git-history:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_git_history.py
+      - name: Check introduced history and tracked ignored files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check_git_history.py "$BASE"
+
   repository-contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -25,6 +40,14 @@ jobs:
       - run: python3 scripts/test_agent_text_ablation.py
       - run: python3 -m unittest discover -s scripts -p 'test_measure_*.py'
       - run: python3 qa/test_zahir_provider_dual.py
+      - name: Check MCP provider baseline evidence
+        shell: bash
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/mcp-qa-deps" 'websockets>=15,<17'
+          export PYTHONPATH="$RUNNER_TEMP/mcp-qa-deps"
+          python3 -B -m unittest discover -s qa/mcp_provider -p test_baseline.py
+          python3 -B -m unittest discover -s qa/mcp_provider -p test_runner.py -k test_project_scope
+          python3 -B -O -m unittest discover -s qa/mcp_provider -p test_baseline.py
       - run: python3 scripts/capability_wiring_audit.py
       - name: Check Harness inventory, line budget and dependencies
         run: |
