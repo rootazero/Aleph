@@ -205,7 +205,7 @@ export function Overview(props: {
           </If>
           <If when={page() === "overview"}><OverviewHome t={props.t} sdk={sdk} chinese={props.chinese} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
-          <If when={page() === "sessions"}><Sessions t={props.t} sdk={sdk} directory chinese={props.chinese}
+          <If when={page() === "sessions"}><Sessions t={props.t} sdk={sdk} directory
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} t={props.t} /></If>
           <If when={scheduledSection(page())}>

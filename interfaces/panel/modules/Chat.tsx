@@ -2221,7 +2221,7 @@ export function Chat(props: {
   const createTeam = () => <TeamRosterPopover sdk={sdk} t={props.t} leader={teamLeader}
     conversation={sessionKey} density={props.desktop?.density?.()} disabled={() => !canChangeConversation()}
     onCreated={openTeam} />;
-  const sessionWorkspace = () => <Sessions t={props.t} sdk={sdk} desktop={desktop()} chinese={chinese}
+  const sessionWorkspace = () => <Sessions t={props.t} sdk={sdk} desktop={desktop()}
     registerFilterFocus={props.registerFilterFocus}
     filterAgentId={() => filterAgentId()}
     teamAgent={teamLeader} selectedTeam={() => team()?.id ?? null} unreadTeam={id => unreadTeams().has(id)}
@@ -2376,7 +2376,7 @@ export function Chat(props: {
           props.t("chat.panel.voice_enable")
         }</Text>
       </View>}>
-        <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} onStatus={voiceStatus.set} />
+        <Voice sdk={sdk} compact composerScope={composerVoiceScope} t={props.t} hold={voiceHold} onStatus={voiceStatus.set} />
       </If>
     </If>
   </ComposerPopover>;

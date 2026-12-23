@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { Canvas, cleanup, effect, lifecycle, Path2D, reduceMotion, signal, Text, token, View, type JSX } from "nsh";
 
 // Animate one glyph mask in the compositor, without repainting the transcript.
@@ -44,16 +45,16 @@ export function readOutcome(value: SessionActivity | null | undefined): SessionO
 
 // Fixed 16 px paths keep the state legible across system fonts.
 const badges = {
-  waiting: ["M4 4h8v8H4z", "Needs your input", "等待处理"],
-  running: ["M14 8a6 6 0 1 1-6-6", "Running", "运行中"],
-  queued: ["M14 8a6 6 0 1 1-12 0a6 6 0 1 1 12 0M8 4.5V8l2.5 1.5", "Queued", "排队中"],
-  failed: ["M8 2.5v7M8 13v.2", "Unread failure", "失败未读"],
-  completed: ["M2.5 8.5l3.5 3.4L13.5 4", "Unread completion", "完成未读"],
+  waiting: ["M4 4h8v8H4z", (t: Translator) => t("conversations.panel.needs_your_input")],
+  running: ["M14 8a6 6 0 1 1-6-6", (t: Translator) => t("conversations.panel.running")],
+  queued: ["M14 8a6 6 0 1 1-12 0a6 6 0 1 1 12 0M8 4.5V8l2.5 1.5", (t: Translator) => t("conversations.panel.queued")],
+  failed: ["M8 2.5v7M8 13v.2", (t: Translator) => t("conversations.panel.unread_failure")],
+  completed: ["M2.5 8.5l3.5 3.4L13.5 4", (t: Translator) => t("conversations.panel.unread_completion")],
 } as const;
 
 export function SessionActivityBadge(props: {
   activity: () => SessionActivity | null;
-  chinese: () => boolean;
+  t: Translator;
   foreground: () => boolean;
   session: string;
 }): JSX.Element {
@@ -67,7 +68,7 @@ export function SessionActivityBadge(props: {
   const spins = () => props.activity()?.kind === "running" && !reduceMotion() && lifecycle() === "active" && props.foreground();
   return <View class="h-5 w-5 shrink-0 items-center justify-center">
     <If when={badge()}>{(state) => <Canvas testID={`session-activity-${props.session}`}
-      accessibilityLabel={state()[props.chinese() ? 2 : 1]}
+      accessibilityLabel={state()[1](props.t)}
       class={spins() ? "animate-spin" : ""} style={{ width: 16, height: 16, animationDuration: 950 }}
       draw={(cx) => {
         cx.clearRect(0, 0, 16, 16);

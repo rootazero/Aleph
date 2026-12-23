@@ -1577,7 +1577,7 @@ test("Dashboard subagents follow a rename made in another window while open", as
   expect(app.shows("Ship notes")).toBe(false);
 });
 
-test("Dashboard Sessions shows and filters ordinary and team conversations together", async () => {
+test("i18n_conversations_switch Dashboard Sessions shows and filters ordinary and team conversations together", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "teams.list": () => ({ teams: [{ id: "review", name: "Review team", status: "active" }] }),
     "teams.chat.history": () => ({ items: [] }),
@@ -1591,6 +1591,13 @@ test("Dashboard Sessions shows and filters ordinary and team conversations toget
   const search = "label:Search conversations";
   await app.type(search, "review");
   await app.waitFor("No matching conversations");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:搜索对话");
+  expect(app.value("label:搜索对话")).toBe("review");
+  await app.waitFor("没有匹配的会话");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor(search);
+  expect(app.value(search)).toBe("review");
   expect(app.shows("label:Review team")).toBe(true);
   await app.clear(search);
   await app.type(search, "release");

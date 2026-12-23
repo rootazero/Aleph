@@ -1799,6 +1799,86 @@ export type Args = {
   "common.wizard.timeout": undefined;
   "common.wizard.unavailable": undefined;
   "common.wizard.welcome": undefined;
+  "conversations.panel.assistant": undefined;
+  "conversations.panel.capture_limit_reached": undefined;
+  "conversations.panel.chat_is_hidden_show_it_in_settings_to_open_this": undefined;
+  "conversations.panel.checking_microphone_and_playback_availability": undefined;
+  "conversations.panel.checking_voice_service_availability": undefined;
+  "conversations.panel.close": undefined;
+  "conversations.panel.conversation_title": undefined;
+  "conversations.panel.conversations": undefined;
+  "conversations.panel.could_not_send_voice_turn": undefined;
+  "conversations.panel.couldnt_load_team_chats_retry": undefined;
+  "conversations.panel.delete": undefined;
+  "conversations.panel.delete_conversation": undefined;
+  "conversations.panel.delete_this_conversation_and_its_history": undefined;
+  "conversations.panel.delete_title": { "title": string };
+  "conversations.panel.finish_recording": undefined;
+  "conversations.panel.finish_speaking": undefined;
+  "conversations.panel.finish_speaking_action": undefined;
+  "conversations.panel.finishing_capture": undefined;
+  "conversations.panel.hide_captions": undefined;
+  "conversations.panel.hours_h_ago": { "hours": string };
+  "conversations.panel.interrupt": undefined;
+  "conversations.panel.interrupt_reply_and_listen_again": undefined;
+  "conversations.panel.just_now": undefined;
+  "conversations.panel.last_run_interrupted": undefined;
+  "conversations.panel.listening": undefined;
+  "conversations.panel.loading_sessions": undefined;
+  "conversations.panel.loading_team_chats": undefined;
+  "conversations.panel.loading_teams": undefined;
+  "conversations.panel.manage_name": { "name": string };
+  "conversations.panel.manage_team_chat": undefined;
+  "conversations.panel.messages": { "count": number };
+  "conversations.panel.microphone_and_playback_are_not_available_in_this_host": undefined;
+  "conversations.panel.microphone_capture_failed": undefined;
+  "conversations.panel.minutes_m_ago": { "minutes": string };
+  "conversations.panel.needs_your_input": undefined;
+  "conversations.panel.no_matching_conversations": undefined;
+  "conversations.panel.no_matching_team_chats": undefined;
+  "conversations.panel.no_matching_teams": undefined;
+  "conversations.panel.no_sessions_yet": undefined;
+  "conversations.panel.no_team_chats_yet": undefined;
+  "conversations.panel.no_teams_available": undefined;
+  "conversations.panel.no_usable_reply": undefined;
+  "conversations.panel.open_chat_title": { "title": string };
+  "conversations.panel.queued": undefined;
+  "conversations.panel.ready_to_start": undefined;
+  "conversations.panel.record_voice_message": undefined;
+  "conversations.panel.refresh": undefined;
+  "conversations.panel.refresh_sessions": undefined;
+  "conversations.panel.rename": undefined;
+  "conversations.panel.rename_title": { "title": string };
+  "conversations.panel.reply_playback": undefined;
+  "conversations.panel.reply_playback_failed": undefined;
+  "conversations.panel.run_status_unavailable": undefined;
+  "conversations.panel.running": undefined;
+  "conversations.panel.save_conversation_title": undefined;
+  "conversations.panel.search_conversations": undefined;
+  "conversations.panel.sessions": undefined;
+  "conversations.panel.show_captions": undefined;
+  "conversations.panel.speech_synthesis_failed": undefined;
+  "conversations.panel.start": undefined;
+  "conversations.panel.start_a_voice_conversation_or_record_a_single_voice_message": undefined;
+  "conversations.panel.start_voice_conversation": undefined;
+  "conversations.panel.stop": undefined;
+  "conversations.panel.stop_voice_conversation": undefined;
+  "conversations.panel.stopping_voice_turn": undefined;
+  "conversations.panel.team_chat_list": undefined;
+  "conversations.panel.team_chats": undefined;
+  "conversations.panel.team_conversations": undefined;
+  "conversations.panel.that_conversation_is_no_longer_in_your_sessions": undefined;
+  "conversations.panel.transcription_failed": undefined;
+  "conversations.panel.unanswered": undefined;
+  "conversations.panel.unread_completion": undefined;
+  "conversations.panel.unread_failure": undefined;
+  "conversations.panel.unread_messages": undefined;
+  "conversations.panel.voice": undefined;
+  "conversations.panel.voice_service_is_unavailable": undefined;
+  "conversations.panel.voice_turn_stopped_connection_lost": undefined;
+  "conversations.panel.waiting_for_microphone": undefined;
+  "conversations.panel.waiting_for_reply": undefined;
+  "conversations.panel.you": undefined;
   "dashboard.panel.a_client_connected": undefined;
   "dashboard.panel.a_client_disconnected": undefined;
   "dashboard.panel.agent_run_completed": undefined;
@@ -16876,6 +16956,566 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Welcome to Aleph";
           case "zh-Hans": return "欢迎使用 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.assistant":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Assistant";
+          case "zh-Hans": return "助手";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.capture_limit_reached":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Capture limit reached";
+          case "zh-Hans": return "已达到录音上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.chat_is_hidden_show_it_in_settings_to_open_this":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat is hidden. Show it in Settings to open this conversation.";
+          case "zh-Hans": return "聊天已隐藏。请在设置中显示聊天后再打开此对话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.checking_microphone_and_playback_availability":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking microphone and playback availability";
+          case "zh-Hans": return "正在检查麦克风和播放功能";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.checking_voice_service_availability":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking voice service availability";
+          case "zh-Hans": return "正在检查语音服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.close":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.conversation_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conversation title";
+          case "zh-Hans": return "对话标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.conversations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conversations";
+          case "zh-Hans": return "普通会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.could_not_send_voice_turn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not send voice turn";
+          case "zh-Hans": return "无法发送语音";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.couldnt_load_team_chats_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Couldn't load team chats. Retry";
+          case "zh-Hans": return "群聊加载失败，重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.delete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete";
+          case "zh-Hans": return "删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.delete_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete conversation";
+          case "zh-Hans": return "删除对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.delete_this_conversation_and_its_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete this conversation and its history?";
+          case "zh-Hans": return "删除此对话及其历史记录？";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.delete_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete " + String(args["title"]);
+          case "zh-Hans": return "删除 " + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.finish_recording":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finish recording";
+          case "zh-Hans": return "录制完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.finish_speaking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finish speaking";
+          case "zh-Hans": return "说完了";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.finish_speaking_action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finish speaking";
+          case "zh-Hans": return "结束录音并发送";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.finishing_capture":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finishing capture";
+          case "zh-Hans": return "正在结束录音";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.hide_captions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide captions";
+          case "zh-Hans": return "隐藏字幕";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.hours_h_ago":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "hours") || typeof args["hours"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["hours"]) + "h ago";
+          case "zh-Hans": return String(args["hours"]) + " 小时前";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.interrupt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interrupt";
+          case "zh-Hans": return "打断";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.interrupt_reply_and_listen_again":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interrupt reply and listen again";
+          case "zh-Hans": return "打断回复并重新聆听";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.just_now":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Just now";
+          case "zh-Hans": return "刚刚";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.last_run_interrupted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last run interrupted";
+          case "zh-Hans": return "上次运行中断";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.listening":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Listening";
+          case "zh-Hans": return "正在聆听";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.loading_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading sessions…";
+          case "zh-Hans": return "正在加载会话…";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.loading_team_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading team chats…";
+          case "zh-Hans": return "正在加载群聊…";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.loading_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading teams…";
+          case "zh-Hans": return "正在加载团队…";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.manage_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manage " + String(args["name"]);
+          case "zh-Hans": return "管理" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.manage_team_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manage team chat";
+          case "zh-Hans": return "管理群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.messages":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " message" : String(args["count"]) + " messages";
+          case "zh-Hans": return String(args["count"]) + " 条消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.microphone_and_playback_are_not_available_in_this_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Microphone and playback are not available in this host";
+          case "zh-Hans": return "当前宿主不支持麦克风和播放功能";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.microphone_capture_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Microphone capture failed";
+          case "zh-Hans": return "麦克风录音失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.minutes_m_ago":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "minutes") || typeof args["minutes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["minutes"]) + "m ago";
+          case "zh-Hans": return String(args["minutes"]) + " 分钟前";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.needs_your_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Needs your input";
+          case "zh-Hans": return "等待处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_matching_conversations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching conversations";
+          case "zh-Hans": return "没有匹配的会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_matching_team_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching team chats";
+          case "zh-Hans": return "没有匹配的群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_matching_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching teams";
+          case "zh-Hans": return "没有匹配的团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_sessions_yet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No sessions yet";
+          case "zh-Hans": return "暂无会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_team_chats_yet":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No team chats yet";
+          case "zh-Hans": return "暂无群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_teams_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No teams available";
+          case "zh-Hans": return "暂无可用团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.no_usable_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No usable reply";
+          case "zh-Hans": return "没有可用回复";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.open_chat_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open chat " + String(args["title"]);
+          case "zh-Hans": return "打开聊天 " + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.queued":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queued";
+          case "zh-Hans": return "排队中";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.ready_to_start":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ready to start";
+          case "zh-Hans": return "准备就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.record_voice_message":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Record voice message";
+          case "zh-Hans": return "录制语音消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh";
+          case "zh-Hans": return "刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.refresh_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh sessions";
+          case "zh-Hans": return "刷新会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.rename":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rename";
+          case "zh-Hans": return "重命名";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.rename_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rename " + String(args["title"]);
+          case "zh-Hans": return "重命名 " + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.reply_playback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply playback";
+          case "zh-Hans": return "正在播放回复";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.reply_playback_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply playback failed";
+          case "zh-Hans": return "回复播放失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.run_status_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run status unavailable";
+          case "zh-Hans": return "运行状态不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.save_conversation_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save conversation title";
+          case "zh-Hans": return "保存对话标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.search_conversations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search conversations";
+          case "zh-Hans": return "搜索对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sessions";
+          case "zh-Hans": return "会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.show_captions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show captions";
+          case "zh-Hans": return "显示字幕";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.speech_synthesis_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Speech synthesis failed";
+          case "zh-Hans": return "语音合成失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.start":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start";
+          case "zh-Hans": return "开始对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.start_a_voice_conversation_or_record_a_single_voice_message":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start a voice conversation or record a single voice message.";
+          case "zh-Hans": return "开始连续语音对话，或录制一条语音消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.start_voice_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start voice conversation";
+          case "zh-Hans": return "开始语音对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.stop":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop";
+          case "zh-Hans": return "停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.stop_voice_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop voice conversation";
+          case "zh-Hans": return "停止语音对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.stopping_voice_turn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stopping voice turn";
+          case "zh-Hans": return "正在停止语音对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.team_chat_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team chat list";
+          case "zh-Hans": return "群聊列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.team_chats":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team chats";
+          case "zh-Hans": return "群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.team_conversations":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team conversations";
+          case "zh-Hans": return "群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.that_conversation_is_no_longer_in_your_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "That conversation is no longer in your sessions.";
+          case "zh-Hans": return "此对话已不在会话列表中。";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.transcription_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Transcription failed";
+          case "zh-Hans": return "转写失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.unanswered":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unanswered";
+          case "zh-Hans": return "未回答";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.unread_completion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unread completion";
+          case "zh-Hans": return "完成未读";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.unread_failure":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unread failure";
+          case "zh-Hans": return "失败未读";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.unread_messages":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unread messages";
+          case "zh-Hans": return "有未读消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.voice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice";
+          case "zh-Hans": return "语音";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.voice_service_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice service is unavailable";
+          case "zh-Hans": return "语音服务不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.voice_turn_stopped_connection_lost":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice turn stopped: connection lost";
+          case "zh-Hans": return "连接已断开，语音对话已停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.waiting_for_microphone":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for microphone";
+          case "zh-Hans": return "正在等待麦克风";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.waiting_for_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for reply";
+          case "zh-Hans": return "正在等待回复";
+        }
+        throw new RangeError("Unknown locale");
+      case "conversations.panel.you":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "You";
+          case "zh-Hans": return "你";
         }
         throw new RangeError("Unknown locale");
       case "dashboard.panel.a_client_connected":
