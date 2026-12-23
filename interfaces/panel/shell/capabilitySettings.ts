@@ -82,7 +82,7 @@ export function capabilityRevisionConflict(error: unknown): boolean {
 }
 
 export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt): string | MessageRef {
-  if (receipt.outcome === "applied" && receipt.item.members?.some(member => member.outcome === "pending")) {
+  if (receipt.outcome === "applied" && receipt.item.runtime_state === "pending") {
     return { key: "capabilities.panel.saved_member_transitions_are_in_progress", args: undefined };
   }
   if (receipt.message) return receipt.message;

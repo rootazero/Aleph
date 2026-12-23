@@ -808,3 +808,23 @@ test("catalog recovery settles only its original chat attempt after reconnect", 
   sends.dismissChatSendUnknown(current, "second");
   expect(sends.chatSendUnknown(current)).toBe(false);
 });
+
+test("i18n_capability_receipt_switch follows the runtime state even without member details", () => {
+  const item: CapabilitySetting = {
+    id: "group:local", kind: "group", category: "groups", label: "local", origin: "Aleph",
+    aliases: [], configured_enabled: true, effective_enabled: false,
+    runtime_state: "pending", editable: true, revision: "first",
+  };
+  const receipt = capabilityReceiptMessage({ item, outcome: "applied", message: "Saved; member transitions are in progress" });
+  let locale: "en" | "zh-Hans" = "en";
+  const t = createTranslator(() => locale);
+  expect(resolveMessage(t, receipt)).toBe("Saved; member transitions are in progress");
+  locale = "zh-Hans";
+  expect(resolveMessage(t, receipt)).toBe("已保存。成员正在切换。");
+  locale = "en";
+  expect(resolveMessage(t, receipt)).toBe("Saved; member transitions are in progress");
+  const member = { id: "terminal", native_enabled: true, effective_enabled: false, provider: "native", outcome: "pending" };
+  expect(capabilityReceiptMessage({ item: { ...item, runtime_state: "enabled", members: [member] },
+    outcome: "applied", message: "External <detail>" })).toBe("External <detail>");
+  expect(capabilityReceiptMessage({ item, outcome: "apply_failed", message: "Remote refusal" })).toBe("Remote refusal");
+});
