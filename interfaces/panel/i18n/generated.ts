@@ -3356,6 +3356,97 @@ export type Args = {
   "teams.panel.workers_shut_down": undefined;
   "teams.panel.workers_shut_down_acp_worker": undefined;
   "teams.panel.workers_the_gateway_did_not_confirm_the_action": undefined;
+  "usage.panel.active_tasks": undefined;
+  "usage.panel.administrator_access_required": undefined;
+  "usage.panel.agent": undefined;
+  "usage.panel.agent_id_run_slot_occupancy": { "agent_id": string };
+  "usage.panel.all_time": undefined;
+  "usage.panel.by_provider_and_model": undefined;
+  "usage.panel.cache_creation": undefined;
+  "usage.panel.cache_hit_rate": undefined;
+  "usage.panel.cache_read": undefined;
+  "usage.panel.cache_reads_reported_for_value1_calls": { "value1": string };
+  "usage.panel.calls": undefined;
+  "usage.panel.calls_total": undefined;
+  "usage.panel.checking": undefined;
+  "usage.panel.checking_status": undefined;
+  "usage.panel.checking_usage": undefined;
+  "usage.panel.configured_tariff": undefined;
+  "usage.panel.cpu": undefined;
+  "usage.panel.cpu_usage": undefined;
+  "usage.panel.desktop_reserve": undefined;
+  "usage.panel.disk": undefined;
+  "usage.panel.dispatched_model": undefined;
+  "usage.panel.estimated_cost": undefined;
+  "usage.panel.gateway_lane_saturation": undefined;
+  "usage.panel.gateway_round_trip": undefined;
+  "usage.panel.gateway_service": { "service": string };
+  "usage.panel.gateway_services": undefined;
+  "usage.panel.gateway_system": undefined;
+  "usage.panel.global_run_slots": undefined;
+  "usage.panel.input": undefined;
+  "usage.panel.input_tokens": undefined;
+  "usage.panel.lane_metrics_are_unavailable": undefined;
+  "usage.panel.lane_metrics_require_administrator_permission": undefined;
+  "usage.panel.lane_shared_occupancy": { "lane": string };
+  "usage.panel.last_30_days": undefined;
+  "usage.panel.last_7_days": undefined;
+  "usage.panel.live_gateway_lane_occupancy_and_per_team_token_usage_from": undefined;
+  "usage.panel.loading_team_usage": undefined;
+  "usage.panel.member_history": undefined;
+  "usage.panel.members": undefined;
+  "usage.panel.memory": undefined;
+  "usage.panel.memory_vault": undefined;
+  "usage.panel.no_agent_usage_recorded": undefined;
+  "usage.panel.no_lanes_reported": undefined;
+  "usage.panel.no_runs_in_flight": undefined;
+  "usage.panel.no_visible_teams": undefined;
+  "usage.panel.output": undefined;
+  "usage.panel.output_tokens": undefined;
+  "usage.panel.per_agent_breakdown": undefined;
+  "usage.panel.per_agent_run_slots": undefined;
+  "usage.panel.per_session_backlog": undefined;
+  "usage.panel.per_team_token_usage": undefined;
+  "usage.panel.platform": undefined;
+  "usage.panel.provider_tariff": undefined;
+  "usage.panel.queued_messages_total_waiting": { "total_waiting": string };
+  "usage.panel.reasoning": undefined;
+  "usage.panel.reasoning_within_output": undefined;
+  "usage.panel.refresh_system_overview": undefined;
+  "usage.panel.refresh_usage": undefined;
+  "usage.panel.reported_model": undefined;
+  "usage.panel.resource_utilization": undefined;
+  "usage.panel.run_metrics_are_unavailable": undefined;
+  "usage.panel.run_slot_concurrency": undefined;
+  "usage.panel.run_slot_occupancy": undefined;
+  "usage.panel.select_a_team": undefined;
+  "usage.panel.session_key_depth_waiting": { "depth": string, "session_key": string };
+  "usage.panel.shared": undefined;
+  "usage.panel.show_session_key_in_sessions": { "session_key": string };
+  "usage.panel.team": undefined;
+  "usage.panel.team_directory_is_unavailable": undefined;
+  "usage.panel.team_runs": undefined;
+  "usage.panel.team_usage_is_unavailable": undefined;
+  "usage.panel.the_dashboard_session_directory_is_unavailable": undefined;
+  "usage.panel.this_gateway_does_not_report_run_slot_limits": undefined;
+  "usage.panel.time_range": undefined;
+  "usage.panel.token_breakdown": undefined;
+  "usage.panel.tokens": undefined;
+  "usage.panel.total_facts_facts_total_memories_memories": { "total_facts": string, "total_memories": string };
+  "usage.panel.unavailable": undefined;
+  "usage.panel.unreachable": undefined;
+  "usage.panel.uptime": undefined;
+  "usage.panel.usage_saturation": undefined;
+  "usage.panel.usage_scope": undefined;
+  "usage.panel.used_capacity_slots_in_use": { "capacity": string, "used": string };
+  "usage.panel.value1_cpu_count_logical_cores": { "cpu_count": string, "value1": string };
+  "usage.panel.value1_partially_priced": { "value1": string };
+  "usage.panel.value1_priced": { "value1": string };
+  "usage.panel.value1_share_of_reported_token_categories": { "value1": string };
+  "usage.panel.value1_unpriced": { "value1": string };
+  "usage.panel.vendor_reference": undefined;
+  "usage.panel.version": undefined;
+  "usage.panel.waiting_waiting_for_a_slot": { "waiting": string };
   "web.pair_changed": undefined;
   "web.pair_failed": undefined;
   "web.pair_params": undefined;
@@ -26884,6 +26975,643 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "The Gateway did not confirm the action. Refresh ACP workers before trying again.";
           case "zh-Hans": return "Gateway 未确认操作。请刷新 ACP Worker 后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.active_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active tasks";
+          case "zh-Hans": return "活跃任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.administrator_access_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Administrator access required";
+          case "zh-Hans": return "需要管理员权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.agent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent";
+          case "zh-Hans": return "智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.agent_id_run_slot_occupancy":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "agent_id") || typeof args["agent_id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["agent_id"]) + " run slot occupancy";
+          case "zh-Hans": return String(args["agent_id"]) + " 运行槽位占用率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.all_time":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All time";
+          case "zh-Hans": return "全部时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.by_provider_and_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "By provider and model";
+          case "zh-Hans": return "按提供方和模型统计";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.cache_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cache Creation";
+          case "zh-Hans": return "缓存写入";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.cache_hit_rate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cache Hit Rate";
+          case "zh-Hans": return "缓存命中率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.cache_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cache Read";
+          case "zh-Hans": return "缓存读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.cache_reads_reported_for_value1_calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cache reads reported for " + String(args["value1"]) + " calls";
+          case "zh-Hans": return String(args["value1"]) + " 次调用报告了缓存读取量";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.calls":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Calls";
+          case "zh-Hans": return "调用";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.calls_total":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Calls";
+          case "zh-Hans": return "调用次数";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.checking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking…";
+          case "zh-Hans": return "正在读取…";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.checking_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "checking…";
+          case "zh-Hans": return "正在读取…";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.checking_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking usage…";
+          case "zh-Hans": return "正在读取用量…";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.configured_tariff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "configured tariff";
+          case "zh-Hans": return "配置费率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.cpu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "CPU";
+          case "zh-Hans": return "CPU";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.cpu_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "CPU usage";
+          case "zh-Hans": return "CPU 使用率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.desktop_reserve":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Desktop reserve";
+          case "zh-Hans": return "桌面保留";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.disk":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disk";
+          case "zh-Hans": return "磁盘";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.dispatched_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dispatched model";
+          case "zh-Hans": return "实际请求模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.estimated_cost":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Estimated cost";
+          case "zh-Hans": return "估算费用";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.gateway_lane_saturation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway Lane Saturation";
+          case "zh-Hans": return "Gateway 通道饱和度";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.gateway_round_trip":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway round trip";
+          case "zh-Hans": return "Gateway 往返";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.gateway_service":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "service") || typeof args["service"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway: " + String(args["service"]);
+          case "zh-Hans": return "Gateway 状态：" + String(args["service"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.gateway_services":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway services";
+          case "zh-Hans": return "Gateway 服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.gateway_system":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway system";
+          case "zh-Hans": return "网关系统";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.global_run_slots":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Global run slots";
+          case "zh-Hans": return "全局运行槽位";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Input";
+          case "zh-Hans": return "输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.input_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Input Tokens";
+          case "zh-Hans": return "输入 Token";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.lane_metrics_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lane metrics are unavailable.";
+          case "zh-Hans": return "通道指标不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.lane_metrics_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lane metrics require administrator permission.";
+          case "zh-Hans": return "通道指标需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.lane_shared_occupancy":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "lane") || typeof args["lane"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["lane"]) + " shared occupancy";
+          case "zh-Hans": return String(args["lane"]) + " 共享槽位占用率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.last_30_days":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last 30 days";
+          case "zh-Hans": return "最近 30 天";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.last_7_days":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last 7 days";
+          case "zh-Hans": return "最近 7 天";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.live_gateway_lane_occupancy_and_per_team_token_usage_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live gateway lane occupancy and per-team token usage from execution traces and lane semaphores.";
+          case "zh-Hans": return "查看 Gateway 通道实时占用和各团队 Token 用量，数据来自执行轨迹和通道信号量。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.loading_team_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading team usage…";
+          case "zh-Hans": return "正在读取团队用量…";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.member_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Member history";
+          case "zh-Hans": return "成员历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.members":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Members";
+          case "zh-Hans": return "成员";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory";
+          case "zh-Hans": return "内存";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.memory_vault":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory Vault";
+          case "zh-Hans": return "记忆库";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.no_agent_usage_recorded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No agent usage recorded.";
+          case "zh-Hans": return "没有 Agent 用量记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.no_lanes_reported":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No lanes reported.";
+          case "zh-Hans": return "未报告通道。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.no_runs_in_flight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No runs in flight.";
+          case "zh-Hans": return "当前没有运行中的任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.no_visible_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No visible teams.";
+          case "zh-Hans": return "没有可见的团队。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Output";
+          case "zh-Hans": return "输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.output_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Output Tokens";
+          case "zh-Hans": return "输出 Token";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.per_agent_breakdown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Per-Agent Breakdown";
+          case "zh-Hans": return "按 Agent 统计";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.per_agent_run_slots":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Per-agent run slots";
+          case "zh-Hans": return "各 Agent 运行槽位";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.per_session_backlog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Per-session backlog";
+          case "zh-Hans": return "各会话积压";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.per_team_token_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Per-Team Token Usage";
+          case "zh-Hans": return "各团队 Token 用量";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.platform":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Platform";
+          case "zh-Hans": return "平台";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.provider_tariff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "provider tariff";
+          case "zh-Hans": return "供应商费率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.queued_messages_total_waiting":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "total_waiting") || typeof args["total_waiting"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queued messages · " + String(args["total_waiting"]);
+          case "zh-Hans": return "排队的消息 · " + String(args["total_waiting"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.reasoning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reasoning";
+          case "zh-Hans": return "推理";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.reasoning_within_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reasoning within output";
+          case "zh-Hans": return "输出中的推理";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.refresh_system_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh system overview";
+          case "zh-Hans": return "刷新系统概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.refresh_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh usage";
+          case "zh-Hans": return "刷新用量";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.reported_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reported model";
+          case "zh-Hans": return "上游报告模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.resource_utilization":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resource utilization";
+          case "zh-Hans": return "资源利用率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.run_metrics_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run metrics are unavailable.";
+          case "zh-Hans": return "运行指标不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.run_slot_concurrency":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run-Slot Concurrency";
+          case "zh-Hans": return "运行槽位并发";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.run_slot_occupancy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run slot occupancy";
+          case "zh-Hans": return "运行槽位占用率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.select_a_team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a team…";
+          case "zh-Hans": return "选择团队…";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.session_key_depth_waiting":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "depth") || typeof args["depth"] !== "string" || !Object.hasOwn(args, "session_key") || typeof args["session_key"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["session_key"]) + " · " + String(args["depth"]) + " waiting";
+          case "zh-Hans": return String(args["session_key"]) + " · " + String(args["depth"]) + " 条等待";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.shared":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shared";
+          case "zh-Hans": return "共享";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.show_session_key_in_sessions":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "session_key") || typeof args["session_key"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show " + String(args["session_key"]) + " in Sessions";
+          case "zh-Hans": return "在会话中打开 " + String(args["session_key"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.team":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team";
+          case "zh-Hans": return "团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.team_directory_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team directory is unavailable.";
+          case "zh-Hans": return "团队列表不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.team_runs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team runs";
+          case "zh-Hans": return "团队运行";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.team_usage_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Team usage is unavailable.";
+          case "zh-Hans": return "团队用量不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.the_dashboard_session_directory_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Dashboard session directory is unavailable.";
+          case "zh-Hans": return "暂时无法打开仪表盘的会话目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.this_gateway_does_not_report_run_slot_limits":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This Gateway does not report run-slot limits.";
+          case "zh-Hans": return "此 Gateway 未报告运行槽位上限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.time_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Time range";
+          case "zh-Hans": return "时间范围";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.token_breakdown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Token Breakdown";
+          case "zh-Hans": return "Token 明细";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tokens";
+          case "zh-Hans": return "Token";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.total_facts_facts_total_memories_memories":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "total_facts") || typeof args["total_facts"] !== "string" || !Object.hasOwn(args, "total_memories") || typeof args["total_memories"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["total_facts"]) + " facts · " + String(args["total_memories"]) + " memories";
+          case "zh-Hans": return String(args["total_facts"]) + " 条事实 · " + String(args["total_memories"]) + " 条记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.unreachable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unreachable";
+          case "zh-Hans": return "无法连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.uptime":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Uptime";
+          case "zh-Hans": return "运行时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.usage_saturation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Usage & Saturation";
+          case "zh-Hans": return "用量与饱和度";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.usage_scope":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Usage scope";
+          case "zh-Hans": return "用量范围";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.used_capacity_slots_in_use":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "capacity") || typeof args["capacity"] !== "string" || !Object.hasOwn(args, "used") || typeof args["used"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["used"]) + " / " + String(args["capacity"]) + " slots in use";
+          case "zh-Hans": return "已占用 " + String(args["used"]) + " / " + String(args["capacity"]) + " 个槽位";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.value1_cpu_count_logical_cores":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "cpu_count") || typeof args["cpu_count"] !== "string" || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + "% · " + String(args["cpu_count"]) + " logical cores";
+          case "zh-Hans": return String(args["value1"]) + "% · " + String(args["cpu_count"]) + " 个逻辑核心";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.value1_partially_priced":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + " partially priced";
+          case "zh-Hans": return "部分计价 " + String(args["value1"]) + " 次";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.value1_priced":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + " priced";
+          case "zh-Hans": return "已计价 " + String(args["value1"]) + " 次";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.value1_share_of_reported_token_categories":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + " share of reported token categories";
+          case "zh-Hans": return String(args["value1"]) + "在报告的 Token 类别中的占比";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.value1_unpriced":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["value1"]) + " unpriced";
+          case "zh-Hans": return "未计价 " + String(args["value1"]) + " 次";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.vendor_reference":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "vendor reference";
+          case "zh-Hans": return "厂商参考费率";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.version":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Version";
+          case "zh-Hans": return "版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "usage.panel.waiting_waiting_for_a_slot":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "waiting") || typeof args["waiting"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["waiting"]) + " waiting for a slot";
+          case "zh-Hans": return String(args["waiting"]) + " 个运行等待槽位";
         }
         throw new RangeError("Unknown locale");
       case "web.pair_changed":

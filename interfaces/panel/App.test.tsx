@@ -1571,7 +1571,7 @@ test("Sessions follows a rename and a delete made in another window", async () =
   expect(app.shows("label:Open chat Release notes")).toBe(true);
 });
 
-test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
+test("i18n_usage_switch Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
   const app = await openPanel({ host: { handlers: gateway({
@@ -1590,6 +1590,13 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   await app.waitFor("Shared · 3 / 8");
   await app.waitFor("Desktop reserve · 1 / 2");
   await app.waitFor("text:agent:main:main:s1 · 3 waiting");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:刷新用量");
+  await app.waitFor("已占用 1 / 4 个槽位");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Refresh usage");
+  await app.waitFor("1 / 4 slots in use");
+  expect(laneReads).toBe(1);
   await app.press("Refresh usage");
   await app.waitFor("2 / 4 slots in use");
   await app.waitFor("Lane metrics are unavailable.");

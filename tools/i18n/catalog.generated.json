@@ -4241,6 +4241,131 @@
     "teams.panel.workers_shut_down": {},
     "teams.panel.workers_shut_down_acp_worker": {},
     "teams.panel.workers_the_gateway_did_not_confirm_the_action": {},
+    "usage.panel.active_tasks": {},
+    "usage.panel.administrator_access_required": {},
+    "usage.panel.agent": {},
+    "usage.panel.agent_id_run_slot_occupancy": {
+      "agent_id": "string"
+    },
+    "usage.panel.all_time": {},
+    "usage.panel.by_provider_and_model": {},
+    "usage.panel.cache_creation": {},
+    "usage.panel.cache_hit_rate": {},
+    "usage.panel.cache_read": {},
+    "usage.panel.cache_reads_reported_for_value1_calls": {
+      "value1": "string"
+    },
+    "usage.panel.calls": {},
+    "usage.panel.calls_total": {},
+    "usage.panel.checking": {},
+    "usage.panel.checking_status": {},
+    "usage.panel.checking_usage": {},
+    "usage.panel.configured_tariff": {},
+    "usage.panel.cpu": {},
+    "usage.panel.cpu_usage": {},
+    "usage.panel.desktop_reserve": {},
+    "usage.panel.disk": {},
+    "usage.panel.dispatched_model": {},
+    "usage.panel.estimated_cost": {},
+    "usage.panel.gateway_lane_saturation": {},
+    "usage.panel.gateway_round_trip": {},
+    "usage.panel.gateway_service": {
+      "service": "string"
+    },
+    "usage.panel.gateway_services": {},
+    "usage.panel.gateway_system": {},
+    "usage.panel.global_run_slots": {},
+    "usage.panel.input": {},
+    "usage.panel.input_tokens": {},
+    "usage.panel.lane_metrics_are_unavailable": {},
+    "usage.panel.lane_metrics_require_administrator_permission": {},
+    "usage.panel.lane_shared_occupancy": {
+      "lane": "string"
+    },
+    "usage.panel.last_30_days": {},
+    "usage.panel.last_7_days": {},
+    "usage.panel.live_gateway_lane_occupancy_and_per_team_token_usage_from": {},
+    "usage.panel.loading_team_usage": {},
+    "usage.panel.member_history": {},
+    "usage.panel.members": {},
+    "usage.panel.memory": {},
+    "usage.panel.memory_vault": {},
+    "usage.panel.no_agent_usage_recorded": {},
+    "usage.panel.no_lanes_reported": {},
+    "usage.panel.no_runs_in_flight": {},
+    "usage.panel.no_visible_teams": {},
+    "usage.panel.output": {},
+    "usage.panel.output_tokens": {},
+    "usage.panel.per_agent_breakdown": {},
+    "usage.panel.per_agent_run_slots": {},
+    "usage.panel.per_session_backlog": {},
+    "usage.panel.per_team_token_usage": {},
+    "usage.panel.platform": {},
+    "usage.panel.provider_tariff": {},
+    "usage.panel.queued_messages_total_waiting": {
+      "total_waiting": "string"
+    },
+    "usage.panel.reasoning": {},
+    "usage.panel.reasoning_within_output": {},
+    "usage.panel.refresh_system_overview": {},
+    "usage.panel.refresh_usage": {},
+    "usage.panel.reported_model": {},
+    "usage.panel.resource_utilization": {},
+    "usage.panel.run_metrics_are_unavailable": {},
+    "usage.panel.run_slot_concurrency": {},
+    "usage.panel.run_slot_occupancy": {},
+    "usage.panel.select_a_team": {},
+    "usage.panel.session_key_depth_waiting": {
+      "depth": "string",
+      "session_key": "string"
+    },
+    "usage.panel.shared": {},
+    "usage.panel.show_session_key_in_sessions": {
+      "session_key": "string"
+    },
+    "usage.panel.team": {},
+    "usage.panel.team_directory_is_unavailable": {},
+    "usage.panel.team_runs": {},
+    "usage.panel.team_usage_is_unavailable": {},
+    "usage.panel.the_dashboard_session_directory_is_unavailable": {},
+    "usage.panel.this_gateway_does_not_report_run_slot_limits": {},
+    "usage.panel.time_range": {},
+    "usage.panel.token_breakdown": {},
+    "usage.panel.tokens": {},
+    "usage.panel.total_facts_facts_total_memories_memories": {
+      "total_facts": "string",
+      "total_memories": "string"
+    },
+    "usage.panel.unavailable": {},
+    "usage.panel.unreachable": {},
+    "usage.panel.uptime": {},
+    "usage.panel.usage_saturation": {},
+    "usage.panel.usage_scope": {},
+    "usage.panel.used_capacity_slots_in_use": {
+      "capacity": "string",
+      "used": "string"
+    },
+    "usage.panel.value1_cpu_count_logical_cores": {
+      "cpu_count": "string",
+      "value1": "string"
+    },
+    "usage.panel.value1_partially_priced": {
+      "value1": "string"
+    },
+    "usage.panel.value1_priced": {
+      "value1": "string"
+    },
+    "usage.panel.value1_share_of_reported_token_categories": {
+      "value1": "string"
+    },
+    "usage.panel.value1_unpriced": {
+      "value1": "string"
+    },
+    "usage.panel.vendor_reference": {},
+    "usage.panel.version": {},
+    "usage.panel.waiting_waiting_for_a_slot": {
+      "waiting": "string"
+    },
     "web.agent_id": {},
     "web.agent_route": {},
     "web.binding_changed": {},

@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Progress } from "nsh/base";
 import { RpcError, type PanelSdk } from "../shell/sdk";
@@ -52,16 +53,15 @@ type TeamUsage = {
   by_model?: ModelUsage[];
 };
 
-type Translate = (en: string, zh: string) => string;
 const RUN_SLOT_EVENTS = new Set(["stream.run_accepted", "stream.run_complete", "stream.run_error"]);
 const TOKEN_CATEGORIES = [
-  { key: "input_tokens", title: "Input", zh: "输入", color: "bg-primary" },
-  { key: "output_tokens", title: "Output", zh: "输出", color: "bg-emerald-600" },
-  { key: "cache_read_tokens", title: "Cache Read", zh: "缓存读取", color: "bg-sky-600" },
-  { key: "cache_creation_tokens", title: "Cache Creation", zh: "缓存写入", color: "bg-amber-500" },
-  { key: "reasoning_tokens", title: "Reasoning", zh: "推理", color: "bg-primary/60" },
+  { key: "input_tokens", title: (t: Translator) => t("usage.panel.input"), color: "bg-primary" },
+  { key: "output_tokens", title: (t: Translator) => t("usage.panel.output"), color: "bg-emerald-600" },
+  { key: "cache_read_tokens", title: (t: Translator) => t("usage.panel.cache_read"), color: "bg-sky-600" },
+  { key: "cache_creation_tokens", title: (t: Translator) => t("usage.panel.cache_creation"), color: "bg-amber-500" },
+  { key: "reasoning_tokens", title: (t: Translator) => t("usage.panel.reasoning"), color: "bg-primary/60" },
 ] as const;
-const AGENT_COLUMNS = [{ key: "call_count", title: "Calls", zh: "调用" }, ...TOKEN_CATEGORIES] as const;
+const AGENT_COLUMNS = [{ key: "call_count", title: (t: Translator) => t("usage.panel.calls") }, ...TOKEN_CATEGORIES] as const;
 const TABLE_CELL = "min-w-0 flex-1 text-right text-xs";
 
 function formatCount(value: number) {
@@ -100,19 +100,19 @@ function Occupancy(props: { used: number; capacity: number; label: string; readi
   </View>;
 }
 
-function AgentUsage(props: { agents: TeamUsage["per_agent"]; t: Translate }) {
+function AgentUsage(props: { agents: TeamUsage["per_agent"]; t: Translator }) {
   const { t } = props;
   const width = signal(0);
   const table = () => width() >= 580;
-  const title = () => t("Per-Agent Breakdown", "按 Agent 统计");
+  const title = () => t("usage.panel.per_agent_breakdown");
   return <View class="gap-2" onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <Text class="text-sm font-semibold text-foreground">{title()}</Text>
     <View role={table() ? "table" : "group"} accessibilityLabel={title()}>
       <If when={table()}>
         <View class={`flex-row gap-2 border-b ${PANEL_DIVIDER} py-2`} role="row">
-          <Text class="w-32 text-xs font-medium text-muted-foreground" role="columnheader">Agent</Text>
+          <Text class="w-32 text-xs font-medium text-muted-foreground" role="columnheader">{t("usage.panel.agent")}</Text>
           <Each of={AGENT_COLUMNS} key={(column) => column.key}>{(column) => <Text
-            class={`${TABLE_CELL} font-medium text-muted-foreground`} role="columnheader">{t(column().title, column().zh)}</Text>}</Each>
+            class={`${TABLE_CELL} font-medium text-muted-foreground`} role="columnheader">{column().title(t)}</Text>}</Each>
         </View>
       </If>
       <Each of={props.agents} key={(agent) => agent.agent_id}>{(agent) => <View
@@ -122,7 +122,7 @@ function AgentUsage(props: { agents: TeamUsage["per_agent"]; t: Translate }) {
           role={table() ? "cell" : "text"}>{agent().agent_id}</Text>
         <Each of={AGENT_COLUMNS} key={(column) => column.key}>{(column) => <View
           class={table() ? "min-w-0 flex-1" : "flex-row items-center justify-between gap-2"} role={table() ? "cell" : "group"}>
-          <If when={!table()}><Text class="text-xs text-muted-foreground">{t(column().title, column().zh)}</Text></If>
+          <If when={!table()}><Text class="text-xs text-muted-foreground">{column().title(t)}</Text></If>
           <Text class={`${table() ? "text-right" : ""} text-xs text-foreground`}>{formatCount(agent()[column().key])}</Text>
         </View>}</Each>
       </View>}</Each>
@@ -136,23 +136,23 @@ function costLabel(cost: UsageCost | undefined) {
   return cost.partial_calls || cost.unpriced_calls ? `≥ ${amount}` : amount;
 }
 
-function CostCoverage(props: { cost: UsageCost; t: Translate }) {
+function CostCoverage(props: { cost: UsageCost; t: Translator }) {
   const { t } = props;
   const counts = () => {
     const { complete_calls, partial_calls, unpriced_calls } = props.cost;
     return [
-      t(`${formatCount(complete_calls)} priced`, `已计价 ${formatCount(complete_calls)} 次`),
-      t(`${formatCount(partial_calls)} partially priced`, `部分计价 ${formatCount(partial_calls)} 次`),
-      t(`${formatCount(unpriced_calls)} unpriced`, `未计价 ${formatCount(unpriced_calls)} 次`),
+      t("usage.panel.value1_priced", { value1: String(formatCount(complete_calls)) }),
+      t("usage.panel.value1_partially_priced", { value1: String(formatCount(partial_calls)) }),
+      t("usage.panel.value1_unpriced", { value1: String(formatCount(unpriced_calls)) }),
     ].join(" · ");
   };
   const tariffs = () => {
     const basis = props.cost.rate_basis;
     if (!basis) return "";
     const rows = [
-      [basis.configured, t("configured tariff", "配置费率")],
-      [basis.direct, t("provider tariff", "供应商费率")],
-      [basis.vendor_inferred, t("vendor reference", "厂商参考费率")],
+      [basis.configured, t("usage.panel.configured_tariff")],
+      [basis.direct, t("usage.panel.provider_tariff")],
+      [basis.vendor_inferred, t("usage.panel.vendor_reference")],
     ] as const;
     return rows.filter(([count]) => count > 0).map(([count, label]) => `${label} ${formatCount(count)}`).join(" · ");
   };
@@ -162,18 +162,18 @@ function CostCoverage(props: { cost: UsageCost; t: Translate }) {
   </View>;
 }
 
-function TeamReport(props: { report: TeamUsage; t: Translate }) {
+function TeamReport(props: { report: TeamUsage; t: Translator }) {
   const { t } = props;
   const total = () => props.report.total;
   const teamRuns = () => props.report.mode === "team_runs";
   const tokenSum = computed(() => teamRuns() ? total().context_tokens ?? 0
     : TOKEN_CATEGORIES.reduce((sum, category) => sum + total()[category.key], 0));
   const tiles = [
-    { key: "calls", title: "Calls", zh: "调用次数", value: () => formatCount(total().call_count) },
-    { key: "input", title: "Input Tokens", zh: "输入 Token", value: () => formatCount(total().input_tokens) },
-    { key: "output", title: "Output Tokens", zh: "输出 Token", value: () => formatCount(total().output_tokens) },
-    { key: "members", title: "Members", zh: "成员", value: () => formatCount(props.report.member_count) },
-    { key: "hit", title: "Cache Hit Rate", zh: "缓存命中率", value: () => {
+    { key: "calls", title: (t: Translator) => t("usage.panel.calls_total"), value: () => formatCount(total().call_count) },
+    { key: "input", title: (t: Translator) => t("usage.panel.input_tokens"), value: () => formatCount(total().input_tokens) },
+    { key: "output", title: (t: Translator) => t("usage.panel.output_tokens"), value: () => formatCount(total().output_tokens) },
+    { key: "members", title: (t: Translator) => t("usage.panel.members"), value: () => formatCount(props.report.member_count) },
+    { key: "hit", title: (t: Translator) => t("usage.panel.cache_hit_rate"), value: () => {
       const ratio = total().cache_hit_ratio;
       return ratio == null ? "—" : `${Math.round(ratio * 100)}%`;
     } },
@@ -181,59 +181,54 @@ function TeamReport(props: { report: TeamUsage; t: Translate }) {
   return <PanelSection gap="gap-3">
     <View class="flex-row flex-wrap gap-2">
       <Each of={tiles} key={(tile) => tile.key}>{(tile) => <View class="min-w-24 grow gap-1 px-1 py-1">
-        <Text class="text-xs text-muted-foreground">{t(tile().title, tile().zh)}</Text>
+        <Text class="text-xs text-muted-foreground">{tile().title(t)}</Text>
         <Text class="text-lg font-semibold tabular-nums text-foreground">{tile().value()}</Text>
       </View>}</Each>
     </View>
     <If when={teamRuns()}>
       <View class="gap-1 px-1">
-        <Text class="text-xs text-muted-foreground">{t("Estimated cost", "估算费用")}</Text>
+        <Text class="text-xs text-muted-foreground">{t("usage.panel.estimated_cost")}</Text>
         <Text class="text-lg font-semibold text-foreground">{costLabel(total().cost)}</Text>
         <If when={total().cost}>{(cost) => <CostCoverage cost={cost()} t={t} />}</If>
-        <Text class="text-xs text-muted-foreground">{t(
-          `Cache reads reported for ${formatCount(total().cache_reported_calls ?? 0)} calls`,
-          `${formatCount(total().cache_reported_calls ?? 0)} 次调用报告了缓存读取量`,
-        )}</Text>
+        <Text class="text-xs text-muted-foreground">{t("usage.panel.cache_reads_reported_for_value1_calls", { value1: String(formatCount(total().cache_reported_calls ?? 0)) })}</Text>
       </View>
     </If>
     <View class="gap-2">
-      <Text class="text-sm font-semibold text-foreground">{t("Token Breakdown", "Token 明细")}</Text>
+      <Text class="text-sm font-semibold text-foreground">{t("usage.panel.token_breakdown")}</Text>
       <Each of={TOKEN_CATEGORIES} key={(category) => category.key}>{(category) => {
         const count = () => total()[category().key];
         const percent = () => percentOf(count(), tokenSum());
         const reasoningDetail = () => teamRuns() && category().key === "reasoning_tokens";
         return <View class="gap-1">
           <Text class="text-xs tabular-nums text-muted-foreground">{reasoningDetail()
-            ? `${t("Reasoning within output", "输出中的推理")} · ${formatCount(count())}`
-            : `${t(category().title, category().zh)} · ${formatCount(count())} (${Math.round(percent())}%)`}</Text>
+            ? `${t("usage.panel.reasoning_within_output")} · ${formatCount(count())}`
+            : `${category().title(t)} · ${formatCount(count())} (${Math.round(percent())}%)`}</Text>
           <If when={!reasoningDetail()}>
-            <UsageMeter value={percent()} color={category().color} label={t(
-              `${category().title} share of reported token categories`, `${category().zh}在报告的 Token 类别中的占比`,
-            )} />
+            <UsageMeter value={percent()} color={category().color} label={t("usage.panel.value1_share_of_reported_token_categories", { value1: String(category().title(t)) })} />
           </If>
         </View>;
       }}</Each>
     </View>
-    <If when={props.report.per_agent.length > 0} else={<PanelEmpty text={t("No agent usage recorded.", "没有 Agent 用量记录。")} />}>
+    <If when={props.report.per_agent.length > 0} else={<PanelEmpty text={t("usage.panel.no_agent_usage_recorded")} />}>
       <AgentUsage agents={props.report.per_agent} t={t} />
     </If>
     <If when={teamRuns() && (props.report.by_model?.length ?? 0) > 0}>
       <View class="gap-2">
-        <Text class="text-sm font-semibold text-foreground">{t("By provider and model", "按提供方和模型统计")}</Text>
+        <Text class="text-sm font-semibold text-foreground">{t("usage.panel.by_provider_and_model")}</Text>
         <Each of={props.report.by_model ?? []} key={(row) => JSON.stringify([row.provider, row.dispatched_model, row.reported_model])}>{(row) =>
           <View class={`gap-1 border-b ${PANEL_DIVIDER} py-2`}>
             <Text class="text-sm font-medium text-foreground">{row().provider} · {row().reported_model ?? row().dispatched_model ?? "—"}</Text>
             <If when={row().reported_model || row().dispatched_model}>
               <Text class="text-xs text-muted-foreground">{row().reported_model
-                ? t("Reported model", "上游报告模型")
-                : t("Dispatched model", "实际请求模型")}</Text>
+                ? t("usage.panel.reported_model")
+                : t("usage.panel.dispatched_model")}</Text>
             </If>
             <If when={row().reported_model && row().dispatched_model && row().reported_model !== row().dispatched_model}>
-              <Text class="text-xs text-muted-foreground">{t("Dispatched model", "实际请求模型")} · {row().dispatched_model}</Text>
+              <Text class="text-xs text-muted-foreground">{t("usage.panel.dispatched_model")} · {row().dispatched_model}</Text>
             </If>
-            <Text class="text-xs text-muted-foreground">{t("Calls", "调用")} · {formatCount(row().totals.call_count)}</Text>
-            <Text class="text-xs text-muted-foreground">{t("Tokens", "Token")} · {row().totals.context_tokens == null ? "—" : formatCount(row().totals.context_tokens!)}</Text>
-            <Text class="text-xs text-foreground">{t("Estimated cost", "估算费用")} · {costLabel(row().totals.cost)}</Text>
+            <Text class="text-xs text-muted-foreground">{t("usage.panel.calls")} · {formatCount(row().totals.call_count)}</Text>
+            <Text class="text-xs text-muted-foreground">{t("usage.panel.tokens")} · {row().totals.context_tokens == null ? "—" : formatCount(row().totals.context_tokens!)}</Text>
+            <Text class="text-xs text-foreground">{t("usage.panel.estimated_cost")} · {costLabel(row().totals.cost)}</Text>
             <If when={row().totals.cost}>{(cost) => <CostCoverage cost={cost()} t={t} />}</If>
           </View>}
         </Each>
@@ -242,9 +237,9 @@ function TeamReport(props: { report: TeamUsage; t: Translate }) {
   </PanelSection>;
 }
 
-export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) {
+export function UsageMetrics(props: { sdk: PanelSdk; t: Translator }) {
   const { sdk } = props;
-  const t: Translate = (en, zh) => props.chinese?.() ? zh : en;
+  const { t } = props;
   const lanes = signal<Lane[] | null>(null);
   const run = signal<RunMetrics | null>(null);
   const laneError = signal<"permission" | "unavailable" | null>(null);
@@ -384,22 +379,19 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
 
   return (
     <View class={PANEL_PAGE_BODY}>
-      <PanelHeader title={t("Usage & Saturation", "用量与饱和度")}>
-        <PanelAction tone="quiet" onPress={() => void refresh()} disabled={loading()} label={t("Refresh usage", "刷新用量")} />
+      <PanelHeader title={t("usage.panel.usage_saturation")}>
+        <PanelAction tone="quiet" onPress={() => void refresh()} disabled={loading()} label={t("usage.panel.refresh_usage")} />
       </PanelHeader>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-4 pb-3">
-          <Text class="text-sm text-muted-foreground">{t(
-            "Live gateway lane occupancy and per-team token usage from execution traces and lane semaphores.",
-            "查看 Gateway 通道实时占用和各团队 Token 用量，数据来自执行轨迹和通道信号量。",
-          )}</Text>
-          <If when={loading()}><PanelStatus message={t("Checking usage…", "正在读取用量…")} /></If>
+          <Text class="text-sm text-muted-foreground">{t("usage.panel.live_gateway_lane_occupancy_and_per_team_token_usage_from")}</Text>
+          <If when={loading()}><PanelStatus message={t("usage.panel.checking_usage")} /></If>
 
-          <UsageSection title={t("Gateway Lane Saturation", "Gateway 通道饱和度")}>
+          <UsageSection title={t("usage.panel.gateway_lane_saturation")}>
             <If when={laneError()}>{(error) => <Text class="text-sm text-muted-foreground">{error() === "permission"
-              ? t("Lane metrics require administrator permission.", "通道指标需要管理员权限。")
-              : t("Lane metrics are unavailable.", "通道指标不可用。")}</Text>}</If>
-            <If when={lanes()?.length === 0}><PanelEmpty text={t("No lanes reported.", "未报告通道。")} /></If>
+              ? t("usage.panel.lane_metrics_require_administrator_permission")
+              : t("usage.panel.lane_metrics_are_unavailable")}</Text>}</If>
+            <If when={lanes()?.length === 0}><PanelEmpty text={t("usage.panel.no_lanes_reported")} /></If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={lanes() ?? []} key={(lane) => lane.lane}>{(lane) => {
                 const used = () => Math.max(0, lane().shared_total - lane().shared_available);
@@ -410,10 +402,10 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
                   <PanelSection>
                     <Text class="text-sm font-semibold text-foreground">{lane().lane}</Text>
                     <Occupancy used={used()} capacity={lane().shared_total} saturation
-                      label={t(`${lane().lane} shared occupancy`, `${lane().lane} 共享槽位占用率`)}
-                      reading={`${t("Shared", "共享")} · ${used()} / ${lane().shared_total}`} />
+                      label={t("usage.panel.lane_shared_occupancy", { lane: String(lane().lane) })}
+                      reading={`${t("usage.panel.shared")} · ${used()} / ${lane().shared_total}`} />
                     <If when={reserve() != null && reserveAvailable() != null}>
-                      <Text class="text-xs tabular-nums text-muted-foreground">{t("Desktop reserve", "桌面保留")} · {reserveUsed()} / {reserve()}</Text>
+                      <Text class="text-xs tabular-nums text-muted-foreground">{t("usage.panel.desktop_reserve")} · {reserveUsed()} / {reserve()}</Text>
                     </If>
                   </PanelSection>
                 </View>;
@@ -421,51 +413,45 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
             </View>
           </UsageSection>
 
-          <UsageSection title={t("Run-Slot Concurrency", "运行槽位并发")}>
-            <If when={runError()}><Text class="text-sm text-muted-foreground">{t("Run metrics are unavailable.", "运行指标不可用。")}</Text></If>
+          <UsageSection title={t("usage.panel.run_slot_concurrency")}>
+            <If when={runError()}><Text class="text-sm text-muted-foreground">{t("usage.panel.run_metrics_are_unavailable")}</Text></If>
             <If when={run()}>{(metrics) => {
               const slots = () => metrics().run_concurrency;
               const agents = () => slots().per_agent;
               const cap = () => slots().per_agent_cap;
               const queue = () => metrics().busy_queue;
-              const reading = (used: number, capacity: number) => t(`${used} / ${capacity} slots in use`, `已占用 ${used} / ${capacity} 个槽位`);
+              const reading = (used: number, capacity: number) => t("usage.panel.used_capacity_slots_in_use", { used: String(used), capacity: String(capacity) });
               return <PanelSection>
                 <If when={slots().global_total > 0} else={<Text class="text-sm text-muted-foreground">
-                  {t("This Gateway does not report run-slot limits.", "此 Gateway 未报告运行槽位上限。")}
+                  {t("usage.panel.this_gateway_does_not_report_run_slot_limits")}
                 </Text>}>
-                  <Text class="text-sm font-medium text-foreground">{t("Global run slots", "全局运行槽位")}</Text>
+                  <Text class="text-sm font-medium text-foreground">{t("usage.panel.global_run_slots")}</Text>
                   <Occupancy used={slots().global_in_use} capacity={slots().global_total} saturation
-                    label={t("Run slot occupancy", "运行槽位占用率")} reading={reading(slots().global_in_use, slots().global_total)} />
+                    label={t("usage.panel.run_slot_occupancy")} reading={reading(slots().global_in_use, slots().global_total)} />
                 </If>
                 <If when={slots().waiting > 0}>
-                  <Text class="self-start rounded-(--radius) bg-amber-500/15 px-2 py-1 text-sm text-foreground">{t(
-                    `${slots().waiting} waiting for a slot`, `${slots().waiting} 个运行等待槽位`,
-                  )}</Text>
+                  <Text class="self-start rounded-(--radius) bg-amber-500/15 px-2 py-1 text-sm text-foreground">{t("usage.panel.waiting_waiting_for_a_slot", { waiting: String(slots().waiting) })}</Text>
                 </If>
                 <If when={queue()}>{(backlog) => <If when={backlog().total_waiting > 0}>
                   <View class={`gap-1 border-t ${PANEL_DIVIDER} pt-2`}>
-                    <Text class="text-sm font-semibold tabular-nums text-foreground">{t(`Queued messages · ${backlog().total_waiting}`, `排队的消息 · ${backlog().total_waiting}`)}</Text>
-                    <Text class="text-xs text-muted-foreground">{t("Per-session backlog", "各会话积压")}</Text>
+                    <Text class="text-sm font-semibold tabular-nums text-foreground">{t("usage.panel.queued_messages_total_waiting", { total_waiting: String(backlog().total_waiting) })}</Text>
+                    <Text class="text-xs text-muted-foreground">{t("usage.panel.per_session_backlog")}</Text>
                     <Each of={backlog().per_session ?? []} key={(session) => session.session_key}>{(session) =>
                       <NavigationRow
-                        label={t(`Show ${session().session_key} in Sessions`, `在会话中打开 ${session().session_key}`)}
+                        label={t("usage.panel.show_session_key_in_sessions", { session_key: String(session().session_key) })}
                         onPress={() => sessionsHidden.set(!sdk.navigate("aleph:overview", { section: "sessions", session_key: session().session_key }))}>
-                        <Text class="text-sm text-foreground">{t(`${session().session_key} · ${session().depth} waiting`, `${session().session_key} · ${session().depth} 条等待`)}</Text>
+                        <Text class="text-sm text-foreground">{t("usage.panel.session_key_depth_waiting", { session_key: String(session().session_key), depth: String(session().depth) })}</Text>
                       </NavigationRow>}
                     </Each>
-                    <If when={sessionsHidden()}><PanelStatus error message={t(
-                      "The Dashboard session directory is unavailable.", "暂时无法打开仪表盘的会话目录。",
-                    )} /></If>
+                    <If when={sessionsHidden()}><PanelStatus error message={t("usage.panel.the_dashboard_session_directory_is_unavailable")} /></If>
                   </View>
                 </If>}</If>
                 <If when={agents()}>{(rows) => <View class={`gap-2 border-t ${PANEL_DIVIDER} pt-2`}>
-                  <If when={rows().length > 0} else={<Text class="text-sm text-muted-foreground">{t("No runs in flight.", "当前没有运行中的任务。")}</Text>}>
-                    <Text class="text-sm font-medium text-foreground">{t("Per-agent run slots", "各 Agent 运行槽位")}</Text>
+                  <If when={rows().length > 0} else={<Text class="text-sm text-muted-foreground">{t("usage.panel.no_runs_in_flight")}</Text>}>
+                    <Text class="text-sm font-medium text-foreground">{t("usage.panel.per_agent_run_slots")}</Text>
                     <Each of={rows()} key={(agent) => agent.agent_id}>{(agent) => <View class="gap-1">
                       <Text class="text-sm text-foreground">{agent().agent_id}</Text>
-                      <Occupancy used={agent().in_use} capacity={cap()} label={t(
-                        `${agent().agent_id} run slot occupancy`, `${agent().agent_id} 运行槽位占用率`,
-                      )} reading={reading(agent().in_use, cap())} />
+                      <Occupancy used={agent().in_use} capacity={cap()} label={t("usage.panel.agent_id_run_slot_occupancy", { agent_id: String(agent().agent_id) })} reading={reading(agent().in_use, cap())} />
                     </View>}</Each>
                   </If>
                 </View>}</If>
@@ -473,30 +459,30 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
             }}</If>
           </UsageSection>
 
-          <UsageSection title={t("Per-Team Token Usage", "各团队 Token 用量")}
+          <UsageSection title={t("usage.panel.per_team_token_usage")}
             action={<If when={teams().length > 0}>
               <View class="flex-row flex-wrap gap-2">
                 <View class="min-w-40 max-w-80">
-                  <PanelSelect label={t("Team", "团队")} placeholder={t("Select a team…", "选择团队…")}
+                  <PanelSelect label={t("usage.panel.team")} placeholder={t("usage.panel.select_a_team")}
                     value={selected()} items={teams().map(({ id, name }) => ({ value: id, title: name }))}
                     disabled={false} onChange={(id) => { if (id !== null && id !== selected()) void readTeam(id); }} />
                 </View>
                 <View class="min-w-40">
-                  <PanelSelect label={t("Usage scope", "用量范围")} placeholder={t("Usage scope", "用量范围")}
+                  <PanelSelect label={t("usage.panel.usage_scope")} placeholder={t("usage.panel.usage_scope")}
                     value={mode()} items={[
-                      { value: "member_history", title: t("Member history", "成员历史") },
-                      { value: "team_runs", title: t("Team runs", "团队运行") },
+                      { value: "member_history", title: t("usage.panel.member_history") },
+                      { value: "team_runs", title: t("usage.panel.team_runs") },
                     ]} disabled={false} onChange={(value) => {
                       if (value === "member_history" || value === "team_runs") changeReport(value, period());
                     }} />
                 </View>
                 <If when={mode() === "team_runs"}>
                   <View class="min-w-36">
-                    <PanelSelect label={t("Time range", "时间范围")} placeholder={t("Time range", "时间范围")}
+                    <PanelSelect label={t("usage.panel.time_range")} placeholder={t("usage.panel.time_range")}
                       value={period()} items={[
-                        { value: "all", title: t("All time", "全部时间") },
-                        { value: "7", title: t("Last 7 days", "最近 7 天") },
-                        { value: "30", title: t("Last 30 days", "最近 30 天") },
+                        { value: "all", title: t("usage.panel.all_time") },
+                        { value: "7", title: t("usage.panel.last_7_days") },
+                        { value: "30", title: t("usage.panel.last_30_days") },
                       ]} disabled={false} onChange={(value) => {
                         if (value === "all" || value === "7" || value === "30") changeReport("team_runs", value);
                       }} />
@@ -505,12 +491,12 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
               </View>
             </If>}>
             <If when={teamError()}>{(error) => <Text class="text-sm text-muted-foreground">{{
-              directory: t("Team directory is unavailable.", "团队列表不可用。"),
-              report: t("Team usage is unavailable.", "团队用量不可用。"),
-              empty: t("No visible teams.", "没有可见的团队。"),
+              directory: t("usage.panel.team_directory_is_unavailable"),
+              report: t("usage.panel.team_usage_is_unavailable"),
+              empty: t("usage.panel.no_visible_teams"),
             }[error()]}</Text>}</If>
             <If when={selected() && !usage() && !teamError()}>
-              <PanelStatus message={t("Loading team usage…", "正在读取团队用量…")} />
+              <PanelStatus message={t("usage.panel.loading_team_usage")} />
             </If>
             <If when={usage()}>{(report) => <TeamReport report={report()} t={t} />}</If>
           </UsageSection>

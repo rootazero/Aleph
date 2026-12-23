@@ -76,7 +76,7 @@ function OverviewHome(props: {
   return (
     <Scroll class="flex-1" scrollbar>
       <View class={PANEL_PAGE_BODY}>
-        <DashboardMetrics sdk={props.sdk} chinese={props.chinese}
+        <DashboardMetrics sdk={props.sdk} t={props.t}
           afterInitialRead={() => <DashboardScheduledActivity sdk={props.sdk} chinese={props.chinese} />} />
         <DashboardActivity sdk={props.sdk} chinese={props.chinese} openLogs={() => props.open("logs")} />
         <View class="flex-row flex-wrap items-start gap-2">
@@ -214,7 +214,7 @@ export function Overview(props: {
           <If when={page() === "extensions"}><Extensions sdk={sdk} t={props.t}
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}
             backToChat={() => { sdk.navigate("aleph:chat"); }} /></If>
-          <If when={page() === "usage"}><UsageMetrics sdk={sdk} chinese={props.chinese} /></If>
+          <If when={page() === "usage"}><UsageMetrics sdk={sdk} t={props.t} /></If>
           <If when={page() === "logs"}><GatewayLogs sdk={sdk} chinese={props.chinese} /></If>
           <If when={page() === "subagents"}><Subagents sdk={sdk} t={props.t} /></If>
         </PaneFrame>

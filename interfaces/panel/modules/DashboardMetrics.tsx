@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, signal, Text, View, type JSX } from "nsh";
 import { Progress } from "nsh/base";
 import { PanelAction, PanelSection, PanelStatus } from "../ui";
@@ -61,9 +62,9 @@ function Resource(props: { label: string; value: string; percent: number | null 
   </View>;
 }
 
-export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean; afterInitialRead: () => JSX.Element }) {
+export function DashboardMetrics(props: { sdk: PanelSdk; t: Translator; afterInitialRead: () => JSX.Element }) {
   const { sdk } = props;
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const { t } = props;
   const health = signal<Reading<{ status: string; latency: number }>>(null);
   const system = signal<Reading<SystemInfo>>(null);
   const memory = signal<Reading<MemoryStats>>(null);
@@ -117,60 +118,58 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean;
     initialReadComplete.set(true);
   }
 
-  const loading = () => t("Checking…", "正在读取…");
-  const unavailable = () => t("Unavailable", "不可用");
+  const loading = () => t("usage.panel.checking");
+  const unavailable = () => t("usage.panel.unavailable");
   const display = <T,>(reading: Reading<T>, format: (value: T) => string) => {
     if (reading === null) return loading();
     if ("value" in reading) return format(reading.value);
-    return reading.denied ? t("Administrator access required", "需要管理员权限") : unavailable();
+    return reading.denied ? t("usage.panel.administrator_access_required") : unavailable();
   };
   const info = () => {
     const reading = system();
     return reading && "value" in reading ? reading.value : null;
   };
-  const memoryLabel = (stats: MemoryStats) => t(`${stats.totalFacts} facts · ${stats.totalMemories} memories`,
-    `${stats.totalFacts} 条事实 · ${stats.totalMemories} 条记忆`);
+  const memoryLabel = (stats: MemoryStats) => t("usage.panel.total_facts_facts_total_memories_memories", { total_facts: String(stats.totalFacts), total_memories: String(stats.totalMemories) });
   const service = () => {
     const reading = health();
     return reading && "value" in reading ? reading.value.status : reading === null
-      ? t("checking…", "正在读取…") : t("unreachable", "无法连接");
+      ? t("usage.panel.checking_status") : t("usage.panel.unreachable");
   };
   cleanup(sdk.subscribe((state) => { if (state.state === "connected") refreshHealth(); }));
   void refresh();
 
   return <View class="gap-3">
     <View class="flex-row flex-wrap gap-2">
-      <Metric label={t("Active tasks", "活跃任务")} value={display(activity(), String)} />
-      <Metric label={t("CPU usage", "CPU 使用率")} value={display(system(), (value) => `${value.cpu_usage_percent.toFixed(1)}%`)} />
-      <Metric label="Memory Vault" value={display(memory(), memoryLabel)} />
-      <Metric label={t("Gateway round trip", "Gateway 往返")} value={display(health(), (value) => `${value.latency} ms`)} />
+      <Metric label={t("usage.panel.active_tasks")} value={display(activity(), String)} />
+      <Metric label={t("usage.panel.cpu_usage")} value={display(system(), (value) => `${value.cpu_usage_percent.toFixed(1)}%`)} />
+      <Metric label={t("usage.panel.memory_vault")} value={display(memory(), memoryLabel)} />
+      <Metric label={t("usage.panel.gateway_round_trip")} value={display(health(), (value) => `${value.latency} ms`)} />
     </View>
     <PanelAction class="self-start" onPress={() => void refresh()} disabled={pending()}
-      label={t("Refresh system overview", "刷新系统概览")} />
+      label={t("usage.panel.refresh_system_overview")} />
     <View class="flex-row flex-wrap gap-2">
       <View class="min-w-52 flex-1"><PanelSection>
-        <Text class="text-sm font-semibold text-foreground">{t("Gateway services", "Gateway 服务")}</Text>
-        <Text class="text-foreground">{t(`Gateway: ${service()}`, `Gateway 状态：${service()}`)}</Text>
+        <Text class="text-sm font-semibold text-foreground">{t("usage.panel.gateway_services")}</Text>
+        <Text class="text-foreground">{t("usage.panel.gateway_service", { service: String(service()) })}</Text>
         <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
-        <Text class="text-sm font-semibold text-foreground">{t("Gateway system", "网关系统")}</Text>
+        <Text class="text-sm font-semibold text-foreground">{t("usage.panel.gateway_system")}</Text>
         <If when={info()} else={<PanelStatus message={display(system(), String)} />}>
           {(value) => <View class="gap-1">
-            <Text class="text-foreground">{t("Version", "版本")} · {value().version}</Text>
-            <Text class="text-foreground">{t("Platform", "平台")} · {value().platform}</Text>
-            <Text class="text-foreground">{t("Uptime", "运行时间")} · {uptime(value().uptime_secs)}</Text>
+            <Text class="text-foreground">{t("usage.panel.version")} · {value().version}</Text>
+            <Text class="text-foreground">{t("usage.panel.platform")} · {value().platform}</Text>
+            <Text class="text-foreground">{t("usage.panel.uptime")} · {uptime(value().uptime_secs)}</Text>
           </View>}
         </If>
       </PanelSection></View>
       <View class="min-w-52 flex-1"><PanelSection>
-        <Text class="text-sm font-semibold text-foreground">{t("Resource utilization", "资源利用率")}</Text>
+        <Text class="text-sm font-semibold text-foreground">{t("usage.panel.resource_utilization")}</Text>
         <If when={info()} else={<PanelStatus message={display(system(), String)} />}>
           {(value) => <View class="gap-2">
-            <Resource label="CPU" value={t(`${value().cpu_usage_percent.toFixed(1)}% · ${value().cpu_count} logical cores`,
-              `${value().cpu_usage_percent.toFixed(1)}% · ${value().cpu_count} 个逻辑核心`)} percent={value().cpu_usage_percent} />
-            <Resource label={t("Memory", "内存")} value={value().memory_total_bytes > 0
+            <Resource label={t("usage.panel.cpu")} value={t("usage.panel.value1_cpu_count_logical_cores", { value1: String(value().cpu_usage_percent.toFixed(1)), cpu_count: String(value().cpu_count) })} percent={value().cpu_usage_percent} />
+            <Resource label={t("usage.panel.memory")} value={value().memory_total_bytes > 0
               ? usage(value().memory_used_bytes, value().memory_total_bytes) : unavailable()}
               percent={value().memory_total_bytes > 0 ? 100 * value().memory_used_bytes / value().memory_total_bytes : null} />
-            <Resource label={t("Disk", "磁盘")} value={value().disk_total_bytes > 0
+            <Resource label={t("usage.panel.disk")} value={value().disk_total_bytes > 0
               ? usage(value().disk_used_bytes, value().disk_total_bytes) : unavailable()}
               percent={value().disk_total_bytes > 0 ? 100 * value().disk_used_bytes / value().disk_total_bytes : null} />
           </View>}
