@@ -207,7 +207,7 @@ export function Overview(props: {
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
           <If when={page() === "sessions"}><Sessions t={props.t} sdk={sdk} directory chinese={props.chinese}
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>
-          <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
+          <If when={page() === "runtimes"}><Runtimes sdk={sdk} t={props.t} /></If>
           <If when={scheduledSection(page())}>
             <Tasks t={props.t} sdk={sdk} initialAgentId={activeLandingAgent} entry={page} />
           </If>
@@ -216,7 +216,7 @@ export function Overview(props: {
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}
             backToChat={() => { sdk.navigate("aleph:chat"); }} /></If>
           <If when={page() === "usage"}><UsageMetrics sdk={sdk} t={props.t} /></If>
-          <If when={page() === "logs"}><GatewayLogs sdk={sdk} chinese={props.chinese} /></If>
+          <If when={page() === "logs"}><GatewayLogs sdk={sdk} t={props.t} /></If>
           <If when={page() === "subagents"}><Subagents sdk={sdk} t={props.t} /></If>
         </PaneFrame>
       </If>

@@ -2590,6 +2590,63 @@ export type Args = {
   "memory.panel.write_loading": undefined;
   "memory.panel.zoom_in": undefined;
   "memory.panel.zoom_out": undefined;
+  "operations.panel.all": undefined;
+  "operations.panel.checking_runtimes": undefined;
+  "operations.panel.close": undefined;
+  "operations.panel.close_history": undefined;
+  "operations.panel.close_title": { "title": string };
+  "operations.panel.could_not_confirm_runtime_installation": undefined;
+  "operations.panel.could_not_load_gateway_logs_request_fewer_lines_or_choose": undefined;
+  "operations.panel.could_not_load_runtimes": undefined;
+  "operations.panel.debug": undefined;
+  "operations.panel.dependencies": undefined;
+  "operations.panel.error": undefined;
+  "operations.panel.gateway_logs_require_administrator_permission": undefined;
+  "operations.panel.history": undefined;
+  "operations.panel.info": undefined;
+  "operations.panel.install_name": { "name": string };
+  "operations.panel.installation_failed": undefined;
+  "operations.panel.installing": undefined;
+  "operations.panel.installing_name": { "name": string };
+  "operations.panel.level": undefined;
+  "operations.panel.lines": undefined;
+  "operations.panel.loading_gateway_logs": undefined;
+  "operations.panel.loading_history": undefined;
+  "operations.panel.loading_name": { "name": string };
+  "operations.panel.log_level": undefined;
+  "operations.panel.log_lines": undefined;
+  "operations.panel.manual_installation_required_automatic_installation_is_unavailable_on_this_gateway": undefined;
+  "operations.panel.missing": undefined;
+  "operations.panel.name_could_not_be_opened": { "name": string };
+  "operations.panel.needs_verification": undefined;
+  "operations.panel.new_terminal": undefined;
+  "operations.panel.no_log_entries": undefined;
+  "operations.panel.no_runtimes_listed_by_the_gateway": undefined;
+  "operations.panel.no_terminal_sessions": undefined;
+  "operations.panel.older": undefined;
+  "operations.panel.panel_call_failed": undefined;
+  "operations.panel.panel_capability_denied": undefined;
+  "operations.panel.panel_module_identity_mismatch": undefined;
+  "operations.panel.ready": undefined;
+  "operations.panel.reconnecting": undefined;
+  "operations.panel.refresh_gateway_logs": undefined;
+  "operations.panel.rescan_runtimes": undefined;
+  "operations.panel.retry": undefined;
+  "operations.panel.retry_resize": undefined;
+  "operations.panel.runtime_settings_require_administrator_permission": undefined;
+  "operations.panel.runtimes": undefined;
+  "operations.panel.server_logs": undefined;
+  "operations.panel.terminal_history": undefined;
+  "operations.panel.terminal_input": undefined;
+  "operations.panel.terminal_input_could_not_be_sent": undefined;
+  "operations.panel.terminal_screen": undefined;
+  "operations.panel.terminal_sessions": undefined;
+  "operations.panel.terminal_size_could_not_be_changed": undefined;
+  "operations.panel.trace": undefined;
+  "operations.panel.unsupported_on_this_gateway": undefined;
+  "operations.panel.view_recent_log_output_from_aleph_core": undefined;
+  "operations.panel.view_the_language_runtimes_and_command_line_tools_available_to": undefined;
+  "operations.panel.warn": undefined;
   "policies.panel.advanced_tool_permissions": undefined;
   "policies.panel.allow": undefined;
   "policies.panel.allow_all": undefined;
@@ -22258,6 +22315,405 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Zoom out";
           case "zh-Hans": return "缩小";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All";
+          case "zh-Hans": return "全部";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.checking_runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking runtimes…";
+          case "zh-Hans": return "正在检查运行时…";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.close":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.close_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close history";
+          case "zh-Hans": return "关闭历史记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.close_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close " + String(args["title"]);
+          case "zh-Hans": return "关闭 " + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.could_not_confirm_runtime_installation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm runtime installation.";
+          case "zh-Hans": return "无法确认运行时安装状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.could_not_load_gateway_logs_request_fewer_lines_or_choose":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load Gateway logs. Request fewer lines or choose a specific level.";
+          case "zh-Hans": return "无法加载 Gateway 日志。请减少查询行数或选择具体级别。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.could_not_load_runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load runtimes.";
+          case "zh-Hans": return "无法加载运行时列表。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.debug":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Debug";
+          case "zh-Hans": return "调试";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.dependencies":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dependencies";
+          case "zh-Hans": return "依赖项";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Error";
+          case "zh-Hans": return "错误";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.gateway_logs_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway logs require administrator permission.";
+          case "zh-Hans": return "查看 Gateway 日志需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "History";
+          case "zh-Hans": return "历史记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.info":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Info";
+          case "zh-Hans": return "信息";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.install_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install " + String(args["name"]);
+          case "zh-Hans": return "安装 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.installation_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installation failed.";
+          case "zh-Hans": return "安装失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.installing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installing";
+          case "zh-Hans": return "正在安装";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.installing_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Installing " + String(args["name"]) + "…";
+          case "zh-Hans": return "正在安装 " + String(args["name"]) + "…";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.level":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Level";
+          case "zh-Hans": return "级别";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.lines":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Lines";
+          case "zh-Hans": return "行数";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.loading_gateway_logs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading Gateway logs…";
+          case "zh-Hans": return "正在加载 Gateway 日志…";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.loading_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading history…";
+          case "zh-Hans": return "正在加载历史记录…";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.loading_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading " + String(args["name"]) + "…";
+          case "zh-Hans": return "正在加载" + String(args["name"]) + "…";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.log_level":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Log level";
+          case "zh-Hans": return "日志级别";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.log_lines":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Log lines";
+          case "zh-Hans": return "日志行数";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.manual_installation_required_automatic_installation_is_unavailable_on_this_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manual installation required. Automatic installation is unavailable on this Gateway.";
+          case "zh-Hans": return "需要手动安装。此 Gateway 不支持自动安装。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Missing";
+          case "zh-Hans": return "缺失";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.name_could_not_be_opened":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["name"]) + " could not be opened.";
+          case "zh-Hans": return "无法打开" + String(args["name"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.needs_verification":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Needs verification";
+          case "zh-Hans": return "需要验证";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.new_terminal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New terminal";
+          case "zh-Hans": return "新建终端";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.no_log_entries":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No log entries.";
+          case "zh-Hans": return "没有日志条目。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.no_runtimes_listed_by_the_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No runtimes listed by the Gateway.";
+          case "zh-Hans": return "Gateway 未列出运行时。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.no_terminal_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No terminal sessions";
+          case "zh-Hans": return "没有终端会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.older":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Older";
+          case "zh-Hans": return "更早记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.panel_call_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Panel call failed";
+          case "zh-Hans": return "面板调用失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.panel_capability_denied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Panel capability denied";
+          case "zh-Hans": return "面板拒绝了能力请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.panel_module_identity_mismatch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Panel module identity mismatch";
+          case "zh-Hans": return "面板模块标识不匹配";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ready";
+          case "zh-Hans": return "就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.reconnecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnecting…";
+          case "zh-Hans": return "正在重新连接…";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.refresh_gateway_logs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh Gateway logs";
+          case "zh-Hans": return "刷新 Gateway 日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.rescan_runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rescan runtimes";
+          case "zh-Hans": return "重新扫描运行时";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry";
+          case "zh-Hans": return "重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.retry_resize":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry resize";
+          case "zh-Hans": return "重试调整大小";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.runtime_settings_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Runtime settings require administrator permission.";
+          case "zh-Hans": return "运行时设置需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Runtimes";
+          case "zh-Hans": return "运行时";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.server_logs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Server Logs";
+          case "zh-Hans": return "服务器日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal history";
+          case "zh-Hans": return "终端历史记录";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal input";
+          case "zh-Hans": return "终端输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_input_could_not_be_sent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal input could not be sent.";
+          case "zh-Hans": return "无法发送终端输入。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_screen":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal screen";
+          case "zh-Hans": return "终端屏幕";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal sessions";
+          case "zh-Hans": return "终端会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_size_could_not_be_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal size could not be changed.";
+          case "zh-Hans": return "无法调整终端大小。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trace";
+          case "zh-Hans": return "追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.unsupported_on_this_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unsupported on this Gateway";
+          case "zh-Hans": return "此 Gateway 不支持此运行时";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.view_recent_log_output_from_aleph_core":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View recent log output from Aleph Core.";
+          case "zh-Hans": return "查看 Aleph Core 的最近日志输出。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.view_the_language_runtimes_and_command_line_tools_available_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View the language runtimes and command-line tools available to Aleph. Install missing components here.";
+          case "zh-Hans": return "查看 Aleph 可用的语言运行时和命令行工具，并安装缺失组件。";
+        }
+        throw new RangeError("Unknown locale");
+      case "operations.panel.warn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Warn";
+          case "zh-Hans": return "警告";
         }
         throw new RangeError("Unknown locale");
       case "policies.panel.advanced_tool_permissions":

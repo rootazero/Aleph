@@ -1420,7 +1420,7 @@ function ModuleSlot(props: {
   if (slot.renderer === "dom") {
     if (!tab?.integrity) return <Unavailable title={props.t("startup.module_unavailable", { title: tab?.label ?? slot.key })} detail={props.t("startup.missing_source")} />;
     if (platform.os === "web") {
-      return <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration}
+      return <CommunityModule t={props.t} tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration}
         appearance={props.appearance} fontFactor={props.fontFactor} />;
     }
     const path = `/panel/${tab.key.replace(":", "/")}`;
@@ -1466,7 +1466,7 @@ function ModuleSlot(props: {
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
         }} />);
     case TERMINAL:
-      return workspace(<Terminal sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
+      return workspace(<Terminal sdk={sdk} t={props.t} setSidebarContent={props.setSidebarContent} />);
     case "aleph:memory-nebula":
       return <MemoryNebula sdk={sdk} route={props.route} t={props.t}
         registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setSidebarContent}

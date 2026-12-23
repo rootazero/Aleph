@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../i18n";
 import { cleanup, effect, horizontalSizeClass, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
 import { TerminalModel } from "aleph/panel";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
@@ -57,14 +58,16 @@ function textStyle(run: Run, foregroundDefault: string, backgroundDefault: strin
   };
 }
 
-export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSidebarContent?: SetWorkbenchSidebarContent }) {
+const NON_BREAKING_SPACE = "\u00a0";
+
+export function Terminal(props: { sdk: PanelSdk; t: Translator; setSidebarContent?: SetWorkbenchSidebarContent }) {
   const sdk = props.sdk;
-  const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const { t } = props;
   const foreground = () => token("foreground");
   const background = () => token("background");
   const model = new TerminalModel();
   const state = signal(model.view() as TerminalView);
-  const inputError = signal("");
+  const inputError = messageSignal(props.t);
   const resizeError = signal(false);
   const cell = signal<{ width: number; height: number } | null>(null);
   const font = () => {
@@ -242,7 +245,7 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
           session_id: target.session_id, data, base64: true, idempotency_key: newIdempotencyKey(),
         });
       } catch {
-        if (sameTarget(target)) inputError.set(t("Terminal input could not be sent.", "无法发送终端输入。"));
+        if (sameTarget(target)) inputError.set({ key: "operations.panel.terminal_input_could_not_be_sent", args: undefined });
       }
     });
   }
@@ -304,8 +307,8 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
             class={sidebar ? "min-w-0 flex-1 justify-start selected:bg-accent" : "selected:bg-accent"}>
             <Text class="truncate text-sm text-foreground" style={sidebar ? undefined : { maxWidth: 240 }}>{tab().title}</Text>
           </PanelAction>
-          <PanelAction tone="quiet" class="shrink-0" label={t("Close", "关闭")} disabled={state().mutation_pending || !state().covered || tab().closed}
-            accessibilityLabel={t(`Close ${tab().title}`, `关闭 ${tab().title}`)} onPress={() => gesture(tab().session_id)} />
+          <PanelAction tone="quiet" class="shrink-0" label={t("operations.panel.close")} disabled={state().mutation_pending || !state().covered || tab().closed}
+            accessibilityLabel={t("operations.panel.close_title", { title: String(tab().title) })} onPress={() => gesture(tab().session_id)} />
         </View>
       )}</Each>
     </View>
@@ -313,12 +316,12 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
   const controls = (sidebar: boolean) => (
     <View class="shrink-0 gap-2">
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction label={t("New terminal", "新建终端")} disabled={!state().covered || state().mutation_pending} onPress={() => gesture()} />
-        <PanelAction label={t("History", "历史记录")} disabled={!state().screen || state().screen?.alt_screen} onPress={() => void history()} />
+        <PanelAction label={t("operations.panel.new_terminal")} disabled={!state().covered || state().mutation_pending} onPress={() => gesture()} />
+        <PanelAction label={t("operations.panel.history")} disabled={!state().screen || state().screen?.alt_screen} onPress={() => void history()} />
       </View>
       <If when={state().tabs.length > 0}>
         {sidebar ? sessionRows(true) : (
-          <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel={t("Terminal sessions", "终端会话")}>
+          <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel={t("operations.panel.terminal_sessions")}>
             {sessionRows(false)}
           </Scroll>
         )}
@@ -332,22 +335,22 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
     <View class={PANEL_PAGE_BODY}>
       <If when={!useSidebar()}>{controls(false)}</If>
       <If when={resizeError()}>
-        <PanelStatus error message={t("Terminal size could not be changed.", "无法调整终端大小。")} />
-        <PanelAction class="self-start" label={t("Retry resize", "重试调整大小")}
+        <PanelStatus error message={t("operations.panel.terminal_size_could_not_be_changed")} />
+        <PanelAction class="self-start" label={t("operations.panel.retry_resize")}
           onPress={() => { resizeFailure = undefined; resizeError.set(false); resize(); }} />
       </If>
       <If when={state().error || inputError()}>
         <Text class="text-destructive" accessibilityLiveRegion="assertive">{state().error || inputError()}</Text>
       </If>
       <If when={state().stopped}>
-        <PanelAction class="self-start" label={t("Retry", "重试")} onPress={() => { lastSize = ""; model.retry(); advance(); }} />
+        <PanelAction class="self-start" label={t("operations.panel.retry")} onPress={() => { lastSize = ""; model.retry(); advance(); }} />
       </If>
-      <If when={!state().connected}><PanelStatus message={t("Reconnecting…", "正在重新连接…")} /></If>
+      <If when={!state().connected}><PanelStatus message={t("operations.panel.reconnecting")} /></If>
       <If when={state().connected && !state().selected && state().covered && !state().error}>
-        <PanelStatus message={t("No terminal sessions", "没有终端会话")} />
+        <PanelStatus message={t("operations.panel.no_terminal_sessions")} />
       </If>
       <View class={state().history ? "hidden" : `relative min-h-0 min-w-0 flex-1 overflow-hidden ${panelCard("inset")}`}
-        accessibilityLabel={t("Terminal screen", "终端屏幕")} onPress={() => inputRef?.focus()}
+        accessibilityLabel={t("operations.panel.terminal_screen")} onPress={() => inputRef?.focus()}
         onLayout={({ bounds }) => { viewport = bounds.size; resize(); }}>
         <Text class="absolute left-0 top-0" accessibilityElementsHidden
           style={{ ...font(), opacity: 0, pointerEvents: "none" }}
@@ -361,7 +364,7 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
           <>
             <Each of={screen().rows}>{(row) => (
               <Text style={{ ...font(), color: foreground() }}>
-                {row().map((run) => <Text style={textStyle(run, foreground(), background())}>{run.text.replaceAll(" ", "\u00a0")}</Text>)}
+                {row().map((run) => <Text style={textStyle(run, foreground(), background())}>{run.text.replaceAll(" ", NON_BREAKING_SPACE)}</Text>)}
               </Text>
             )}</Each>
             <If when={cell()}>{(measured) => (
@@ -399,18 +402,18 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSide
           clearInput();
         }}
         pasteBehavior="report" onPaste={({ text }) => { if (text) send(model.paste(text) as number[]); }}
-        placeholder={t("Terminal input", "终端输入")} accessibilityLabel={t("Terminal input", "终端输入")} submitBehavior="submit"
+        placeholder={t("operations.panel.terminal_input")} accessibilityLabel={t("operations.panel.terminal_input")} submitBehavior="submit"
         class={state().history ? "hidden" : undefined} style={font()} />
       <If when={state().history}>{(view) => (
         <PanelFloat inset class="min-h-0 flex-1 gap-2 p-2">
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="text-sm font-semibold text-foreground">{t("Terminal history", "终端历史记录")}</Text>
-            <PanelAction label={t("Older", "更早记录")} disabled={view().loading || !view().page?.older_before}
+            <Text class="text-sm font-semibold text-foreground">{t("operations.panel.terminal_history")}</Text>
+            <PanelAction label={t("operations.panel.older")} disabled={view().loading || !view().page?.older_before}
               onPress={() => void history(true)} />
-            <PanelAction label={t("Close history", "关闭历史记录")}
+            <PanelAction label={t("operations.panel.close_history")}
               onPress={() => { focusRequested = true; model.closeHistory(); publish(); }} />
           </View>
-          <If when={view().loading}><PanelStatus message={t("Loading history…", "正在加载历史记录…")} /></If>
+          <If when={view().loading}><PanelStatus message={t("operations.panel.loading_history")} /></If>
           <If when={view().error}>{(message) => <PanelStatus error message={message()} />}</If>
           <Scroll class="flex-1"><Each of={view().page?.rows ?? []} key={(row) => row.index}>
             {(row) => <Text style={font()}>{row().text}</Text>}

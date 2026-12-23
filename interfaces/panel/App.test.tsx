@@ -819,7 +819,7 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   await app.waitFor("Scheduled Tasks");
 });
 
-test("Runtimes consumes install progress and reloads the resolved inventory", async () => {
+test("i18n_operations_switch Runtimes consumes install progress and reloads the resolved inventory", async () => {
   const runtime = { name: "git", status: "missing", deps: [], supported_on_current_os: true };
   const app = await openPanel({ host: { handlers: gateway({
     "runtimes.list": () => ({ runtimes: [runtime] }),
@@ -839,6 +839,12 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
   await progress("started");
   await progress("failed", "Fixture install failed");
   await app.waitFor("Fixture install failed");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:安装 git");
+  expect(app.shows("Fixture install failed")).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Install git");
+  expect(app.shows("Fixture install failed")).toBe(true);
   await app.press("Install git");
   runtime.status = "ready";
   await progress("done");
