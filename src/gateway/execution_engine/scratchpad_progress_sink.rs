@@ -74,7 +74,10 @@ pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent) -> Option<String>
             if content.starts_with(crate::memory::scratchpad::COMPLETION_BANNER) {
                 return Some(content.to_string());
             }
-            Some(format!("📋 任务进度\n{content}"))
+            Some(aleph_i18n::notifications::progress(
+                crate::gateway::i18n::delivery_locale(),
+                content,
+            ))
         }
 
         // Watchdog boundary — surface the circuit-breaker so the user can intervene
@@ -85,12 +88,18 @@ pub(crate) fn scratchpad_progress_line(event: &LoopTraceEvent) -> Option<String>
             terminate_reason: Some(reason),
             ..
         } => match reason {
-            TerminateReason::VerifierVeto { vetos } => Some(format!(
-                "⚠️ 目标未达成：已连续 {vetos} 次尝试收尾但执行列表仍有未完成项，已暂停等待你的指示。"
-            )),
-            TerminateReason::ConsecutiveFailureCap { consecutive } => Some(format!(
-                "⚠️ 任务受阻：连续 {consecutive} 轮失败，已熔断暂停，需要你介入。"
-            )),
+            TerminateReason::VerifierVeto { vetos } => {
+                Some(aleph_i18n::notifications::progress_veto(
+                    crate::gateway::i18n::delivery_locale(),
+                    &vetos.to_string(),
+                ))
+            }
+            TerminateReason::ConsecutiveFailureCap { consecutive } => {
+                Some(aleph_i18n::notifications::progress_failures(
+                    crate::gateway::i18n::delivery_locale(),
+                    &consecutive.to_string(),
+                ))
+            }
             _ => None,
         },
 

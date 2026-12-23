@@ -598,6 +598,7 @@ fn run_error_settles_rows_drops_the_uncovered_partial_answer_and_leaves_a_notice
         run_id: RUN.into(),
         seq: 0,
         error: "provider down".into(),
+        receipt: Default::default(),
         error_code: None,
     };
     t.apply_live(&ev, 5_000);

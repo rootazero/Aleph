@@ -45,12 +45,18 @@ use crate::orchestrator::dispatch::{
 };
 
 /// Sent once after approval A was requested.
-pub const PRIVATE_CHECKING_NOTICE: &str = "需要在可信控制面确认，当前尚未发送私人信息。/ \
-Checking with the owner; no private information has been sent.";
+pub fn private_checking_notice() -> &'static str {
+    aleph_i18n::notifications::telecom::private_checking_notice(
+        crate::gateway::i18n::delivery_locale(),
+    )
+}
 
 /// Sent on denial, expiry or any failure. Names no source and no stage.
-pub const PRIVATE_INCOMPLETE_NOTICE: &str =
-    "本次请求未完成，可继续普通聊天。/ This request could not be completed; you can continue chatting.";
+pub fn private_incomplete_notice() -> &'static str {
+    aleph_i18n::notifications::telecom::private_incomplete_notice(
+        crate::gateway::i18n::delivery_locale(),
+    )
+}
 
 /// Fixed public-history marker of a private turn (user side). The original
 /// question is deliberately not kept.
@@ -304,7 +310,7 @@ pub(crate) async fn run_private_turn(input: PrivateTurnInput<'_>) -> PrivateTurn
         {
             PrivateTurnOutcome::Cancelled
         }
-        Step::Incomplete => match send_notice_scoped(&input, PRIVATE_INCOMPLETE_NOTICE).await {
+        Step::Incomplete => match send_notice_scoped(&input, private_incomplete_notice()).await {
             Ok(ApprovedReplyOutcome::Acknowledged) => PrivateTurnOutcome::Incomplete,
             Ok(ApprovedReplyOutcome::Cancelled | ApprovedReplyOutcome::Invalid) => {
                 PrivateTurnOutcome::Cancelled
@@ -376,7 +382,7 @@ async fn drive(input: &PrivateTurnInput<'_>, caller_saw_turn: &mut bool) -> Step
             return Step::Incomplete;
         }
     };
-    match send_notice_scoped(input, PRIVATE_CHECKING_NOTICE).await {
+    match send_notice_scoped(input, private_checking_notice()).await {
         Ok(ApprovedReplyOutcome::Acknowledged) => *caller_saw_turn = true,
         Ok(ApprovedReplyOutcome::Cancelled | ApprovedReplyOutcome::Invalid) => {
             return Step::Done(PrivateTurnOutcome::Cancelled);
@@ -904,7 +910,7 @@ mod tests {
                     let a = f.pending(PublicApprovalStage::PrivateRead).await;
                     assert_eq!(a.body, private_read_approval_body(QUERY, CALLER_TEXT));
                     f.assert_no_read_or_draft();
-                    f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                    f.assert_sends(&[private_checking_notice()]);
                     f.decide(&a, true);
                     let b = f.pending(PublicApprovalStage::Disclosure).await;
                     assert_eq!(b.body, DRAFT, "B reviews the complete trimmed draft");
@@ -926,17 +932,17 @@ mod tests {
                         assert!(!request.run_id.is_empty());
                     }
                     assert_eq!(f.registry.tokens_spent(), 7);
-                    f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                    f.assert_sends(&[private_checking_notice()]);
                     f.decide(&b, true);
                     bounded(f.sink.submitted.notified()).await;
                     assert!(!completed.load(Ordering::SeqCst));
                     assert_eq!(
                         *f.sink.attempts.lock().unwrap(),
-                        vec![PRIVATE_CHECKING_NOTICE.to_string(), DRAFT.to_string()]
+                        vec![private_checking_notice().to_string(), DRAFT.to_string()]
                     );
                     assert_eq!(
                         *f.sink.acknowledged.lock().unwrap(),
-                        vec![PRIVATE_CHECKING_NOTICE.to_string()],
+                        vec![private_checking_notice().to_string()],
                         "submission alone is not disclosure success"
                     );
                     f.sink.ack_release.notify_one();
@@ -952,7 +958,7 @@ mod tests {
                 caller_saw_turn: true,
             }
         );
-        f.assert_sends(&[PRIVATE_CHECKING_NOTICE, DRAFT]);
+        f.assert_sends(&[private_checking_notice(), DRAFT]);
         f.assert_retired(&[&a, &b]);
     }
 
@@ -971,7 +977,7 @@ mod tests {
         assert_eq!(report.outcome, PrivateTurnOutcome::Incomplete);
         assert!(report.caller_saw_turn);
         f.assert_no_read_or_draft();
-        f.assert_sends(&[PRIVATE_CHECKING_NOTICE, PRIVATE_INCOMPLETE_NOTICE]);
+        f.assert_sends(&[private_checking_notice(), private_incomplete_notice()]);
         f.assert_retired(&[&a]);
     }
 
@@ -984,7 +990,7 @@ mod tests {
                 f.decide(&a, true);
                 let b = f.pending(PublicApprovalStage::Disclosure).await;
                 assert_eq!(b.body, DRAFT);
-                f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                f.assert_sends(&[private_checking_notice()]);
                 f.decide(&b, false);
                 (a.id, b.id)
             })
@@ -994,7 +1000,7 @@ mod tests {
         assert!(report.caller_saw_turn);
         assert_eq!(f.reader.seen.lock().unwrap().len(), 1);
         assert_eq!(f.drafter.seen.lock().unwrap().len(), 1);
-        f.assert_sends(&[PRIVATE_CHECKING_NOTICE, PRIVATE_INCOMPLETE_NOTICE]);
+        f.assert_sends(&[private_checking_notice(), private_incomplete_notice()]);
         f.assert_retired(&[&a, &b]);
     }
 
@@ -1004,7 +1010,7 @@ mod tests {
         let (report, a) = bounded(async {
             tokio::join!(f.run(), async {
                 let a = f.pending(PublicApprovalStage::PrivateRead).await;
-                f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                f.assert_sends(&[private_checking_notice()]);
                 f.control.retire_scope(f.guard.scope().binding_ref());
                 a.id
             })
@@ -1017,7 +1023,7 @@ mod tests {
             "scope invalidation is independent of /stop"
         );
         f.assert_no_read_or_draft();
-        f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+        f.assert_sends(&[private_checking_notice()]);
         f.assert_retired(&[&a]);
     }
 
@@ -1039,7 +1045,7 @@ mod tests {
                     } else {
                         f.assert_no_read_or_draft();
                     }
-                    f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                    f.assert_sends(&[private_checking_notice()]);
                     assert!(
                         f.registry.cancel_caller(&f.ctx),
                         "use the caller /stop seam"
@@ -1051,7 +1057,7 @@ mod tests {
             .await;
             assert_eq!(report.outcome, PrivateTurnOutcome::Cancelled, "{stop_at:?}");
             assert!(report.caller_saw_turn);
-            f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+            f.assert_sends(&[private_checking_notice()]);
             if stop_at == PublicApprovalStage::PrivateRead {
                 f.assert_no_read_or_draft();
             }
@@ -1092,14 +1098,14 @@ mod tests {
                 f.drafter.seen.lock().unwrap().len(),
                 usize::from(!during_read)
             );
-            f.assert_sends(&[PRIVATE_CHECKING_NOTICE, PRIVATE_INCOMPLETE_NOTICE]);
+            f.assert_sends(&[private_checking_notice(), private_incomplete_notice()]);
             f.assert_retired(&[&a]);
         }
     }
 
     #[tokio::test]
     async fn transport_failure_at_checking_or_disclosure_is_never_retried() {
-        for fail_on in [PRIVATE_CHECKING_NOTICE, DRAFT] {
+        for fail_on in [private_checking_notice(), DRAFT] {
             let f = Fixture::new(
                 false,
                 false,
@@ -1123,16 +1129,16 @@ mod tests {
             assert_eq!(report.outcome, PrivateTurnOutcome::DeliveryFailed);
             assert_eq!(report.caller_saw_turn, fail_on == DRAFT);
             let expected = if fail_on == DRAFT {
-                vec![PRIVATE_CHECKING_NOTICE.to_string(), DRAFT.to_string()]
+                vec![private_checking_notice().to_string(), DRAFT.to_string()]
             } else {
                 f.assert_no_read_or_draft();
-                vec![PRIVATE_CHECKING_NOTICE.to_string()]
+                vec![private_checking_notice().to_string()]
             };
             assert_eq!(*f.sink.attempts.lock().unwrap(), expected);
             assert_eq!(
                 *f.sink.acknowledged.lock().unwrap(),
                 if fail_on == DRAFT {
-                    vec![PRIVATE_CHECKING_NOTICE.to_string()]
+                    vec![private_checking_notice().to_string()]
                 } else {
                     Vec::<String>::new()
                 }
@@ -1148,7 +1154,7 @@ mod tests {
                 false,
                 false,
                 ReplySpy {
-                    wait_before: Some(PRIVATE_CHECKING_NOTICE),
+                    wait_before: Some(private_checking_notice()),
                     ..ReplySpy::default()
                 },
             )
@@ -1193,7 +1199,7 @@ mod tests {
                     let b = f.pending(PublicApprovalStage::Disclosure).await;
                     f.decide(&b, true);
                     bounded(f.sink.entered.notified()).await;
-                    f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                    f.assert_sends(&[private_checking_notice()]);
                     match invalidate {
                         "retire" => f.control.retire_scope(f.guard.scope().binding_ref()),
                         "stop" => assert!(f.registry.cancel_caller(&f.ctx)),
@@ -1215,9 +1221,9 @@ mod tests {
             );
             assert!(report.caller_saw_turn);
             if invalidate == "expire" {
-                f.assert_sends(&[PRIVATE_CHECKING_NOTICE, PRIVATE_INCOMPLETE_NOTICE]);
+                f.assert_sends(&[private_checking_notice(), private_incomplete_notice()]);
             } else {
-                f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                f.assert_sends(&[private_checking_notice()]);
             }
             f.assert_retired(&[&a, &b]);
         }
@@ -1242,7 +1248,7 @@ mod tests {
         })
         .await;
         assert_eq!(report.outcome, PrivateTurnOutcome::Disclosed);
-        f.assert_sends(&[PRIVATE_CHECKING_NOTICE, DRAFT]);
+        f.assert_sends(&[private_checking_notice(), DRAFT]);
         f.assert_retired(&[]);
     }
 
@@ -1254,7 +1260,7 @@ mod tests {
         assert_eq!(report.outcome, PrivateTurnOutcome::Incomplete);
         assert!(!report.caller_saw_turn);
         f.assert_no_read_or_draft();
-        f.assert_sends(&[PRIVATE_INCOMPLETE_NOTICE]);
+        f.assert_sends(&[private_incomplete_notice()]);
         f.assert_retired(&[]);
     }
 
@@ -1312,7 +1318,7 @@ mod tests {
                     !f.cancel.is_cancelled(),
                     "revocation never cancels caller stop root"
                 );
-                f.assert_sends(&[PRIVATE_CHECKING_NOTICE]);
+                f.assert_sends(&[private_checking_notice()]);
                 f.assert_retired(&[]);
                 assert_eq!(
                     f.reader.seen.lock().unwrap().len(),
@@ -1353,7 +1359,7 @@ mod tests {
         })
         .await;
         assert_eq!(report.outcome, PrivateTurnOutcome::Disclosed);
-        f.assert_sends(&[PRIVATE_CHECKING_NOTICE, DRAFT]);
+        f.assert_sends(&[private_checking_notice(), DRAFT]);
         assert_eq!(f.peer.generations(), vec![1, 1]);
         f.assert_retired(&[]);
     }

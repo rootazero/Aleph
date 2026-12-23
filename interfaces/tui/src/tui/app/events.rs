@@ -235,7 +235,18 @@ impl AppState {
 
     /// Handle a `StreamEvent` from the gateway. Returns an Action if the event
     /// should trigger further side effects (e.g. scrolling to bottom).
-    pub fn handle_gateway_event(&mut self, event: StreamEvent) -> Action {
+    pub fn handle_gateway_event(&mut self, mut event: StreamEvent) -> Action {
+        if let StreamEvent::RunError {
+            error,
+            error_code,
+            receipt,
+            ..
+        } = &mut event
+        {
+            if let Some(text) = receipt.render(error_code.as_deref(), aleph_i18n::Locale::En) {
+                *error = text;
+            }
+        }
         // Cross-session guard, structural rather than one early-return per
         // arm: see `run_scoped_id` for what is exempt and why. Everything
         // else — whether it appends visible transcript text (`ResponseChunk`,

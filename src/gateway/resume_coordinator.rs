@@ -512,17 +512,10 @@ impl Abandoned {
     /// The one-line sentence the user reads on BOTH faces — the in-band
     /// `SystemMessage` note and the origin-channel notice — derived once in
     /// [`ResumeCoordinator::abandon`].
-    fn notice(self, reason: &str) -> String {
+    fn notice(self, reason: &str, locale: aleph_i18n::Locale) -> String {
         match self {
-            Self::InterruptedRun => format!(
-                "⚠️ An interrupted run in this conversation could not be resumed \
-                 after a restart ({reason}) and was abandoned."
-            ),
-            Self::UnansweredMessage => format!(
-                "⚠️ Your last message in this conversation was never picked up by a \
-                 run, and after a restart it could not be retried ({reason}); it was \
-                 abandoned — send it again if you still need it."
-            ),
+            Self::InterruptedRun => aleph_i18n::notifications::abandoned_run(locale, reason),
+            Self::UnansweredMessage => aleph_i18n::notifications::abandoned_message(locale, reason),
         }
     }
 
@@ -875,7 +868,7 @@ fn lost_input_notice(created_at_secs: i64, prompt: &str) -> String {
     let when = chrono::DateTime::from_timestamp(created_at_secs, 0)
         .map_or_else(|| created_at_secs.to_string(), |t| t.to_rfc3339());
     let head: String = prompt.chars().take(80).collect();
-    format!("A message you sent at {when} was lost before it was recorded: «{head}». Please re-send it.")
+    aleph_i18n::notifications::lost_input(aleph_i18n::Locale::En, &head, &when)
 }
 
 /// The emitter a re-triggered run reports through.
@@ -1178,7 +1171,8 @@ fn attempt_gate(
 /// participant — "`u-bob` was deactivated" is not theirs to learn (T09
 /// re-review, N5). The operator's copy, with the person and the reason, is in
 /// the report and the log.
-const REFUSED_SETTLE_NOTICE: &str = "the account it was running for can no longer run it";
+const REFUSED_SETTLE_NOTICE: fn(aleph_i18n::Locale) -> String =
+    aleph_i18n::notifications::resume_refused;
 
 /// Record a refused-authority settle in `report` and return the sentence the
 /// conversation may read.
@@ -1202,7 +1196,7 @@ pub(crate) fn record_refused_settle(
              reactivated, send the message again."
         )),
     ));
-    REFUSED_SETTLE_NOTICE.to_string()
+    REFUSED_SETTLE_NOTICE(aleph_i18n::Locale::En)
 }
 
 /// When this candidate was last *alive*, in recording time.
@@ -1942,7 +1936,7 @@ impl ResumeCoordinator {
                             session_id,
                             Abandoned::InterruptedRun,
                             Some(&facts.run_id),
-                            reason,
+                            |_| reason.to_owned(),
                         )
                         .await;
                         report.abandoned += 1;
@@ -1975,7 +1969,7 @@ impl ResumeCoordinator {
                 session_id,
                 Abandoned::InterruptedRun,
                 reduction.open_run.as_ref().map(|o| o.run_id.as_str()),
-                "the interrupted run was too old to resume safely",
+                aleph_i18n::notifications::resume_interrupted_old,
             )
             .await;
             report.abandoned += 1;
@@ -2042,7 +2036,7 @@ impl ResumeCoordinator {
                     session_id,
                     Abandoned::InterruptedRun,
                     reduction.open_run.as_ref().map(|o| o.run_id.as_str()),
-                    "it kept crashing on every resume attempt",
+                    aleph_i18n::notifications::resume_interrupted_crash,
                 )
                 .await;
                 report.abandoned += 1;
@@ -2129,7 +2123,7 @@ impl ResumeCoordinator {
                 session_id,
                 Abandoned::InterruptedRun,
                 reduction.open_run.as_ref().map(|run| run.run_id.as_str()),
-                "the interrupted study requires explicit resumption in Research",
+                aleph_i18n::notifications::resume_study,
             )
             .await;
             report.abandoned += 1;
@@ -2559,7 +2553,7 @@ impl ResumeCoordinator {
                 session_id,
                 Abandoned::UnansweredMessage,
                 None,
-                "the unanswered message was too old to retry safely",
+                aleph_i18n::notifications::resume_unanswered_old,
             )
             .await;
             report.abandoned += 1;
@@ -2615,7 +2609,7 @@ impl ResumeCoordinator {
                     session_id,
                     Abandoned::UnansweredMessage,
                     None,
-                    "it kept crashing before the run could start",
+                    aleph_i18n::notifications::resume_unanswered_crash,
                 )
                 .await;
                 report.abandoned += 1;
@@ -2714,8 +2708,9 @@ impl ResumeCoordinator {
             reason = %reason,
             "resume: fire-time authority refused; settling the candidate (no attempt spent)"
         );
-        let notice = record_refused_settle(session_id, &reason, report);
-        self.abandon(session_id, what, closes, &notice).await;
+        let _ = record_refused_settle(session_id, &reason, report);
+        self.abandon(session_id, what, closes, REFUSED_SETTLE_NOTICE)
+            .await;
     }
 
     /// Terminate an abandoned candidate honestly: emit `RunFinished {
@@ -2745,7 +2740,7 @@ impl ResumeCoordinator {
         session_id: &SessionId,
         what: Abandoned,
         closes: Option<&str>,
-        reason: &str,
+        reason: impl Fn(aleph_i18n::Locale) -> String + Send + Sync,
     ) {
         let ev = SessionEvent::RunFinished {
             run_id: closes.map_or_else(
@@ -2784,20 +2779,24 @@ impl ResumeCoordinator {
         // be collateral-blocked by an unrelated abandoned run.
         let goal_blocked = crate::gateway::continuation_lifecycle::block_abandonable_session_goal(
             &session_id.to_key_string(),
-            &what.goal_note(reason),
+            &what.goal_note(&reason(aleph_i18n::Locale::En)),
         );
 
         // One sentence, derived once, for both faces it reaches.
-        let mut text = what.notice(reason);
-        if goal_blocked {
-            text.push_str(" Its standing goal was blocked — re-set it to continue.");
-        }
-
-        // In-band, and only behind a closer that landed: the note must read
-        // AFTER the verdict it is about, and a note written without its
-        // closer would be written again by the next boot's re-abandon.
+        // The system event can re-enter model context. Keep its historical bytes
+        // independent of the locale used for the outgoing channel notice.
+        let render = |locale| {
+            let mut text = what.notice(&reason(locale), locale);
+            if goal_blocked {
+                text.push_str(&aleph_i18n::notifications::goal_blocked(locale));
+            }
+            text
+        };
         if closed {
-            if let Err(e) = self.system_note(session_id, text.clone()).await {
+            if let Err(e) = self
+                .system_note(session_id, render(aleph_i18n::Locale::En))
+                .await
+            {
                 tracing::warn!(session = ?session_id, error = %e, "resume: abandon note append failed");
             }
         }
@@ -2810,7 +2809,10 @@ impl ResumeCoordinator {
         if let Some(reg) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
             if let Some(agent) = self.agent_registry.get(session_id.agent_id()).await {
                 if let Some((channel, conversation)) = agent.origin_route(session_id).await {
-                    let msg = crate::gateway::channel::OutboundMessage::text(conversation, text);
+                    let msg = crate::gateway::channel::OutboundMessage::text(
+                        conversation,
+                        render(crate::gateway::i18n::delivery_locale()),
+                    );
                     if let Err(e) = reg
                         .send(&crate::gateway::channel::ChannelId::new(channel), msg)
                         .await
@@ -4623,7 +4625,7 @@ mod tests {
                 "the public notice leaks {private:?}: {notice}"
             );
         }
-        let rendered = Abandoned::InterruptedRun.notice(&notice);
+        let rendered = Abandoned::InterruptedRun.notice(&notice, aleph_i18n::Locale::En);
         assert!(!rendered.contains("u-bob"), "{rendered}");
     }
 
@@ -4752,14 +4754,14 @@ mod tests {
     /// label is dearer than the missing one), and both must carry the reason.
     #[test]
     fn the_abandon_sentences_name_the_thing_that_was_abandoned() {
-        let run = Abandoned::InterruptedRun.notice("too old");
-        let message = Abandoned::UnansweredMessage.notice("too old");
+        let run = Abandoned::InterruptedRun.notice("too old", aleph_i18n::Locale::ZhHans);
+        let message = Abandoned::UnansweredMessage.notice("too old", aleph_i18n::Locale::ZhHans);
         assert!(
-            run.contains("interrupted run") && run.contains("too old"),
+            run.contains("被中断的任务") && run.contains("too old"),
             "{run}"
         );
         assert!(
-            !message.contains("interrupted run") && message.contains("never picked up"),
+            !message.contains("被中断的任务") && message.contains("尚未开始处理"),
             "{message}"
         );
         assert!(message.contains("too old"), "{message}");

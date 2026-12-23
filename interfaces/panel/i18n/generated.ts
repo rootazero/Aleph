@@ -1966,6 +1966,29 @@ export type Args = {
   "devices.panel.the_outcome_is_unknown_refresh_devices_before_changing_credentials_again": undefined;
   "devices.panel.this_device_must_pair_again_to_reconnect": undefined;
   "devices.panel.unable_to_copy": undefined;
+  "errors.halt_budget_exhausted_partial_result": { "iterations": string, "reason": string, "tool_calls": string };
+  "errors.halt_consecutive_failure_cap": { "consecutive": string, "iterations": string, "tool_calls": string };
+  "errors.halt_context_budget_exhausted": { "iterations": string };
+  "errors.halt_diminishing_returns": { "iterations": string, "tool_calls": string };
+  "errors.halt_empty_response_exhausted": { "iterations": string };
+  "errors.halt_failed": { "iterations": string, "tool_calls": string };
+  "errors.halt_hit_max_iterations": { "tool_calls": string, "used": string };
+  "errors.halt_max_output_tokens_exhausted": { "iterations": string, "tool_calls": string };
+  "errors.halt_reactive_compact_exhausted": { "iterations": string };
+  "errors.halt_stall_timeout": { "elapsed_ms": string, "iterations": string, "tool_calls": string };
+  "errors.halt_stop_hook_halt": { "reason": string };
+  "errors.halt_turn_timeout": { "elapsed_ms": string, "iterations": string, "phase": string };
+  "errors.halt_verifier_veto": { "iterations": string, "vetos": string };
+  "errors.receipt_agent_busy": undefined;
+  "errors.receipt_auth": undefined;
+  "errors.receipt_cancelled": undefined;
+  "errors.receipt_delivery_unconfirmed": undefined;
+  "errors.receipt_failed": undefined;
+  "errors.receipt_per_user": { "limit": string, "reset": string, "spent": string };
+  "errors.receipt_rate_limited": undefined;
+  "errors.receipt_timeout": undefined;
+  "errors.receipt_total": { "reset": string };
+  "errors.receipt_unreachable": undefined;
   "errors.run_stopped": { "reason": string };
   "errors.terminate.budget_exhausted_partial_result": undefined;
   "errors.terminate.cancelled": undefined;
@@ -2710,6 +2733,130 @@ export type Args = {
   "memory.panel.write_loading": undefined;
   "memory.panel.zoom_in": undefined;
   "memory.panel.zoom_out": undefined;
+  "notifications.abandoned_message": { "reason": string };
+  "notifications.abandoned_run": { "reason": string };
+  "notifications.agent_fallback": { "requested": string };
+  "notifications.approval_command": { "command": string, "cwd": string };
+  "notifications.approval_default": undefined;
+  "notifications.approval_denied": { "summary": string };
+  "notifications.approval_expired": undefined;
+  "notifications.approval_granted": undefined;
+  "notifications.approval_initiator": undefined;
+  "notifications.approval_many": undefined;
+  "notifications.approval_missing_initiator": undefined;
+  "notifications.approval_none": undefined;
+  "notifications.approval_once": { "summary": string };
+  "notifications.approval_operator": undefined;
+  "notifications.approval_reason": { "reason": string };
+  "notifications.approval_rejected": undefined;
+  "notifications.approval_session": { "summary": string };
+  "notifications.approval_timeout": undefined;
+  "notifications.approval_tool": { "menu": string, "reason": string, "summary": string, "tool": string };
+  "notifications.authority_changed": undefined;
+  "notifications.available_commands": undefined;
+  "notifications.btw_nothing_to_promote": undefined;
+  "notifications.btw_promoted": { "question": string };
+  "notifications.canvas_content": undefined;
+  "notifications.canvas_frame": undefined;
+  "notifications.clarify_cancelled": undefined;
+  "notifications.clarify_no_channel_question": undefined;
+  "notifications.clarify_private_channel_reply": undefined;
+  "notifications.clarify_reply_free_text": undefined;
+  "notifications.clarify_reply_pick_many": undefined;
+  "notifications.clarify_reply_pick_one": undefined;
+  "notifications.command_disabled": { "command": string };
+  "notifications.decision_allow_always": undefined;
+  "notifications.decision_allow_once": undefined;
+  "notifications.decision_allow_session": undefined;
+  "notifications.decision_allowed_always": undefined;
+  "notifications.decision_allowed_once": undefined;
+  "notifications.decision_allowed_session": undefined;
+  "notifications.decision_denied": undefined;
+  "notifications.decision_deny": undefined;
+  "notifications.delivery_unknown": undefined;
+  "notifications.goal_blocked": undefined;
+  "notifications.goal_halted": { "reason": string };
+  "notifications.group_commands": undefined;
+  "notifications.group_disabled": undefined;
+  "notifications.group_dropped": { "names": string };
+  "notifications.group_ended": undefined;
+  "notifications.group_error": { "e": string };
+  "notifications.group_failed": { "e": string };
+  "notifications.group_inactive": undefined;
+  "notifications.group_limit": { "max_rounds": string };
+  "notifications.group_missing": { "session_id": string };
+  "notifications.group_round_error": { "e": string };
+  "notifications.group_started": { "names": string, "session": string, "topic": string };
+  "notifications.group_stopped": undefined;
+  "notifications.group_topic": { "topic": string };
+  "notifications.group_unavailable": undefined;
+  "notifications.group_unconfigured": undefined;
+  "notifications.lost_input": { "head": string, "when": string };
+  "notifications.menu_always": undefined;
+  "notifications.menu_deny": undefined;
+  "notifications.menu_once": undefined;
+  "notifications.menu_session": undefined;
+  "notifications.missing_agent": { "agent": string };
+  "notifications.more_options": { "count": string };
+  "notifications.namespace": { "namespace": string };
+  "notifications.new_session_started": { "topic_suffix": string };
+  "notifications.no_active_run": undefined;
+  "notifications.open_panel": undefined;
+  "notifications.plan_approve_label": undefined;
+  "notifications.plan_approve_prompt": undefined;
+  "notifications.plan_objective_lead": undefined;
+  "notifications.plan_reject_label": undefined;
+  "notifications.plan_revise_label": undefined;
+  "notifications.progress": { "content": string };
+  "notifications.progress_failures": { "consecutive": string };
+  "notifications.progress_veto": { "vetos": string };
+  "notifications.queued_messages_dropped": { "count": string };
+  "notifications.resume_interrupted_crash": undefined;
+  "notifications.resume_interrupted_old": undefined;
+  "notifications.resume_refused": undefined;
+  "notifications.resume_study": undefined;
+  "notifications.resume_unanswered_crash": undefined;
+  "notifications.resume_unanswered_old": undefined;
+  "notifications.router_help": undefined;
+  "notifications.run_stopped": undefined;
+  "notifications.stop_failed": undefined;
+  "notifications.stream_answer": undefined;
+  "notifications.stream_assemble": undefined;
+  "notifications.stream_details": undefined;
+  "notifications.stream_lookup": undefined;
+  "notifications.subcommands": undefined;
+  "notifications.surface_approve": undefined;
+  "notifications.surface_ask": undefined;
+  "notifications.surface_complete": undefined;
+  "notifications.surface_finished": undefined;
+  "notifications.surface_reply": undefined;
+  "notifications.surface_tool": undefined;
+  "notifications.swarm_budget": undefined;
+  "notifications.swarm_started": { "id": string };
+  "notifications.telecom.private_checking_notice": undefined;
+  "notifications.telecom.private_incomplete_notice": undefined;
+  "notifications.telecom.public_busy_notice": undefined;
+  "notifications.telecom.public_over_spend_notice": undefined;
+  "notifications.tool_edit": undefined;
+  "notifications.tool_exec": undefined;
+  "notifications.tool_fetch": undefined;
+  "notifications.tool_list": undefined;
+  "notifications.tool_memory": undefined;
+  "notifications.tool_read": undefined;
+  "notifications.tool_search": undefined;
+  "notifications.tool_think": undefined;
+  "notifications.tool_write": undefined;
+  "notifications.unknown_command": { "command": string, "suggestions": string };
+  "notifications.voice_details": { "failures": string, "provider": string, "status": string, "voice": string };
+  "notifications.voice_disable": undefined;
+  "notifications.voice_enable": undefined;
+  "notifications.voice_enabled": undefined;
+  "notifications.voice_mode": { "status": string };
+  "notifications.voice_off": undefined;
+  "notifications.voice_on": undefined;
+  "notifications.voice_status": undefined;
+  "notifications.workflow_approval": undefined;
+  "notifications.workflow_started": { "id": string };
   "operations.panel.all": undefined;
   "operations.panel.checking_runtimes": undefined;
   "operations.panel.close": undefined;
@@ -18456,6 +18603,167 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "无法复制。";
         }
         throw new RangeError("Unknown locale");
+      case "errors.halt_budget_exhausted_partial_result":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string" || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, the budget was exhausted (" + String(args["reason"]) + "); partial result preserved for resume (" + String(args["iterations"]) + " iterations, " + String(args["tool_calls"]) + " tool calls).";
+          case "zh-Hans": return "抱歉，预算已用尽（" + String(args["reason"]) + "），但已保留部分结果供下次续跑（" + String(args["iterations"]) + " 次迭代，" + String(args["tool_calls"]) + " 次工具调用）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_consecutive_failure_cap":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "consecutive") || typeof args["consecutive"] !== "string" || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, " + String(args["consecutive"]) + " consecutive turns failed with tool errors (" + String(args["iterations"]) + " iterations, " + String(args["tool_calls"]) + " tool calls).\nPlease check tool config or network reachability.";
+          case "zh-Hans": return "抱歉，连续 " + String(args["consecutive"]) + " 轮工具调用全部失败（共 " + String(args["iterations"]) + " 次迭代，" + String(args["tool_calls"]) + " 次工具调用）。\n请检查工具配置或网络可达性。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_context_budget_exhausted":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, the context budget was exhausted after " + String(args["iterations"]) + " iterations.\nPlease trim the conversation or start a new session.";
+          case "zh-Hans": return "抱歉，上下文预算已用尽（" + String(args["iterations"]) + " 次迭代后），无法继续。\n请精简对话或新开会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_diminishing_returns":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stopped early on diminishing returns (" + String(args["iterations"]) + " iterations, " + String(args["tool_calls"]) + " tool calls).\nBreak the task into more specific steps and retry if needed.";
+          case "zh-Hans": return "检测到收益递减，已提前收尾（" + String(args["iterations"]) + " 次迭代，" + String(args["tool_calls"]) + " 次工具调用）。\n如需继续，请把任务拆分得更具体后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_empty_response_exhausted":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, the model returned empty responses for " + String(args["iterations"]) + " iterations.\nThis may be an upstream provider issue — please try again later.";
+          case "zh-Hans": return "抱歉，模型连续返回空响应（" + String(args["iterations"]) + " 次迭代），无法继续。\n这可能是上游提供商瞬时故障——请稍后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_failed":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, the session ended early (" + String(args["iterations"]) + " iterations, " + String(args["tool_calls"]) + " tool calls).";
+          case "zh-Hans": return "抱歉，会话提前结束（" + String(args["iterations"]) + " 次迭代，" + String(args["tool_calls"]) + " 次工具调用）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_hit_max_iterations":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string" || !Object.hasOwn(args, "used") || typeof args["used"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, hit the iteration cap (" + String(args["used"]) + " iterations, " + String(args["tool_calls"]) + " tool calls).\nIf more steps are needed, raise `[execution] max_iterations`, or break the task into smaller, more specific steps.";
+          case "zh-Hans": return "抱歉，迭代上限 (" + String(args["used"]) + ") 已用尽（共 " + String(args["tool_calls"]) + " 次工具调用）。\n如确需更多步骤，请调高 `[execution] max_iterations`，或将任务拆分得更小、更具体。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_max_output_tokens_exhausted":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, output token budget exhausted (" + String(args["iterations"]) + " iterations, " + String(args["tool_calls"]) + " tool calls).\nShorten the request or raise `max_output_tokens`.";
+          case "zh-Hans": return "抱歉，输出 token 上限耗尽（" + String(args["iterations"]) + " 次迭代，" + String(args["tool_calls"]) + " 次工具调用）。\n请缩短请求或调高 `max_output_tokens`。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_reactive_compact_exhausted":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, the prompt exceeded the model's context window and reactive compaction did not recover it (" + String(args["iterations"]) + " iterations).\nTrim the conversation history or start a new session.";
+          case "zh-Hans": return "抱歉，上下文已超出窗口，自动压缩后仍无法恢复（" + String(args["iterations"]) + " 次迭代）。\n请精简历史或新开会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_stall_timeout":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "elapsed_ms") || typeof args["elapsed_ms"] !== "string" || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "tool_calls") || typeof args["tool_calls"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, no progress for " + String(args["elapsed_ms"]) + " ms — circuit-broken (" + String(args["iterations"]) + " iterations, " + String(args["tool_calls"]) + " tool calls completed).\nCheck whether a tool is blocking or the network is stalled.";
+          case "zh-Hans": return "抱歉，" + String(args["elapsed_ms"]) + " ms 内无任何进展被熔断（已执行 " + String(args["iterations"]) + " 次迭代，" + String(args["tool_calls"]) + " 次工具调用）。\n请检查工具是否阻塞或网络是否中断。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_stop_hook_halt":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, halted by Stop hook: " + String(args["reason"]) + ".";
+          case "zh-Hans": return "抱歉，Stop hook 拦截：" + String(args["reason"]) + "。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_turn_timeout":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "elapsed_ms") || typeof args["elapsed_ms"] !== "string" || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "phase") || typeof args["phase"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, single-turn `" + String(args["phase"]) + "` phase timed out at " + String(args["elapsed_ms"]) + " ms (" + String(args["iterations"]) + " iterations completed).";
+          case "zh-Hans": return "抱歉，单轮 `" + String(args["phase"]) + "` 阶段 " + String(args["elapsed_ms"]) + " ms 超时（已执行 " + String(args["iterations"]) + " 次迭代）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.halt_verifier_veto":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "iterations") || typeof args["iterations"] !== "string" || !Object.hasOwn(args, "vetos") || typeof args["vetos"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sorry, exited after " + String(args["vetos"]) + " verifier vetoes (" + String(args["iterations"]) + " iterations).";
+          case "zh-Hans": return "抱歉，被验证器连续否决 " + String(args["vetos"]) + " 次后退出（" + String(args["iterations"]) + " 次迭代）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_agent_busy":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The agent is busy right now. Please try again shortly.";
+          case "zh-Hans": return "当前 Agent 正忙，请稍后再试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_auth":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model service authentication failed (invalid or expired API key) — retrying will not help. Please check your API key.";
+          case "zh-Hans": return "模型服务认证失败（API Key 无效或已过期），重试不会有帮助。请检查 API Key 配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task cancelled.";
+          case "zh-Hans": return "任务已取消。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_delivery_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm message delivery. Check the conversation first.";
+          case "zh-Hans": return "无法确认消息是否送达，请先检查会话。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The task failed. Please try again.";
+          case "zh-Hans": return "任务执行失败，请重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_per_user":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "limit") || typeof args["limit"] !== "string" || !Object.hasOwn(args, "reset") || typeof args["reset"] !== "string" || !Object.hasOwn(args, "spent") || typeof args["spent"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Spend ceiling reached: $" + String(args["spent"]) + " spent against a $" + String(args["limit"]) + " per-user limit for this period. Resets at " + String(args["reset"]) + ".";
+          case "zh-Hans": return "本周期个人支出已达上限：已花费 $" + String(args["spent"]) + "，上限 $" + String(args["limit"]) + "。将于 " + String(args["reset"]) + " 重置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_rate_limited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The model provider is rate limiting and every fallback channel is exhausted. Wait a moment and retry.";
+          case "zh-Hans": return "模型服务商当前限流（请求过于频繁），且备用通道也已用尽。稍等片刻后重试即可。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The task timed out. Retry, or break it into smaller pieces.";
+          case "zh-Hans": return "任务超时未完成。请重试，或把任务拆小一些再发给我。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_total":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reset") || typeof args["reset"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This machine's shared spend limit for the period has been reached. Resets at " + String(args["reset"]) + ".";
+          case "zh-Hans": return "本机共享支出额度已用尽，本周期暂时无法继续。将于 " + String(args["reset"]) + " 重置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "errors.receipt_unreachable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not reach the model / search service (network unreachable or upstream outage); every available channel was tried. Check your connection and retry.";
+          case "zh-Hans": return "无法连接到模型 / 搜索服务（网络不可达或服务暂时中断），所有可用通道均已尝试。请检查网络后重试。";
+        }
+        throw new RangeError("Unknown locale");
       case "errors.run_stopped":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -23662,6 +23970,874 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Zoom out";
           case "zh-Hans": return "缩小";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.abandoned_message":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Your last message in this conversation was never picked up by a run, and after a restart it could not be retried (" + String(args["reason"]) + "); it was abandoned — send it again if you still need it.";
+          case "zh-Hans": return "⚠️ 此对话的上一条消息尚未开始处理，重启后无法重试（" + String(args["reason"]) + "），已放弃。如仍需处理，请重新发送。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.abandoned_run":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ An interrupted run in this conversation could not be resumed after a restart (" + String(args["reason"]) + ") and was abandoned.";
+          case "zh-Hans": return "⚠️ 重启后无法恢复此对话中被中断的任务（" + String(args["reason"]) + "），已放弃。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.agent_fallback":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "requested") || typeof args["requested"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent '" + String(args["requested"]) + "' not found, fell back to main";
+          case "zh-Hans": return "原 agent '" + String(args["requested"]) + "' 不存在，已回退到 main";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_command":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "command") || typeof args["command"] !== "string" || !Object.hasOwn(args, "cwd") || typeof args["cwd"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ *Command Approval Required*\n\nA command requires your approval:\n\n`" + String(args["command"]) + "`\n\nCWD: " + String(args["cwd"]);
+          case "zh-Hans": return "⚠️ *命令需要审批*\n\n以下命令需要你批准：\n\n`" + String(args["command"]) + "`\n\n工作目录：" + String(args["cwd"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "default";
+          case "zh-Hans": return "默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_denied":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "summary") || typeof args["summary"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "❌ Denied: " + String(args["summary"]);
+          case "zh-Hans": return "❌ 已拒绝：" + String(args["summary"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This approval has expired or already been processed.";
+          case "zh-Hans": return "此审批已过期或已处理。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_granted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Approval granted.";
+          case "zh-Hans": return "✅ 已批准。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_initiator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only the user who initiated this action can approve it here.";
+          case "zh-Hans": return "只有发起该操作的用户可以在此审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_many":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Several actions are awaiting approval — reply `/approve <n>` or `/deny <n>`:";
+          case "zh-Hans": return "⚠️ 多项操作正在等待审批，请回复 `/approve <n>` 或 `/deny <n>`：";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_missing_initiator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This approval has no initiator. Only an operator can process it via the operator RPC.";
+          case "zh-Hans": return "此审批没有关联的发起人，只能由操作员通过 operator RPC 处理。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_none":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Nothing is awaiting your approval right now.";
+          case "zh-Hans": return "当前没有待审批的操作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_once":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "summary") || typeof args["summary"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Approved (once): " + String(args["summary"]);
+          case "zh-Hans": return "✅ 已批准本次操作：" + String(args["summary"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_operator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only an operator can process this approval via the operator RPC.";
+          case "zh-Hans": return "此审批仅可由操作员通过 operator RPC 处理。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\n\n*Why:* " + String(args["reason"]);
+          case "zh-Hans": return "\n\n*原因：* " + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_rejected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "❌ Approval denied.";
+          case "zh-Hans": return "❌ 已拒绝。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_session":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "summary") || typeof args["summary"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Approved for this session: " + String(args["summary"]);
+          case "zh-Hans": return "✅ 已为当前会话批准：" + String(args["summary"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⏱ The approval request timed out. The action was denied.";
+          case "zh-Hans": return "⏱ 审批请求已超时，操作被拒绝。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.approval_tool":
+        if (!args || Object.keys(args).length !== 4 || !Object.hasOwn(args, "menu") || typeof args["menu"] !== "string" || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string" || !Object.hasOwn(args, "summary") || typeof args["summary"] !== "string" || !Object.hasOwn(args, "tool") || typeof args["tool"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Tool `" + String(args["tool"]) + "` needs your authorization.\n```\n" + String(args["summary"]) + "\n```\n" + String(args["reason"]) + "\n\n" + String(args["menu"]);
+          case "zh-Hans": return "⚠️ 工具 `" + String(args["tool"]) + "` 需要你的授权。\n```\n" + String(args["summary"]) + "\n```\n" + String(args["reason"]) + "\n\n" + String(args["menu"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.authority_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Swarm paused because coordinator or worker authorization changed.";
+          case "zh-Hans": return "Swarm 已暂停，协调者或执行者的授权已变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.available_commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Available commands:";
+          case "zh-Hans": return "可用命令：";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.btw_nothing_to_promote":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "There is no completed side question in this conversation yet, so there is nothing to promote.";
+          case "zh-Hans": return "这个对话里还没有已经答完的旁问，暂时没有可以带过来的内容。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.btw_promoted":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "question") || typeof args["question"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Promoted the side answer into this conversation: " + String(args["question"]);
+          case "zh-Hans": return "已把这个旁问的回答带进本对话：" + String(args["question"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.canvas_content":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Canvas HTML content";
+          case "zh-Hans": return "画布 HTML 内容";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.canvas_frame":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Canvas HTML frame";
+          case "zh-Hans": return "画布 HTML 框架";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.clarify_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Questionnaire cancelled.";
+          case "zh-Hans": return "已取消问卷。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.clarify_no_channel_question":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No question is available in this channel.";
+          case "zh-Hans": return "当前通道没有可操作的问题。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.clarify_private_channel_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This question accepts replies only in the Panel or TUI.";
+          case "zh-Hans": return "此问题只能在 Panel 或 TUI 中回答。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.clarify_reply_free_text":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply with your answer.";
+          case "zh-Hans": return "请回复你的答案。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.clarify_reply_pick_many":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply with the numbers separated by commas, or your own answer.";
+          case "zh-Hans": return "请回复多个序号（用逗号分隔），或直接写出你的答案。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.clarify_reply_pick_one":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply with the number or your answer.";
+          case "zh-Hans": return "请回复序号，或直接写出你的答案。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.command_disabled":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "command") || typeof args["command"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/" + String(args["command"]) + " is disabled.";
+          case "zh-Hans": return "/" + String(args["command"]) + " 已禁用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_allow_always":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "♾️ Allow Always";
+          case "zh-Hans": return "♾️ 始终允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_allow_once":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Allow Once";
+          case "zh-Hans": return "✅ 允许一次";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_allow_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Allow Session";
+          case "zh-Hans": return "✅ 本会话允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_allowed_always":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Allowed (always — revocable in settings)";
+          case "zh-Hans": return "✅ 已始终允许（可在设置中撤销）";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_allowed_once":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Allowed (once)";
+          case "zh-Hans": return "✅ 已允许一次";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_allowed_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "✅ Allowed (session)";
+          case "zh-Hans": return "✅ 已允许本会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_denied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "❌ Denied";
+          case "zh-Hans": return "❌ 已拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.decision_deny":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "❌ Deny";
+          case "zh-Hans": return "❌ 拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.delivery_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\nExternal delivery status unknown";
+          case "zh-Hans": return "\n外部渠道送达状态未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.goal_blocked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return " Its standing goal was blocked — re-set it to continue.";
+          case "zh-Hans": return " 长期目标已被阻止，请重新设置后继续。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.goal_halted":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Autonomous pursuit of your standing goal halted: " + String(args["reason"]);
+          case "zh-Hans": return "⚠️ 已停止自动推进你的长期目标：" + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_commands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎭 Group chat commands:\n/groupchat start --preset id1,id2 [--role \"Name: prompt\"] [--topic \"...\"] <message>\n/groupchat continue <session_id> <message>\n/groupchat mention <session_id> <message with @persona_id>\n/groupchat end [session_id]";
+          case "zh-Hans": return "🎭 群聊命令：\n/groupchat start --preset id1,id2 [--role \"名称: 提示词\"] [--topic \"...\"] <消息>\n/groupchat continue <session_id> <消息>\n/groupchat mention <session_id> <带 @persona_id 的消息>\n/groupchat end [session_id]";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group chat is disabled";
+          case "zh-Hans": return "群聊已禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_dropped":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "names") || typeof args["names"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Mentioned but not included in this round: " + String(args["names"]);
+          case "zh-Hans": return "⚠️ 以下成员被提及，但未加入本轮：" + String(args["names"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_ended":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎭 Group chat ended.";
+          case "zh-Hans": return "🎭 群聊已结束。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "e") || typeof args["e"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group chat error: " + String(args["e"]);
+          case "zh-Hans": return "群聊出错：" + String(args["e"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_failed":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "e") || typeof args["e"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Round execution failed: " + String(args["e"]);
+          case "zh-Hans": return "本轮执行失败：" + String(args["e"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_inactive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No active group chat in this conversation";
+          case "zh-Hans": return "当前对话没有进行中的群聊";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_limit":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "max_rounds") || typeof args["max_rounds"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎭 Group chat ended (max " + String(args["max_rounds"]) + " rounds reached).";
+          case "zh-Hans": return "🎭 群聊已结束（已达到 " + String(args["max_rounds"]) + " 轮上限）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_missing":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "session_id") || typeof args["session_id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session not found: " + String(args["session_id"]);
+          case "zh-Hans": return "找不到会话：" + String(args["session_id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_round_error":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "e") || typeof args["e"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Round failed: " + String(args["e"]);
+          case "zh-Hans": return "本轮失败：" + String(args["e"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_started":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "names") || typeof args["names"] !== "string" || !Object.hasOwn(args, "session") || typeof args["session"] !== "string" || !Object.hasOwn(args, "topic") || typeof args["topic"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎭 Group chat started!\nParticipants: " + String(args["names"]) + String(args["topic"]) + "\nSession: " + String(args["session"]) + "\n\nSend messages to continue, /groupchat end to finish.";
+          case "zh-Hans": return "🎭 群聊已开始！\n参与者：" + String(args["names"]) + String(args["topic"]) + "\n会话：" + String(args["session"]) + "\n\n发送消息继续，发送 /groupchat end 结束。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group chat stopped";
+          case "zh-Hans": return "群聊已停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_topic":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "topic") || typeof args["topic"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\nTopic: " + String(args["topic"]);
+          case "zh-Hans": return "\n话题：" + String(args["topic"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Group chat unavailable";
+          case "zh-Hans": return "群聊暂不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.group_unconfigured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎭 Group chat is not enabled in this deployment.\nStart an Aleph server with a chat provider configured to use it.";
+          case "zh-Hans": return "🎭 本部署未启用群聊。\n请在 Aleph 服务器上配置聊天服务并启动服务器。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.lost_input":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "head") || typeof args["head"] !== "string" || !Object.hasOwn(args, "when") || typeof args["when"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A message you sent at " + String(args["when"]) + " was lost before it was recorded: «" + String(args["head"]) + "». Please re-send it.";
+          case "zh-Hans": return "你在 " + String(args["when"]) + " 发送的消息在记录前丢失了：«" + String(args["head"]) + "»。请重新发送。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.menu_always":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/approve always allows this call permanently (revocable in settings).";
+          case "zh-Hans": return "/approve always 永久允许这次调用（可在设置里撤销）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.menu_deny":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/deny rejects it. An optional reason after /deny is shared with the agent.";
+          case "zh-Hans": return "/deny 拒绝（可附原因：/deny 原因…，会转告给 agent）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.menu_once":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reply /approve to allow once.";
+          case "zh-Hans": return "回复 /approve 批准本次。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.menu_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/approve session allows this session.";
+          case "zh-Hans": return "/approve session 本会话内不再询问。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.missing_agent":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "agent") || typeof args["agent"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ This conversation is routed to agent '" + String(args["agent"]) + "', which no longer exists. Try sending your message again; if this persists, rebind the conversation (agent_switch) or fix the route bindings / default agent in the config.";
+          case "zh-Hans": return "⚠️ 此对话绑定的智能体“" + String(args["agent"]) + "”已不存在。请重发消息。若问题持续，请重新绑定对话（agent_switch），或修正配置中的路由绑定或默认智能体。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.more_options":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "…and " + String(args["count"]) + " more\n";
+          case "zh-Hans": return "…另有 " + String(args["count"]) + " 项\n";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.namespace":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "namespace") || typeof args["namespace"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "/" + String(args["namespace"]) + " — choose a sub-command:";
+          case "zh-Hans": return "/" + String(args["namespace"]) + " — 选择子命令：";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.new_session_started":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "topic_suffix") || typeof args["topic_suffix"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New conversation started" + String(args["topic_suffix"]);
+          case "zh-Hans": return "新对话已开始" + String(args["topic_suffix"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.no_active_run":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No task is currently running.";
+          case "zh-Hans": return "当前没有正在执行的任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.open_panel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Aleph Panel";
+          case "zh-Hans": return "打开 Aleph 面板";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.plan_approve_label":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve — start working the plan";
+          case "zh-Hans": return "批准 — 按这份计划开始执行";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.plan_approve_prompt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve this plan?";
+          case "zh-Hans": return "是否批准这份计划？";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.plan_objective_lead":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Objective";
+          case "zh-Hans": return "目标";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.plan_reject_label":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reject — do not do this";
+          case "zh-Hans": return "否决 — 不要做这件事";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.plan_revise_label":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revise — tell me what to change";
+          case "zh-Hans": return "修改 — 告诉我要改什么";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.progress":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "content") || typeof args["content"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "📋 Task progress\n" + String(args["content"]);
+          case "zh-Hans": return "📋 任务进度\n" + String(args["content"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.progress_failures":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "consecutive") || typeof args["consecutive"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Task blocked after " + String(args["consecutive"]) + " consecutive failures. Work has paused for your input.";
+          case "zh-Hans": return "⚠️ 任务受阻：连续 " + String(args["consecutive"]) + " 轮失败，已熔断暂停，需要你介入。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.progress_veto":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "vetos") || typeof args["vetos"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⚠️ Goal not reached. After " + String(args["vetos"]) + " attempts to finish with outstanding items, work has paused for your instructions.";
+          case "zh-Hans": return "⚠️ 目标未达成：已连续 " + String(args["vetos"]) + " 次尝试收尾但执行列表仍有未完成项，已暂停等待你的指示。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.queued_messages_dropped":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Also dropped " + String(args["count"]) + " queued message(s) waiting on this session.";
+          case "zh-Hans": return "已随本次停止取消 " + String(args["count"]) + " 条排队中的消息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_interrupted_crash":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "it kept crashing on every resume attempt";
+          case "zh-Hans": return "每次尝试恢复时都发生崩溃";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_interrupted_old":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "the interrupted run was too old to resume safely";
+          case "zh-Hans": return "中断时间过长，无法安全恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_refused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "the account it was running for can no longer run it";
+          case "zh-Hans": return "相关账号已无法执行该任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_study":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "the interrupted study requires explicit resumption in Research";
+          case "zh-Hans": return "中断的研究需要在 Research 中手动恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_unanswered_crash":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "it kept crashing before the run could start";
+          case "zh-Hans": return "每次启动任务前都发生崩溃";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_unanswered_old":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "the unanswered message was too old to retry safely";
+          case "zh-Hans": return "消息等待时间过长，无法安全重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.router_help":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\n/btw <question> — ask a read-only side question without disturbing this conversation\n/question — show the current question again\n/cancel-question — cancel the current questionnaire";
+          case "zh-Hans": return "\n/btw <问题> — 提出只读旁问，不打断当前对话\n/question — 再次显示当前问题\n/cancel-question — 取消当前问卷";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.run_stopped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⏹ Stopped the current task.";
+          case "zh-Hans": return "⏹ 已停止当前任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.stop_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "⏹ Failed to stop the current task — it may still be running.";
+          case "zh-Hans": return "⏹ 停止失败：当前任务可能仍在运行。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.stream_answer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Putting an answer together...";
+          case "zh-Hans": return "正在生成回答…";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.stream_assemble":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pulling the pieces together...";
+          case "zh-Hans": return "正在整理信息…";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.stream_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking the details...";
+          case "zh-Hans": return "正在核对细节…";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.stream_lookup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Looking that up...";
+          case "zh-Hans": return "正在查询…";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.subcommands":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "\n\nType a namespace for its sub-commands: ";
+          case "zh-Hans": return "\n\n输入命名空间查看子命令：";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.surface_approve":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph needs your approval";
+          case "zh-Hans": return "Aleph 需要你审批";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.surface_ask":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph has a question";
+          case "zh-Hans": return "Aleph 有一个问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.surface_complete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your turn is complete.";
+          case "zh-Hans": return "本轮任务已完成。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.surface_finished":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph finished";
+          case "zh-Hans": return "Aleph 已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.surface_reply":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph is waiting for your reply.";
+          case "zh-Hans": return "Aleph 正在等待你的回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.surface_tool":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A tool call is waiting for you.";
+          case "zh-Hans": return "有一项工具调用正在等待你审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.swarm_budget":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Swarm paused until more budget is available.";
+          case "zh-Hans": return "Swarm 已暂停，等待预算。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.swarm_started":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Swarm started: " + String(args["id"]);
+          case "zh-Hans": return "Swarm 已启动：" + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.telecom.private_checking_notice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking with the owner; no private information has been sent.";
+          case "zh-Hans": return "需要在可信控制面确认，当前尚未发送私人信息。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.telecom.private_incomplete_notice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This request could not be completed; you can continue chatting.";
+          case "zh-Hans": return "本次请求未完成，可继续普通聊天。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.telecom.public_busy_notice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Please try again later.";
+          case "zh-Hans": return "稍后再试";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.telecom.public_over_spend_notice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unable to reply right now, please try again later.";
+          case "zh-Hans": return "暂时无法回复，请稍后再试";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_edit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Edit";
+          case "zh-Hans": return "编辑";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_exec":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exec";
+          case "zh-Hans": return "执行";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_fetch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fetch";
+          case "zh-Hans": return "获取";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "List";
+          case "zh-Hans": return "列出";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory";
+          case "zh-Hans": return "记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read";
+          case "zh-Hans": return "读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search";
+          case "zh-Hans": return "搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_think":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Think";
+          case "zh-Hans": return "思考";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.tool_write":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Write";
+          case "zh-Hans": return "写入";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.unknown_command":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "command") || typeof args["command"] !== "string" || !Object.hasOwn(args, "suggestions") || typeof args["suggestions"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unknown command `/" + String(args["command"]) + "`. Did you mean: " + String(args["suggestions"]) + "?";
+          case "zh-Hans": return "未知命令 `/" + String(args["command"]) + "`。你要使用的是 " + String(args["suggestions"]) + " 吗？";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_details":
+        if (!args || Object.keys(args).length !== 4 || !Object.hasOwn(args, "failures") || typeof args["failures"] !== "string" || !Object.hasOwn(args, "provider") || typeof args["provider"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string" || !Object.hasOwn(args, "voice") || typeof args["voice"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎙 Voice Mode: " + String(args["status"]) + "\nProvider: " + String(args["provider"]) + "\nVoice: " + String(args["voice"]) + "\nFailures: " + String(args["failures"]);
+          case "zh-Hans": return "🎙 语音模式：" + String(args["status"]) + "\n服务商：" + String(args["provider"]) + "\n音色：" + String(args["voice"]) + "\n失败次数：" + String(args["failures"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_disable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice mode disabled. Switching back to text replies.";
+          case "zh-Hans": return "语音模式已关闭，已切换回文字回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_enable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice mode enabled. I'll reply with voice from now on.";
+          case "zh-Hans": return "语音模式已启用，接下来我会用语音回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice mode enabled.";
+          case "zh-Hans": return "语音模式已启用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_mode":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "status") || typeof args["status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🎙 Voice Mode: " + String(args["status"]);
+          case "zh-Hans": return "🎙 语音模式：" + String(args["status"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_off":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🔇 Off";
+          case "zh-Hans": return "🔇 关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_on":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "🔊 On";
+          case "zh-Hans": return "🔊 开启";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.voice_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "📊 Status";
+          case "zh-Hans": return "📊 状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.workflow_approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A saved workflow is requesting approval. Check the inputs, version, and budget.";
+          case "zh-Hans": return "申请运行已保存的工作流。请核对输入、版本和预算。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.workflow_started":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Workflow started: " + String(args["id"]);
+          case "zh-Hans": return "工作流已启动：" + String(args["id"]);
         }
         throw new RangeError("Unknown locale");
       case "operations.panel.all":

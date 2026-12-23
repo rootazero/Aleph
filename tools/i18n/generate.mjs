@@ -26,7 +26,8 @@ function selectKeys(include) {
 const fixtureKeys = new Set(fixtures.filter(f => !f.templates).map(f => f.key));
 const web = selectKeys(key => key.startsWith('web.') || fixtureKeys.has(key));
 const panel = selectKeys(key => key.startsWith('web.pair_') || (!key.startsWith('web.') && !key.startsWith('native.')));
-const rust = selectKeys(key => !key.startsWith('web.') && !key.startsWith('startup.') && !key.includes('.panel.'));
+const rust = selectKeys(key => /^channels\.panel\.(?:platform|field|help|placeholder|option)_/.test(key) ||
+  (!key.startsWith('web.') && !key.startsWith('startup.') && !key.includes('.panel.')));
 // NSH evaluates web.host as a single module without a relative import loader.
 const hostPath = 'interfaces/panel/web/host.js';
 const hostImport = 'import { createTranslator, resolveLocale } from "./i18n.generated.js";';

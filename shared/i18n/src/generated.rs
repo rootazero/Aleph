@@ -30,6 +30,299 @@ impl Locale {
     }
 }
 
+pub mod channels {
+    pub mod panel {
+        pub const FIELD_DISCORD_ALLOWED_GUILDS: &str = "Allowed Servers";
+        pub const FIELD_EMAIL_ALLOWED_SENDERS: &str = "Allowed Senders";
+        pub const FIELD_EMAIL_FOLDERS: &str = "Folders";
+        pub const FIELD_EMAIL_FROM_ADDRESS: &str = "From Address";
+        pub const FIELD_EMAIL_IMAP_HOST: &str = "IMAP Host";
+        pub const FIELD_EMAIL_IMAP_PORT: &str = "IMAP Port";
+        pub const FIELD_EMAIL_PASSWORD: &str = "Password";
+        pub const FIELD_EMAIL_POLL_INTERVAL_SECS: &str = "Poll Interval (seconds)";
+        pub const FIELD_EMAIL_SMTP_HOST: &str = "SMTP Host";
+        pub const FIELD_EMAIL_SMTP_PORT: &str = "SMTP Port";
+        pub const FIELD_EMAIL_USE_TLS: &str = "Use TLS";
+        pub const FIELD_EMAIL_USERNAME: &str = "Username";
+        pub const FIELD_FEISHU_APP_ID: &str = "App ID";
+        pub const FIELD_FEISHU_APP_SECRET: &str = "App Secret";
+        pub const FIELD_FEISHU_DM_ALLOWED: &str = "Allow Direct Messages";
+        pub const FIELD_FEISHU_DOMAIN: &str = "Domain";
+        pub const FIELD_FEISHU_GROUPS_ALLOWED: &str = "Allow Group Chats";
+        pub const FIELD_FEISHU_RENDER_MODE: &str = "Render Mode";
+        pub const FIELD_FEISHU_REQUIRE_MENTION: &str = "Require @Mention in Groups";
+        pub const FIELD_FEISHU_STREAMING: &str = "Streaming Output";
+        pub const FIELD_FEISHU_TYPING_INDICATOR: &str = "Typing Indicator";
+        pub const FIELD_IMESSAGE_ALLOW_FROM: &str = "Allow From";
+        pub const FIELD_IMESSAGE_BOT_NAME: &str = "Bot Name";
+        pub const FIELD_IMESSAGE_DB_PATH: &str = "Database Path";
+        pub const FIELD_IMESSAGE_ENABLED: &str = "Enabled";
+        pub const FIELD_IMESSAGE_GROUP_ALLOW_FROM: &str = "Group Allow From";
+        pub const FIELD_IMESSAGE_INCLUDE_ATTACHMENTS: &str = "Include Attachments";
+        pub const FIELD_IMESSAGE_POLL_INTERVAL_MS: &str = "Poll Interval (ms)";
+        pub const FIELD_IMESSAGE_REQUIRE_MENTION: &str = "Require Mention";
+        pub const FIELD_IRC_CHANNELS: &str = "Channels";
+        pub const FIELD_IRC_NICK: &str = "Nickname";
+        pub const FIELD_IRC_PORT: &str = "Port";
+        pub const FIELD_IRC_REALNAME: &str = "Real Name";
+        pub const FIELD_IRC_SERVER: &str = "Server";
+        pub const FIELD_LINE_CHANNEL_ACCESS_TOKEN: &str = "Channel Access Token";
+        pub const FIELD_LINE_CHANNEL_SECRET: &str = "Channel Secret";
+        pub const FIELD_LINE_DM_POLICY: &str = "Direct Message Policy";
+        pub const FIELD_LINE_GROUP_POLICY: &str = "Group Policy";
+        pub const FIELD_LINE_WEBHOOK_HOST: &str = "Webhook Host";
+        pub const FIELD_LINE_WEBHOOK_PORT: &str = "Webhook Port";
+        pub const FIELD_MATRIX_ACCESS_TOKEN: &str = "Access Token";
+        pub const FIELD_MATRIX_ALLOWED_ROOMS: &str = "Allowed Rooms";
+        pub const FIELD_MATRIX_DISPLAY_NAME: &str = "Display Name";
+        pub const FIELD_MATRIX_HOMESERVER_URL: &str = "Homeserver URL";
+        pub const FIELD_MATTERMOST_SERVER_URL: &str = "Server URL";
+        pub const FIELD_NOSTR_ALLOWED_PUBKEYS: &str = "Allowed Public Keys";
+        pub const FIELD_NOSTR_PRIVATE_KEY: &str = "Private Key";
+        pub const FIELD_NOSTR_RELAYS: &str = "Relays";
+        pub const FIELD_QQ_CLIENT_SECRET: &str = "Client Secret";
+        pub const FIELD_SIGNAL_API_URL: &str = "API URL";
+        pub const FIELD_SLACK_ALLOWED_CHANNELS: &str = "Allowed Channels";
+        pub const FIELD_SLACK_APP_TOKEN: &str = "App Token";
+        pub const FIELD_SMS_BINDING_REF: &str = "Relay Binding";
+        pub const FIELD_SMS_COMMAND_TTL_SECS: &str = "Command TTL (seconds)";
+        pub const FIELD_SMS_INBOUND_ENABLED: &str = "Receive SMS";
+        pub const FIELD_SMS_MAX_SEGMENTS: &str = "Max Segments";
+        pub const FIELD_SMS_OUTBOUND_ENABLED: &str = "Send SMS";
+        pub const FIELD_SMS_REGION: &str = "Region";
+        pub const FIELD_SMS_SERVICE_ADDRESS: &str = "Service Number";
+        pub const FIELD_TELEGRAM_ALLOWED_GROUPS: &str = "Allowed Groups";
+        pub const FIELD_TELEGRAM_ALLOWED_USERS: &str = "Allowed Users";
+        pub const FIELD_TELEGRAM_BOT_TOKEN: &str = "Bot Token";
+        pub const FIELD_TELEGRAM_BOT_USERNAME: &str = "Bot Username";
+        pub const FIELD_TELEGRAM_DM_ALLOWED: &str = "Allow DMs";
+        pub const FIELD_TELEGRAM_GROUPS_ALLOWED: &str = "Allow Groups";
+        pub const FIELD_TELEGRAM_SEND_TYPING: &str = "Send Typing Indicator";
+        pub const FIELD_WEBHOOK_CALLBACK_URL: &str = "Callback URL";
+        pub const FIELD_WEBHOOK_PATH: &str = "Webhook Path";
+        pub const FIELD_WEBHOOK_SECRET: &str = "Secret";
+        pub const FIELD_WECHAT_ACCOUNT_ID: &str = "Account ID";
+        pub const FIELD_WECHAT_BASE_URL: &str = "iLink API Base URL";
+        pub const FIELD_WECHAT_CDN_BASE_URL: &str = "Media CDN Base URL";
+        pub const FIELD_WECHAT_SEND_CHUNK_RETRIES: &str = "Chunk Send Retries";
+        pub const FIELD_WECHAT_SPLIT_MULTILINE_MESSAGES: &str = "Split Long Messages";
+        pub const FIELD_WECHAT_TOKEN: &str = "iLink Bot Token";
+        pub const FIELD_WHATSAPP_ALLOWED_CHATS: &str = "Allowed Chats";
+        pub const FIELD_WHATSAPP_BRIDGE_BINARY: &str = "Bridge Binary";
+        pub const FIELD_WHATSAPP_MARK_READ: &str = "Mark as Read";
+        pub const FIELD_WHATSAPP_MAX_RESTARTS: &str = "Max Restarts";
+        pub const FIELD_WHATSAPP_PHONE_NUMBER: &str = "Phone Number";
+        pub const FIELD_XMPP_JID: &str = "JID";
+        pub const FIELD_XMPP_MUC_ROOMS: &str = "MUC Rooms";
+        pub const HELP_DISCORD_ALLOWED_GUILDS: &str = "Discord server IDs allowed to interact (empty = all)";
+        pub const HELP_DISCORD_BOT_TOKEN: &str = "Obtain from the Discord Developer Portal";
+        pub const HELP_EMAIL_ALLOWED_SENDERS: &str = "Sender addresses allowed to interact (empty = all)";
+        pub const HELP_EMAIL_FOLDERS: &str = "IMAP folders to monitor (empty = INBOX)";
+        pub const HELP_EMAIL_FROM_ADDRESS: &str = "Email address used as the sender";
+        pub const HELP_EMAIL_IMAP_HOST: &str = "IMAP server hostname";
+        pub const HELP_EMAIL_IMAP_PORT: &str = "IMAP server port";
+        pub const HELP_EMAIL_PASSWORD: &str = "Email account password or app password";
+        pub const HELP_EMAIL_POLL_INTERVAL_SECS: &str = "How often to check for new emails";
+        pub const HELP_EMAIL_SMTP_HOST: &str = "SMTP server hostname";
+        pub const HELP_EMAIL_SMTP_PORT: &str = "SMTP server port";
+        pub const HELP_EMAIL_USE_TLS: &str = "Enable TLS encryption for connections";
+        pub const HELP_EMAIL_USERNAME: &str = "Email account username";
+        pub const HELP_FEISHU_APP_ID: &str = "From Feishu/Lark Open Platform → App Credentials";
+        pub const HELP_FEISHU_BOT_NAME: &str = "Bot display name for group chat @mention detection";
+        pub const HELP_FEISHU_DM_ALLOWED: &str = "Accept private (p2p) messages";
+        pub const HELP_FEISHU_DOMAIN: &str = "\"feishu\" for China, \"lark\" for international, or custom URL";
+        pub const HELP_FEISHU_RENDER_MODE: &str = "\"auto\" (card for rich content), \"card\" (always card), \"raw\" (plain text)";
+        pub const HELP_FEISHU_REQUIRE_MENTION: &str = "Only respond when @mentioned in group chats";
+        pub const HELP_FEISHU_STREAMING: &str = "Stream responses in real-time via Feishu cards";
+        pub const HELP_FEISHU_TYPING_INDICATOR: &str = "Show typing emoji on user message while processing";
+        pub const HELP_IMESSAGE_ALLOW_FROM: &str = "Contacts allowed for DMs (empty = all)";
+        pub const HELP_IMESSAGE_BOT_NAME: &str = "Name used for mention detection";
+        pub const HELP_IMESSAGE_DB_PATH: &str = "Path to the iMessage SQLite database";
+        pub const HELP_IMESSAGE_ENABLED: &str = "Enable iMessage integration";
+        pub const HELP_IMESSAGE_GROUP_ALLOW_FROM: &str = "Group chats allowed to interact (empty = all)";
+        pub const HELP_IMESSAGE_INCLUDE_ATTACHMENTS: &str = "Process message attachments";
+        pub const HELP_IMESSAGE_POLL_INTERVAL_MS: &str = "Polling interval in milliseconds";
+        pub const HELP_IMESSAGE_REQUIRE_MENTION: &str = "Only respond when explicitly mentioned";
+        pub const HELP_IRC_ALLOWED_USERS: &str = "IRC nicks allowed to talk to the bot (empty = all)";
+        pub const HELP_IRC_CHANNELS: &str = "IRC channels to join";
+        pub const HELP_IRC_NICK: &str = "IRC nickname";
+        pub const HELP_IRC_PASSWORD: &str = "Server or NickServ password (optional)";
+        pub const HELP_IRC_PORT: &str = "IRC server port";
+        pub const HELP_IRC_REALNAME: &str = "IRC real name / GECOS field";
+        pub const HELP_IRC_REQUIRE_MENTION: &str = "Only accept channel messages that address the bot by nick";
+        pub const HELP_IRC_SERVER: &str = "IRC server hostname";
+        pub const HELP_LINE_ALLOWED_GROUPS: &str = "LINE group IDs allowed to interact (empty = all)";
+        pub const HELP_LINE_ALLOWED_USERS: &str = "LINE user IDs allowed to DM (empty = all)";
+        pub const HELP_LINE_CHANNEL_ACCESS_TOKEN: &str = "Long-lived token from LINE Developers Console → Messaging API";
+        pub const HELP_LINE_CHANNEL_SECRET: &str = "Used to verify the X-Line-Signature on every webhook delivery";
+        pub const HELP_LINE_DM_POLICY: &str = "How direct messages from strangers are handled";
+        pub const HELP_LINE_GROUP_POLICY: &str = "How group messages are handled";
+        pub const HELP_LINE_WEBHOOK_HOST: &str = "Interface the LINE webhook server binds to";
+        pub const HELP_LINE_WEBHOOK_PATH: &str = "Path component of the webhook URL registered with LINE";
+        pub const HELP_LINE_WEBHOOK_PORT: &str = "Port the LINE webhook server listens on";
+        pub const HELP_MATRIX_ACCESS_TOKEN: &str = "Matrix access token for authentication";
+        pub const HELP_MATRIX_ALLOWED_ROOMS: &str = "Room IDs allowed to interact (empty = all)";
+        pub const HELP_MATRIX_DISPLAY_NAME: &str = "Bot display name in Matrix rooms";
+        pub const HELP_MATRIX_HOMESERVER_URL: &str = "Matrix homeserver URL";
+        pub const HELP_MATTERMOST_BOT_TOKEN: &str = "Mattermost bot access token";
+        pub const HELP_MATTERMOST_SERVER_URL: &str = "Mattermost server URL";
+        pub const HELP_NOSTR_ALLOWED_PUBKEYS: &str = "Public keys allowed to interact (empty = all)";
+        pub const HELP_NOSTR_PRIVATE_KEY: &str = "Nostr private key (nsec or hex)";
+        pub const HELP_NOSTR_RELAYS: &str = "Nostr relay URLs to connect to";
+        pub const HELP_QQ_ALLOWED_GROUPS: &str = "Group openids allowed when the group policy is Allowlist";
+        pub const HELP_QQ_ALLOWED_USERS: &str = "User openids allowed to DM when the DM policy is Allowlist";
+        pub const HELP_QQ_APP_ID: &str = "From QQ Open Platform → Bot → Development settings";
+        pub const HELP_QQ_ENABLED: &str = "A disabled account refuses to start rather than connecting idle";
+        pub const HELP_SIGNAL_ALLOWED_USERS: &str = "Phone numbers allowed to interact (empty = all)";
+        pub const HELP_SIGNAL_API_URL: &str = "Signal CLI REST API endpoint";
+        pub const HELP_SIGNAL_PHONE_NUMBER: &str = "Registered Signal phone number";
+        pub const HELP_SLACK_ALLOWED_CHANNELS: &str = "Channel IDs allowed to interact (empty = all)";
+        pub const HELP_SLACK_APP_TOKEN: &str = "Slack app-level token for Socket Mode";
+        pub const HELP_SLACK_BOT_TOKEN: &str = "Slack bot user OAuth token";
+        pub const HELP_SMS_BINDING_REF: &str = "Reference to the telecom Relay binding that carries this number. Provider credentials are never entered here";
+        pub const HELP_SMS_COMMAND_TTL_SECS: &str = "How long an outbound SMS command remains valid before it expires";
+        pub const HELP_SMS_INBOUND_ENABLED: &str = "Turn received SMS into agent messages";
+        pub const HELP_SMS_MAX_SEGMENTS: &str = "Longest outbound message, in SMS segments (long messages are billed per segment)";
+        pub const HELP_SMS_OUTBOUND_ENABLED: &str = "Allow the agent to request outbound SMS. Sending authorization is enforced by Core upstream of this channel and is not yet available in production";
+        pub const HELP_SMS_REGION: &str = "ISO 3166-1 alpha-2 region of the service number. Always explicit: Aleph never infers it from a phone number prefix";
+        pub const HELP_SMS_SERVICE_ADDRESS: &str = "Your SMS service number in strict E.164 form (leading +, 8-15 digits)";
+        pub const HELP_TELEGRAM_ALLOWED_GROUPS: &str = "Telegram group IDs allowed to interact (empty = all)";
+        pub const HELP_TELEGRAM_ALLOWED_USERS: &str = "Telegram user IDs allowed to interact (empty = all)";
+        pub const HELP_TELEGRAM_BOT_TOKEN: &str = "Obtain from @BotFather on Telegram";
+        pub const HELP_TELEGRAM_BOT_USERNAME: &str = "Username without the leading @";
+        pub const HELP_TELEGRAM_DM_ALLOWED: &str = "Accept direct messages from users";
+        pub const HELP_TELEGRAM_GROUPS_ALLOWED: &str = "Accept messages from group chats";
+        pub const HELP_TELEGRAM_SEND_TYPING: &str = "Show typing indicator while processing";
+        pub const HELP_VOICE_CALL_REGION: &str = "ISO 3166-1 alpha-2 region of the service number. Aleph never infers it from the phone number";
+        pub const HELP_VOICE_CALL_SERVICE_ADDRESS: &str = "Your PSTN service number in strict E.164 form (leading +, 8-15 digits)";
+        pub const HELP_WEBHOOK_ALLOWED_SENDERS: &str = "Sender identifiers allowed to interact (empty = all)";
+        pub const HELP_WEBHOOK_CALLBACK_URL: &str = "URL to send outgoing messages to";
+        pub const HELP_WEBHOOK_PATH: &str = "Path where incoming webhooks are received";
+        pub const HELP_WEBHOOK_SECRET: &str = "Shared secret for request signature verification";
+        pub const HELP_WECHAT_ACCOUNT_ID: &str = "Identifier for this WeChat instance";
+        pub const HELP_WECHAT_ALLOW_FROM: &str = "User IDs allowed to DM when the DM policy is Allowlist";
+        pub const HELP_WECHAT_BASE_URL: &str = "Override only for a private iLink deployment";
+        pub const HELP_WECHAT_CDN_BASE_URL: &str = "Where inbound media attachments are downloaded from";
+        pub const HELP_WECHAT_DM_POLICY: &str = "How direct messages are handled";
+        pub const HELP_WECHAT_GROUP_ALLOW_FROM: &str = "Group IDs allowed when the group policy is Allowlist";
+        pub const HELP_WECHAT_SEND_CHUNK_RETRIES: &str = "Retries for an individual chunk that fails to send";
+        pub const HELP_WECHAT_SPLIT_MULTILINE_MESSAGES: &str = "Send multi-paragraph replies as separate messages";
+        pub const HELP_WECHAT_TOKEN: &str = "Bot token issued by the iLink platform";
+        pub const HELP_WHATSAPP_ALLOWED_CHATS: &str = "Chat IDs allowed to interact (empty = all)";
+        pub const HELP_WHATSAPP_BRIDGE_BINARY: &str = "Path to the WhatsApp bridge binary";
+        pub const HELP_WHATSAPP_MARK_READ: &str = "Automatically mark incoming messages as read";
+        pub const HELP_WHATSAPP_MAX_RESTARTS: &str = "Maximum number of bridge restart attempts";
+        pub const HELP_WHATSAPP_PHONE_NUMBER: &str = "WhatsApp phone number with country code";
+        pub const HELP_XMPP_JID: &str = "XMPP Jabber ID (user@domain)";
+        pub const HELP_XMPP_MUC_ROOMS: &str = "Multi-user chat rooms to join";
+        pub const HELP_XMPP_NICK: &str = "Nickname for multi-user chat rooms";
+        pub const HELP_XMPP_PASSWORD: &str = "XMPP account password";
+        pub const HELP_XMPP_PORT: &str = "XMPP server port";
+        pub const HELP_XMPP_SERVER: &str = "XMPP server (overrides domain in JID if set)";
+        pub const HELP_XMPP_USE_TLS: &str = "Enable TLS encryption (STARTTLS)";
+        pub const OPTION_LINE_DM_POLICY_ALLOWLIST: &str = "Allowlist only";
+        pub const OPTION_LINE_DM_POLICY_DISABLED: &str = "Reject all DMs";
+        pub const OPTION_LINE_DM_POLICY_OPEN: &str = "Open to anyone";
+        pub const OPTION_LINE_DM_POLICY_PAIRING: &str = "Require pairing code";
+        pub const OPTION_LINE_GROUP_POLICY_DISABLED: &str = "Reject all groups";
+        pub const OPTION_LINE_GROUP_POLICY_OPEN: &str = "Open to any group";
+        pub const OPTION_QQ_GROUP_POLICY_MENTION_ONLY: &str = "Only when @mentioned";
+        pub const PLACEHOLDER_DISCORD_ALLOWED_GUILDS: &str = "Discord server IDs";
+        pub const PLACEHOLDER_DISCORD_BOT_TOKEN: &str = "Enter bot token...";
+        pub const PLACEHOLDER_EMAIL_ALLOWED_SENDERS: &str = "Add email address...";
+        pub const PLACEHOLDER_EMAIL_FOLDERS: &str = "Add folder name...";
+        pub const PLACEHOLDER_EMAIL_FROM_ADDRESS: &str = "aleph@example.com";
+        pub const PLACEHOLDER_EMAIL_IMAP_HOST: &str = "imap.gmail.com";
+        pub const PLACEHOLDER_EMAIL_IMAP_PORT: &str = "993";
+        pub const PLACEHOLDER_EMAIL_POLL_INTERVAL_SECS: &str = "30";
+        pub const PLACEHOLDER_EMAIL_SMTP_HOST: &str = "smtp.gmail.com";
+        pub const PLACEHOLDER_EMAIL_SMTP_PORT: &str = "587";
+        pub const PLACEHOLDER_EMAIL_USERNAME: &str = "user@example.com";
+        pub const PLACEHOLDER_FEISHU_APP_ID: &str = "cli_xxxxxxxxxx";
+        pub const PLACEHOLDER_FEISHU_APP_SECRET: &str = "Enter app secret...";
+        pub const PLACEHOLDER_FEISHU_DOMAIN: &str = "feishu";
+        pub const PLACEHOLDER_FEISHU_RENDER_MODE: &str = "auto";
+        pub const PLACEHOLDER_IMESSAGE_ALLOW_FROM: &str = "Add phone or email...";
+        pub const PLACEHOLDER_IMESSAGE_BOT_NAME: &str = "Aleph";
+        pub const PLACEHOLDER_IMESSAGE_DB_PATH: &str = "~/Library/Messages/chat.db";
+        pub const PLACEHOLDER_IMESSAGE_GROUP_ALLOW_FROM: &str = "Add group chat name...";
+        pub const PLACEHOLDER_IMESSAGE_POLL_INTERVAL_MS: &str = "1000";
+        pub const PLACEHOLDER_IRC_ALLOWED_USERS: &str = "Add IRC nick...";
+        pub const PLACEHOLDER_IRC_CHANNELS: &str = "Add channel (e.g. #general)...";
+        pub const PLACEHOLDER_IRC_NICK: &str = "aleph";
+        pub const PLACEHOLDER_IRC_PORT: &str = "6667";
+        pub const PLACEHOLDER_IRC_REALNAME: &str = "Aleph Bot";
+        pub const PLACEHOLDER_IRC_SERVER: &str = "irc.libera.chat";
+        pub const PLACEHOLDER_LINE_ALLOWED_GROUPS: &str = "Add LINE group ID...";
+        pub const PLACEHOLDER_LINE_ALLOWED_USERS: &str = "Add LINE user ID...";
+        pub const PLACEHOLDER_LINE_CHANNEL_ACCESS_TOKEN: &str = "Enter channel access token...";
+        pub const PLACEHOLDER_LINE_CHANNEL_SECRET: &str = "Enter channel secret...";
+        pub const PLACEHOLDER_LINE_WEBHOOK_HOST: &str = "0.0.0.0";
+        pub const PLACEHOLDER_LINE_WEBHOOK_PATH: &str = "line/webhook";
+        pub const PLACEHOLDER_LINE_WEBHOOK_PORT: &str = "8080";
+        pub const PLACEHOLDER_MATRIX_ALLOWED_ROOMS: &str = "Add room ID...";
+        pub const PLACEHOLDER_MATRIX_DISPLAY_NAME: &str = "Aleph";
+        pub const PLACEHOLDER_MATRIX_HOMESERVER_URL: &str = "https://matrix.org";
+        pub const PLACEHOLDER_MATTERMOST_SERVER_URL: &str = "https://mattermost.example.com";
+        pub const PLACEHOLDER_NOSTR_ALLOWED_PUBKEYS: &str = "Add npub or hex pubkey...";
+        pub const PLACEHOLDER_NOSTR_PRIVATE_KEY: &str = "nsec1...";
+        pub const PLACEHOLDER_NOSTR_RELAYS: &str = "Add relay URL (wss://...)...";
+        pub const PLACEHOLDER_QQ_ALLOWED_GROUPS: &str = "Add QQ group openid...";
+        pub const PLACEHOLDER_QQ_ALLOWED_USERS: &str = "Add QQ user openid...";
+        pub const PLACEHOLDER_QQ_APP_ID: &str = "102XXXXXX";
+        pub const PLACEHOLDER_QQ_CLIENT_SECRET: &str = "Enter client secret...";
+        pub const PLACEHOLDER_SIGNAL_ALLOWED_USERS: &str = "Add phone number...";
+        pub const PLACEHOLDER_SIGNAL_API_URL: &str = "http://localhost:8080";
+        pub const PLACEHOLDER_SLACK_ALLOWED_CHANNELS: &str = "Add channel ID...";
+        pub const PLACEHOLDER_SLACK_APP_TOKEN: &str = "xapp-1-...";
+        pub const PLACEHOLDER_SLACK_BOT_TOKEN: &str = "xoxb-...";
+        pub const PLACEHOLDER_SMS_BINDING_REF: &str = "core-binding-1";
+        pub const PLACEHOLDER_SMS_COMMAND_TTL_SECS: &str = "300";
+        pub const PLACEHOLDER_SMS_MAX_SEGMENTS: &str = "3";
+        pub const PLACEHOLDER_SMS_REGION: &str = "CN";
+        pub const PLACEHOLDER_SMS_SERVICE_ADDRESS: &str = "+8613800000000";
+        pub const PLACEHOLDER_TELEGRAM_ALLOWED_GROUPS: &str = "Add group ID...";
+        pub const PLACEHOLDER_TELEGRAM_ALLOWED_USERS: &str = "Add user ID...";
+        pub const PLACEHOLDER_TELEGRAM_BOT_TOKEN: &str = "123456:ABC-DEF1234...";
+        pub const PLACEHOLDER_TELEGRAM_BOT_USERNAME: &str = "my_aleph_bot";
+        pub const PLACEHOLDER_WEBHOOK_ALLOWED_SENDERS: &str = "Add sender ID...";
+        pub const PLACEHOLDER_WEBHOOK_CALLBACK_URL: &str = "https://example.com/callback";
+        pub const PLACEHOLDER_WEBHOOK_PATH: &str = "/webhook/generic";
+        pub const PLACEHOLDER_WECHAT_ACCOUNT_ID: &str = "my-wechat-bot";
+        pub const PLACEHOLDER_WECHAT_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
+        pub const PLACEHOLDER_WECHAT_CDN_BASE_URL: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
+        pub const PLACEHOLDER_WECHAT_SEND_CHUNK_RETRIES: &str = "2";
+        pub const PLACEHOLDER_WECHAT_TOKEN: &str = "Enter iLink bot token...";
+        pub const PLACEHOLDER_WHATSAPP_ALLOWED_CHATS: &str = "Add chat ID...";
+        pub const PLACEHOLDER_WHATSAPP_BRIDGE_BINARY: &str = "/usr/local/bin/whatsapp-bridge";
+        pub const PLACEHOLDER_WHATSAPP_MAX_RESTARTS: &str = "5";
+        pub const PLACEHOLDER_WHATSAPP_PHONE_NUMBER: &str = "+1234567890";
+        pub const PLACEHOLDER_XMPP_JID: &str = "aleph@jabber.org";
+        pub const PLACEHOLDER_XMPP_MUC_ROOMS: &str = "Add room JID...";
+        pub const PLACEHOLDER_XMPP_PORT: &str = "5222";
+        pub const PLACEHOLDER_XMPP_SERVER: &str = "jabber.org";
+        pub const PLATFORM_DISCORD: &str = "Connect to Discord via Gateway with slash commands";
+        pub const PLATFORM_EMAIL: &str = "IMAP/SMTP email integration";
+        pub const PLATFORM_FEISHU: &str = "Connect to Feishu/Lark via WebSocket event subscription";
+        pub const PLATFORM_IMESSAGE: &str = "Native macOS iMessage integration via chat.db";
+        pub const PLATFORM_IRC: &str = "Classic IRC protocol with TLS support";
+        pub const PLATFORM_LINE: &str = "Connect to LINE via the Messaging API webhook";
+        pub const PLATFORM_MATRIX: &str = "Connect to Matrix via Client-Server API";
+        pub const PLATFORM_MATTERMOST: &str = "Connect to Mattermost via Bot API";
+        pub const PLATFORM_NOSTR: &str = "Connect to Nostr decentralized network via relays";
+        pub const PLATFORM_QQ: &str = "Connect to QQ via the official bot gateway";
+        pub const PLATFORM_SIGNAL: &str = "Connect to Signal via signal-cli REST API";
+        pub const PLATFORM_SLACK: &str = "Connect to Slack via Socket Mode";
+        pub const PLATFORM_SMS: &str = "Text messages through a thin telecom Relay (experimental; needs a Relay binding, no region or line is guaranteed to work)";
+        pub const PLATFORM_TELEGRAM: &str = "Connect to Telegram via Bot API with polling";
+        pub const PLATFORM_VOICE_CALL: &str = "Voice calls through a thin telecom Relay (experimental; requires an authenticated Relay binding)";
+        pub const PLATFORM_WEBHOOK: &str = "Generic HTTP webhook for custom integrations";
+        pub const PLATFORM_WECHAT: &str = "Connect to WeChat through an iLink bot account";
+        pub const PLATFORM_WHATSAPP: &str = "Connect to WhatsApp via bridge binary";
+        pub const PLATFORM_XMPP: &str = "Connect via XMPP/Jabber protocol with MUC support";
+    }
+}
+
 pub mod chat {
     pub fn message_count(locale: crate::Locale, arg_count: u64) -> String {
         match locale {
@@ -307,6 +600,167 @@ pub mod common {
 }
 
 pub mod errors {
+    pub fn halt_budget_exhausted_partial_result(locale: crate::Locale, arg_iterations: &str, arg_reason: &str, arg_tool_calls: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, the budget was exhausted ({}); partial result preserved for resume ({} iterations, {} tool calls).", arg_reason, arg_iterations, arg_tool_calls),
+            crate::Locale::ZhHans => format!("抱歉，预算已用尽（{}），但已保留部分结果供下次续跑（{} 次迭代，{} 次工具调用）。", arg_reason, arg_iterations, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_consecutive_failure_cap(locale: crate::Locale, arg_consecutive: &str, arg_iterations: &str, arg_tool_calls: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, {} consecutive turns failed with tool errors ({} iterations, {} tool calls).\nPlease check tool config or network reachability.", arg_consecutive, arg_iterations, arg_tool_calls),
+            crate::Locale::ZhHans => format!("抱歉，连续 {} 轮工具调用全部失败（共 {} 次迭代，{} 次工具调用）。\n请检查工具配置或网络可达性。", arg_consecutive, arg_iterations, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_context_budget_exhausted(locale: crate::Locale, arg_iterations: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, the context budget was exhausted after {} iterations.\nPlease trim the conversation or start a new session.", arg_iterations),
+            crate::Locale::ZhHans => format!("抱歉，上下文预算已用尽（{} 次迭代后），无法继续。\n请精简对话或新开会话。", arg_iterations),
+        }
+    }
+
+    pub fn halt_diminishing_returns(locale: crate::Locale, arg_iterations: &str, arg_tool_calls: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Stopped early on diminishing returns ({} iterations, {} tool calls).\nBreak the task into more specific steps and retry if needed.", arg_iterations, arg_tool_calls),
+            crate::Locale::ZhHans => format!("检测到收益递减，已提前收尾（{} 次迭代，{} 次工具调用）。\n如需继续，请把任务拆分得更具体后重试。", arg_iterations, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_empty_response_exhausted(locale: crate::Locale, arg_iterations: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, the model returned empty responses for {} iterations.\nThis may be an upstream provider issue — please try again later.", arg_iterations),
+            crate::Locale::ZhHans => format!("抱歉，模型连续返回空响应（{} 次迭代），无法继续。\n这可能是上游提供商瞬时故障——请稍后重试。", arg_iterations),
+        }
+    }
+
+    pub fn halt_failed(locale: crate::Locale, arg_iterations: &str, arg_tool_calls: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, the session ended early ({} iterations, {} tool calls).", arg_iterations, arg_tool_calls),
+            crate::Locale::ZhHans => format!("抱歉，会话提前结束（{} 次迭代，{} 次工具调用）。", arg_iterations, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_hit_max_iterations(locale: crate::Locale, arg_tool_calls: &str, arg_used: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, hit the iteration cap ({} iterations, {} tool calls).\nIf more steps are needed, raise `[execution] max_iterations`, or break the task into smaller, more specific steps.", arg_used, arg_tool_calls),
+            crate::Locale::ZhHans => format!("抱歉，迭代上限 ({}) 已用尽（共 {} 次工具调用）。\n如确需更多步骤，请调高 `[execution] max_iterations`，或将任务拆分得更小、更具体。", arg_used, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_max_output_tokens_exhausted(locale: crate::Locale, arg_iterations: &str, arg_tool_calls: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, output token budget exhausted ({} iterations, {} tool calls).\nShorten the request or raise `max_output_tokens`.", arg_iterations, arg_tool_calls),
+            crate::Locale::ZhHans => format!("抱歉，输出 token 上限耗尽（{} 次迭代，{} 次工具调用）。\n请缩短请求或调高 `max_output_tokens`。", arg_iterations, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_reactive_compact_exhausted(locale: crate::Locale, arg_iterations: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, the prompt exceeded the model's context window and reactive compaction did not recover it ({} iterations).\nTrim the conversation history or start a new session.", arg_iterations),
+            crate::Locale::ZhHans => format!("抱歉，上下文已超出窗口，自动压缩后仍无法恢复（{} 次迭代）。\n请精简历史或新开会话。", arg_iterations),
+        }
+    }
+
+    pub fn halt_stall_timeout(locale: crate::Locale, arg_elapsed_ms: &str, arg_iterations: &str, arg_tool_calls: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, no progress for {} ms — circuit-broken ({} iterations, {} tool calls completed).\nCheck whether a tool is blocking or the network is stalled.", arg_elapsed_ms, arg_iterations, arg_tool_calls),
+            crate::Locale::ZhHans => format!("抱歉，{} ms 内无任何进展被熔断（已执行 {} 次迭代，{} 次工具调用）。\n请检查工具是否阻塞或网络是否中断。", arg_elapsed_ms, arg_iterations, arg_tool_calls),
+        }
+    }
+
+    pub fn halt_stop_hook_halt(locale: crate::Locale, arg_reason: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, halted by Stop hook: {}.", arg_reason),
+            crate::Locale::ZhHans => format!("抱歉，Stop hook 拦截：{}。", arg_reason),
+        }
+    }
+
+    pub fn halt_turn_timeout(locale: crate::Locale, arg_elapsed_ms: &str, arg_iterations: &str, arg_phase: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, single-turn `{}` phase timed out at {} ms ({} iterations completed).", arg_phase, arg_elapsed_ms, arg_iterations),
+            crate::Locale::ZhHans => format!("抱歉，单轮 `{}` 阶段 {} ms 超时（已执行 {} 次迭代）。", arg_phase, arg_elapsed_ms, arg_iterations),
+        }
+    }
+
+    pub fn halt_verifier_veto(locale: crate::Locale, arg_iterations: &str, arg_vetos: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Sorry, exited after {} verifier vetoes ({} iterations).", arg_vetos, arg_iterations),
+            crate::Locale::ZhHans => format!("抱歉，被验证器连续否决 {} 次后退出（{} 次迭代）。", arg_vetos, arg_iterations),
+        }
+    }
+
+    pub fn receipt_agent_busy(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The agent is busy right now. Please try again shortly.".to_owned(),
+            crate::Locale::ZhHans => "当前 Agent 正忙，请稍后再试。".to_owned(),
+        }
+    }
+
+    pub fn receipt_auth(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Model service authentication failed (invalid or expired API key) — retrying will not help. Please check your API key.".to_owned(),
+            crate::Locale::ZhHans => "模型服务认证失败（API Key 无效或已过期），重试不会有帮助。请检查 API Key 配置。".to_owned(),
+        }
+    }
+
+    pub fn receipt_cancelled(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Task cancelled.".to_owned(),
+            crate::Locale::ZhHans => "任务已取消。".to_owned(),
+        }
+    }
+
+    pub fn receipt_delivery_unconfirmed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Could not confirm message delivery. Check the conversation first.".to_owned(),
+            crate::Locale::ZhHans => "无法确认消息是否送达，请先检查会话。".to_owned(),
+        }
+    }
+
+    pub fn receipt_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The task failed. Please try again.".to_owned(),
+            crate::Locale::ZhHans => "任务执行失败，请重试。".to_owned(),
+        }
+    }
+
+    pub fn receipt_per_user(locale: crate::Locale, arg_limit: &str, arg_reset: &str, arg_spent: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Spend ceiling reached: ${} spent against a ${} per-user limit for this period. Resets at {}.", arg_spent, arg_limit, arg_reset),
+            crate::Locale::ZhHans => format!("本周期个人支出已达上限：已花费 ${}，上限 ${}。将于 {} 重置。", arg_spent, arg_limit, arg_reset),
+        }
+    }
+
+    pub fn receipt_rate_limited(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The model provider is rate limiting and every fallback channel is exhausted. Wait a moment and retry.".to_owned(),
+            crate::Locale::ZhHans => "模型服务商当前限流（请求过于频繁），且备用通道也已用尽。稍等片刻后重试即可。".to_owned(),
+        }
+    }
+
+    pub fn receipt_timeout(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "The task timed out. Retry, or break it into smaller pieces.".to_owned(),
+            crate::Locale::ZhHans => "任务超时未完成。请重试，或把任务拆小一些再发给我。".to_owned(),
+        }
+    }
+
+    pub fn receipt_total(locale: crate::Locale, arg_reset: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("This machine's shared spend limit for the period has been reached. Resets at {}.", arg_reset),
+            crate::Locale::ZhHans => format!("本机共享支出额度已用尽，本周期暂时无法继续。将于 {} 重置。", arg_reset),
+        }
+    }
+
+    pub fn receipt_unreachable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Could not reach the model / search service (network unreachable or upstream outage); every available channel was tried. Check your connection and retry.".to_owned(),
+            crate::Locale::ZhHans => "无法连接到模型 / 搜索服务（网络不可达或服务暂时中断），所有可用通道均已尝试。请检查网络后重试。".to_owned(),
+        }
+    }
+
     pub fn run_stopped(locale: crate::Locale, arg_reason: &str) -> String {
         match locale {
             crate::Locale::En => format!("Run stopped: {}", arg_reason),
@@ -890,6 +1344,878 @@ pub mod native {
         match locale {
             crate::Locale::En => "Window".to_owned(),
             crate::Locale::ZhHans => "窗口".to_owned(),
+        }
+    }
+}
+
+pub mod notifications {
+    pub fn abandoned_message(locale: crate::Locale, arg_reason: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ Your last message in this conversation was never picked up by a run, and after a restart it could not be retried ({}); it was abandoned — send it again if you still need it.", arg_reason),
+            crate::Locale::ZhHans => format!("⚠️ 此对话的上一条消息尚未开始处理，重启后无法重试（{}），已放弃。如仍需处理，请重新发送。", arg_reason),
+        }
+    }
+
+    pub fn abandoned_run(locale: crate::Locale, arg_reason: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ An interrupted run in this conversation could not be resumed after a restart ({}) and was abandoned.", arg_reason),
+            crate::Locale::ZhHans => format!("⚠️ 重启后无法恢复此对话中被中断的任务（{}），已放弃。", arg_reason),
+        }
+    }
+
+    pub fn agent_fallback(locale: crate::Locale, arg_requested: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Agent '{}' not found, fell back to main", arg_requested),
+            crate::Locale::ZhHans => format!("原 agent '{}' 不存在，已回退到 main", arg_requested),
+        }
+    }
+
+    pub fn approval_command(locale: crate::Locale, arg_command: &str, arg_cwd: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ *Command Approval Required*\n\nA command requires your approval:\n\n`{}`\n\nCWD: {}", arg_command, arg_cwd),
+            crate::Locale::ZhHans => format!("⚠️ *命令需要审批*\n\n以下命令需要你批准：\n\n`{}`\n\n工作目录：{}", arg_command, arg_cwd),
+        }
+    }
+
+    pub fn approval_default(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "default".to_owned(),
+            crate::Locale::ZhHans => "默认".to_owned(),
+        }
+    }
+
+    pub fn approval_denied(locale: crate::Locale, arg_summary: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("❌ Denied: {}", arg_summary),
+            crate::Locale::ZhHans => format!("❌ 已拒绝：{}", arg_summary),
+        }
+    }
+
+    pub fn approval_expired(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "This approval has expired or already been processed.".to_owned(),
+            crate::Locale::ZhHans => "此审批已过期或已处理。".to_owned(),
+        }
+    }
+
+    pub fn approval_granted(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "✅ Approval granted.".to_owned(),
+            crate::Locale::ZhHans => "✅ 已批准。".to_owned(),
+        }
+    }
+
+    pub fn approval_initiator(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Only the user who initiated this action can approve it here.".to_owned(),
+            crate::Locale::ZhHans => "只有发起该操作的用户可以在此审批。".to_owned(),
+        }
+    }
+
+    pub fn approval_many(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "⚠️ Several actions are awaiting approval — reply `/approve <n>` or `/deny <n>`:".to_owned(),
+            crate::Locale::ZhHans => "⚠️ 多项操作正在等待审批，请回复 `/approve <n>` 或 `/deny <n>`：".to_owned(),
+        }
+    }
+
+    pub fn approval_missing_initiator(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "This approval has no initiator. Only an operator can process it via the operator RPC.".to_owned(),
+            crate::Locale::ZhHans => "此审批没有关联的发起人，只能由操作员通过 operator RPC 处理。".to_owned(),
+        }
+    }
+
+    pub fn approval_none(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Nothing is awaiting your approval right now.".to_owned(),
+            crate::Locale::ZhHans => "当前没有待审批的操作。".to_owned(),
+        }
+    }
+
+    pub fn approval_once(locale: crate::Locale, arg_summary: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("✅ Approved (once): {}", arg_summary),
+            crate::Locale::ZhHans => format!("✅ 已批准本次操作：{}", arg_summary),
+        }
+    }
+
+    pub fn approval_operator(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Only an operator can process this approval via the operator RPC.".to_owned(),
+            crate::Locale::ZhHans => "此审批仅可由操作员通过 operator RPC 处理。".to_owned(),
+        }
+    }
+
+    pub fn approval_reason(locale: crate::Locale, arg_reason: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("\n\n*Why:* {}", arg_reason),
+            crate::Locale::ZhHans => format!("\n\n*原因：* {}", arg_reason),
+        }
+    }
+
+    pub fn approval_rejected(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "❌ Approval denied.".to_owned(),
+            crate::Locale::ZhHans => "❌ 已拒绝。".to_owned(),
+        }
+    }
+
+    pub fn approval_session(locale: crate::Locale, arg_summary: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("✅ Approved for this session: {}", arg_summary),
+            crate::Locale::ZhHans => format!("✅ 已为当前会话批准：{}", arg_summary),
+        }
+    }
+
+    pub fn approval_timeout(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "⏱ The approval request timed out. The action was denied.".to_owned(),
+            crate::Locale::ZhHans => "⏱ 审批请求已超时，操作被拒绝。".to_owned(),
+        }
+    }
+
+    pub fn approval_tool(locale: crate::Locale, arg_menu: &str, arg_reason: &str, arg_summary: &str, arg_tool: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ Tool `{}` needs your authorization.\n```\n{}\n```\n{}\n\n{}", arg_tool, arg_summary, arg_reason, arg_menu),
+            crate::Locale::ZhHans => format!("⚠️ 工具 `{}` 需要你的授权。\n```\n{}\n```\n{}\n\n{}", arg_tool, arg_summary, arg_reason, arg_menu),
+        }
+    }
+
+    pub fn authority_changed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Swarm paused because coordinator or worker authorization changed.".to_owned(),
+            crate::Locale::ZhHans => "Swarm 已暂停，协调者或执行者的授权已变更。".to_owned(),
+        }
+    }
+
+    pub fn available_commands(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Available commands:".to_owned(),
+            crate::Locale::ZhHans => "可用命令：".to_owned(),
+        }
+    }
+
+    pub fn btw_nothing_to_promote(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "There is no completed side question in this conversation yet, so there is nothing to promote.".to_owned(),
+            crate::Locale::ZhHans => "这个对话里还没有已经答完的旁问，暂时没有可以带过来的内容。".to_owned(),
+        }
+    }
+
+    pub fn btw_promoted(locale: crate::Locale, arg_question: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Promoted the side answer into this conversation: {}", arg_question),
+            crate::Locale::ZhHans => format!("已把这个旁问的回答带进本对话：{}", arg_question),
+        }
+    }
+
+    pub fn canvas_content(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Canvas HTML content".to_owned(),
+            crate::Locale::ZhHans => "画布 HTML 内容".to_owned(),
+        }
+    }
+
+    pub fn canvas_frame(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Canvas HTML frame".to_owned(),
+            crate::Locale::ZhHans => "画布 HTML 框架".to_owned(),
+        }
+    }
+
+    pub fn clarify_cancelled(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Questionnaire cancelled.".to_owned(),
+            crate::Locale::ZhHans => "已取消问卷。".to_owned(),
+        }
+    }
+
+    pub fn clarify_no_channel_question(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "No question is available in this channel.".to_owned(),
+            crate::Locale::ZhHans => "当前通道没有可操作的问题。".to_owned(),
+        }
+    }
+
+    pub fn clarify_private_channel_reply(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "This question accepts replies only in the Panel or TUI.".to_owned(),
+            crate::Locale::ZhHans => "此问题只能在 Panel 或 TUI 中回答。".to_owned(),
+        }
+    }
+
+    pub fn clarify_reply_free_text(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reply with your answer.".to_owned(),
+            crate::Locale::ZhHans => "请回复你的答案。".to_owned(),
+        }
+    }
+
+    pub fn clarify_reply_pick_many(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reply with the numbers separated by commas, or your own answer.".to_owned(),
+            crate::Locale::ZhHans => "请回复多个序号（用逗号分隔），或直接写出你的答案。".to_owned(),
+        }
+    }
+
+    pub fn clarify_reply_pick_one(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reply with the number or your answer.".to_owned(),
+            crate::Locale::ZhHans => "请回复序号，或直接写出你的答案。".to_owned(),
+        }
+    }
+
+    pub fn command_disabled(locale: crate::Locale, arg_command: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("/{} is disabled.", arg_command),
+            crate::Locale::ZhHans => format!("/{} 已禁用。", arg_command),
+        }
+    }
+
+    pub fn decision_allow_always(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "♾️ Allow Always".to_owned(),
+            crate::Locale::ZhHans => "♾️ 始终允许".to_owned(),
+        }
+    }
+
+    pub fn decision_allow_once(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "✅ Allow Once".to_owned(),
+            crate::Locale::ZhHans => "✅ 允许一次".to_owned(),
+        }
+    }
+
+    pub fn decision_allow_session(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "✅ Allow Session".to_owned(),
+            crate::Locale::ZhHans => "✅ 本会话允许".to_owned(),
+        }
+    }
+
+    pub fn decision_allowed_always(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "✅ Allowed (always — revocable in settings)".to_owned(),
+            crate::Locale::ZhHans => "✅ 已始终允许（可在设置中撤销）".to_owned(),
+        }
+    }
+
+    pub fn decision_allowed_once(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "✅ Allowed (once)".to_owned(),
+            crate::Locale::ZhHans => "✅ 已允许一次".to_owned(),
+        }
+    }
+
+    pub fn decision_allowed_session(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "✅ Allowed (session)".to_owned(),
+            crate::Locale::ZhHans => "✅ 已允许本会话".to_owned(),
+        }
+    }
+
+    pub fn decision_denied(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "❌ Denied".to_owned(),
+            crate::Locale::ZhHans => "❌ 已拒绝".to_owned(),
+        }
+    }
+
+    pub fn decision_deny(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "❌ Deny".to_owned(),
+            crate::Locale::ZhHans => "❌ 拒绝".to_owned(),
+        }
+    }
+
+    pub fn delivery_unknown(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "\nExternal delivery status unknown".to_owned(),
+            crate::Locale::ZhHans => "\n外部渠道送达状态未知".to_owned(),
+        }
+    }
+
+    pub fn goal_blocked(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => " Its standing goal was blocked — re-set it to continue.".to_owned(),
+            crate::Locale::ZhHans => " 长期目标已被阻止，请重新设置后继续。".to_owned(),
+        }
+    }
+
+    pub fn goal_halted(locale: crate::Locale, arg_reason: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ Autonomous pursuit of your standing goal halted: {}", arg_reason),
+            crate::Locale::ZhHans => format!("⚠️ 已停止自动推进你的长期目标：{}", arg_reason),
+        }
+    }
+
+    pub fn group_commands(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "🎭 Group chat commands:\n/groupchat start --preset id1,id2 [--role \"Name: prompt\"] [--topic \"...\"] <message>\n/groupchat continue <session_id> <message>\n/groupchat mention <session_id> <message with @persona_id>\n/groupchat end [session_id]".to_owned(),
+            crate::Locale::ZhHans => "🎭 群聊命令：\n/groupchat start --preset id1,id2 [--role \"名称: 提示词\"] [--topic \"...\"] <消息>\n/groupchat continue <session_id> <消息>\n/groupchat mention <session_id> <带 @persona_id 的消息>\n/groupchat end [session_id]".to_owned(),
+        }
+    }
+
+    pub fn group_disabled(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Group chat is disabled".to_owned(),
+            crate::Locale::ZhHans => "群聊已禁用".to_owned(),
+        }
+    }
+
+    pub fn group_dropped(locale: crate::Locale, arg_names: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ Mentioned but not included in this round: {}", arg_names),
+            crate::Locale::ZhHans => format!("⚠️ 以下成员被提及，但未加入本轮：{}", arg_names),
+        }
+    }
+
+    pub fn group_ended(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "🎭 Group chat ended.".to_owned(),
+            crate::Locale::ZhHans => "🎭 群聊已结束。".to_owned(),
+        }
+    }
+
+    pub fn group_error(locale: crate::Locale, arg_e: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Group chat error: {}", arg_e),
+            crate::Locale::ZhHans => format!("群聊出错：{}", arg_e),
+        }
+    }
+
+    pub fn group_failed(locale: crate::Locale, arg_e: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Round execution failed: {}", arg_e),
+            crate::Locale::ZhHans => format!("本轮执行失败：{}", arg_e),
+        }
+    }
+
+    pub fn group_inactive(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "No active group chat in this conversation".to_owned(),
+            crate::Locale::ZhHans => "当前对话没有进行中的群聊".to_owned(),
+        }
+    }
+
+    pub fn group_limit(locale: crate::Locale, arg_max_rounds: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("🎭 Group chat ended (max {} rounds reached).", arg_max_rounds),
+            crate::Locale::ZhHans => format!("🎭 群聊已结束（已达到 {} 轮上限）。", arg_max_rounds),
+        }
+    }
+
+    pub fn group_missing(locale: crate::Locale, arg_session_id: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Session not found: {}", arg_session_id),
+            crate::Locale::ZhHans => format!("找不到会话：{}", arg_session_id),
+        }
+    }
+
+    pub fn group_round_error(locale: crate::Locale, arg_e: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Round failed: {}", arg_e),
+            crate::Locale::ZhHans => format!("本轮失败：{}", arg_e),
+        }
+    }
+
+    pub fn group_started(locale: crate::Locale, arg_names: &str, arg_session: &str, arg_topic: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("🎭 Group chat started!\nParticipants: {}{}\nSession: {}\n\nSend messages to continue, /groupchat end to finish.", arg_names, arg_topic, arg_session),
+            crate::Locale::ZhHans => format!("🎭 群聊已开始！\n参与者：{}{}\n会话：{}\n\n发送消息继续，发送 /groupchat end 结束。", arg_names, arg_topic, arg_session),
+        }
+    }
+
+    pub fn group_stopped(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Group chat stopped".to_owned(),
+            crate::Locale::ZhHans => "群聊已停止".to_owned(),
+        }
+    }
+
+    pub fn group_topic(locale: crate::Locale, arg_topic: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("\nTopic: {}", arg_topic),
+            crate::Locale::ZhHans => format!("\n话题：{}", arg_topic),
+        }
+    }
+
+    pub fn group_unavailable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Group chat unavailable".to_owned(),
+            crate::Locale::ZhHans => "群聊暂不可用".to_owned(),
+        }
+    }
+
+    pub fn group_unconfigured(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "🎭 Group chat is not enabled in this deployment.\nStart an Aleph server with a chat provider configured to use it.".to_owned(),
+            crate::Locale::ZhHans => "🎭 本部署未启用群聊。\n请在 Aleph 服务器上配置聊天服务并启动服务器。".to_owned(),
+        }
+    }
+
+    pub fn lost_input(locale: crate::Locale, arg_head: &str, arg_when: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("A message you sent at {} was lost before it was recorded: «{}». Please re-send it.", arg_when, arg_head),
+            crate::Locale::ZhHans => format!("你在 {} 发送的消息在记录前丢失了：«{}»。请重新发送。", arg_when, arg_head),
+        }
+    }
+
+    pub fn menu_always(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "/approve always allows this call permanently (revocable in settings).".to_owned(),
+            crate::Locale::ZhHans => "/approve always 永久允许这次调用（可在设置里撤销）。".to_owned(),
+        }
+    }
+
+    pub fn menu_deny(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "/deny rejects it. An optional reason after /deny is shared with the agent.".to_owned(),
+            crate::Locale::ZhHans => "/deny 拒绝（可附原因：/deny 原因…，会转告给 agent）。".to_owned(),
+        }
+    }
+
+    pub fn menu_once(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reply /approve to allow once.".to_owned(),
+            crate::Locale::ZhHans => "回复 /approve 批准本次。".to_owned(),
+        }
+    }
+
+    pub fn menu_session(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "/approve session allows this session.".to_owned(),
+            crate::Locale::ZhHans => "/approve session 本会话内不再询问。".to_owned(),
+        }
+    }
+
+    pub fn missing_agent(locale: crate::Locale, arg_agent: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ This conversation is routed to agent '{}', which no longer exists. Try sending your message again; if this persists, rebind the conversation (agent_switch) or fix the route bindings / default agent in the config.", arg_agent),
+            crate::Locale::ZhHans => format!("⚠️ 此对话绑定的智能体“{}”已不存在。请重发消息。若问题持续，请重新绑定对话（agent_switch），或修正配置中的路由绑定或默认智能体。", arg_agent),
+        }
+    }
+
+    pub fn more_options(locale: crate::Locale, arg_count: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("…and {} more\n", arg_count),
+            crate::Locale::ZhHans => format!("…另有 {} 项\n", arg_count),
+        }
+    }
+
+    pub fn namespace(locale: crate::Locale, arg_namespace: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("/{} — choose a sub-command:", arg_namespace),
+            crate::Locale::ZhHans => format!("/{} — 选择子命令：", arg_namespace),
+        }
+    }
+
+    pub fn new_session_started(locale: crate::Locale, arg_topic_suffix: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("New conversation started{}", arg_topic_suffix),
+            crate::Locale::ZhHans => format!("新对话已开始{}", arg_topic_suffix),
+        }
+    }
+
+    pub fn no_active_run(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "No task is currently running.".to_owned(),
+            crate::Locale::ZhHans => "当前没有正在执行的任务。".to_owned(),
+        }
+    }
+
+    pub fn open_panel(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Open Aleph Panel".to_owned(),
+            crate::Locale::ZhHans => "打开 Aleph 面板".to_owned(),
+        }
+    }
+
+    pub fn plan_approve_label(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Approve — start working the plan".to_owned(),
+            crate::Locale::ZhHans => "批准 — 按这份计划开始执行".to_owned(),
+        }
+    }
+
+    pub fn plan_approve_prompt(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Approve this plan?".to_owned(),
+            crate::Locale::ZhHans => "是否批准这份计划？".to_owned(),
+        }
+    }
+
+    pub fn plan_objective_lead(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Objective".to_owned(),
+            crate::Locale::ZhHans => "目标".to_owned(),
+        }
+    }
+
+    pub fn plan_reject_label(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Reject — do not do this".to_owned(),
+            crate::Locale::ZhHans => "否决 — 不要做这件事".to_owned(),
+        }
+    }
+
+    pub fn plan_revise_label(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Revise — tell me what to change".to_owned(),
+            crate::Locale::ZhHans => "修改 — 告诉我要改什么".to_owned(),
+        }
+    }
+
+    pub fn progress(locale: crate::Locale, arg_content: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("📋 Task progress\n{}", arg_content),
+            crate::Locale::ZhHans => format!("📋 任务进度\n{}", arg_content),
+        }
+    }
+
+    pub fn progress_failures(locale: crate::Locale, arg_consecutive: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ Task blocked after {} consecutive failures. Work has paused for your input.", arg_consecutive),
+            crate::Locale::ZhHans => format!("⚠️ 任务受阻：连续 {} 轮失败，已熔断暂停，需要你介入。", arg_consecutive),
+        }
+    }
+
+    pub fn progress_veto(locale: crate::Locale, arg_vetos: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("⚠️ Goal not reached. After {} attempts to finish with outstanding items, work has paused for your instructions.", arg_vetos),
+            crate::Locale::ZhHans => format!("⚠️ 目标未达成：已连续 {} 次尝试收尾但执行列表仍有未完成项，已暂停等待你的指示。", arg_vetos),
+        }
+    }
+
+    pub fn queued_messages_dropped(locale: crate::Locale, arg_count: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Also dropped {} queued message(s) waiting on this session.", arg_count),
+            crate::Locale::ZhHans => format!("已随本次停止取消 {} 条排队中的消息。", arg_count),
+        }
+    }
+
+    pub fn resume_interrupted_crash(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "it kept crashing on every resume attempt".to_owned(),
+            crate::Locale::ZhHans => "每次尝试恢复时都发生崩溃".to_owned(),
+        }
+    }
+
+    pub fn resume_interrupted_old(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "the interrupted run was too old to resume safely".to_owned(),
+            crate::Locale::ZhHans => "中断时间过长，无法安全恢复".to_owned(),
+        }
+    }
+
+    pub fn resume_refused(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "the account it was running for can no longer run it".to_owned(),
+            crate::Locale::ZhHans => "相关账号已无法执行该任务".to_owned(),
+        }
+    }
+
+    pub fn resume_study(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "the interrupted study requires explicit resumption in Research".to_owned(),
+            crate::Locale::ZhHans => "中断的研究需要在 Research 中手动恢复".to_owned(),
+        }
+    }
+
+    pub fn resume_unanswered_crash(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "it kept crashing before the run could start".to_owned(),
+            crate::Locale::ZhHans => "每次启动任务前都发生崩溃".to_owned(),
+        }
+    }
+
+    pub fn resume_unanswered_old(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "the unanswered message was too old to retry safely".to_owned(),
+            crate::Locale::ZhHans => "消息等待时间过长，无法安全重试".to_owned(),
+        }
+    }
+
+    pub fn router_help(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "\n/btw <question> — ask a read-only side question without disturbing this conversation\n/question — show the current question again\n/cancel-question — cancel the current questionnaire".to_owned(),
+            crate::Locale::ZhHans => "\n/btw <问题> — 提出只读旁问，不打断当前对话\n/question — 再次显示当前问题\n/cancel-question — 取消当前问卷".to_owned(),
+        }
+    }
+
+    pub fn run_stopped(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "⏹ Stopped the current task.".to_owned(),
+            crate::Locale::ZhHans => "⏹ 已停止当前任务。".to_owned(),
+        }
+    }
+
+    pub fn stop_failed(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "⏹ Failed to stop the current task — it may still be running.".to_owned(),
+            crate::Locale::ZhHans => "⏹ 停止失败：当前任务可能仍在运行。".to_owned(),
+        }
+    }
+
+    pub fn stream_answer(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Putting an answer together...".to_owned(),
+            crate::Locale::ZhHans => "正在生成回答…".to_owned(),
+        }
+    }
+
+    pub fn stream_assemble(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Pulling the pieces together...".to_owned(),
+            crate::Locale::ZhHans => "正在整理信息…".to_owned(),
+        }
+    }
+
+    pub fn stream_details(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Checking the details...".to_owned(),
+            crate::Locale::ZhHans => "正在核对细节…".to_owned(),
+        }
+    }
+
+    pub fn stream_lookup(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Looking that up...".to_owned(),
+            crate::Locale::ZhHans => "正在查询…".to_owned(),
+        }
+    }
+
+    pub fn subcommands(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "\n\nType a namespace for its sub-commands: ".to_owned(),
+            crate::Locale::ZhHans => "\n\n输入命名空间查看子命令：".to_owned(),
+        }
+    }
+
+    pub fn surface_approve(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph needs your approval".to_owned(),
+            crate::Locale::ZhHans => "Aleph 需要你审批".to_owned(),
+        }
+    }
+
+    pub fn surface_ask(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph has a question".to_owned(),
+            crate::Locale::ZhHans => "Aleph 有一个问题".to_owned(),
+        }
+    }
+
+    pub fn surface_complete(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Your turn is complete.".to_owned(),
+            crate::Locale::ZhHans => "本轮任务已完成。".to_owned(),
+        }
+    }
+
+    pub fn surface_finished(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph finished".to_owned(),
+            crate::Locale::ZhHans => "Aleph 已完成".to_owned(),
+        }
+    }
+
+    pub fn surface_reply(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Aleph is waiting for your reply.".to_owned(),
+            crate::Locale::ZhHans => "Aleph 正在等待你的回复。".to_owned(),
+        }
+    }
+
+    pub fn surface_tool(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "A tool call is waiting for you.".to_owned(),
+            crate::Locale::ZhHans => "有一项工具调用正在等待你审批。".to_owned(),
+        }
+    }
+
+    pub fn swarm_budget(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Swarm paused until more budget is available.".to_owned(),
+            crate::Locale::ZhHans => "Swarm 已暂停，等待预算。".to_owned(),
+        }
+    }
+
+    pub fn swarm_started(locale: crate::Locale, arg_id: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Swarm started: {}", arg_id),
+            crate::Locale::ZhHans => format!("Swarm 已启动：{}", arg_id),
+        }
+    }
+
+    pub mod telecom {
+        pub fn private_checking_notice(locale: crate::Locale) -> &'static str {
+            match locale {
+                crate::Locale::En => "Checking with the owner; no private information has been sent.",
+                crate::Locale::ZhHans => "需要在可信控制面确认，当前尚未发送私人信息。",
+            }
+        }
+
+        pub fn private_incomplete_notice(locale: crate::Locale) -> &'static str {
+            match locale {
+                crate::Locale::En => "This request could not be completed; you can continue chatting.",
+                crate::Locale::ZhHans => "本次请求未完成，可继续普通聊天。",
+            }
+        }
+
+        pub fn public_busy_notice(locale: crate::Locale) -> &'static str {
+            match locale {
+                crate::Locale::En => "Please try again later.",
+                crate::Locale::ZhHans => "稍后再试",
+            }
+        }
+
+        pub fn public_over_spend_notice(locale: crate::Locale) -> &'static str {
+            match locale {
+                crate::Locale::En => "Unable to reply right now, please try again later.",
+                crate::Locale::ZhHans => "暂时无法回复，请稍后再试",
+            }
+        }
+    }
+
+    pub fn tool_edit(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Edit".to_owned(),
+            crate::Locale::ZhHans => "编辑".to_owned(),
+        }
+    }
+
+    pub fn tool_exec(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Exec".to_owned(),
+            crate::Locale::ZhHans => "执行".to_owned(),
+        }
+    }
+
+    pub fn tool_fetch(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Fetch".to_owned(),
+            crate::Locale::ZhHans => "获取".to_owned(),
+        }
+    }
+
+    pub fn tool_list(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "List".to_owned(),
+            crate::Locale::ZhHans => "列出".to_owned(),
+        }
+    }
+
+    pub fn tool_memory(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Memory".to_owned(),
+            crate::Locale::ZhHans => "记忆".to_owned(),
+        }
+    }
+
+    pub fn tool_read(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Read".to_owned(),
+            crate::Locale::ZhHans => "读取".to_owned(),
+        }
+    }
+
+    pub fn tool_search(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Search".to_owned(),
+            crate::Locale::ZhHans => "搜索".to_owned(),
+        }
+    }
+
+    pub fn tool_think(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Think".to_owned(),
+            crate::Locale::ZhHans => "思考".to_owned(),
+        }
+    }
+
+    pub fn tool_write(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Write".to_owned(),
+            crate::Locale::ZhHans => "写入".to_owned(),
+        }
+    }
+
+    pub fn unknown_command(locale: crate::Locale, arg_command: &str, arg_suggestions: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Unknown command `/{}`. Did you mean: {}?", arg_command, arg_suggestions),
+            crate::Locale::ZhHans => format!("未知命令 `/{}`。你要使用的是 {} 吗？", arg_command, arg_suggestions),
+        }
+    }
+
+    pub fn voice_details(locale: crate::Locale, arg_failures: &str, arg_provider: &str, arg_status: &str, arg_voice: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("🎙 Voice Mode: {}\nProvider: {}\nVoice: {}\nFailures: {}", arg_status, arg_provider, arg_voice, arg_failures),
+            crate::Locale::ZhHans => format!("🎙 语音模式：{}\n服务商：{}\n音色：{}\n失败次数：{}", arg_status, arg_provider, arg_voice, arg_failures),
+        }
+    }
+
+    pub fn voice_disable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Voice mode disabled. Switching back to text replies.".to_owned(),
+            crate::Locale::ZhHans => "语音模式已关闭，已切换回文字回复。".to_owned(),
+        }
+    }
+
+    pub fn voice_enable(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Voice mode enabled. I'll reply with voice from now on.".to_owned(),
+            crate::Locale::ZhHans => "语音模式已启用，接下来我会用语音回复。".to_owned(),
+        }
+    }
+
+    pub fn voice_enabled(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Voice mode enabled.".to_owned(),
+            crate::Locale::ZhHans => "语音模式已启用。".to_owned(),
+        }
+    }
+
+    pub fn voice_mode(locale: crate::Locale, arg_status: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("🎙 Voice Mode: {}", arg_status),
+            crate::Locale::ZhHans => format!("🎙 语音模式：{}", arg_status),
+        }
+    }
+
+    pub fn voice_off(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "🔇 Off".to_owned(),
+            crate::Locale::ZhHans => "🔇 关闭".to_owned(),
+        }
+    }
+
+    pub fn voice_on(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "🔊 On".to_owned(),
+            crate::Locale::ZhHans => "🔊 开启".to_owned(),
+        }
+    }
+
+    pub fn voice_status(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "📊 Status".to_owned(),
+            crate::Locale::ZhHans => "📊 状态".to_owned(),
+        }
+    }
+
+    pub fn workflow_approval(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "A saved workflow is requesting approval. Check the inputs, version, and budget.".to_owned(),
+            crate::Locale::ZhHans => "申请运行已保存的工作流。请核对输入、版本和预算。".to_owned(),
+        }
+    }
+
+    pub fn workflow_started(locale: crate::Locale, arg_id: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Workflow started: {}", arg_id),
+            crate::Locale::ZhHans => format!("工作流已启动：{}", arg_id),
         }
     }
 }

@@ -82,14 +82,8 @@ pub struct ReplyEmitterConfig {
     /// beneath it. That tag was English for every deployment, so a `zh` install
     /// shipped a Chinese paragraph with an English label stuck to the bottom.
     ///
-    /// Resolved at construction from the same `app_config` read that assembles
-    /// the rest of this struct, which is the **same derivation** the
-    /// `metadata["locale"]` stamp makes a few hundred lines later in
-    /// `inbound_router::executor` (`Locale::from_config(cfg.general.language)`)
-    /// and which `run_loop::inner` then re-reads for the paragraph — not a
-    /// second answer. Carried in the config for the reason
-    /// [`Self::side_answer`] gives: the Feishu and Telegram emitters clone this
-    /// struct, and a second constructor argument is a thing to forget.
+    /// Captured once from `app_config` and copied into the run metadata.
+    /// Clones for channel emitters retain the same locale throughout delivery.
     pub locale: Locale,
 }
 

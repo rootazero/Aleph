@@ -1,4 +1,4 @@
-import { MessageError, messageSignal, terminationReason, type MessageRef, type Translator } from "../i18n";
+import { receiptMessage, type ReceiptFields, MessageError, messageSignal, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import type { CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
@@ -130,7 +130,7 @@ export type ChatRow = TextRow | ToolRow;
 type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
 type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
 type PlanPatch = Partial<Plan> & { planRequest?: number };
-type Patch = RunState & PlanPatch & {
+type Patch = RunState & PlanPatch & ReceiptFields & {
   visibleSplices: VisibleSplice[];
   groupUpsert: Record<string, string[]>;
   groupRemove: string[];
@@ -940,7 +940,7 @@ export function Chat(props: {
     }
     runState(patch);
     renderPlan(patch);
-    if (patch.error) notice.set({ key: "chat.panel.the_reply_failed_error", args: { error: String(patch.error) } });
+    if (patch.error) notice.set(receiptMessage(patch) ?? { key: "chat.panel.the_reply_failed_error", args: { error: String(patch.error) } });
     if (patch.reconcile) void load(patch.terminalRun, undefined, patch.planRequest);
   };
 
@@ -953,7 +953,7 @@ export function Chat(props: {
   }
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as { run_id?: string; session_key?: string; seq?: number; ahead?: number; error_code?: string; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
+    const data = event.data as ReceiptFields & { run_id?: string; session_key?: string; seq?: number; ahead?: number; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
       kind?: string; progress?: unknown; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
@@ -974,7 +974,7 @@ export function Chat(props: {
       ++queueRevision;
       queuedFollowUps.update((entries) => entries.filter((entry) => entry !== queued));
       if (failed && data?.error_code !== "CANCELLED" && data?.run_id !== run && queued.owned) {
-        notice.set(data?.error ?? ({ key: "chat.panel.queued_failed", args: undefined }));
+        notice.set(receiptMessage(data ?? {}) ?? data?.error ?? ({ key: "chat.panel.queued_failed", args: undefined }));
       }
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;

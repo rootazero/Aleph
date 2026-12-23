@@ -11165,6 +11165,7 @@ dependencies = [
 name = "shared-ui-logic"
 version = "0.1.0"
 dependencies = [
+ "aleph-i18n",
  "aleph-protocol",
  "async-trait",
  "futures",

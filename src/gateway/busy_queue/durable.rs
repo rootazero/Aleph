@@ -177,6 +177,10 @@ impl QueuedRunPayload {
             None => None,
         };
         let lane = crate::gateway::btw::execution_session(&request.session_key, &request.metadata);
+        let locale = crate::gateway::i18n::resolve_delivery_locale(
+            request.metadata.get("locale").map(String::as_str),
+            Some(locale.tag()),
+        );
         Some(Self {
             run_id: request.run_id.clone(),
             lane_key: lane.to_key_string(),
@@ -189,13 +193,7 @@ impl QueuedRunPayload {
             max_iterations_override: request.max_iterations_override,
             model_override: request.model_override.clone(),
             attachments: request.attachments.clone(),
-            locale: Some(
-                match locale {
-                    crate::gateway::i18n::Locale::En => "en",
-                    crate::gateway::i18n::Locale::Zh => "zh",
-                }
-                .to_string(),
-            ),
+            locale: Some(locale.tag().to_owned()),
             enqueued_at_ms: crate::session::events::now_ms(),
             // The single write entry for the telecom marker (census test in
             // `persisted_marker`): both spawn seams reach it only through here.
@@ -477,7 +475,7 @@ where
         }
     };
     let mut granted = false;
-    let metadata = crate::gateway::fire_gate::admit_session_metadata(
+    let mut metadata = crate::gateway::fire_gate::admit_session_metadata(
         |subject| {
             let authority = resolve(subject);
             granted = matches!(
@@ -499,6 +497,15 @@ where
         false,
     )
     .map_err(|reason| crate::gateway::fire_gate::FireStop::Refused(reason.into()))?;
+    // Legacy records may have the snapshot only in metadata or only on the payload.
+    let locale = crate::gateway::i18n::resolve_delivery_locale(
+        payload
+            .locale
+            .as_deref()
+            .or_else(|| metadata.get("locale").map(String::as_str)),
+        Some(crate::gateway::i18n::delivery_locale().tag()),
+    );
+    metadata.insert("locale".into(), locale.tag().into());
     Ok(crate::gateway::execution_engine::RunRequest {
         run_id: payload.run_id.clone(),
         input: payload.input.clone(),
@@ -692,7 +699,7 @@ pub async fn reinject_survivors(
                 "busy-queue reinject: lane already full at boot; leaving record queued");
             continue;
         };
-        let locale = crate::gateway::i18n::Locale::from_config(payload.locale.as_deref());
+        let locale = crate::gateway::i18n::Locale::from_run_metadata(&request.metadata);
         let adapter = std::sync::Arc::clone(&adapter);
         let receipt_bus = bus.clone();
         let report = super::run_queued_reporter(
@@ -733,6 +740,7 @@ pub async fn reinject_survivors(
                 run_id: run_id.clone(),
                 seq,
                 error: message,
+                receipt: e.receipt_kind().display(),
                 error_code: Some(code.to_string()),
                 // Never-ran frames must self-seed the run→session visibility
                 // index — same rule as `spawn_queued_run`'s receipt.
@@ -1304,6 +1312,24 @@ mod tests {
         let back: QueuedRunPayload = serde_json::from_slice(&wire).unwrap();
         let request = admit(&back).expect("known marker is admitted");
         assert_eq!(request.telecom_public, Some(ctx));
+    }
+
+    #[test]
+    fn i18n_delivery_queue_preserves_legacy_and_canonical_stamps() {
+        use crate::gateway::i18n::Locale;
+        let mut request = live_request(None);
+        request.metadata.insert("locale".into(), "zh".into());
+        let queued = QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+        assert_eq!(queued.locale.as_deref(), Some("zh-Hans"));
+        let mut wire = serde_json::to_value(queued).unwrap();
+        for (stamp, expected) in [("zh", "zh-Hans"), ("zh-Hans", "zh-Hans"), ("unknown", "en")] {
+            wire["locale"] = stamp.into();
+            let back: QueuedRunPayload = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(admit(&back).unwrap().metadata["locale"], expected);
+        }
+        wire.as_object_mut().unwrap().remove("locale");
+        let back: QueuedRunPayload = serde_json::from_value(wire).unwrap();
+        assert_eq!(admit(&back).unwrap().metadata["locale"], "zh-Hans");
     }
 
     #[test]

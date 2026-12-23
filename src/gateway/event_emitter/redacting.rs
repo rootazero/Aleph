@@ -200,12 +200,14 @@ impl RedactingEmitter {
                 seq,
                 error,
                 error_code,
+                receipt,
                 session_key,
             } => StreamEvent::RunError {
                 run_id,
                 seq,
                 error: self.mask(&error),
                 error_code,
+                receipt,
                 // Forwarded verbatim: it is an addressing field, not content,
                 // and dropping it here would re-open the fail-closed hole the
                 // producer set it to close.

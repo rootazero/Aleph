@@ -101,6 +101,7 @@ fn failure_receipt_after_run_complete_stays_visible_without_reopening_the_run() 
         run_id: "failed-run".into(),
         seq: 2,
         error: "Provider credentials unavailable".into(),
+        receipt: Default::default(),
         error_code: Some("FAILED".into()),
     });
     assert!(state.current_run.is_none());
@@ -1189,6 +1190,7 @@ fn handle_run_error_adds_system_message() {
         run_id: "run-1".into(),
         seq: 5,
         error: "something went wrong".into(),
+        receipt: Default::default(),
         error_code: Some("E001".into()),
     };
     state.handle_gateway_event(event);
@@ -1237,6 +1239,7 @@ fn run_error_dismisses_pending_approval() {
         run_id: "run-1".into(),
         seq: 1,
         error: "boom".into(),
+        receipt: Default::default(),
         error_code: None,
     });
 
@@ -1599,6 +1602,7 @@ fn a_row_absent_from_the_summary_settles_to_unknown() {
         run_id: "run-1".into(),
         seq: 2,
         error: "provider exploded".into(),
+        receipt: Default::default(),
         error_code: None,
     });
 
@@ -3869,4 +3873,23 @@ fn browser_closed_topic_removes_resource_and_malformed_frames_are_no_ops() {
     );
     assert!(state.browser_resources.get("res_a").is_none());
     assert!(state.browser_resources.is_closed("res_a"));
+}
+
+#[test]
+fn i18n_delivery_renders_a_channel_receipt_in_english() {
+    let mut state = AppState::new("s".into(), "m".into());
+    state.current_run = Some("r".into());
+    state.handle_gateway_event(StreamEvent::RunError {
+        run_id: "r".into(),
+        seq: 1,
+        error: "无法确认送达".into(),
+        error_code: Some("FAILED".into()),
+        receipt: aleph_protocol::receipt::ReceiptDisplay {
+            message_id: Some("errors.receipt_delivery_unconfirmed".into()),
+            message_args: None,
+        },
+    });
+    assert!(
+        matches!(state.messages.last(), Some(TranscriptEntry::SystemNotice { text, .. }) if text.contains("Could not confirm message delivery"))
+    );
 }

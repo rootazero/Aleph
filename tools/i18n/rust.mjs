@@ -93,16 +93,28 @@ function translation(catalog, name, params, translations) {
 
 function modules(catalog, keys, prefix = '') {
   const groups = Map.groupBy(keys, key => key.slice(prefix.length).split('.')[0]);
+  // Compatibility fields on the channel schema carry static English defaults.
+  if (prefix === 'channels.panel.') {
+    return keys.map(key => {
+      if (Object.keys(catalog.keys[key]).length) throw new Error(`Expected a static channel field: ${key}`);
+      const name = key.slice(prefix.length).toUpperCase();
+      return `pub const ${name}: &str = ${quote(catalog.templates.en[key].join(''))};`;
+    }).join('\n');
+  }
   // Protocol labels borrow static strings and fall back to the caller's token.
-  if (prefix === 'errors.terminate.') {
+  if (prefix === 'errors.terminate.' || prefix === 'notifications.telecom.') {
     const rows = keys.map(key => {
       if (Object.keys(catalog.keys[key]).length) throw new Error(`Expected a static label: ${key}`);
       const arms = catalog.locales.map(({ tag }) => {
         const parts = catalog.templates[tag][key] ?? catalog.templates.en[key];
         return `crate::Locale::${variant(tag)} => ${quote(parts.join(''))},`;
       });
+      if (prefix === 'notifications.telecom.') {
+        return `pub fn ${key.slice(prefix.length)}(locale: crate::Locale) -> &'static str {\n    match locale {\n${indent(arms.join('\n'), 2)}\n    }\n}`;
+      }
       return `(${quote(key.slice(prefix.length))}, |locale| match locale {\n${indent(arms.join('\n'))}\n}),`;
     });
+    if (prefix === 'notifications.telecom.') return rows.join('\n\n');
     return `type Label = fn(crate::Locale) -> &'static str;\npub const LABELS: &[(&str, Label)] = &[\n${indent(rows.join('\n'))}\n];`;
   }
   return [...groups].map(([name, group]) => {

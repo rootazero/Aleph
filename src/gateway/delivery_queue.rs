@@ -2919,6 +2919,27 @@ mod tests {
     }
 
     #[test]
+    fn i18n_delivery_retries_replay_rendered_text_and_legacy_diagnostics_verbatim() {
+        use crate::gateway::i18n::{t, Locale, Msg};
+        let store = store();
+        let now = now_secs();
+        let original = t(Msg::RunStopped, Locale::Zh);
+        let diagnostic = "upstream: <error> {count}";
+        for text in [original.as_str(), diagnostic] {
+            store
+                .enqueue_id("telegram", &msg(text), "NotConnected", now)
+                .unwrap();
+        }
+        let due = store.claim_due(now, 10).unwrap();
+        assert_eq!(due.len(), 2);
+        assert!(due.iter().any(|r| r.message.text == original));
+        assert!(due.iter().any(|r| r.message.text == diagnostic));
+        assert!(due
+            .iter()
+            .all(|r| r.message.text != t(Msg::RunStopped, Locale::En)));
+    }
+
+    #[test]
     fn future_records_are_not_claimed_yet() {
         let s = store();
         let now = now_secs();

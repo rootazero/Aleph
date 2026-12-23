@@ -27,3 +27,38 @@ export function messageSignal(t: Translator) {
   message.set = (next: string | MessageRef) => value.set(next);
   return message;
 }
+
+export type ReceiptFields = {
+  error_code?: string;
+  message_id?: string;
+  message_args?: { reset?: string; spent?: string; limit?: string };
+};
+
+/** Translate only recognized receipt metadata. Remote text never selects a key. */
+export function receiptMessage(data: ReceiptFields): MessageRef | undefined {
+  const id = data.message_id;
+  if (data.error_code === "FAILED") {
+    if (id === "errors.receipt_failed" || id === "errors.receipt_delivery_unconfirmed") {
+      return { key: id, args: undefined };
+    }
+    return;
+  }
+  if (data.error_code === "SPEND_EXHAUSTED") {
+    const args = data.message_args;
+    if (typeof args?.reset !== "string") return;
+    if (id === "errors.receipt_total") return { key: id, args: { reset: args.reset } };
+    if (id === "errors.receipt_per_user" && typeof args.limit === "string" && typeof args.spent === "string") {
+      return { key: id, args: { reset: args.reset, limit: args.limit, spent: args.spent } };
+    }
+    return;
+  }
+  if (id != null) return;
+  switch (data.error_code) {
+    case "TIMEOUT": return { key: "errors.receipt_timeout", args: undefined };
+    case "CANCELLED": return { key: "errors.receipt_cancelled", args: undefined };
+    case "AGENT_BUSY": return { key: "errors.receipt_agent_busy", args: undefined };
+    case "RATE_LIMITED": return { key: "errors.receipt_rate_limited", args: undefined };
+    case "AUTH": return { key: "errors.receipt_auth", args: undefined };
+    case "PROVIDERS_UNREACHABLE": return { key: "errors.receipt_unreachable", args: undefined };
+  }
+}

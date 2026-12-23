@@ -38,7 +38,9 @@ impl ApprovalCallbackSink for ManagerCallbackSink {
                 if self.manager.is_operator_approval(id) {
                     return Some(ApprovalCallbackResult {
                         resolved: false,
-                        response_text: "此审批仅可由操作员通过 operator RPC 处理。".to_string(),
+                        response_text: aleph_i18n::notifications::approval_operator(
+                            crate::gateway::i18n::delivery_locale(),
+                        ),
                     });
                 }
             }
@@ -71,24 +73,31 @@ impl ApprovalCallbackSink for ManagerCallbackSink {
                 // The decision reported here is the EFFECTIVE one (post
                 // clamp), so the reply states what was actually approved
                 // instead of echoing the request. APPROVAL-R4-02.
-                ApprovalBridge::decision_response_text(&decision).to_string(),
+                ApprovalBridge::decision_response_text(&decision),
             ),
-            ApprovalResolveOutcome::WrongOriginator => {
-                (false, "只有发起该操作的用户可以在此审批。".to_string())
-            }
+            ApprovalResolveOutcome::WrongOriginator => (
+                false,
+                aleph_i18n::notifications::approval_initiator(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
+            ),
             ApprovalResolveOutcome::NoOriginator => (
                 false,
-                "此审批没有关联的发起人，只能由操作员通过 operator RPC 处理。".to_string(),
+                aleph_i18n::notifications::approval_missing_initiator(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
             ),
             ApprovalResolveOutcome::OperatorOnly => (
                 false,
-                "此审批仅可由操作员通过 operator RPC 处理。".to_string(),
+                aleph_i18n::notifications::approval_operator(
+                    crate::gateway::i18n::delivery_locale(),
+                ),
             ),
             ApprovalResolveOutcome::NotFound
             | ApprovalResolveOutcome::NotLive
             | ApprovalResolveOutcome::NotOffered => (
                 false,
-                "This approval has expired or already been processed.".to_string(),
+                aleph_i18n::notifications::approval_expired(crate::gateway::i18n::delivery_locale()),
             ),
         };
         Some(ApprovalCallbackResult {
@@ -188,7 +197,7 @@ mod tests {
             .await
             .expect("is an approval callback");
         assert!(!out.resolved);
-        assert!(out.response_text.contains("expired"));
+        assert!(out.response_text.contains("已过期"));
     }
 
     #[tokio::test]

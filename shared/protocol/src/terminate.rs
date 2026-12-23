@@ -45,7 +45,7 @@
 //! producers of one message that had never been diffed against each other.
 //!
 //! So the channel row renders from this table, reads `terminate_detail` like
-//! the rest, and takes its locale through `gateway::i18n::Locale -> UiLocale` —
+//! the rest, and takes its locale through [`label_for_locale`] —
 //! resolved from the same `[general] language` read that stamps the run's
 //! `metadata["locale"]`, so the paragraph and the label beneath it derive from
 //! one key rather than two. Coverage went 7 → 14 of the fourteen halts in the
@@ -221,6 +221,11 @@ pub fn label(token: &str, locale: UiLocale) -> &str {
         UiLocale::En => Locale::En,
         UiLocale::Zh => Locale::ZhHans,
     };
+    label_for_locale(token, locale)
+}
+
+/// Channel deliveries use the generated locale directly.
+pub fn label_for_locale(token: &str, locale: Locale) -> &str {
     LABELS
         .iter()
         .find(|(key, _)| *key == token)

@@ -362,6 +362,7 @@ pub(super) async fn report_admission_denial<E: EventEmitter + Send + Sync>(
                 run_id: request.run_id.clone(),
                 seq,
                 error: error_message,
+                receipt: e.receipt_kind().display(),
                 error_code: Some(error_code.to_string()),
                 session_key: Some(request.session_key.to_key_string()),
             })

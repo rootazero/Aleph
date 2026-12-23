@@ -239,6 +239,7 @@ where
                 run_id: run_id.to_string(),
                 seq,
                 error: error_message,
+                receipt: error.receipt_kind().display(),
                 error_code: Some(error_code.to_string()),
                 session_key: Some(scope.to_key_string()),
             })
@@ -1397,6 +1398,7 @@ where
                             run_id: run_id.clone(),
                             seq: emitter.next_seq(),
                             error: error_message,
+                            receipt: e.receipt_kind().display(),
                             error_code: Some(error_code.to_string()),
                             // Post-admission: `RunAccepted` already seeded the index.
                             session_key: None,

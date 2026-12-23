@@ -95,3 +95,13 @@ test('generation is deterministic and check is read-only', t => {
   run(1, '--check');
   assert.equal(readFileSync(file, 'utf8'), 'stale');
 });
+
+test('channel compatibility metadata is generated from static English entries', t => {
+  const root = mirror(t);
+  change(root, 'en/channels.json', value => { value.panel.field_telegram_bot_token = 'Token "A"'; });
+  const result = spawnSync(process.execPath, ['tools/i18n/generate.mjs', '--root', root]);
+  assert.equal(result.status, 0, result.stderr.toString());
+  const rust = readFileSync(join(root, 'shared/i18n/src/generated.rs'), 'utf8');
+  assert.ok(rust.includes('pub const FIELD_TELEGRAM_BOT_TOKEN: &str = "Token \\"A\\"";'));
+  assert.ok(!rust.includes('pub const EDITOR_'));
+});

@@ -331,6 +331,7 @@ async fn emit_terminal(
             run_id: "test-bound-reply".into(),
             seq: 2,
             error: "injected failure".into(),
+            receipt: Default::default(),
             error_code: None,
             session_key: None,
         }

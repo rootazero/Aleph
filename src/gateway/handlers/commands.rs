@@ -217,6 +217,7 @@ fn add_mode_commands(tree: &mut Vec<CommandTreeNode>) {
 /// (its rationale comment applies here verbatim) — otherwise a channel user
 /// is offered `/proj:cmd` and then refused by the slash fast path.
 pub(crate) async fn render_command_help(
+    locale: aleph_i18n::Locale,
     catalog: &ToolCatalog,
     channel: Option<ChannelType>,
     owner_visible: &(dyn Fn(&str, &crate::extension::visibility::VisibilityCtx) -> bool + Sync),
@@ -238,7 +239,7 @@ pub(crate) async fn render_command_help(
         .collect();
     curated.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then(a.name.cmp(&b.name)));
 
-    let mut out = String::from("Available commands:");
+    let mut out = aleph_i18n::notifications::available_commands(locale);
     for t in &curated {
         let invocation = t.usage.clone().unwrap_or_else(|| format!("/{}", t.name));
         let aliases = if t.aliases.is_empty() {
@@ -262,7 +263,7 @@ pub(crate) async fn render_command_help(
         .map(|ns| format!("/{ns}"))
         .collect();
     if !namespaces.is_empty() {
-        out.push_str("\n\nType a namespace for its sub-commands: ");
+        out.push_str(&aleph_i18n::notifications::subcommands(locale));
         out.push_str(&namespaces.join(", "));
     }
 
@@ -950,7 +951,7 @@ mod tests {
             ))
             .await;
 
-        let help = render_command_help(&registry, None, &|_, _| true).await;
+        let help = render_command_help(aleph_i18n::Locale::En, &registry, None, &|_, _| true).await;
 
         assert!(help.contains("/help"), "curated /help must appear:\n{help}");
         assert!(
@@ -997,13 +998,15 @@ mod tests {
             )
             .await;
 
-        let hidden = render_command_help(&registry, None, &|_, _| false).await;
+        let hidden =
+            render_command_help(aleph_i18n::Locale::En, &registry, None, &|_, _| false).await;
         assert!(!hidden.contains("proj:cmd"), "{hidden}");
         assert!(
             hidden.contains("/help"),
             "unowned rows still listed:\n{hidden}"
         );
-        let shown = render_command_help(&registry, None, &|_, _| true).await;
+        let shown =
+            render_command_help(aleph_i18n::Locale::En, &registry, None, &|_, _| true).await;
         assert!(shown.contains("proj:cmd"), "{shown}");
     }
 }

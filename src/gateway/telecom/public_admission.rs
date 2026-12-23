@@ -38,11 +38,16 @@ use super::{TelecomProvenance, TelecomPublicContext};
 const PUBLIC_PRINCIPAL: Principal = Principal::TelecomPublic;
 
 /// Fixed notice for a busy binding or a full global public lane.
-pub const PUBLIC_BUSY_NOTICE: &str = "稍后再试 / Please try again later.";
+pub fn public_busy_notice() -> &'static str {
+    aleph_i18n::notifications::telecom::public_busy_notice(crate::gateway::i18n::delivery_locale())
+}
 
 /// Fixed notice when the public spend principal is over its cap.
-pub const PUBLIC_OVER_SPEND_NOTICE: &str =
-    "暂时无法回复，请稍后再试 / Unable to reply right now, please try again later.";
+pub fn public_over_spend_notice() -> &'static str {
+    aleph_i18n::notifications::telecom::public_over_spend_notice(
+        crate::gateway::i18n::delivery_locale(),
+    )
+}
 
 /// Default global concurrent public runs.
 pub const DEFAULT_PUBLIC_GLOBAL_CAP: usize = 4;
@@ -116,8 +121,8 @@ impl PublicAdmission {
     pub fn notice(&self) -> Option<&'static str> {
         match self {
             Self::Admitted(_) => None,
-            Self::Busy | Self::OverGlobalCap => Some(PUBLIC_BUSY_NOTICE),
-            Self::OverSpend => Some(PUBLIC_OVER_SPEND_NOTICE),
+            Self::Busy | Self::OverGlobalCap => Some(public_busy_notice()),
+            Self::OverSpend => Some(public_over_spend_notice()),
         }
     }
 }
@@ -395,7 +400,7 @@ mod tests {
         assert!(matches!(first, PublicAdmission::Admitted(_)));
         let second = reg.try_admit(&ctx);
         assert!(matches!(second, PublicAdmission::Busy));
-        assert_eq!(second.notice(), Some(PUBLIC_BUSY_NOTICE));
+        assert_eq!(second.notice(), Some(public_busy_notice()));
         drop(first);
         assert_eq!(reg.active_count(), 0);
         assert!(matches!(reg.try_admit(&ctx), PublicAdmission::Admitted(_)));
@@ -422,7 +427,7 @@ mod tests {
         let _a = reg.try_admit(&sample_public_context("bind-a"));
         let b = reg.try_admit(&sample_public_context("bind-b"));
         assert!(matches!(b, PublicAdmission::OverGlobalCap));
-        assert_eq!(b.notice(), Some(PUBLIC_BUSY_NOTICE));
+        assert_eq!(b.notice(), Some(public_busy_notice()));
     }
 
     #[test]
@@ -431,7 +436,7 @@ mod tests {
         reg.record_spend(100);
         let a = reg.try_admit(&sample_public_context("bind-a"));
         assert!(matches!(a, PublicAdmission::OverSpend));
-        assert_eq!(a.notice(), Some(PUBLIC_OVER_SPEND_NOTICE));
+        assert_eq!(a.notice(), Some(public_over_spend_notice()));
     }
 
     #[test]
@@ -577,7 +582,7 @@ mod tests {
         record_usd(&ledger, &policy, &Principal::TelecomPublic, 1.0);
         let refused = reg.try_admit(&ctx);
         assert!(matches!(refused, PublicAdmission::OverSpend));
-        assert_eq!(refused.notice(), Some(PUBLIC_OVER_SPEND_NOTICE));
+        assert_eq!(refused.notice(), Some(public_over_spend_notice()));
     }
 
     /// The public cap reads the public row only: a blown owner/user row does

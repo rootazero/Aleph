@@ -1,6 +1,6 @@
 import { channelFieldHelp } from "../shell/channelFieldHelp";
 import { expect, test } from 'nsh/test';
-import { createTranslator, resolveLocale, type Locale, type MessageRef } from './index';
+import { receiptMessage, createTranslator, resolveLocale, type Locale, type MessageRef } from './index';
 import { createTranslator as fixtureTranslator, checkFixtures } from './fixtures.generated';
 
 test('catalog_contract', () => {
@@ -61,4 +61,19 @@ test('i18n_channel_help_switch preserves quoted Feishu choices', () => {
   expect(help('render_mode')).toBe('自动模式为富文本使用卡片。也可始终使用卡片或纯文本。');
   locale = 'en';
   english();
+});
+
+test('i18n_delivery_preserves_unknown_and_reacts_to_locale', () => {
+  let locale: Locale = 'en';
+  const t = createTranslator(() => locale);
+  const ref = receiptMessage({ error_code: 'FAILED', message_id: 'errors.receipt_delivery_unconfirmed' });
+  if (!ref) throw new Error('missing delivery receipt');
+  expect(t(ref)).toBe(t('errors.receipt_delivery_unconfirmed'));
+  locale = 'zh-Hans';
+  expect(t(ref)).toBe('无法确认消息是否送达，请先检查会话。');
+  expect(receiptMessage({ error_code: 'FAILED' })).toBe(undefined);
+  expect(receiptMessage({ error_code: 'OTHER' })).toBe(undefined);
+  expect(receiptMessage({ error_code: 'TIMEOUT', message_id: 'unknown' })).toBe(undefined);
+  expect(receiptMessage({ error_code: 'SPEND_EXHAUSTED', message_id: 'errors.receipt_per_user' })).toBe(undefined);
+  expect(receiptMessage({ error_code: 'TIMEOUT' })?.key).toBe('errors.receipt_timeout');
 });

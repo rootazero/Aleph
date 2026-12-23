@@ -17,50 +17,47 @@ use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::orchestrator::dispatch::TerminateReason;
 use crate::spend::Limit;
 
-/// Supported locales.
+/// Delivery uses the complete generated locale set, including future languages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Locale {
-    En,
-    Zh,
+pub struct Locale(pub aleph_i18n::Locale);
+
+#[must_use]
+pub fn resolve_delivery_locale(stamp: Option<&str>, configured: Option<&str>) -> Locale {
+    Locale(aleph_i18n::Locale::resolve(
+        stamp.or(configured).unwrap_or("zh-Hans"),
+    ))
 }
 
+#[allow(non_upper_case_globals)]
 impl Locale {
-    /// Parse a locale string from config. Falls back to `Zh` for any Chinese variant.
-    #[must_use]
-    pub fn from_config(s: Option<&str>) -> Self {
-        match s {
-            Some(s) if s.starts_with("en") => Self::En,
-            _ => Self::Zh, // default to Chinese (matches current behavior)
-        }
+    pub const En: Self = Self(aleph_i18n::Locale::En);
+    pub const Zh: Self = Self(aleph_i18n::Locale::ZhHans);
+
+    pub fn tag(self) -> &'static str {
+        self.0.tag()
     }
 
-    /// Resolve from a run's `metadata["locale"]` stamp (written by the inbound
-    /// router from `[general] language`). Absent on Panel / CLI / cron runs →
-    /// `Zh`, byte-identical to the prior hardcoded behaviour.
+    #[must_use]
+    pub fn from_config(configured: Option<&str>) -> Self {
+        resolve_delivery_locale(None, configured)
+    }
+
     #[must_use]
     pub fn from_run_metadata(metadata: &std::collections::HashMap<String, String>) -> Self {
-        Self::from_config(metadata.get("locale").map(String::as_str))
+        resolve_delivery_locale(
+            metadata.get("locale").map(String::as_str),
+            Some(delivery_locale().tag()),
+        )
     }
 }
 
-/// The terminal clients' locale, for the one table both sides render from.
-///
-/// [`aleph_protocol::terminate`] answers "what do I call this halt" for every
-/// surface that renders a `terminate_reason`, and deliberately resolves its own
-/// locale from POSIX environment variables — because its readers are `aleph-cli`
-/// and `aleph-tui`, which cannot read the server's `config.toml` and may be
-/// pointed at another machine entirely. The server-side channel notice reads the
-/// same table but is **not** a terminal client: it is emitted by this process,
-/// beside a halt paragraph this module already renders from
-/// `[general] language`. This conversion is the seam between those two answers,
-/// and it exists so the seam is one line rather than a second locale resolver.
-impl From<Locale> for aleph_protocol::terminate::UiLocale {
-    fn from(locale: Locale) -> Self {
-        match locale {
-            Locale::En => Self::En,
-            Locale::Zh => Self::Zh,
-        }
-    }
+/// For channel callbacks without a run or a live config handle.
+pub(crate) fn delivery_locale() -> aleph_i18n::Locale {
+    INSTALLED_LOCALE
+        .get()
+        .copied()
+        .unwrap_or_else(|| Locale::from_config(None))
+        .0
 }
 
 /// The process-wide UI locale, installed once at server boot.
@@ -145,7 +142,11 @@ pub(crate) const fn installed_locale_slot() -> &'static dyn SlotStatus {
 /// Never use this for text the model reads — see the module docs.
 #[must_use]
 pub fn t_ui(msg: Msg<'_>) -> String {
-    t(msg, INSTALLED_LOCALE.get().copied().unwrap_or(Locale::En))
+    t(msg, ui_locale())
+}
+
+pub(crate) fn ui_locale() -> Locale {
+    INSTALLED_LOCALE.get().copied().unwrap_or(Locale::En)
 }
 
 // ---------------------------------------------------------------------------
@@ -190,11 +191,6 @@ pub enum Msg<'a> {
     /// There was no completed side exchange to carry over. A true answer, not
     /// a failure — which is why it is here and not in [`ReceiptKind`].
     BtwNothingToPromote,
-
-    // --- topic generation prompt (sent to LLM, not shown to user) ---
-    TopicGenerationPrompt {
-        conversation: &'a str,
-    },
 
     // --- clarification card (`src/clarification/render.rs`) ---
     /// Reply hint under a question with no choices.
@@ -279,6 +275,38 @@ pub enum ReceiptKind {
 }
 
 impl ReceiptKind {
+    /// Extra display data only where the existing protocol code loses information.
+    pub fn display(self) -> aleph_protocol::receipt::ReceiptDisplay {
+        use aleph_protocol::receipt::{ReceiptArgs, ReceiptDisplay};
+        let (id, args) = match self {
+            Self::Failed => ("errors.receipt_failed", None),
+            Self::DeliveryUnconfirmed => ("errors.receipt_delivery_unconfirmed", None),
+            Self::SpendExhausted { limit, reset_ms } => {
+                let (id, spent, limit) = match limit {
+                    Limit::Total => ("errors.receipt_total", None, None),
+                    Limit::PerUser { spent, limit } => (
+                        "errors.receipt_per_user",
+                        Some(format!("{spent:.2}")),
+                        Some(format!("{limit:.2}")),
+                    ),
+                };
+                (
+                    id,
+                    Some(ReceiptArgs {
+                        reset: format_reset_instant(reset_ms),
+                        spent,
+                        limit,
+                    }),
+                )
+            }
+            _ => return ReceiptDisplay::default(),
+        };
+        ReceiptDisplay {
+            message_id: Some(id.to_owned()),
+            message_args: args,
+        }
+    }
+
     /// Stable wire code carried on `StreamEvent::RunError.error_code`.
     /// Clients may switch on it, so these strings are API — do not rename.
     ///
@@ -376,232 +404,39 @@ pub fn classify_error_text(error: &str) -> ReceiptKind {
 /// Translate a message key to the target locale.
 #[must_use]
 pub fn t(msg: Msg<'_>, locale: Locale) -> String {
-    match (msg, locale) {
-        // ============================================================
-        // /new command
-        // ============================================================
-        (Msg::NewSessionStarted { topic_suffix }, Locale::Zh) => {
-            format!("新对话已开始{topic_suffix}")
+    match msg {
+        Msg::NewSessionStarted { topic_suffix } => {
+            aleph_i18n::notifications::new_session_started(locale.0, topic_suffix)
         }
-        (Msg::NewSessionStarted { topic_suffix }, Locale::En) => {
-            format!("New conversation started{topic_suffix}")
+        Msg::RunStopped => aleph_i18n::notifications::run_stopped(locale.0),
+        Msg::NoActiveRun => aleph_i18n::notifications::no_active_run(locale.0),
+        Msg::StopFailed => aleph_i18n::notifications::stop_failed(locale.0),
+        Msg::ErrReceipt(kind) => kind
+            .display()
+            .render(Some(kind.code()), locale.0)
+            .unwrap_or_else(|| aleph_i18n::errors::receipt_failed(locale.0)),
+        Msg::QueuedMessagesDropped { count } => {
+            aleph_i18n::notifications::queued_messages_dropped(locale.0, &count.to_string())
         }
-
-        // ============================================================
-        // /stop command
-        // ============================================================
-        (Msg::RunStopped, Locale::Zh) => "⏹ 已停止当前任务。".into(),
-        (Msg::RunStopped, Locale::En) => "⏹ Stopped the current task.".into(),
-        (Msg::NoActiveRun, Locale::Zh) => "当前没有正在执行的任务。".into(),
-        (Msg::NoActiveRun, Locale::En) => "No task is currently running.".into(),
-        (Msg::StopFailed, Locale::Zh) => "⏹ 停止失败：当前任务可能仍在运行。".into(),
-        (Msg::StopFailed, Locale::En) => {
-            "⏹ Failed to stop the current task — it may still be running.".into()
+        Msg::BtwPromoted { question } => {
+            aleph_i18n::notifications::btw_promoted(locale.0, question)
         }
-
-        // ============================================================
-        // Execution errors
-        // ============================================================
-        (Msg::ErrReceipt(ReceiptKind::Timeout), Locale::Zh) => {
-            "任务超时未完成。请重试，或把任务拆小一些再发给我。".into()
+        Msg::BtwNothingToPromote => aleph_i18n::notifications::btw_nothing_to_promote(locale.0),
+        Msg::ClarifyNoChannelQuestion => {
+            aleph_i18n::notifications::clarify_no_channel_question(locale.0)
         }
-        (Msg::ErrReceipt(ReceiptKind::Timeout), Locale::En) => {
-            "The task timed out. Retry, or break it into smaller pieces.".into()
+        Msg::ClarifyCancelled => aleph_i18n::notifications::clarify_cancelled(locale.0),
+        Msg::ClarifyPrivateChannelReply => {
+            aleph_i18n::notifications::clarify_private_channel_reply(locale.0)
         }
-
-        (Msg::ErrReceipt(ReceiptKind::Cancelled), Locale::Zh) => "任务已取消。".into(),
-        (Msg::ErrReceipt(ReceiptKind::Cancelled), Locale::En) => "Task cancelled.".into(),
-
-        (Msg::ErrReceipt(ReceiptKind::AgentBusy), Locale::Zh) => {
-            "当前 Agent 正忙，请稍后再试。".into()
-        }
-        (Msg::ErrReceipt(ReceiptKind::AgentBusy), Locale::En) => {
-            "The agent is busy right now. Please try again shortly.".into()
-        }
-
-        (Msg::ErrReceipt(ReceiptKind::RateLimited), Locale::Zh) => {
-            "模型服务商当前限流（请求过于频繁），且备用通道也已用尽。稍等片刻后重试即可。".into()
-        }
-        (Msg::ErrReceipt(ReceiptKind::RateLimited), Locale::En) => {
-            "The model provider is rate limiting and every fallback channel is exhausted. \
-             Wait a moment and retry."
-                .into()
-        }
-
-        (Msg::ErrReceipt(ReceiptKind::Auth), Locale::Zh) => {
-            "模型服务认证失败（API Key 无效或已过期），重试不会有帮助。请检查 API Key 配置。".into()
-        }
-        (Msg::ErrReceipt(ReceiptKind::Auth), Locale::En) => {
-            "Model service authentication failed (invalid or expired API key) — retrying \
-             will not help. Please check your API key."
-                .into()
-        }
-
-        (Msg::ErrReceipt(ReceiptKind::Unreachable), Locale::Zh) => {
-            "无法连接到模型 / 搜索服务（网络不可达或服务暂时中断），所有可用通道均已尝试。\
-             请检查网络后重试。"
-                .into()
-        }
-        (Msg::ErrReceipt(ReceiptKind::Unreachable), Locale::En) => {
-            "Could not reach the model / search service (network unreachable or upstream \
-             outage); every available channel was tried. Check your connection and retry."
-                .into()
-        }
-
-        (Msg::ErrReceipt(ReceiptKind::DeliveryUnconfirmed), Locale::Zh) => {
-            "无法确认消息是否送达，请先检查会话。".into()
-        }
-        (Msg::ErrReceipt(ReceiptKind::DeliveryUnconfirmed), Locale::En) => {
-            "Could not confirm message delivery. Check the conversation first.".into()
-        }
-        (Msg::ErrReceipt(ReceiptKind::Failed), Locale::Zh) => "任务执行失败，请重试。".into(),
-        (Msg::ErrReceipt(ReceiptKind::Failed), Locale::En) => {
-            "The task failed. Please try again.".into()
-        }
-
-        // Wording is chosen by `Limit`'s SHAPE, never by asking who is
-        // asking: `PerUser` renders both numbers because they are the
-        // caller's own; `Total` renders none — see `Limit::Total`'s doc.
-        // G12 pins the `Total` arms carrying no dollar figure.
-        (
-            Msg::ErrReceipt(ReceiptKind::SpendExhausted {
-                limit: Limit::PerUser { spent, limit },
-                reset_ms,
-            }),
-            Locale::Zh,
-        ) => {
-            format!(
-                "本周期个人支出已达上限：已花费 ${spent:.2}，上限 ${limit:.2}。将于 {} 重置。",
-                format_reset_instant(reset_ms)
-            )
-        }
-        (
-            Msg::ErrReceipt(ReceiptKind::SpendExhausted {
-                limit: Limit::PerUser { spent, limit },
-                reset_ms,
-            }),
-            Locale::En,
-        ) => {
-            format!(
-                "Spend ceiling reached: ${spent:.2} spent against a ${limit:.2} per-user limit \
-                 for this period. Resets at {}.",
-                format_reset_instant(reset_ms)
-            )
-        }
-        (
-            Msg::ErrReceipt(ReceiptKind::SpendExhausted {
-                limit: Limit::Total,
-                reset_ms,
-            }),
-            Locale::Zh,
-        ) => {
-            format!(
-                "本机共享支出额度已用尽，本周期暂时无法继续。将于 {} 重置。",
-                format_reset_instant(reset_ms)
-            )
-        }
-        (
-            Msg::ErrReceipt(ReceiptKind::SpendExhausted {
-                limit: Limit::Total,
-                reset_ms,
-            }),
-            Locale::En,
-        ) => {
-            format!(
-                "This machine's shared spend limit for the period has been reached. Resets at {}.",
-                format_reset_instant(reset_ms)
-            )
-        }
-
-        (Msg::QueuedMessagesDropped { count }, Locale::Zh) => {
-            format!("已随本次停止取消 {count} 条排队中的消息。")
-        }
-        (Msg::QueuedMessagesDropped { count }, Locale::En) => {
-            format!("Also dropped {count} queued message(s) waiting on this session.")
-        }
-
-        // ============================================================
-        // `/btw promote`
-        // ============================================================
-        (Msg::BtwPromoted { question }, Locale::Zh) => {
-            format!("已把这个旁问的回答带进本对话：{question}")
-        }
-        (Msg::BtwPromoted { question }, Locale::En) => {
-            format!("Promoted the side answer into this conversation: {question}")
-        }
-        (Msg::BtwNothingToPromote, Locale::Zh) => {
-            "这个对话里还没有已经答完的旁问，暂时没有可以带过来的内容。".into()
-        }
-        (Msg::BtwNothingToPromote, Locale::En) => {
-            "There is no completed side question in this conversation yet, so there is \
-             nothing to promote."
-                .into()
-        }
-
-        // ============================================================
-        // Topic generation prompt (sent to LLM, language-adaptive)
-        // ============================================================
-        (Msg::TopicGenerationPrompt { conversation }, Locale::Zh) => {
-            format!(
-                "用一句简短的中文概括以下对话的主题（10字以内，不要标点符号）：\n\n{conversation}"
-            )
-        }
-        (Msg::TopicGenerationPrompt { conversation }, Locale::En) => {
-            format!(
-                "Summarize the topic of the following conversation in a short English phrase \
-                 (under 10 words, no punctuation):\n\n{conversation}"
-            )
-        }
-
-        // ============================================================
-        // Clarification card
-        //
-        // The English arms are byte-identical to the literals these
-        // replaced, so an install that never calls `install_locale`
-        // renders exactly what it rendered before the catalog existed.
-        // ============================================================
-        (Msg::ClarifyNoChannelQuestion, Locale::En) => {
-            "No question is available in this channel.".into()
-        }
-        (Msg::ClarifyNoChannelQuestion, Locale::Zh) => "当前通道没有可操作的问题。".into(),
-        (Msg::ClarifyCancelled, Locale::En) => "Questionnaire cancelled.".into(),
-        (Msg::ClarifyCancelled, Locale::Zh) => "已取消问卷。".into(),
-        (Msg::ClarifyPrivateChannelReply, Locale::En) => {
-            "This question accepts replies only in the Panel or TUI.".into()
-        }
-        (Msg::ClarifyPrivateChannelReply, Locale::Zh) => {
-            "此问题只能在 Panel 或 TUI 中回答。".into()
-        }
-        (Msg::ClarifyReplyFreeText, Locale::En) => "Reply with your answer.".into(),
-        (Msg::ClarifyReplyFreeText, Locale::Zh) => "请回复你的答案。".into(),
-        (Msg::ClarifyReplyPickOne, Locale::En) => "Reply with the number or your answer.".into(),
-        (Msg::ClarifyReplyPickOne, Locale::Zh) => "请回复序号，或直接写出你的答案。".into(),
-        (Msg::ClarifyReplyPickMany, Locale::En) => {
-            "Reply with the numbers separated by commas, or your own answer.".into()
-        }
-        (Msg::ClarifyReplyPickMany, Locale::Zh) => {
-            "请回复多个序号（用逗号分隔），或直接写出你的答案。".into()
-        }
-
-        // ============================================================
-        // Plan-approval card
-        //
-        // Only the LABELS are translated. Each option's `value` stays the
-        // English key (`approved` / `revise` / `rejected`) because that is
-        // what `verdict_of` reads and what the model is told it received —
-        // translating it would make the verdict depend on a display
-        // setting.
-        // ============================================================
-        (Msg::PlanApproveLabel, Locale::En) => "Approve — start working the plan".into(),
-        (Msg::PlanApproveLabel, Locale::Zh) => "批准 — 按这份计划开始执行".into(),
-        (Msg::PlanReviseLabel, Locale::En) => "Revise — tell me what to change".into(),
-        (Msg::PlanReviseLabel, Locale::Zh) => "修改 — 告诉我要改什么".into(),
-        (Msg::PlanRejectLabel, Locale::En) => "Reject — do not do this".into(),
-        (Msg::PlanRejectLabel, Locale::Zh) => "否决 — 不要做这件事".into(),
-        (Msg::PlanObjectiveLead, Locale::En) => "Objective".into(),
-        (Msg::PlanObjectiveLead, Locale::Zh) => "目标".into(),
-        (Msg::PlanApprovePrompt, Locale::En) => "Approve this plan?".into(),
-        (Msg::PlanApprovePrompt, Locale::Zh) => "是否批准这份计划？".into(),
+        Msg::ClarifyReplyFreeText => aleph_i18n::notifications::clarify_reply_free_text(locale.0),
+        Msg::ClarifyReplyPickOne => aleph_i18n::notifications::clarify_reply_pick_one(locale.0),
+        Msg::ClarifyReplyPickMany => aleph_i18n::notifications::clarify_reply_pick_many(locale.0),
+        Msg::PlanApproveLabel => aleph_i18n::notifications::plan_approve_label(locale.0),
+        Msg::PlanReviseLabel => aleph_i18n::notifications::plan_revise_label(locale.0),
+        Msg::PlanRejectLabel => aleph_i18n::notifications::plan_reject_label(locale.0),
+        Msg::PlanObjectiveLead => aleph_i18n::notifications::plan_objective_lead(locale.0),
+        Msg::PlanApprovePrompt => aleph_i18n::notifications::plan_approve_prompt(locale.0),
     }
 }
 
@@ -635,154 +470,78 @@ pub fn render_loop_halt(
     tool_calls: usize,
     locale: Locale,
 ) -> String {
-    match (reason, locale) {
-        (TerminateReason::HitMaxIterations { used }, Locale::Zh) => format!(
-            "抱歉，迭代上限 ({used}) 已用尽（共 {tool_calls} 次工具调用）。\n\
-             如确需更多步骤，请调高 `[execution] max_iterations`，\
-             或将任务拆分得更小、更具体。"
+    match reason {
+        TerminateReason::HitMaxIterations { used } => aleph_i18n::errors::halt_hit_max_iterations(
+            locale.0,
+            &tool_calls.to_string(),
+            &used.to_string(),
         ),
-        (TerminateReason::HitMaxIterations { used }, Locale::En) => format!(
-            "Sorry, hit the iteration cap ({used} iterations, {tool_calls} tool calls).\n\
-             If more steps are needed, raise `[execution] max_iterations`, \
-             or break the task into smaller, more specific steps."
-        ),
-
-        (TerminateReason::ConsecutiveFailureCap { consecutive }, Locale::Zh) => format!(
-            "抱歉，连续 {consecutive} 轮工具调用全部失败（共 {iterations} 次迭代，\
-             {tool_calls} 次工具调用）。\n\
-             请检查工具配置或网络可达性。"
-        ),
-        (TerminateReason::ConsecutiveFailureCap { consecutive }, Locale::En) => format!(
-            "Sorry, {consecutive} consecutive turns failed with tool errors \
-             ({iterations} iterations, {tool_calls} tool calls).\n\
-             Please check tool config or network reachability."
-        ),
-
-        (TerminateReason::ContextBudgetExhausted, Locale::Zh) => format!(
-            "抱歉，上下文预算已用尽（{iterations} 次迭代后），无法继续。\n\
-             请精简对话或新开会话。"
-        ),
-        (TerminateReason::ContextBudgetExhausted, Locale::En) => format!(
-            "Sorry, the context budget was exhausted after {iterations} iterations.\n\
-             Please trim the conversation or start a new session."
-        ),
-
-        (TerminateReason::StallTimeout { elapsed_ms }, Locale::Zh) => format!(
-            "抱歉，{elapsed_ms} ms 内无任何进展被熔断（已执行 {iterations} 次迭代，\
-             {tool_calls} 次工具调用）。\n\
-             请检查工具是否阻塞或网络是否中断。"
-        ),
-        (TerminateReason::StallTimeout { elapsed_ms }, Locale::En) => format!(
-            "Sorry, no progress for {elapsed_ms} ms — circuit-broken \
-             ({iterations} iterations, {tool_calls} tool calls completed).\n\
-             Check whether a tool is blocking or the network is stalled."
-        ),
-
-        (TerminateReason::TurnTimeout { phase, elapsed_ms }, Locale::Zh) => format!(
-            "抱歉，单轮 `{phase}` 阶段 {elapsed_ms} ms 超时（已执行 {iterations} 次迭代）。"
-        ),
-        (TerminateReason::TurnTimeout { phase, elapsed_ms }, Locale::En) => format!(
-            "Sorry, single-turn `{phase}` phase timed out at {elapsed_ms} ms \
-             ({iterations} iterations completed)."
-        ),
-
-        (TerminateReason::VerifierVeto { vetos }, Locale::Zh) => {
-            format!("抱歉，被验证器连续否决 {vetos} 次后退出（{iterations} 次迭代）。")
+        TerminateReason::ConsecutiveFailureCap { consecutive } => {
+            aleph_i18n::errors::halt_consecutive_failure_cap(
+                locale.0,
+                &consecutive.to_string(),
+                &iterations.to_string(),
+                &tool_calls.to_string(),
+            )
         }
-        (TerminateReason::VerifierVeto { vetos }, Locale::En) => {
-            format!("Sorry, exited after {vetos} verifier vetoes ({iterations} iterations).")
+        TerminateReason::ContextBudgetExhausted => {
+            aleph_i18n::errors::halt_context_budget_exhausted(locale.0, &iterations.to_string())
         }
-
-        (TerminateReason::EmptyResponseExhausted, Locale::Zh) => format!(
-            "抱歉，模型连续返回空响应（{iterations} 次迭代），无法继续。\n\
-             这可能是上游提供商瞬时故障——请稍后重试。"
+        TerminateReason::StallTimeout { elapsed_ms } => aleph_i18n::errors::halt_stall_timeout(
+            locale.0,
+            &elapsed_ms.to_string(),
+            &iterations.to_string(),
+            &tool_calls.to_string(),
         ),
-        (TerminateReason::EmptyResponseExhausted, Locale::En) => format!(
-            "Sorry, the model returned empty responses for {iterations} iterations.\n\
-             This may be an upstream provider issue — please try again later."
-        ),
-
-        (TerminateReason::StopHookHalt { reason }, Locale::Zh) => {
-            format!("抱歉，Stop hook 拦截：{reason}。")
+        TerminateReason::TurnTimeout { phase, elapsed_ms } => {
+            aleph_i18n::errors::halt_turn_timeout(
+                locale.0,
+                &elapsed_ms.to_string(),
+                &iterations.to_string(),
+                phase,
+            )
         }
-        (TerminateReason::StopHookHalt { reason }, Locale::En) => {
-            format!("Sorry, halted by Stop hook: {reason}.")
+        TerminateReason::VerifierVeto { vetos } => aleph_i18n::errors::halt_verifier_veto(
+            locale.0,
+            &iterations.to_string(),
+            &vetos.to_string(),
+        ),
+        TerminateReason::EmptyResponseExhausted => {
+            aleph_i18n::errors::halt_empty_response_exhausted(locale.0, &iterations.to_string())
         }
-
-        (TerminateReason::MaxOutputTokensExhausted, Locale::Zh) => format!(
-            "抱歉，输出 token 上限耗尽（{iterations} 次迭代，{tool_calls} 次工具调用）。\n\
-             请缩短请求或调高 `max_output_tokens`。"
-        ),
-        (TerminateReason::MaxOutputTokensExhausted, Locale::En) => format!(
-            "Sorry, output token budget exhausted ({iterations} iterations, \
-             {tool_calls} tool calls).\n\
-             Shorten the request or raise `max_output_tokens`."
-        ),
-
-        (TerminateReason::DiminishingReturns, Locale::Zh) => format!(
-            "检测到收益递减，已提前收尾（{iterations} 次迭代，{tool_calls} 次工具调用）。\n\
-             如需继续，请把任务拆分得更具体后重试。"
-        ),
-        (TerminateReason::DiminishingReturns, Locale::En) => format!(
-            "Stopped early on diminishing returns ({iterations} iterations, \
-             {tool_calls} tool calls).\n\
-             Break the task into more specific steps and retry if needed."
-        ),
-
-        // BudgetExhaustedPartialResult is the partial-result escalation
-        // of a budget cap. The user-facing message highlights that the
-        // partial work has been preserved for the next run (cron resume).
-        // `reason` carries the underlying cap label ("hit_max_iterations",
-        // "context_budget_exhausted", "max_output_tokens_exhausted") for
-        // diagnostic surfacing.
-        (TerminateReason::BudgetExhaustedPartialResult { reason, .. }, Locale::Zh) => format!(
-            "抱歉，预算已用尽（{reason}），但已保留部分结果供下次续跑\
-             （{iterations} 次迭代，{tool_calls} 次工具调用）。"
-        ),
-        (TerminateReason::BudgetExhaustedPartialResult { reason, .. }, Locale::En) => format!(
-            "Sorry, the budget was exhausted ({reason}); partial result \
-             preserved for resume ({iterations} iterations, \
-             {tool_calls} tool calls)."
-        ),
-
-        (TerminateReason::ReactiveCompactExhausted, Locale::Zh) => format!(
-            "抱歉，上下文已超出窗口，自动压缩后仍无法恢复（{iterations} 次迭代）。\n\
-             请精简历史或新开会话。"
-        ),
-        (TerminateReason::ReactiveCompactExhausted, Locale::En) => format!(
-            "Sorry, the prompt exceeded the model's context window and reactive \
-             compaction did not recover it ({iterations} iterations).\n\
-             Trim the conversation history or start a new session."
-        ),
-
-        // Completed, Cancelled and Failed should never reach here — callers
-        // gate on `is_hit_limit()`, which is false for all three. Fall back to
-        // a generic so we never panic in prod.
-        // (`TerminateReason` is `#[non_exhaustive]` for downstream crates but
-        // exhaustive within this crate — a new variant added in dispatch.rs
-        // will force this match to be updated.)
-        //
-        // `Failed` gets no message of its own, deliberately. This function has
-        // exactly one caller, on the flow's SUCCESS arm
-        // (`helpers::run_dispatch_and_drain_classified`, after
-        // `handle.completion` yielded `Ok(Ok(outcome))`), while `Failed` is
-        // only ever written when the run returned `Err`. Prose written for it
-        // here could not be reached by anyone — which is the exact shape of
-        // the `ReactiveCompactExhausted` message below, whose bilingual advice
-        // no user ever saw. The failure's real text rides the `RunError` frame.
-        (
-            TerminateReason::Completed | TerminateReason::Cancelled | TerminateReason::Failed,
-            Locale::Zh,
-        ) => {
-            format!("抱歉，会话提前结束（{iterations} 次迭代，{tool_calls} 次工具调用）。")
+        TerminateReason::StopHookHalt { reason } => {
+            aleph_i18n::errors::halt_stop_hook_halt(locale.0, reason)
         }
-        (
-            TerminateReason::Completed | TerminateReason::Cancelled | TerminateReason::Failed,
-            Locale::En,
-        ) => format!(
-            "Sorry, the session ended early ({iterations} iterations, \
-             {tool_calls} tool calls)."
+        TerminateReason::MaxOutputTokensExhausted => {
+            aleph_i18n::errors::halt_max_output_tokens_exhausted(
+                locale.0,
+                &iterations.to_string(),
+                &tool_calls.to_string(),
+            )
+        }
+        TerminateReason::DiminishingReturns => aleph_i18n::errors::halt_diminishing_returns(
+            locale.0,
+            &iterations.to_string(),
+            &tool_calls.to_string(),
         ),
+        TerminateReason::BudgetExhaustedPartialResult { reason, .. } => {
+            aleph_i18n::errors::halt_budget_exhausted_partial_result(
+                locale.0,
+                &iterations.to_string(),
+                reason,
+                &tool_calls.to_string(),
+            )
+        }
+        TerminateReason::ReactiveCompactExhausted => {
+            aleph_i18n::errors::halt_reactive_compact_exhausted(locale.0, &iterations.to_string())
+        }
+        TerminateReason::Completed | TerminateReason::Cancelled | TerminateReason::Failed => {
+            aleph_i18n::errors::halt_failed(
+                locale.0,
+                &iterations.to_string(),
+                &tool_calls.to_string(),
+            )
+        }
     }
 }
 
@@ -1180,97 +939,32 @@ mod tests {
         assert!(ReceiptKind::Unreachable.is_transient());
     }
 
-    /// G12 — source-level: neither `Limit::Total` receipt arm (Zh or En) ever
-    /// formats a dollar figure. Structurally near-impossible today — the
-    /// `Limit::Total` pattern binds no numeric field, so `spent`/`limit`
-    /// simply are not in scope inside that arm — but pinned as a source scan
-    /// so a future refactor that pulls a number into scope (e.g. reads it
-    /// off some other field in the outer error) cannot silently make the
-    /// wrong figure formattable again. See `Limit::Total`'s own doc for why
-    /// the machine-wide number must never reach this text.
-    ///
-    /// Scans only the production prefix (before `#[cfg(test)]`) with comment
-    /// lines stripped, so this guard's own rule text — which necessarily
-    /// contains the same needles it searches for — can never match itself
-    /// and pass vacuously.
+    /// G12: the shared ceiling never discloses spending amounts.
     #[test]
-    fn no_limit_total_receipt_arm_formats_a_dollar_figure() {
-        let full = include_str!("i18n.rs").replace('\r', "");
-        let src = crate::utils::source_scan::strip_comment_lines(
-            &crate::utils::source_scan::production_prefix(&full),
-        );
-        assert!(
-            !src.trim().is_empty(),
-            "scan read nothing; the split point moved"
-        );
-
-        // Whitespace-insensitive by construction. These arm heads used to sit
-        // on one line and this guard searched for that exact line; a routine
-        // `cargo fmt` wrapped them across five lines and the literal silently
-        // stopped matching. Reading tokens instead of layout means the next
-        // reformat cannot blind it, and each body is bounded by the arm's own
-        // closing brace rather than by a fixed indent or a line count.
-        let flat: String = src.split_whitespace().collect::<Vec<_>>().join("");
-        let bytes = flat.as_bytes();
-
-        let mut checked = 0;
-        for (locale_tag, locale_pat) in [("Zh", "Locale::Zh"), ("En", "Locale::En")] {
-            let mut body = None;
-            let mut cursor = 0usize;
-            while let Some(rel) = flat[cursor..].find("ReceiptKind::SpendExhausted{") {
-                let head_start = cursor + rel;
-                let rel_arrow = flat[head_start..]
-                    .find("=>{")
-                    .expect("a match arm head always reaches its own `=> {`");
-                let head = &flat[head_start..head_start + rel_arrow];
-                cursor = head_start + rel_arrow + "=>{".len();
-                // A real arm head is ~100 chars. Anything longer means this
-                // occurrence was a construction site and the `=>{` we found
-                // belongs to some later arm, so its text proves nothing.
-                if head.len() > 200 || !head.contains("Limit::Total") || !head.contains(locale_pat)
-                {
-                    continue;
-                }
-                // Every brace in these bodies is balanced (`{}` placeholders
-                // included), so depth returns to zero exactly at the arm's own
-                // terminus — the unit's syntactic end, not a guessed window.
-                let mut depth = 1usize;
-                let mut i = cursor;
-                while i < bytes.len() && depth > 0 {
-                    match bytes[i] {
-                        b'{' => depth += 1,
-                        b'}' => depth -= 1,
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                assert_eq!(depth, 0, "{locale_tag} Limit::Total arm body never closes");
-                // `i - 1` indexes the closing `}`; an ASCII byte can never be
-                // the interior of a multi-byte char, so this stays on a
-                // boundary even though the Zh body is not ASCII.
-                body = Some(&flat[cursor..i - 1]);
-                break;
-            }
-            let body =
-                body.unwrap_or_else(|| panic!("{locale_tag} Limit::Total receipt arm not found"));
-            assert!(
-                !body.is_empty(),
-                "{locale_tag} Limit::Total arm body scanned empty; the bound moved"
-            );
-            assert!(
-                !body.contains('$'),
-                "{locale_tag} Limit::Total arm must never render a dollar figure:\n{body}"
-            );
-            assert!(
-                !body.contains("{spent") && !body.contains("{limit"),
-                "{locale_tag} Limit::Total arm interpolated a spend number:\n{body}"
-            );
-            checked += 1;
+    fn shared_receipt_only_accepts_the_reset_instant() {
+        let display = ReceiptKind::SpendExhausted {
+            limit: Limit::Total,
+            reset_ms: 0,
         }
+        .display();
         assert_eq!(
-            checked, 2,
-            "expected exactly two Limit::Total arms (Zh + En)"
+            serde_json::to_value(display).unwrap(),
+            serde_json::json!({"message_id": "errors.receipt_total", "message_args": {"reset": format_reset_instant(0)}})
         );
+        for locale in [Locale::En, Locale::Zh] {
+            let receipt = t(
+                Msg::ErrReceipt(ReceiptKind::SpendExhausted {
+                    limit: Limit::Total,
+                    reset_ms: 0,
+                }),
+                locale,
+            );
+            assert_eq!(
+                receipt,
+                aleph_i18n::errors::receipt_total(locale.0, &format_reset_instant(0))
+            );
+            assert!(!receipt.contains('$'));
+        }
     }
 
     /// An English-locale deployment must not receive Chinese error text — the
@@ -1369,5 +1063,81 @@ mod tests {
             "a protocol bucket with no producing ReceiptKind is unreachable; \
              a ReceiptKind with no bucket cannot be rendered by any client"
         );
+    }
+}
+
+#[cfg(test)]
+mod i18n_delivery {
+    use super::*;
+
+    #[test]
+    fn snapshot_precedes_config_and_only_absence_defaults_to_chinese() {
+        assert_eq!(resolve_delivery_locale(None, None).tag(), "zh-Hans");
+        for tag in ["zh", "zh-Hans", "ZH_cn"] {
+            assert_eq!(
+                resolve_delivery_locale(Some(tag), Some("en")).tag(),
+                "zh-Hans"
+            );
+        }
+        assert_eq!(
+            resolve_delivery_locale(Some("unknown"), Some("zh")).tag(),
+            "en"
+        );
+        assert_eq!(resolve_delivery_locale(None, Some("unknown")).tag(), "en");
+        assert_eq!(resolve_delivery_locale(None, Some("en-US")).tag(), "en");
+    }
+
+    #[test]
+    fn approval_and_channel_receipts_are_independent_across_consumers() {
+        let render = |locale| {
+            let kind = ReceiptKind::Timeout;
+            (
+                t(Msg::PlanApproveLabel, locale),
+                t(Msg::ErrReceipt(kind), locale),
+                kind.code(),
+            )
+        };
+        let en = std::thread::spawn(move || render(Locale::En));
+        let zh = render(resolve_delivery_locale(Some("zh"), Some("en")));
+        let en = en.join().unwrap();
+        assert!(zh.0.contains("批准") && en.0.contains("Approve"));
+        assert!(zh.1.contains("超时") && en.1.contains("timed out"));
+        assert_eq!(en.2, zh.2);
+        assert_eq!(en.2, "TIMEOUT");
+    }
+
+    #[test]
+    fn legacy_diagnostic_round_trips_without_exposing_additional_arguments() {
+        use aleph_protocol::events::StreamEvent;
+        let raw = "upstream <timeout> {count} / 原文";
+        let legacy = serde_json::json!({"type":"run_error", "run_id":"r", "seq":1, "error": raw});
+        let event: StreamEvent = serde_json::from_value(legacy).unwrap();
+        let encoded = serde_json::to_value(event).unwrap();
+        assert_eq!(encoded["error"], raw);
+        assert!(encoded["error_code"].is_null());
+        let kind = classify_error_text("api key sk-private was rejected");
+        let receipt = StreamEvent::RunError {
+            run_id: "r".into(),
+            seq: 2,
+            error: t(Msg::ErrReceipt(kind), Locale::En),
+            receipt: kind.display(),
+            error_code: Some(kind.code().into()),
+        };
+        let wire = serde_json::to_value(receipt).unwrap();
+        assert_eq!(wire["error_code"], kind.code());
+        assert!(!wire.to_string().contains("sk-private"));
+        assert!(wire.get("message_args").is_none());
+    }
+
+    #[test]
+    fn direct_content_is_interpolated_once() {
+        let question = "<a> {question} {count}";
+        for locale in [Locale::Zh, Locale::En] {
+            assert!(t(Msg::BtwPromoted { question }, locale).ends_with(question));
+            let reason = TerminateReason::StopHookHalt {
+                reason: question.to_owned(),
+            };
+            assert!(render_loop_halt(&reason, 0, 0, locale).contains(question));
+        }
     }
 }

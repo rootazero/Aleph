@@ -705,13 +705,8 @@ async fn deliver_to_channel(
 
 /// Bilingual note prepended to a cron run's persisted output when the
 /// requested agent was missing and the run fell back to the default agent.
-/// Kept as a fixed bilingual string because the executor has no panel i18n
-/// context.
 fn fallback_note(requested: &str) -> String {
-    format!(
-        "原 agent '{requested}' 不存在，已回退到 main / \
-         Agent '{requested}' not found, fell back to main"
-    )
+    aleph_i18n::notifications::agent_fallback(crate::gateway::i18n::delivery_locale(), requested)
 }
 
 /// Prepend [`fallback_note`] to a run's output. When the run produced no text,

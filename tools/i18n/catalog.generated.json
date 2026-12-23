@@ -2419,6 +2419,74 @@
     "devices.panel.the_outcome_is_unknown_refresh_devices_before_changing_credentials_again": {},
     "devices.panel.this_device_must_pair_again_to_reconnect": {},
     "devices.panel.unable_to_copy": {},
+    "errors.halt_budget_exhausted_partial_result": {
+      "iterations": "string",
+      "reason": "string",
+      "tool_calls": "string"
+    },
+    "errors.halt_consecutive_failure_cap": {
+      "consecutive": "string",
+      "iterations": "string",
+      "tool_calls": "string"
+    },
+    "errors.halt_context_budget_exhausted": {
+      "iterations": "string"
+    },
+    "errors.halt_diminishing_returns": {
+      "iterations": "string",
+      "tool_calls": "string"
+    },
+    "errors.halt_empty_response_exhausted": {
+      "iterations": "string"
+    },
+    "errors.halt_failed": {
+      "iterations": "string",
+      "tool_calls": "string"
+    },
+    "errors.halt_hit_max_iterations": {
+      "tool_calls": "string",
+      "used": "string"
+    },
+    "errors.halt_max_output_tokens_exhausted": {
+      "iterations": "string",
+      "tool_calls": "string"
+    },
+    "errors.halt_reactive_compact_exhausted": {
+      "iterations": "string"
+    },
+    "errors.halt_stall_timeout": {
+      "elapsed_ms": "string",
+      "iterations": "string",
+      "tool_calls": "string"
+    },
+    "errors.halt_stop_hook_halt": {
+      "reason": "string"
+    },
+    "errors.halt_turn_timeout": {
+      "elapsed_ms": "string",
+      "iterations": "string",
+      "phase": "string"
+    },
+    "errors.halt_verifier_veto": {
+      "iterations": "string",
+      "vetos": "string"
+    },
+    "errors.receipt_agent_busy": {},
+    "errors.receipt_auth": {},
+    "errors.receipt_cancelled": {},
+    "errors.receipt_delivery_unconfirmed": {},
+    "errors.receipt_failed": {},
+    "errors.receipt_per_user": {
+      "limit": "string",
+      "reset": "string",
+      "spent": "string"
+    },
+    "errors.receipt_rate_limited": {},
+    "errors.receipt_timeout": {},
+    "errors.receipt_total": {
+      "reset": "string"
+    },
+    "errors.receipt_unreachable": {},
     "errors.run_stopped": {
       "reason": "string"
     },
@@ -3522,6 +3590,209 @@
       "error": "string"
     },
     "native.window": {},
+    "notifications.abandoned_message": {
+      "reason": "string"
+    },
+    "notifications.abandoned_run": {
+      "reason": "string"
+    },
+    "notifications.agent_fallback": {
+      "requested": "string"
+    },
+    "notifications.approval_command": {
+      "command": "string",
+      "cwd": "string"
+    },
+    "notifications.approval_default": {},
+    "notifications.approval_denied": {
+      "summary": "string"
+    },
+    "notifications.approval_expired": {},
+    "notifications.approval_granted": {},
+    "notifications.approval_initiator": {},
+    "notifications.approval_many": {},
+    "notifications.approval_missing_initiator": {},
+    "notifications.approval_none": {},
+    "notifications.approval_once": {
+      "summary": "string"
+    },
+    "notifications.approval_operator": {},
+    "notifications.approval_reason": {
+      "reason": "string"
+    },
+    "notifications.approval_rejected": {},
+    "notifications.approval_session": {
+      "summary": "string"
+    },
+    "notifications.approval_timeout": {},
+    "notifications.approval_tool": {
+      "menu": "string",
+      "reason": "string",
+      "summary": "string",
+      "tool": "string"
+    },
+    "notifications.authority_changed": {},
+    "notifications.available_commands": {},
+    "notifications.btw_nothing_to_promote": {},
+    "notifications.btw_promoted": {
+      "question": "string"
+    },
+    "notifications.canvas_content": {},
+    "notifications.canvas_frame": {},
+    "notifications.clarify_cancelled": {},
+    "notifications.clarify_no_channel_question": {},
+    "notifications.clarify_private_channel_reply": {},
+    "notifications.clarify_reply_free_text": {},
+    "notifications.clarify_reply_pick_many": {},
+    "notifications.clarify_reply_pick_one": {},
+    "notifications.command_disabled": {
+      "command": "string"
+    },
+    "notifications.decision_allow_always": {},
+    "notifications.decision_allow_once": {},
+    "notifications.decision_allow_session": {},
+    "notifications.decision_allowed_always": {},
+    "notifications.decision_allowed_once": {},
+    "notifications.decision_allowed_session": {},
+    "notifications.decision_denied": {},
+    "notifications.decision_deny": {},
+    "notifications.delivery_unknown": {},
+    "notifications.goal_blocked": {},
+    "notifications.goal_halted": {
+      "reason": "string"
+    },
+    "notifications.group_commands": {},
+    "notifications.group_disabled": {},
+    "notifications.group_dropped": {
+      "names": "string"
+    },
+    "notifications.group_ended": {},
+    "notifications.group_error": {
+      "e": "string"
+    },
+    "notifications.group_failed": {
+      "e": "string"
+    },
+    "notifications.group_inactive": {},
+    "notifications.group_limit": {
+      "max_rounds": "string"
+    },
+    "notifications.group_missing": {
+      "session_id": "string"
+    },
+    "notifications.group_round_error": {
+      "e": "string"
+    },
+    "notifications.group_started": {
+      "names": "string",
+      "session": "string",
+      "topic": "string"
+    },
+    "notifications.group_stopped": {},
+    "notifications.group_topic": {
+      "topic": "string"
+    },
+    "notifications.group_unavailable": {},
+    "notifications.group_unconfigured": {},
+    "notifications.lost_input": {
+      "head": "string",
+      "when": "string"
+    },
+    "notifications.menu_always": {},
+    "notifications.menu_deny": {},
+    "notifications.menu_once": {},
+    "notifications.menu_session": {},
+    "notifications.missing_agent": {
+      "agent": "string"
+    },
+    "notifications.more_options": {
+      "count": "string"
+    },
+    "notifications.namespace": {
+      "namespace": "string"
+    },
+    "notifications.new_session_started": {
+      "topic_suffix": "string"
+    },
+    "notifications.no_active_run": {},
+    "notifications.open_panel": {},
+    "notifications.plan_approve_label": {},
+    "notifications.plan_approve_prompt": {},
+    "notifications.plan_objective_lead": {},
+    "notifications.plan_reject_label": {},
+    "notifications.plan_revise_label": {},
+    "notifications.progress": {
+      "content": "string"
+    },
+    "notifications.progress_failures": {
+      "consecutive": "string"
+    },
+    "notifications.progress_veto": {
+      "vetos": "string"
+    },
+    "notifications.queued_messages_dropped": {
+      "count": "string"
+    },
+    "notifications.resume_interrupted_crash": {},
+    "notifications.resume_interrupted_old": {},
+    "notifications.resume_refused": {},
+    "notifications.resume_study": {},
+    "notifications.resume_unanswered_crash": {},
+    "notifications.resume_unanswered_old": {},
+    "notifications.router_help": {},
+    "notifications.run_stopped": {},
+    "notifications.stop_failed": {},
+    "notifications.stream_answer": {},
+    "notifications.stream_assemble": {},
+    "notifications.stream_details": {},
+    "notifications.stream_lookup": {},
+    "notifications.subcommands": {},
+    "notifications.surface_approve": {},
+    "notifications.surface_ask": {},
+    "notifications.surface_complete": {},
+    "notifications.surface_finished": {},
+    "notifications.surface_reply": {},
+    "notifications.surface_tool": {},
+    "notifications.swarm_budget": {},
+    "notifications.swarm_started": {
+      "id": "string"
+    },
+    "notifications.telecom.private_checking_notice": {},
+    "notifications.telecom.private_incomplete_notice": {},
+    "notifications.telecom.public_busy_notice": {},
+    "notifications.telecom.public_over_spend_notice": {},
+    "notifications.tool_edit": {},
+    "notifications.tool_exec": {},
+    "notifications.tool_fetch": {},
+    "notifications.tool_list": {},
+    "notifications.tool_memory": {},
+    "notifications.tool_read": {},
+    "notifications.tool_search": {},
+    "notifications.tool_think": {},
+    "notifications.tool_write": {},
+    "notifications.unknown_command": {
+      "command": "string",
+      "suggestions": "string"
+    },
+    "notifications.voice_details": {
+      "failures": "string",
+      "provider": "string",
+      "status": "string",
+      "voice": "string"
+    },
+    "notifications.voice_disable": {},
+    "notifications.voice_enable": {},
+    "notifications.voice_enabled": {},
+    "notifications.voice_mode": {
+      "status": "string"
+    },
+    "notifications.voice_off": {},
+    "notifications.voice_on": {},
+    "notifications.voice_status": {},
+    "notifications.workflow_approval": {},
+    "notifications.workflow_started": {
+      "id": "string"
+    },
     "operations.panel.all": {},
     "operations.panel.checking_runtimes": {},
     "operations.panel.close": {},

@@ -963,6 +963,7 @@ impl ExecutionAdapter for CapturingAdapter {
                     run_id: request.run_id.clone(),
                     seq: 0,
                     error,
+                    receipt: Default::default(),
                     error_code: None,
                     session_key: None,
                 },
@@ -1805,7 +1806,9 @@ async fn an_unclaimed_btw_is_swallowed_by_the_did_you_mean_helper() {
     );
     let replies = rig.replies_so_far();
     assert!(
-        replies.iter().any(|r| r.contains("Unknown command")),
+        replies
+            .iter()
+            .any(|r| r.contains("未知命令") || r.contains("Unknown command")),
         "the router neither ran the agent nor answered: {replies:?}"
     );
 }

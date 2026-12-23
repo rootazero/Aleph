@@ -25,11 +25,11 @@ impl InboundMessageRouter {
         &self,
         msg: &InboundMessage,
     ) -> Result<(), RoutingError> {
+        let locale = self.resolve_locale().await.0;
         if self.group_chat_orch.is_none() || self.group_chat_executor.is_none() {
             let reply = OutboundMessage::text(
                 msg.conversation_id.as_str(),
-                "🎭 Group chat is not enabled in this deployment / 本部署未启用群聊。\n\
-                 Start an Aleph server with a chat provider configured to use it.",
+                aleph_i18n::notifications::group_unconfigured(locale),
             );
             let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
             return Ok(());
@@ -40,7 +40,7 @@ impl InboundMessageRouter {
                 Err(e) => {
                     let error_msg = OutboundMessage::text(
                         msg.conversation_id.as_str(),
-                        format!("Group chat error: {e}"),
+                        aleph_i18n::notifications::group_error(locale, &e.to_string()),
                     );
                     let _ = self.send_inbound_reply(&msg.channel_id, error_msg).await;
                     return Ok(());
@@ -51,11 +51,7 @@ impl InboundMessageRouter {
         // say so instead of dropping the message on the floor.
         let usage_msg = OutboundMessage::text(
             msg.conversation_id.as_str(),
-            "🎭 Group chat commands / 群聊命令：\n\
-             /groupchat start --preset id1,id2 [--role \"Name: prompt\"] [--topic \"...\"] <message>\n\
-             /groupchat continue <session_id> <message>\n\
-             /groupchat mention <session_id> <message with @persona_id>\n\
-             /groupchat end [session_id]",
+            aleph_i18n::notifications::group_commands(locale),
         );
         let _ = self.send_inbound_reply(&msg.channel_id, usage_msg).await;
         Ok(())
@@ -71,6 +67,7 @@ impl InboundMessageRouter {
         &self,
         msg: &InboundMessage,
     ) -> Option<Result<(), String>> {
+        let locale = self.resolve_locale().await.0;
         if let Some(config) = &self.app_config {
             let config = config.read().await;
             if !config.execution.group_chat_enabled
@@ -78,7 +75,7 @@ impl InboundMessageRouter {
             {
                 return DefaultGroupChatCommandParser
                     .parse_group_chat_command(&msg.text)
-                    .map(|_| Err("Group chat is disabled".to_owned()));
+                    .map(|_| Err(aleph_i18n::notifications::group_disabled(locale)));
             }
         }
         let work = self.run_group_chat(msg);
@@ -91,13 +88,13 @@ impl InboundMessageRouter {
                 Err(_) => {
                     return DefaultGroupChatCommandParser
                         .parse_group_chat_command(&msg.text)
-                        .map(|_| Err("Group chat unavailable".to_owned()))
+                        .map(|_| Err(aleph_i18n::notifications::group_unavailable(locale)))
                 }
             };
             return guard
                 .run(work)
                 .await
-                .unwrap_or_else(|_| Some(Err("Group chat stopped".to_owned())));
+                .unwrap_or_else(|_| Some(Err(aleph_i18n::notifications::group_stopped(locale))));
         }
         work.await
     }
@@ -235,6 +232,7 @@ impl InboundMessageRouter {
         topic: String,
         initial_message: String,
     ) -> Result<(), String> {
+        let locale = self.resolve_locale().await.0;
         let channel_id = msg.channel_id.as_str().to_string();
         let conversation_id = msg.conversation_id.as_str().to_string();
 
@@ -274,13 +272,13 @@ impl InboundMessageRouter {
         let topic_line = if topic.is_empty() {
             String::new()
         } else {
-            format!("\nTopic: {topic}")
+            aleph_i18n::notifications::group_topic(locale, &topic)
         };
-        let start_msg = format!(
-            "🎭 Group chat started!\nParticipants: {}{}\nSession: {}\n\nSend messages to continue, /groupchat end to finish.",
-            participant_names.join(", "),
-            topic_line,
-            session_id,
+        let start_msg = aleph_i18n::notifications::group_started(
+            locale,
+            &participant_names.join(", "),
+            &session_id.to_string(),
+            &topic_line,
         );
         let outbound = OutboundMessage::text(&conversation_id, start_msg);
         let _ = self.send_inbound_reply(&msg.channel_id, outbound).await;
@@ -298,7 +296,7 @@ impl InboundMessageRouter {
                 Err(e) => {
                     let err_msg = OutboundMessage::text(
                         &conversation_id,
-                        format!("Round execution failed: {e}"),
+                        aleph_i18n::notifications::group_failed(locale, &e.to_string()),
                     );
                     let _ = self.send_inbound_reply(&msg.channel_id, err_msg).await;
                 }
@@ -324,13 +322,14 @@ impl InboundMessageRouter {
         conversation_key: &str,
         session_id_hint: &str,
     ) -> Result<(), String> {
+        let locale = self.resolve_locale().await.0;
         // Determine which session to end: explicit session_id or the active one
         let session_id = if session_id_hint.is_empty() {
             let sessions = self.active_group_sessions.lock().await;
             sessions
                 .get(conversation_key)
                 .cloned()
-                .ok_or_else(|| "No active group chat in this conversation".to_string())?
+                .ok_or_else(|| aleph_i18n::notifications::group_inactive(locale))?
         } else {
             session_id_hint.to_string()
         };
@@ -341,13 +340,16 @@ impl InboundMessageRouter {
         {
             let handle = {
                 let orch_guard = orch.lock().await;
-                orch_guard
-                    .get_session(&session_id)
-                    .ok_or_else(|| format!("Session not found: {session_id}"))?
+                orch_guard.get_session(&session_id).ok_or_else(|| {
+                    aleph_i18n::notifications::group_missing(locale, &session_id.to_string())
+                })?
             };
             let session = handle.lock().await;
             if !session_visible_to_conversation(&session, msg) {
-                return Err(format!("Session not found: {session_id}"));
+                return Err(aleph_i18n::notifications::group_missing(
+                    locale,
+                    &session_id.to_string(),
+                ));
             }
         }
 
@@ -361,7 +363,10 @@ impl InboundMessageRouter {
             let mut session = handle.lock().await;
             session.end();
         } else {
-            return Err(format!("Session not found: {session_id}"));
+            return Err(aleph_i18n::notifications::group_missing(
+                locale,
+                &session_id.to_string(),
+            ));
         }
 
         // Remove from active tracking
@@ -371,7 +376,10 @@ impl InboundMessageRouter {
         }
 
         // Send end notification
-        let outbound = OutboundMessage::text(msg.conversation_id.as_str(), "🎭 Group chat ended.");
+        let outbound = OutboundMessage::text(
+            msg.conversation_id.as_str(),
+            aleph_i18n::notifications::group_ended(locale),
+        );
         let _ = self.send_inbound_reply(&msg.channel_id, outbound).await;
 
         info!(
@@ -394,11 +402,12 @@ impl InboundMessageRouter {
         user_message: &str,
         targets: &[String],
     ) -> Result<(), String> {
+        let locale = self.resolve_locale().await.0;
         let (session_handle, max_rounds) = {
             let orch_guard = orch.lock().await;
-            let handle = orch_guard
-                .get_session(session_id)
-                .ok_or_else(|| format!("Session not found: {session_id}"))?;
+            let handle = orch_guard.get_session(session_id).ok_or_else(|| {
+                aleph_i18n::notifications::group_missing(locale, &session_id.to_string())
+            })?;
             (handle, orch_guard.max_rounds())
         };
 
@@ -410,7 +419,10 @@ impl InboundMessageRouter {
         // ENDS the session, so an unchecked foreign id could kill somebody
         // else's group chat and learn from the distinct error that it existed.
         if !session_visible_to_conversation(&session, msg) {
-            return Err(format!("Session not found: {session_id}"));
+            return Err(aleph_i18n::notifications::group_missing(
+                locale,
+                &session_id.to_string(),
+            ));
         }
 
         // Check round limit
@@ -434,7 +446,7 @@ impl InboundMessageRouter {
             }
             let outbound = OutboundMessage::text(
                 msg.conversation_id.as_str(),
-                format!("🎭 Group chat ended (max {max_rounds} rounds reached)."),
+                aleph_i18n::notifications::group_limit(locale, &max_rounds.to_string()),
             );
             let _ = self.send_inbound_reply(&msg.channel_id, outbound).await;
             return Ok(());
@@ -452,7 +464,7 @@ impl InboundMessageRouter {
             Err(e) => {
                 let err_msg = OutboundMessage::text(
                     msg.conversation_id.as_str(),
-                    format!("Round failed: {e}"),
+                    aleph_i18n::notifications::group_round_error(locale, &e.to_string()),
                 );
                 let _ = self.send_inbound_reply(&msg.channel_id, err_msg).await;
             }
@@ -467,6 +479,7 @@ impl InboundMessageRouter {
         msg: &InboundMessage,
         messages: &[crate::group_chat::GroupChatMessage],
     ) {
+        let locale = self.resolve_locale().await.0;
         for gc_msg in messages {
             let text = format!("**[{}]**: {}", gc_msg.speaker.name(), gc_msg.content);
             let outbound = OutboundMessage::text(msg.conversation_id.as_str(), text);
@@ -479,9 +492,9 @@ impl InboundMessageRouter {
             // final message of the round. Without this the mentioner's only
             // trace was a log line — the mention silently reached nobody.
             if !gc_msg.dropped_targets.is_empty() {
-                let note = format!(
-                    "⚠️ Mentioned but not included in this round: {}",
-                    gc_msg.dropped_targets.join(", ")
+                let note = aleph_i18n::notifications::group_dropped(
+                    locale,
+                    &gc_msg.dropped_targets.join(", "),
                 );
                 let outbound = OutboundMessage::text(msg.conversation_id.as_str(), note);
                 if let Err(e) = self.send_inbound_reply(&msg.channel_id, outbound).await {
