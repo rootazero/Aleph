@@ -7,9 +7,6 @@
     "reload_security_settings_and_discard_draft": "重新载入安全设置并放弃草稿",
     "refresh_security_settings": "刷新安全设置",
     "gateway_access": "Gateway 访问",
-    "gateway_binds_to": "Gateway 绑定到",
-    "loopback_only": "仅回环地址",
-    "all_networks": "所有网络",
     "outbound_request_protection": "出站请求保护",
     "reset_security_draft": "重置安全设置草稿",
     "save_security_settings": "保存安全设置",
@@ -89,6 +86,8 @@
     "critical": "严重",
     "block": "阻止",
     "warn": "警告",
-    "off": "关闭"
+    "off": "关闭",
+    "gateway_loopback": "Gateway 仅绑定到回环地址。",
+    "gateway_all_networks": "Gateway 绑定到所有网络。"
   }
 }

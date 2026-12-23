@@ -190,7 +190,7 @@ function TeamReport(props: { report: TeamUsage; t: Translator }) {
         <Text class="text-xs text-muted-foreground">{t("usage.panel.estimated_cost")}</Text>
         <Text class="text-lg font-semibold text-foreground">{costLabel(total().cost)}</Text>
         <If when={total().cost}>{(cost) => <CostCoverage cost={cost()} t={t} />}</If>
-        <Text class="text-xs text-muted-foreground">{t("usage.panel.cache_reads_reported_for_value1_calls", { value1: String(formatCount(total().cache_reported_calls ?? 0)) })}</Text>
+        <Text class="text-xs text-muted-foreground">{t("usage.panel.cache_read_calls", { count: total().cache_reported_calls ?? 0 })}</Text>
       </View>
     </If>
     <View class="gap-2">

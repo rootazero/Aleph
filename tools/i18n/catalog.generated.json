@@ -3698,7 +3698,6 @@
     },
     "security.panel.admin": {},
     "security.panel.alias": {},
-    "security.panel.all_networks": {},
     "security.panel.allow_private_networks": {},
     "security.panel.allowed_hosts": {},
     "security.panel.apply_the_changes_to_gateway_access_or_outbound_protection": {},
@@ -3740,7 +3739,8 @@
     "security.panel.enable_outbound_protection": {},
     "security.panel.enable_sandbox_rate_limits": {},
     "security.panel.gateway_access": {},
-    "security.panel.gateway_binds_to": {},
+    "security.panel.gateway_all_networks": {},
+    "security.panel.gateway_loopback": {},
     "security.panel.high": {},
     "security.panel.identity_number": {},
     "security.panel.label_action": {
@@ -3773,7 +3773,6 @@
     },
     "security.panel.leak_pattern": {},
     "security.panel.leak_patterns": {},
-    "security.panel.loopback_only": {},
     "security.panel.low": {},
     "security.panel.max_requests": {},
     "security.panel.maximum_redirects": {},
@@ -4538,8 +4537,8 @@
     "usage.panel.cache_creation": {},
     "usage.panel.cache_hit_rate": {},
     "usage.panel.cache_read": {},
-    "usage.panel.cache_reads_reported_for_value1_calls": {
-      "value1": "string"
+    "usage.panel.cache_read_calls": {
+      "count": "integer"
     },
     "usage.panel.calls": {},
     "usage.panel.calls_total": {},

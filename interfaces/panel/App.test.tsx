@@ -1763,11 +1763,11 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
 });
 
-test("Dashboard team runs uses Core totals and ignores an out-of-order time filter", async () => {
+test("i18n_review_metrics Dashboard team runs uses Core totals and ignores an out-of-order time filter", async () => {
   const counts = { call_count: 2, input_tokens: 50, output_tokens: 30, cache_read_tokens: 20,
     cache_creation_tokens: 0, reasoning_tokens: 15, cache_hit_ratio: 0 };
   const report = (team_id: string, tag: string) => ({ team_id, mode: "team_runs", member_count: 1,
-    total: { ...counts, context_tokens: 100, cache_reported_calls: 1,
+    total: { ...counts, context_tokens: 100, cache_reported_calls: tag === "all-runs" ? 1 : 2,
       cost: { usd: 0, complete_calls: 1, partial_calls: 0, unpriced_calls: 1,
         rate_basis: { configured: 1, direct: 0, vendor_inferred: 0 } } },
     per_agent: [{ ...counts, agent_id: tag }],
@@ -1796,6 +1796,7 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
   await app.press("label:Usage scope");
   await app.press("Team runs");
   await app.waitFor("all-runs");
+  expect(app.shows("Cache reads reported for 1 call")).toBe(true);
   expect(rpcParams(app, "teams.usage").at(-1)).toEqual({ team_id: "ops", mode: "team_runs" });
   expect(app.shows("≥ $0.00")).toBe(true);
   expect(app.shows("Estimated cost · —")).toBe(true);
@@ -1815,6 +1816,7 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
     await app.waitFor("Last 30 days");
     await app.press("Last 30 days");
     await app.waitFor("thirty-day-runs");
+    expect(app.shows("Cache reads reported for 2 calls")).toBe(true);
     sevenDays.resolve();
     await previous;
     expect(app.shows("seven-day-runs")).toBe(false);
@@ -3561,7 +3563,7 @@ test("Security form edits rule rows, limits, and built-in PII in one save", asyn
   });
 });
 
-test("i18n_security_switch Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+test("i18n_security_switch i18n_review_metrics Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
   let outcome = "regex";
   const app = await openSecurity({
     [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
@@ -3581,6 +3583,7 @@ test("i18n_security_switch Security invalid, conflicting, and readback failures 
   await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.waitFor("最大重定向次数必须是 0 至 255 之间的整数。");
+  expect(app.shows("Gateway 仅绑定到回环地址。")).toBe(true);
   expect(app.value("label:最大重定向次数")).toBe("256");
   await app.setLocaleSettings({ languages: ["en-US"] });
   await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");

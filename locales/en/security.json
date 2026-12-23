@@ -7,9 +7,6 @@
     "reload_security_settings_and_discard_draft": "Reload security settings and discard draft",
     "refresh_security_settings": "Refresh security settings",
     "gateway_access": "Gateway access",
-    "gateway_binds_to": "Gateway binds to",
-    "loopback_only": "loopback only",
-    "all_networks": "all networks",
     "outbound_request_protection": "Outbound request protection",
     "reset_security_draft": "Reset security draft",
     "save_security_settings": "Save security settings",
@@ -89,6 +86,8 @@
     "critical": "Critical",
     "block": "Block",
     "warn": "Warn",
-    "off": "Off"
+    "off": "Off",
+    "gateway_loopback": "Gateway binds to loopback only.",
+    "gateway_all_networks": "Gateway binds to all networks."
   }
 }

@@ -129,8 +129,8 @@ export function GatewaySecurity(props: { sdk: PanelSdk; t: Translator }) {
     <If when={!!status()}>{() => <PanelStatus message={status()} />}</If>
     <If when={draft() !== null}>{() => <View class="gap-4">
       <PanelSection title={t("security.panel.gateway_access")}>
-        <Text class="text-sm text-foreground">{t("security.panel.gateway_binds_to")} {current().network === "localhost"
-          ? t("security.panel.loopback_only") : t("security.panel.all_networks")}.</Text>
+        <Text class="text-sm text-foreground">{current().network === "localhost"
+          ? t("security.panel.gateway_loopback") : t("security.panel.gateway_all_networks")}</Text>
         <PanelRow><PanelAction disabled={editingDisabled()}
           label={current().network === "localhost" ? t("security.panel.use_all_networks") : t("security.panel.use_loopback_only")}
           onPress={() => change({ network: current().network === "localhost" ? "allnetworks" : "localhost" })} /></PanelRow>

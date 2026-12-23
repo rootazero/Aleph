@@ -23,7 +23,6 @@
     "provider_tariff": "供应商费率",
     "vendor_reference": "厂商参考费率",
     "estimated_cost": "估算费用",
-    "cache_reads_reported_for_value1_calls": "{value1} 次调用报告了缓存读取量",
     "token_breakdown": "Token 明细",
     "reasoning_within_output": "输出中的推理",
     "value1_share_of_reported_token_categories": "{value1}在报告的 Token 类别中的占比",
@@ -90,6 +89,10 @@
     "resource_utilization": "资源利用率",
     "value1_cpu_count_logical_cores": "{value1}% · {cpu_count} 个逻辑核心",
     "memory": "内存",
-    "disk": "磁盘"
+    "disk": "磁盘",
+    "cache_read_calls": {
+      "$plural": "count",
+      "other": "{count} 次调用报告了缓存读取量"
+    }
   }
 }

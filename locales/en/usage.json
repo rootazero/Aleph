@@ -23,7 +23,6 @@
     "provider_tariff": "provider tariff",
     "vendor_reference": "vendor reference",
     "estimated_cost": "Estimated cost",
-    "cache_reads_reported_for_value1_calls": "Cache reads reported for {value1} calls",
     "token_breakdown": "Token Breakdown",
     "reasoning_within_output": "Reasoning within output",
     "value1_share_of_reported_token_categories": "{value1} share of reported token categories",
@@ -90,6 +89,11 @@
     "resource_utilization": "Resource utilization",
     "value1_cpu_count_logical_cores": "{value1}% · {cpu_count} logical cores",
     "memory": "Memory",
-    "disk": "Disk"
+    "disk": "Disk",
+    "cache_read_calls": {
+      "$plural": "count",
+      "one": "Cache reads reported for {count} call",
+      "other": "Cache reads reported for {count} calls"
+    }
   }
 }

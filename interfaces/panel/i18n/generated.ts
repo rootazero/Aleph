@@ -2892,7 +2892,6 @@ export type Args = {
   "security.panel.add_action_name": { "action_name": string };
   "security.panel.admin": undefined;
   "security.panel.alias": undefined;
-  "security.panel.all_networks": undefined;
   "security.panel.allow_private_networks": undefined;
   "security.panel.allowed_hosts": undefined;
   "security.panel.apply_the_changes_to_gateway_access_or_outbound_protection": undefined;
@@ -2927,7 +2926,8 @@ export type Args = {
   "security.panel.enable_outbound_protection": undefined;
   "security.panel.enable_sandbox_rate_limits": undefined;
   "security.panel.gateway_access": undefined;
-  "security.panel.gateway_binds_to": undefined;
+  "security.panel.gateway_all_networks": undefined;
+  "security.panel.gateway_loopback": undefined;
   "security.panel.high": undefined;
   "security.panel.identity_number": undefined;
   "security.panel.label_action": { "label": string };
@@ -2941,7 +2941,6 @@ export type Args = {
   "security.panel.label_severity": { "label": string };
   "security.panel.leak_pattern": undefined;
   "security.panel.leak_patterns": undefined;
-  "security.panel.loopback_only": undefined;
   "security.panel.low": undefined;
   "security.panel.max_requests": undefined;
   "security.panel.maximum_redirects": undefined;
@@ -3617,7 +3616,7 @@ export type Args = {
   "usage.panel.cache_creation": undefined;
   "usage.panel.cache_hit_rate": undefined;
   "usage.panel.cache_read": undefined;
-  "usage.panel.cache_reads_reported_for_value1_calls": { "value1": string };
+  "usage.panel.cache_read_calls": { "count": number };
   "usage.panel.calls": undefined;
   "usage.panel.calls_total": undefined;
   "usage.panel.checking": undefined;
@@ -23981,13 +23980,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "别名";
         }
         throw new RangeError("Unknown locale");
-      case "security.panel.all_networks":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "all networks";
-          case "zh-Hans": return "所有网络";
-        }
-        throw new RangeError("Unknown locale");
       case "security.panel.allow_private_networks":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -24226,11 +24218,18 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "Gateway 访问";
         }
         throw new RangeError("Unknown locale");
-      case "security.panel.gateway_binds_to":
+      case "security.panel.gateway_all_networks":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Gateway binds to";
-          case "zh-Hans": return "Gateway 绑定到";
+          case "en": return "Gateway binds to all networks.";
+          case "zh-Hans": return "Gateway 绑定到所有网络。";
+        }
+        throw new RangeError("Unknown locale");
+      case "security.panel.gateway_loopback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway binds to loopback only.";
+          case "zh-Hans": return "Gateway 仅绑定到回环地址。";
         }
         throw new RangeError("Unknown locale");
       case "security.panel.high":
@@ -24322,13 +24321,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Leak patterns";
           case "zh-Hans": return "泄露规则";
-        }
-        throw new RangeError("Unknown locale");
-      case "security.panel.loopback_only":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "loopback only";
-          case "zh-Hans": return "仅回环地址";
         }
         throw new RangeError("Unknown locale");
       case "security.panel.low":
@@ -29056,11 +29048,11 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "缓存读取";
         }
         throw new RangeError("Unknown locale");
-      case "usage.panel.cache_reads_reported_for_value1_calls":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+      case "usage.panel.cache_read_calls":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Cache reads reported for " + String(args["value1"]) + " calls";
-          case "zh-Hans": return String(args["value1"]) + " 次调用报告了缓存读取量";
+          case "en": return (args["count"] === 1) ? "Cache reads reported for " + String(args["count"]) + " call" : "Cache reads reported for " + String(args["count"]) + " calls";
+          case "zh-Hans": return String(args["count"]) + " 次调用报告了缓存读取量";
         }
         throw new RangeError("Unknown locale");
       case "usage.panel.calls":
