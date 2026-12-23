@@ -1725,6 +1725,52 @@ export type Args = {
   "common.wizard.timeout": undefined;
   "common.wizard.unavailable": undefined;
   "common.wizard.welcome": undefined;
+  "dashboard.panel.a_client_connected": undefined;
+  "dashboard.panel.a_client_disconnected": undefined;
+  "dashboard.panel.agent_run_completed": undefined;
+  "dashboard.panel.agent_run_failed": undefined;
+  "dashboard.panel.agent_trace": undefined;
+  "dashboard.panel.approval_expired": undefined;
+  "dashboard.panel.approval_requested": undefined;
+  "dashboard.panel.approval_resolved": undefined;
+  "dashboard.panel.back_to_dashboard_menu": undefined;
+  "dashboard.panel.clear_activity": undefined;
+  "dashboard.panel.cron": undefined;
+  "dashboard.panel.dashboard": undefined;
+  "dashboard.panel.dashboard_menu": undefined;
+  "dashboard.panel.dashboard_navigation": undefined;
+  "dashboard.panel.disconnect_from_gateway": undefined;
+  "dashboard.panel.heartbeat": undefined;
+  "dashboard.panel.heartbeat_tab": undefined;
+  "dashboard.panel.local_gateway_desktop_ipc": undefined;
+  "dashboard.panel.no_recent_activity": undefined;
+  "dashboard.panel.open_agent_trace": undefined;
+  "dashboard.panel.open_extensions": undefined;
+  "dashboard.panel.open_gateway_logs": undefined;
+  "dashboard.panel.open_heartbeat": undefined;
+  "dashboard.panel.open_overview_home": undefined;
+  "dashboard.panel.open_runtimes": undefined;
+  "dashboard.panel.open_scheduled_jobs": undefined;
+  "dashboard.panel.open_sessions": undefined;
+  "dashboard.panel.open_subagents": undefined;
+  "dashboard.panel.open_usage": undefined;
+  "dashboard.panel.overview": undefined;
+  "dashboard.panel.project_updated": undefined;
+  "dashboard.panel.recent_activity": undefined;
+  "dashboard.panel.reconnect_gateway": undefined;
+  "dashboard.panel.runtimes": undefined;
+  "dashboard.panel.scheduled_job_updated": undefined;
+  "dashboard.panel.scheduled_tasks": undefined;
+  "dashboard.panel.server_logs": undefined;
+  "dashboard.panel.session_wakeup_updated": undefined;
+  "dashboard.panel.session_wakeups": undefined;
+  "dashboard.panel.session_wakeups_tab": undefined;
+  "dashboard.panel.sessions": undefined;
+  "dashboard.panel.subagent_tree_updated": undefined;
+  "dashboard.panel.subagents": undefined;
+  "dashboard.panel.tasks": undefined;
+  "dashboard.panel.usage": undefined;
+  "dashboard.panel.view_all_logs": undefined;
   "errors.run_stopped": { "reason": string };
   "errors.terminate.budget_exhausted_partial_result": undefined;
   "errors.terminate.cancelled": undefined;
@@ -15764,6 +15810,328 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Welcome to Aleph";
           case "zh-Hans": return "欢迎使用 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.a_client_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A client connected";
+          case "zh-Hans": return "客户端已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.a_client_disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A client disconnected";
+          case "zh-Hans": return "客户端已断开";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.agent_run_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent run completed";
+          case "zh-Hans": return "Agent 运行已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.agent_run_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent run failed";
+          case "zh-Hans": return "Agent 运行失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.agent_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent Trace";
+          case "zh-Hans": return "Agent 追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.approval_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval expired";
+          case "zh-Hans": return "审批已过期";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.approval_requested":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval requested";
+          case "zh-Hans": return "收到审批请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.approval_resolved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval resolved";
+          case "zh-Hans": return "审批已处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.back_to_dashboard_menu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to Dashboard menu";
+          case "zh-Hans": return "返回仪表盘菜单";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.clear_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear activity";
+          case "zh-Hans": return "清除活动";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.cron":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cron";
+          case "zh-Hans": return "Cron";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.dashboard":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dashboard";
+          case "zh-Hans": return "仪表盘";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.dashboard_menu":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dashboard menu";
+          case "zh-Hans": return "仪表盘菜单";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.dashboard_navigation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dashboard navigation";
+          case "zh-Hans": return "仪表盘导航";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.disconnect_from_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnect from Gateway";
+          case "zh-Hans": return "断开 Gateway 连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.heartbeat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Heartbeat";
+          case "zh-Hans": return "心跳";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.heartbeat_tab":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Heartbeat tab";
+          case "zh-Hans": return "心跳页签";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.local_gateway_desktop_ipc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local Gateway · Desktop IPC";
+          case "zh-Hans": return "本地 Gateway · 桌面 IPC";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.no_recent_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recent activity";
+          case "zh-Hans": return "暂无近期活动";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_agent_trace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Agent Trace";
+          case "zh-Hans": return "Agent 追踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_extensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Extensions";
+          case "zh-Hans": return "打开扩展";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_gateway_logs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Gateway logs";
+          case "zh-Hans": return "服务器日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_heartbeat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Heartbeat";
+          case "zh-Hans": return "打开 Heartbeat";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_overview_home":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open overview home";
+          case "zh-Hans": return "概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open runtimes";
+          case "zh-Hans": return "运行时";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_scheduled_jobs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open scheduled jobs";
+          case "zh-Hans": return "计划任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open sessions";
+          case "zh-Hans": return "会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open subagents";
+          case "zh-Hans": return "子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.open_usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open usage";
+          case "zh-Hans": return "用量";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Overview";
+          case "zh-Hans": return "概览";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.project_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project updated";
+          case "zh-Hans": return "项目已更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.recent_activity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recent activity";
+          case "zh-Hans": return "近期活动";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.reconnect_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnect Gateway";
+          case "zh-Hans": return "重新连接 Gateway";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.runtimes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Runtimes";
+          case "zh-Hans": return "运行时";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.scheduled_job_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Scheduled job updated";
+          case "zh-Hans": return "定时任务已更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.scheduled_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Scheduled Tasks";
+          case "zh-Hans": return "计划任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.server_logs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Server Logs";
+          case "zh-Hans": return "服务器日志";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.session_wakeup_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeup updated";
+          case "zh-Hans": return "会话唤醒已更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.session_wakeups":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeups";
+          case "zh-Hans": return "会话唤醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.session_wakeups_tab":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session wakeups tab";
+          case "zh-Hans": return "会话唤醒页签";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sessions";
+          case "zh-Hans": return "会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.subagent_tree_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagent tree updated";
+          case "zh-Hans": return "子 Agent 树已更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.subagents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subagents";
+          case "zh-Hans": return "子 Agent";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tasks";
+          case "zh-Hans": return "计划任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.usage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Usage";
+          case "zh-Hans": return "用量";
+        }
+        throw new RangeError("Unknown locale");
+      case "dashboard.panel.view_all_logs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View all logs";
+          case "zh-Hans": return "查看全部日志";
         }
         throw new RangeError("Unknown locale");
       case "errors.run_stopped":

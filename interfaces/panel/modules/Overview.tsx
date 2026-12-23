@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { FilterFocusRegistration } from "../shell/ListFilter";
 import { NavigationRow, PANEL_DIVIDER, PANEL_NAVIGATION, PANEL_PAGE_BODY, PaneFrame, PanelAction, PanelTabs } from "../ui";
@@ -23,14 +24,14 @@ import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 const SECTIONS = [
-  { key: "overview", icon: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
-  { key: "sessions", icon: "sessions", en: "Sessions", zh: "会话", action: "Open sessions" },
-  { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
-  { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
-  { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
-  { key: "logs", icon: "logs", en: "Server Logs", zh: "服务器日志", action: "Open Gateway logs" },
-  { key: "runtimes", icon: "runtimes", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
-  { key: "usage", icon: "usage", en: "Usage", zh: "用量", action: "Open usage" },
+  { key: "overview", icon: "overview", label: (t: Translator) => t("dashboard.panel.overview"), action: (t: Translator) => t("dashboard.panel.open_overview_home") },
+  { key: "sessions", icon: "sessions", label: (t: Translator) => t("dashboard.panel.sessions"), action: (t: Translator) => t("dashboard.panel.open_sessions") },
+  { key: "trace", icon: "trace", label: (t: Translator) => t("dashboard.panel.agent_trace"), action: (t: Translator) => t("dashboard.panel.open_agent_trace") },
+  { key: "subagents", icon: "teams", label: (t: Translator) => t("dashboard.panel.subagents"), action: (t: Translator) => t("dashboard.panel.open_subagents") },
+  { key: "jobs", icon: "schedule", label: (t: Translator) => t("dashboard.panel.scheduled_tasks"), action: (t: Translator) => t("dashboard.panel.open_scheduled_jobs") },
+  { key: "logs", icon: "logs", label: (t: Translator) => t("dashboard.panel.server_logs"), action: (t: Translator) => t("dashboard.panel.open_gateway_logs") },
+  { key: "runtimes", icon: "runtimes", label: (t: Translator) => t("dashboard.panel.runtimes"), action: (t: Translator) => t("dashboard.panel.open_runtimes") },
+  { key: "usage", icon: "usage", label: (t: Translator) => t("dashboard.panel.usage"), action: (t: Translator) => t("dashboard.panel.open_usage") },
 ] as const;
 
 function scheduledSection(section: DashboardSection) {
@@ -39,7 +40,7 @@ function scheduledSection(section: DashboardSection) {
 
 type TaskTab = "cron" | "wakeups" | "heartbeat";
 
-function Tasks(props: { t: import("../i18n").Translator; sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null; entry: () => DashboardSection }) {
+function Tasks(props: { t: Translator; sdk: PanelSdk; initialAgentId: () => string | null; entry: () => DashboardSection }) {
   const entryTab = (): TaskTab => props.entry() === "heartbeat" ? "heartbeat" : "cron";
   const tab = signal<TaskTab>(entryTab());
   effect(() => { tab.set(entryTab()); });
@@ -53,10 +54,10 @@ function Tasks(props: { t: import("../i18n").Translator; sdk: PanelSdk; chinese:
   return (
     <View class="min-h-0 flex-1">
       <View class={`border-b ${PANEL_DIVIDER} px-3`}>
-        <PanelTabs label={props.chinese() ? "计划任务" : "Tasks"} selected={tab()} select={tab.set} items={[
-          { key: "cron", label: "Cron" },
-          { key: "wakeups", label: props.chinese() ? "会话唤醒" : "Session wakeups", accessibilityLabel: "Session wakeups tab" },
-          { key: "heartbeat", label: props.chinese() ? "心跳" : "Heartbeat", accessibilityLabel: props.chinese() ? "心跳页签" : "Heartbeat tab" },
+        <PanelTabs label={props.t("dashboard.panel.tasks")} selected={tab()} select={tab.set} items={[
+          { key: "cron", label: props.t("dashboard.panel.cron") },
+          { key: "wakeups", label: props.t("dashboard.panel.session_wakeups"), accessibilityLabel: props.t("dashboard.panel.session_wakeups_tab") },
+          { key: "heartbeat", label: props.t("dashboard.panel.heartbeat"), accessibilityLabel: props.t("dashboard.panel.heartbeat_tab") },
         ]} />
       </View>
       <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} t={props.t} initialAgentId={takeLandingAgent} /></If>
@@ -67,29 +68,29 @@ function Tasks(props: { t: import("../i18n").Translator; sdk: PanelSdk; chinese:
 }
 
 function OverviewHome(props: {
-  t: import("../i18n").Translator;
+  t: Translator;
   sdk: PanelSdk; chinese: () => boolean; open: (next: DashboardSection) => void;
   restart: LocalRestart; reconnect: () => void; disconnect: () => Promise<void>;
 }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const { t } = props;
 
   return (
     <Scroll class="flex-1" scrollbar>
       <View class={PANEL_PAGE_BODY}>
         <DashboardMetrics sdk={props.sdk} t={props.t}
           afterInitialRead={() => <DashboardScheduledActivity sdk={props.sdk} t={props.t} />} />
-        <DashboardActivity sdk={props.sdk} chinese={props.chinese} openLogs={() => props.open("logs")} />
+        <DashboardActivity sdk={props.sdk} t={props.t} openLogs={() => props.open("logs")} />
         <View class="flex-row flex-wrap items-start gap-2">
           <If when={platform.os === "web"}>
-            <PanelAction onPress={props.reconnect} label={t("Reconnect Gateway", "重新连接 Gateway")} />
+            <PanelAction onPress={props.reconnect} label={t("dashboard.panel.reconnect_gateway")} />
           </If>
           <If when={props.sdk.connection().can_disconnect === true}>
-            <PanelAction onPress={() => void props.disconnect()} label={t("Disconnect from Gateway", "断开 Gateway 连接")} />
+            <PanelAction onPress={() => void props.disconnect()} label={t("dashboard.panel.disconnect_from_gateway")} />
           </If>
           <LocalRestartButton restart={props.restart} chinese={props.chinese} />
           <MemoryExport sdk={props.sdk} t={props.t} />
-          <PanelAction onPress={() => props.open("heartbeat")} label={t("Open Heartbeat", "打开 Heartbeat")} />
-          <PanelAction onPress={() => props.open("extensions")} label={t("Open Extensions", "打开扩展")} />
+          <PanelAction onPress={() => props.open("heartbeat")} label={t("dashboard.panel.open_heartbeat")} />
+          <PanelAction onPress={() => props.open("extensions")} label={t("dashboard.panel.open_extensions")} />
         </View>
       </View>
     </Scroll>
@@ -97,7 +98,7 @@ function OverviewHome(props: {
 }
 
 export function Overview(props: {
-  t: import("../i18n").Translator;
+  t: Translator;
   sdk: PanelSdk;
   route?: () => PanelRoute | null;
   setSidebarContent?: SetWorkbenchSidebarContent;
@@ -146,19 +147,19 @@ export function Overview(props: {
   effect(() => { if (page() === "trace") props.clearTraceAlerts(); });
 
   const navigation = (workbench: boolean) => (
-    <View role="navigation" accessibilityLabel={props.chinese() ? "仪表盘导航" : "Dashboard navigation"}
+    <View role="navigation" accessibilityLabel={props.t("dashboard.panel.dashboard_navigation")}
       class={`min-h-0 ${workbench ? "flex-1" : `${PANEL_NAVIGATION} ${compact() ? "w-full" : "w-52"}`}`}>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-1 p-3">
           <If when={!compact()}>
-            <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "仪表盘" : "Dashboard"}</Text>
+            <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.t("dashboard.panel.dashboard")}</Text>
           </If>
           <Each of={SECTIONS} key={(item) => item.key}>
-            {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
+            {(item) => <NavigationRow label={item().action(props.t)}
               density={props.density()} selected={item().key === "jobs" ? scheduledSection(page()) : page() === item().key}
               onPress={() => open(item().key)}>
               <WorkbenchIcon name={item().icon} />
-              <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
+              <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{item().label(props.t)}</Text>
               <If when={item().key === "trace" && props.traceAlertCount() > 0}>
                 <Text class="text-xs font-semibold text-destructive">{props.traceAlertCount()}</Text>
               </If>
@@ -172,7 +173,7 @@ export function Overview(props: {
             <ConnectionBadge connection={sdk.connection} chinese={props.chinese} />
           </If>
           <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint === "desktop-ipc"
-            ? (props.chinese() ? "本地 Gateway · 桌面 IPC" : "Local Gateway · Desktop IPC")
+            ? (props.t("dashboard.panel.local_gateway_desktop_ipc"))
             : sdk.connection().endpoint}</Text>
         </View>
       </If>
@@ -198,8 +199,8 @@ export function Overview(props: {
             <View class={`shrink-0 border-b ${PANEL_DIVIDER} px-3 py-1`}>
               <PanelAction tone="quiet" class="self-start" onPress={() => open("dashboard")}
                 label={page() === "overview"
-                  ? (props.chinese() ? "仪表盘菜单" : "Dashboard menu")
-                  : (props.chinese() ? "返回仪表盘菜单" : "Back to Dashboard menu")} />
+                  ? (props.t("dashboard.panel.dashboard_menu"))
+                  : (props.t("dashboard.panel.back_to_dashboard_menu"))} />
             </View>
           </If>
           <If when={page() === "overview"}><OverviewHome t={props.t} sdk={sdk} chinese={props.chinese} open={open}
@@ -208,7 +209,7 @@ export function Overview(props: {
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
           <If when={scheduledSection(page())}>
-            <Tasks t={props.t} sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
+            <Tasks t={props.t} sdk={sdk} initialAgentId={activeLandingAgent} entry={page} />
           </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} t={props.t} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} t={props.t}

@@ -238,7 +238,7 @@ test("Scheduled Tasks keeps the list and selection across compact Back and resiz
   expect(app.shows("Schedule · Every 60 seconds")).toBe(true);
 });
 
-test("Dashboard shows a real zero and only records admitted activity topics", async () => {
+test("i18n_dashboard_switch Dashboard shows a real zero and only records admitted activity topics", async () => {
   const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => ({ active_total: 0 }) }) } });
   await app.waitFor("Active tasks");
   await app.waitFor("0");
@@ -246,6 +246,12 @@ test("Dashboard shows a real zero and only records admitted activity topics", as
   await app.host.send("aleph.event", { topic: "presence.joined", data: { timestamp: 1755000000000 } });
   await app.waitFor("A client connected");
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "fixture-run" } });
+  await app.waitFor("Agent run completed");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:清除活动");
+  await app.waitFor("客户端已连接");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Clear activity");
   await app.waitFor("Agent run completed");
   expect(app.shows("Private stream chunk")).toBe(false);
   await app.press("Clear activity");
