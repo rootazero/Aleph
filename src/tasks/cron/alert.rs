@@ -1,36 +1,49 @@
+use crate::gateway::i18n::Locale;
 use crate::tasks::cron::config::{CronJob, FailureAlertConfig};
 use crate::tasks::shared::alert::FailureStreak;
+use aleph_i18n::notifications;
 
-/// Render the noun phrase that opens a cron failure alert.
-///
-/// Shared with the permanent-failure message built by `phase3_writeback`, so
-/// both variants of the alert name the job the same way.
-#[must_use]
-pub fn alert_subject(job: &CronJob) -> String {
-    format!("Cron job '{}' ({})", job.name, job.id)
-}
-
-/// Check if a failure alert should be sent. Returns alert message if conditions met.
-///
-/// Thin adapter over [`crate::tasks::shared::alert::should_send_alert`] — the
-/// gate itself is shared with heartbeat; only the projection from `CronJob`
-/// lives here.
+/// Preserve the original English alert API for callers without a run snapshot.
 #[must_use]
 pub fn should_send_alert(
     job: &CronJob,
     alert_config: &FailureAlertConfig,
     now_ms: i64,
 ) -> Option<String> {
-    crate::tasks::shared::alert::should_send_alert(
-        &alert_subject(job),
-        FailureStreak {
-            consecutive_errors: job.state.consecutive_errors,
-            last_alert_at_ms: job.state.last_failure_alert_at_ms,
-            last_error: job.state.last_error.as_deref(),
-        },
-        alert_config,
-        now_ms,
-    )
+    failure_message(job, alert_config, now_ms, false, Locale::En)
+}
+
+/// Permanent failures bypass the shared threshold and cooldown.
+pub(super) fn failure_message(
+    job: &CronJob,
+    alert_config: &FailureAlertConfig,
+    now_ms: i64,
+    permanent: bool,
+    locale: Locale,
+) -> Option<String> {
+    let streak = FailureStreak {
+        consecutive_errors: job.state.consecutive_errors,
+        last_alert_at_ms: job.state.last_failure_alert_at_ms,
+        last_error: job.state.last_error.as_deref(),
+    };
+    if !permanent && !streak.is_due(alert_config, now_ms) {
+        return None;
+    }
+    let error = streak.last_error.map_or_else(
+        || notifications::cron_error_unknown(locale.0),
+        str::to_owned,
+    );
+    Some(if permanent {
+        notifications::cron_permanent_failure(locale.0, &error, &job.id, &job.name)
+    } else {
+        notifications::cron_failure(
+            locale.0,
+            &streak.consecutive_errors.to_string(),
+            &error,
+            &job.id,
+            &job.name,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -62,6 +75,17 @@ mod tests {
                 headers: None,
             },
         }
+    }
+
+    #[test]
+    fn i18n_cron_alert_keeps_error_and_name_verbatim() {
+        let mut job = make_test_job("job-2");
+        job.name = "<daily>{error}".into();
+        job.state.last_error = Some("upstream {name}".into());
+        let msg = failure_message(&job, &make_alert_config(), 0, true, Locale::Zh).unwrap();
+        assert!(msg.contains("不再重试"));
+        assert!(msg.contains("<daily>{error}"));
+        assert!(msg.contains("upstream {name}"));
     }
 
     #[test]

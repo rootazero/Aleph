@@ -3648,6 +3648,18 @@
     "notifications.command_disabled": {
       "command": "string"
     },
+    "notifications.cron_error_unknown": {},
+    "notifications.cron_failure": {
+      "count": "string",
+      "error": "string",
+      "id": "string",
+      "name": "string"
+    },
+    "notifications.cron_permanent_failure": {
+      "error": "string",
+      "id": "string",
+      "name": "string"
+    },
     "notifications.decision_allow_always": {},
     "notifications.decision_allow_once": {},
     "notifications.decision_allow_session": {},

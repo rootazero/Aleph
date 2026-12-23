@@ -1,4 +1,7 @@
 {
+  "cron_failure": "定时任务“{name}”（{id}）已连续失败 {count} 次。最近一次错误：{error}",
+  "cron_permanent_failure": "定时任务“{name}”（{id}）已永久失败，不再重试。最近一次错误：{error}",
+  "cron_error_unknown": "未知",
   "new_session_started": "新对话已开始{topic_suffix}",
   "run_stopped": "⏹ 已停止当前任务。",
   "no_active_run": "当前没有正在执行的任务。",

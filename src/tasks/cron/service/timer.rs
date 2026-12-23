@@ -37,7 +37,7 @@ use crate::sync_primitives::Arc;
 
 use crate::tasks::cron::config::{ExecutionResult, JobSnapshot, RunStatus};
 use crate::tasks::cron::service::concurrency::{
-    phase1_mark_due_jobs, phase3_writeback, PendingAlert,
+    phase1_mark_due_jobs, phase3_writeback_with_locale, PendingAlert,
 };
 use crate::tasks::cron::service::state::ServiceState;
 use crate::tasks::shared::clock::Clock;
@@ -147,7 +147,7 @@ pub async fn on_timer_tick<C: Clock>(
 
     debug!(count = snapshots.len(), "timer tick: found due jobs");
 
-    for snapshot in snapshots {
+    for mut snapshot in snapshots {
         let state = Arc::clone(state);
         let executor = Arc::clone(executor);
         let semaphore = Arc::clone(semaphore);
@@ -171,6 +171,16 @@ pub async fn on_timer_tick<C: Clock>(
                 }
             };
 
+            // A queued job may wait behind another run while settings change.
+            let configured = match state.app_config.get() {
+                Some(config) => config.read().await.general.language.clone(),
+                None => None,
+            };
+            let locale = crate::gateway::i18n::resolve_delivery_locale(
+                snapshot.locale.as_deref(),
+                configured.as_deref(),
+            );
+            snapshot.locale = Some(locale.tag().to_owned());
             let marked_at = snapshot.marked_at;
             let trigger_source = snapshot.trigger_source;
             // Catch a panic in the executor so the (id, result) contract stays
@@ -197,6 +207,7 @@ pub async fn on_timer_tick<C: Clock>(
                 &state,
                 &job_id,
                 result,
+                locale,
                 alert_dispatcher.as_ref(),
                 change_emitter.as_ref(),
             )
@@ -218,15 +229,17 @@ async fn writeback_one<C: Clock>(
     state: &Arc<ServiceState<C>>,
     job_id: &str,
     result: ExecutionResult,
+    locale: crate::gateway::i18n::Locale,
     alert_dispatcher: Option<&AlertDispatcherFn>,
     change_emitter: Option<&ChangeEmitterFn>,
 ) {
     let batch = [(job_id.to_string(), result)];
-    let alerts = match phase3_writeback(
+    let alerts = match phase3_writeback_with_locale(
         &state.store,
         state.clock.as_ref(),
         &batch,
         state.config.notify_on_failure_default,
+        Some(locale),
     )
     .await
     {
@@ -313,6 +326,52 @@ mod tests {
             retry_hint: None,
             unadmitted: false,
         }
+    }
+
+    #[tokio::test]
+    async fn i18n_cron_live_settings_are_read_per_execution() {
+        let (state, dir) = state_with_due_jobs(&["daily"]).await;
+        let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+        config.write().await.general.language = Some("zh".into());
+        state.app_config.get_or_init(|| config.clone());
+        let executor: JobExecutorFn = Arc::new(move |snapshot| {
+            let config = config.clone();
+            Box::pin(async move {
+                let locale = snapshot.locale.as_deref().unwrap();
+                let mut config = config.write().await;
+                assert_eq!(
+                    locale,
+                    if config.general.language.as_deref() == Some("zh") {
+                        "zh-Hans"
+                    } else {
+                        "en"
+                    }
+                );
+                config.general.language = Some("en".into());
+                ok_result(&snapshot)
+            })
+        });
+        let semaphore = Arc::new(Semaphore::new(1));
+        let done = Arc::new(tokio::sync::Notify::new());
+        let emitter: ChangeEmitterFn = {
+            let done = done.clone();
+            Arc::new(move |_| done.notify_one())
+        };
+        for _ in 0..2 {
+            on_timer_tick(&state, &executor, &semaphore, None, Some(&emitter))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), done.notified())
+                .await
+                .unwrap();
+            state.clock.advance(60_000);
+        }
+        let store = CronStore::load(dir.path().join("cron.db")).unwrap();
+        let runs = store.get_runs("daily", 2).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[1].locale.as_deref(), Some("zh-Hans"));
+        assert_eq!(runs[0].locale.as_deref(), Some("en"));
+        assert!(runs.iter().all(|run| run.status == "ok"));
     }
 
     /// Seed one due job per id and return the shared state.

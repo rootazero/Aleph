@@ -2765,6 +2765,9 @@ export type Args = {
   "notifications.clarify_reply_pick_many": undefined;
   "notifications.clarify_reply_pick_one": undefined;
   "notifications.command_disabled": { "command": string };
+  "notifications.cron_error_unknown": undefined;
+  "notifications.cron_failure": { "count": string, "error": string, "id": string, "name": string };
+  "notifications.cron_permanent_failure": { "error": string, "id": string, "name": string };
   "notifications.decision_allow_always": undefined;
   "notifications.decision_allow_once": undefined;
   "notifications.decision_allow_session": undefined;
@@ -24194,6 +24197,27 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "/" + String(args["command"]) + " is disabled.";
           case "zh-Hans": return "/" + String(args["command"]) + " 已禁用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.cron_error_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unknown";
+          case "zh-Hans": return "未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.cron_failure":
+        if (!args || Object.keys(args).length !== 4 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "error") || typeof args["error"] !== "string" || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cron job '" + String(args["name"]) + "' (" + String(args["id"]) + ") failed " + String(args["count"]) + " times consecutively. Last error: " + String(args["error"]);
+          case "zh-Hans": return "定时任务“" + String(args["name"]) + "”（" + String(args["id"]) + "）已连续失败 " + String(args["count"]) + " 次。最近一次错误：" + String(args["error"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.cron_permanent_failure":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "error") || typeof args["error"] !== "string" || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cron job '" + String(args["name"]) + "' (" + String(args["id"]) + ") failed permanently (no further retries scheduled). Last error: " + String(args["error"]);
+          case "zh-Hans": return "定时任务“" + String(args["name"]) + "”（" + String(args["id"]) + "）已永久失败，不再重试。最近一次错误：" + String(args["error"]);
         }
         throw new RangeError("Unknown locale");
       case "notifications.decision_allow_always":

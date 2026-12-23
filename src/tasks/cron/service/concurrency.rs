@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::sync_primitives::Arc;
 
-use crate::tasks::cron::alert::should_send_alert;
+use crate::tasks::cron::alert::failure_message;
 use crate::tasks::cron::chain;
 use crate::tasks::cron::config::{
     ExecutionResult, JobSnapshot, RunStatus, ScheduleKind, TriggerSource,
@@ -44,6 +44,7 @@ pub(crate) const TRANSIENT_ALERT_FLOOR: u32 = 5;
 /// alert should fire and packages the payload.
 #[derive(Debug, Clone)]
 pub struct PendingAlert {
+    pub locale: Option<String>,
     pub job_id: String,
     pub job_name: String,
     pub message: String,
@@ -102,6 +103,7 @@ pub async fn phase1_mark_due_jobs<C: Clock>(
         advance_next_run(job, clock);
 
         snapshots.push(JobSnapshot {
+            locale: None,
             id: job.id.clone(),
             agent_id: Some(job.agent_id.clone()),
             source_channel_id: job.source_channel_id.clone(),
@@ -157,6 +159,16 @@ pub async fn phase3_writeback<C: Clock>(
     clock: &C,
     results: &[(String, ExecutionResult)],
     notify_on_failure_default: bool,
+) -> Result<Vec<PendingAlert>, String> {
+    phase3_writeback_with_locale(store, clock, results, notify_on_failure_default, None).await
+}
+
+pub(super) async fn phase3_writeback_with_locale<C: Clock>(
+    store: &Arc<tokio::sync::Mutex<CronStore>>,
+    clock: &C,
+    results: &[(String, ExecutionResult)],
+    notify_on_failure_default: bool,
+    locale: Option<crate::gateway::i18n::Locale>,
 ) -> Result<Vec<PendingAlert>, String> {
     let mut guard = store.lock().await;
 
@@ -265,6 +277,7 @@ pub async fn phase3_writeback<C: Clock>(
             None => (None, None),
         };
         let record = CronRunRecord {
+            locale: locale.map(|l| l.tag().to_owned()),
             id: uuid::Uuid::new_v4().to_string(),
             job_id: job_id.clone(),
             trigger_source: result.trigger_source.as_str().to_string(),
@@ -388,20 +401,17 @@ pub async fn phase3_writeback<C: Clock>(
 
         // Permanent failures fire on the first error, bypassing both the
         // `after` threshold and the cooldown.
-        let msg = if bypass {
-            Some(format!(
-                "Cron job '{}' ({}) failed permanently (no further retries scheduled). \
-                 Last error: {}",
-                job.name,
-                job.id,
-                job.state.last_error.as_deref().unwrap_or("unknown")
-            ))
-        } else {
-            should_send_alert(job, &alert_cfg, now_alert)
-        };
+        let msg = failure_message(
+            job,
+            &alert_cfg,
+            now_alert,
+            bypass,
+            locale.unwrap_or(crate::gateway::i18n::Locale::En),
+        );
         if let Some(message) = msg {
             job.state.last_failure_alert_at_ms = Some(now_alert);
             pending_alerts.push(PendingAlert {
+                locale: locale.map(|l| l.tag().to_owned()),
                 job_id: job.id.clone(),
                 job_name: job.name.clone(),
                 message,

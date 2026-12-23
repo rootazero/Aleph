@@ -52,6 +52,15 @@ pub struct FailureStreak<'a> {
     pub last_error: Option<&'a str>,
 }
 
+impl FailureStreak<'_> {
+    pub(crate) fn is_due(self, alert: &FailureAlertConfig, now_ms: i64) -> bool {
+        self.consecutive_errors >= alert.after
+            && self
+                .last_alert_at_ms
+                .is_none_or(|last| now_ms.saturating_sub(last) >= alert.cooldown_ms)
+    }
+}
+
 /// Decide whether a failure alert is due, and render its message.
 ///
 /// `subject` is the caller-rendered noun phrase that opens the message, e.g.
@@ -64,13 +73,8 @@ pub fn should_send_alert(
     alert: &FailureAlertConfig,
     now_ms: i64,
 ) -> Option<String> {
-    if streak.consecutive_errors < alert.after {
+    if !streak.is_due(alert, now_ms) {
         return None;
-    }
-    if let Some(last_alert) = streak.last_alert_at_ms {
-        if now_ms.saturating_sub(last_alert) < alert.cooldown_ms {
-            return None; // Cooldown
-        }
     }
     Some(format!(
         "{subject} failed {} times consecutively. Last error: {}",
@@ -92,8 +96,10 @@ pub fn failure_alert_payload(
     task_name: &str,
     entity_id: &str,
     message: &str,
+    locale: Option<String>,
 ) -> DeliveryPayload {
     DeliveryPayload {
+        locale,
         source_type: source_type.to_string(),
         task_name: task_name.to_string(),
         // Empty placeholder required by DeliveryPayload; String::new() has no

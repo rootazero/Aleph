@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS cron_job_runs (
     delivery_status TEXT,
     created_at INTEGER NOT NULL,
     retry_category TEXT,
-    retryable INTEGER
+    retryable INTEGER,
+    locale TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_cron_runs_job_id ON cron_job_runs(job_id);
 CREATE INDEX IF NOT EXISTS idx_cron_runs_created_at ON cron_job_runs(created_at);
@@ -41,6 +42,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(CREATE_SCHEMA_SQL)
         .map_err(|e| format!("failed to create cron history schema: {e}"))?;
     ensure_column(conn, "cron_job_runs", "retry_category", "TEXT")?;
+    ensure_column(conn, "cron_job_runs", "locale", "TEXT")?;
     ensure_column(conn, "cron_job_runs", "retryable", "INTEGER")?;
     Ok(())
 }
@@ -97,6 +99,8 @@ fn ensure_column(
 /// A single cron job execution record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CronRunRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     pub id: String,
     pub job_id: String,
     pub trigger_source: String,
@@ -128,8 +132,8 @@ pub fn insert_cron_run(conn: &Connection, record: &CronRunRecord) -> Result<(), 
         "INSERT INTO cron_job_runs (
             id, job_id, trigger_source, status, started_at, ended_at,
             duration_ms, error, error_reason, output_summary, delivery_status, created_at,
-            retry_category, retryable
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            retry_category, retryable, locale
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             record.id,
             record.job_id,
@@ -145,6 +149,7 @@ pub fn insert_cron_run(conn: &Connection, record: &CronRunRecord) -> Result<(), 
             record.created_at,
             record.retry_category,
             record.retryable.map(|b| if b { 1_i64 } else { 0_i64 }),
+            record.locale,
         ],
     )
     .map_err(|e| format!("failed to insert cron run: {e}"))?;
@@ -165,7 +170,7 @@ pub fn get_cron_runs(
         .prepare(
             "SELECT id, job_id, trigger_source, status, started_at, ended_at,
                     duration_ms, error, error_reason, output_summary, delivery_status, created_at,
-                    retry_category, retryable
+                    retry_category, retryable, locale
              FROM cron_job_runs
              WHERE job_id = ?1
              ORDER BY created_at DESC
@@ -188,6 +193,7 @@ pub fn get_cron_runs(
                 output_summary: row.get(9)?,
                 delivery_status: row.get(10)?,
                 created_at: row.get(11)?,
+                locale: row.get(14)?,
                 retry_category: row.get(12)?,
                 retryable: row.get::<_, Option<i64>>(13)?.map(|v| v != 0),
             })
@@ -249,7 +255,28 @@ mod tests {
             created_at,
             retry_category: None,
             retryable: None,
+            locale: None,
         }
+    }
+
+    #[test]
+    fn i18n_cron_history_restart() {
+        let db = setup_db();
+        let legacy = make_record("a", "job", "ok", 1);
+        let mut json = serde_json::to_value(legacy).unwrap();
+        assert!(json.get("locale").is_none());
+        assert!(serde_json::from_value::<CronRunRecord>(json.clone())
+            .unwrap()
+            .locale
+            .is_none());
+        json["locale"] = "zh-Hans".into();
+        let run = serde_json::from_value(json).unwrap();
+        insert_cron_run(&db, &run).unwrap();
+        let restored = get_cron_runs(&db, "job", 1).unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored[0]).unwrap()["locale"],
+            "zh-Hans"
+        );
     }
 
     #[test]

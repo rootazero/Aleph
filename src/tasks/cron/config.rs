@@ -653,6 +653,8 @@ impl CronJob {
 /// A frozen snapshot of a job ready for execution
 #[derive(Debug, Clone)]
 pub struct JobSnapshot {
+    /// Captured once the execution acquires its permit.
+    pub locale: Option<String>,
     pub id: String,
     pub agent_id: Option<String>,
     /// Channel to deliver results to

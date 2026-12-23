@@ -2997,6 +2997,7 @@ async fn start_server_body(
                     cron_delivery_engine,
                 );
 
+            cron_state.app_config.get_or_init(|| app_config.clone());
             let cron_config = cron_state.config.clone();
             let cron_svc_handle = cron_svc.clone();
             cron_timer_handle = Some(tokio::spawn(async move {

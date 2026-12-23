@@ -651,6 +651,22 @@ impl DeliveryStore {
         Self::init(conn, config)
     }
 
+    /// Restore legacy pending sends before the first drain. Only patch the
+    /// missing stamp, preserving rendered text and any bound destination.
+    pub fn restore_locales(&self, configured: Option<&str>) -> rusqlite::Result<()> {
+        let locale = crate::gateway::i18n::resolve_delivery_locale(None, configured);
+        self.guard().execute(
+            "UPDATE outbound_deliveries
+             SET payload = json_set(payload, '$.metadata.locale', ?1)
+             WHERE CASE WHEN json_valid(payload) THEN
+                 json_type(payload, '$.metadata.locale') IS NULL
+                 AND coalesce(json_type(payload, '$.metadata'), 'object') = 'object'
+             ELSE 0 END",
+            params![locale.tag()],
+        )?;
+        Ok(())
+    }
+
     /// Open an ephemeral in-memory store (tests).
     pub fn open_in_memory(config: DeliveryQueueConfig) -> rusqlite::Result<Self> {
         let conn = Connection::open_in_memory()?;
@@ -2916,6 +2932,52 @@ mod tests {
         assert_eq!(due[0].channel_id, "telegram");
         assert_eq!(due[0].message.text, "hello");
         assert_eq!(due[0].attempts, 0);
+    }
+
+    #[test]
+    fn i18n_cron_retry_restart() {
+        use crate::gateway::i18n::resolve_delivery_locale;
+        use crate::tasks::shared::{alert::failure_alert_payload, delivery::outbound_message};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("delivery.sqlite");
+        let now = now_secs();
+        let mut configured = "zh";
+        let first = resolve_delivery_locale(None, Some(configured)).tag();
+        let alert =
+            failure_alert_payload("cron", "daily", "id", "{count} <err>", Some(first.into()));
+        configured = "en";
+        let message = outbound_message("conv-1", alert.output.clone(), alert.locale.as_deref());
+        let store = DeliveryStore::open(&path, cfg()).unwrap();
+        store
+            .enqueue_id("telegram", &message, "NotConnected", now)
+            .unwrap();
+        store
+            .enqueue_id("telegram", &msg("旧正文 {count}"), "NotConnected", now)
+            .unwrap();
+        drop(store);
+
+        let store = DeliveryStore::open(&path, cfg()).unwrap();
+        store.restore_locales(Some(configured)).unwrap();
+        let due = store.claim_due(now, 10).unwrap();
+        assert_eq!(due.len(), 2);
+        let current = due.iter().find(|r| r.message.text == alert.output).unwrap();
+        let retry = current.message.metadata["locale"].as_str();
+        let next = resolve_delivery_locale(None, Some(configured)).tag();
+        assert_eq!([first, retry, next], ["zh-Hans", "zh-Hans", "en"]);
+        let legacy = due
+            .iter()
+            .find(|r| r.message.text == "旧正文 {count}")
+            .unwrap();
+        assert_eq!(legacy.message.metadata["locale"], "en");
+        store.reschedule(legacy.id, 1, now, "NotConnected").unwrap();
+        store.mark_delivered(current.id).unwrap();
+        drop(store);
+
+        let store = DeliveryStore::open(&path, cfg()).unwrap();
+        store.restore_locales(Some("zh")).unwrap();
+        let recovered = store.claim_due(now, 1).unwrap();
+        assert_eq!(recovered[0].message.text, "旧正文 {count}");
+        assert_eq!(recovered[0].message.metadata["locale"], "en");
     }
 
     #[test]

@@ -1,4 +1,7 @@
 {
+  "cron_failure": "Cron job '{name}' ({id}) failed {count} times consecutively. Last error: {error}",
+  "cron_permanent_failure": "Cron job '{name}' ({id}) failed permanently (no further retries scheduled). Last error: {error}",
+  "cron_error_unknown": "unknown",
   "new_session_started": "New conversation started{topic_suffix}",
   "run_stopped": "⏹ Stopped the current task.",
   "no_active_run": "No task is currently running.",

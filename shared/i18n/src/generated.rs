@@ -1573,6 +1573,27 @@ pub mod notifications {
         }
     }
 
+    pub fn cron_error_unknown(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "unknown".to_owned(),
+            crate::Locale::ZhHans => "未知".to_owned(),
+        }
+    }
+
+    pub fn cron_failure(locale: crate::Locale, arg_count: &str, arg_error: &str, arg_id: &str, arg_name: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Cron job '{}' ({}) failed {} times consecutively. Last error: {}", arg_name, arg_id, arg_count, arg_error),
+            crate::Locale::ZhHans => format!("定时任务“{}”（{}）已连续失败 {} 次。最近一次错误：{}", arg_name, arg_id, arg_count, arg_error),
+        }
+    }
+
+    pub fn cron_permanent_failure(locale: crate::Locale, arg_error: &str, arg_id: &str, arg_name: &str) -> String {
+        match locale {
+            crate::Locale::En => format!("Cron job '{}' ({}) failed permanently (no further retries scheduled). Last error: {}", arg_name, arg_id, arg_error),
+            crate::Locale::ZhHans => format!("定时任务“{}”（{}）已永久失败，不再重试。最近一次错误：{}", arg_name, arg_id, arg_error),
+        }
+    }
+
     pub fn decision_allow_always(locale: crate::Locale) -> String {
         match locale {
             crate::Locale::En => "♾️ Allow Always".to_owned(),
