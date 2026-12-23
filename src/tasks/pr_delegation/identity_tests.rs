@@ -1,6 +1,6 @@
 use super::{
-    domain::{Grant, Result},
-    identity::{Action, Authority},
+    domain::{DelegationError, Grant, Result},
+    identity::{Action, Authority, Permit},
     registration::{Manifest, Registration},
     store::Store,
     transition::{Change, Command, Outcome, Row},
@@ -14,7 +14,7 @@ use crate::{
 };
 use aleph_protocol::{
     chat_handoff::SwitchAgent,
-    pr_delegation::{Draft, OperationId},
+    pr_delegation::{Draft, OperationId, Reason},
 };
 use serde_json::json;
 use std::{future::Future, time::Duration};
@@ -170,8 +170,11 @@ async fn same_name_new_instance() {
         .await
         .unwrap();
     let _replacement = connect(&mcp);
-    assert!(old_permit.validate().is_err());
-    assert!(authority.authorize(&row, Action::Read).await.is_err());
+    assert_eq!(old_permit.validate(), Err(DelegationError::ScopeMismatch));
+    assert_eq!(
+        authority.authorize(&row, Action::Read).await.err(),
+        Some(DelegationError::ScopeMismatch)
+    );
     assert!(Registration::install(&f.store, &f.manifest).is_err());
 }
 
@@ -196,7 +199,8 @@ async fn restart_recovers_only_the_same_durable_definition() {
     )
     .await
     .unwrap();
-    assert!(authority.authorize(&row, Action::Read).await.is_err());
+    let error = authority.authorize(&row, Action::Read).await.err().unwrap();
+    assert_eq!(error, DelegationError::Unavailable);
     let _live = connect(&mcp);
     authority
         .authorize(&row, Action::Read)
@@ -269,9 +273,20 @@ async fn agent_round_trip() {
         .unwrap();
         assert!(old_permit.validate().is_err());
         assert!(authority.authorize(&row, Action::Read).await.is_err());
-        assert!(as_owner(authority.authorize(&row, Action::View("alice")))
+        // The verified owner retains read access to both agents. A chat turn does not.
+        as_owner(authority.authorize(&row, Action::View("alice")))
             .await
-            .is_err());
+            .unwrap();
+        let turn = as_owner(f.chat.service().admit_turn(&f.chat.key, Some(revision + 1)))
+            .await
+            .unwrap();
+        assert!(as_owner(crate::gateway::handoff::AdmittedTurn::scope(
+            Some(turn),
+            "model".into(),
+            authority.authorize(&row, Action::View("alice"))
+        ))
+        .await
+        .is_err());
     }
     let fresh = as_owner(authority.authorize(&row, Action::Resume("alice")))
         .await
@@ -300,8 +315,14 @@ async fn disabled_source_and_wrong_receiver() {
     }
     mcp.handle
         .apply_server_activation(&[("checks".into(), false)].into());
-    assert!(permit.validate().is_err());
-    assert!(authority.authorize(&row, Action::Send).await.is_err());
+    assert_eq!(permit.validate(), Err(DelegationError::ScopeMismatch));
+    assert_eq!(
+        authority.authorize(&row, Action::Send).await.err(),
+        Some(DelegationError::ScopeMismatch)
+    );
+    assert!(as_owner(authority.authorize(&row, Action::View("alice")))
+        .await
+        .is_err());
     as_owner(authority.authorize(&row, Action::Stop("alice")))
         .await
         .unwrap();
@@ -385,7 +406,7 @@ async fn dispatch_requires_the_exact_live_catalog_attempt_and_control_version() 
     let row = f.store.get(&initial.id).unwrap();
     let permit = authority.authorize(&row, Action::Read).await.unwrap();
     publish(&live, 2, "pr_checks");
-    assert!(permit.validate().is_err());
+    assert_eq!(permit.validate(), Err(DelegationError::Unavailable));
     assert!(permit
         .dispatch(&attempt, || 1, |_, _| panic!())
         .await
@@ -427,7 +448,10 @@ async fn dispatch_requires_the_exact_live_catalog_attempt_and_control_version() 
         .is_err());
     assert!(authority.authorize(&row, Action::Read).await.is_err());
     publish(&live, 3, "other");
-    assert!(as_owner(authority.bind("alice", &f.grant)).await.is_err());
+    assert_eq!(
+        as_owner(authority.bind("alice", &f.grant)).await.err(),
+        Some(DelegationError::ScopeMismatch)
+    );
 }
 
 #[tokio::test]
@@ -443,7 +467,10 @@ async fn lost_registration_never_issues_evidence_for_an_existing_grant() {
         .unwrap()
         .execute("DELETE FROM pr_registrations WHERE role='source'", [])
         .unwrap();
-    assert!(pending.validate().is_err());
+    assert_eq!(pending.validate(), Err(DelegationError::ScopeMismatch));
+    assert!(as_owner(authority.authorize(&row, Action::View("alice")))
+        .await
+        .is_err());
     assert!(Registration::install(&f.store, &f.manifest).is_err());
 }
 
@@ -454,9 +481,16 @@ async fn revocation_between_claim_and_dispatch_prevents_executor_handoff() {
     let _live = connect(&mcp);
     let authority = f.authority(&mcp).await.unwrap();
     let row = f.confirm(&authority).await;
+    let stop = as_owner(authority.authorize(&row, Action::Stop("alice")))
+        .await
+        .unwrap();
     let Outcome::Attempt(attempt) = f.store.apply(Change::ClaimRead(row.due()), 0).unwrap() else {
         panic!()
     };
+    stop.validate().expect("progress cannot invalidate a stop");
+    as_owner(authority.authorize(&row, Action::Stop("alice")))
+        .await
+        .unwrap();
     assert!(authority.authorize(&row, Action::Read).await.is_err());
     let row = f.store.get(&row.id).unwrap();
     let permit = authority.authorize(&row, Action::Read).await.unwrap();
@@ -472,6 +506,7 @@ async fn revocation_between_claim_and_dispatch_prevents_executor_handoff() {
             1,
         )
         .unwrap();
+    assert_eq!(stop.validate(), Err(DelegationError::Conflict));
     assert!(permit
         .dispatch(&attempt, || 2, |_, _| panic!())
         .await
@@ -605,4 +640,227 @@ async fn provider_fence_during_read_submission_can_close_the_exact_session() {
         .authorize(&f.store.get(&row.id).unwrap(), Action::Read)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn chat_admission_does_not_invalidate_or_block_background_authorization() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let _live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+    let row = f.confirm(&authority).await;
+    let permit = authority.authorize(&row, Action::Read).await.unwrap();
+    let params = serde_json::from_value(
+        json!({"message":"hi", "session_key":f.chat.key.to_key_string(), "expected_revision":1}),
+    )
+    .unwrap();
+    let _admission = as_owner(f.chat.service().send(&params, &f.chat.key))
+        .await
+        .unwrap();
+    permit
+        .validate()
+        .expect("chat admission must not revoke a read");
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        authority.authorize(&row, Action::Read),
+    )
+    .await
+    .expect("authorization must not wait for chat submission")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn owner_can_read_history_without_a_live_catalog_or_writable_chat() {
+    let f = Fixture::new().await;
+    let row = {
+        let mcp = ManagerFixture::from_config(f.config.clone());
+        let _live = connect(&mcp);
+        let authority = f.authority(&mcp).await.unwrap();
+        f.confirm(&authority).await
+    };
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let authority = f.authority(&mcp).await.unwrap();
+    let view = as_owner(authority.authorize(&row, Action::View("alice")))
+        .await
+        .unwrap();
+    assert!(view.read_target().is_err());
+    f.chat
+        .sessions
+        .close_session(&f.chat.key, None)
+        .await
+        .unwrap();
+    let _live = connect(&mcp);
+    assert_eq!(
+        authority.authorize(&row, Action::Read).await.err(),
+        Some(DelegationError::ScopeMismatch)
+    );
+    as_owner(authority.authorize(&row, Action::View("alice")))
+        .await
+        .unwrap()
+        .validate()
+        .unwrap();
+    assert!(
+        f.chat
+            .agents
+            .set_allowed_users("second", Some(vec!["bob".into()]))
+            .await
+    );
+    assert!(view.validate().is_err());
+    assert!(as_owner(authority.authorize(&row, Action::View("alice")))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn resume_cannot_borrow_a_new_agents_permission_for_old_history() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let _live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+    let row = f.confirm(&authority).await;
+    let control = |version, op: &str, command| {
+        f.store
+            .apply(
+                Change::Control {
+                    principal: "alice".into(),
+                    op: OperationId(op.into()),
+                    id: row.id.clone(),
+                    version,
+                    command,
+                },
+                1,
+            )
+            .unwrap()
+    };
+    let Outcome::Projection(paused) =
+        control(row.control_version, "pause", Command::Pause(Reason::Paused))
+    else {
+        panic!()
+    };
+    as_owner(f.chat.service().switch_agent(SwitchAgent {
+        session_key: f.chat.key.to_key_string(),
+        agent_id: "main".into(),
+        expected_revision: 1,
+        request_id: "change".into(),
+    }))
+    .await
+    .unwrap();
+    let resume = as_owner(authority.authorize(&paused, Action::Resume("alice")))
+        .await
+        .unwrap();
+    let Outcome::Projection(resumed) = control(
+        paused.control_version,
+        "resume",
+        Command::Resume(resume.binding().unwrap().clone()),
+    ) else {
+        panic!()
+    };
+    assert!(
+        f.chat
+            .agents
+            .set_allowed_users("second", Some(vec!["bob".into()]))
+            .await
+    );
+    authority.authorize(&resumed, Action::Read).await.unwrap();
+    assert!(
+        as_owner(authority.authorize(&resumed, Action::View("alice")))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn owner_can_revoke_without_any_registration_after_rollback() {
+    let f = Fixture::new().await;
+    let row = {
+        let mcp = ManagerFixture::from_config(f.config.clone());
+        let _live = connect(&mcp);
+        let authority = f.authority(&mcp).await.unwrap();
+        f.confirm(&authority).await
+    };
+    f.store
+        .connect()
+        .unwrap()
+        .execute("DELETE FROM pr_registrations", [])
+        .unwrap();
+    assert!(Registration::install(&f.store, &f.manifest).is_err());
+    assert!(Permit::control(&f.store, &row, "alice").is_err());
+    assert!(as_owner(async { Permit::control(&f.store, &row, "bob") })
+        .await
+        .is_err());
+    assert!(with_verified_caller_identity(
+        Some("operator".into()),
+        Some("bob".into()),
+        true,
+        None,
+        Some("bob".into()),
+        async { Permit::control(&f.store, &row, "bob") }
+    )
+    .await
+    .is_err());
+    let stop = as_owner(async { Permit::control(&f.store, &row, "alice") })
+        .await
+        .unwrap();
+    assert!(stop.binding().is_none());
+    stop.validate().unwrap();
+    assert!(stop.read_target().is_err());
+    let Outcome::Projection(revoked) = f
+        .store
+        .apply(
+            Change::Control {
+                principal: "alice".into(),
+                op: OperationId("rollback-stop".into()),
+                id: row.id,
+                version: row.control_version,
+                command: Command::Revoke,
+            },
+            1,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        revoked.phase(),
+        aleph_protocol::pr_delegation::Phase::Revoked
+    );
+}
+
+#[tokio::test]
+async fn replaced_receiver_and_valid_non_desktop_key_are_rejected() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let _live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+    let row = f.confirm(&authority).await;
+    let mut draft = f.grant.draft().clone();
+    draft.session = f.chat.key.with_next_epoch().to_key_string();
+    assert_eq!(
+        as_owner(authority.bind("alice", &Grant::validate(draft, 0).unwrap()))
+            .await
+            .err(),
+        Some(DelegationError::ScopeMismatch)
+    );
+    let permit = authority.authorize(&row, Action::Send).await.unwrap();
+    std::fs::write(&f.manifest.receiver, b"replaced").unwrap();
+    assert_eq!(permit.validate(), Err(DelegationError::ScopeMismatch));
+    assert!(authority.authorize(&row, Action::Send).await.is_err());
+}
+
+#[tokio::test]
+async fn publishing_catalog_and_missing_agent_are_temporarily_unavailable() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let live = mcp.connect("checks", Duration::from_secs(5));
+    let authority = f.authority(&mcp).await.unwrap();
+    let error = as_owner(authority.bind("alice", &f.grant))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error, DelegationError::Unavailable);
+    publish(&live, 1, "pr_checks");
+    let row = f.confirm(&authority).await;
+    f.chat.agents.remove("second").await;
+    let error = authority.authorize(&row, Action::Read).await.err().unwrap();
+    assert_eq!(error, DelegationError::Unavailable);
 }

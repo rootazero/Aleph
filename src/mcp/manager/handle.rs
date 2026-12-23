@@ -132,34 +132,39 @@ impl McpManagerHandle {
         true
     }
 
-    /// Hold the current provider, activation, connection and catalog through synchronous enqueue.
-    pub(crate) fn with_current_catalog<T>(
+    /// A disabled or replaced definition has no authority, even when offline.
+    /// The callback receives a live binding only for a verified provider generation.
+    pub(crate) fn with_active_definition<T>(
         &self,
         id: &str,
         revision: &str,
-        enqueue: impl FnOnce(
-            &McpBinding,
-            &Arc<aleph_mcp_provider_ipc::CatalogSnapshot>,
+        check: impl FnOnce(
+            Option<&McpBinding>,
             tokio::sync::watch::Ref<'_, crate::gateway::mcp_provider::ProviderSnapshot>,
         ) -> T,
     ) -> Option<T> {
         let definitions = self.provider.definitions();
+        let row = definitions.active_persisted(id)?;
         let provider = self.provider.provider_status.borrow();
-        let row = definitions.get(id)?;
-        if row.owner != DefinitionOwner::Persisted
-            || !provider.enabled
-            || !provider.accepting
-            || provider.active_revision.as_deref() != Some(revision)
+        if !provider.enabled
+            || provider
+                .provider_revision
+                .as_deref()
+                .is_some_and(|desired| desired != revision)
+            || provider
+                .active_revision
+                .as_deref()
+                .is_some_and(|active| active != revision)
         {
             return None;
         }
-        let binding = row.live_binding(&PluginAccess::global())?;
-        if provider.generation != binding.key().provider_generation {
-            return None;
-        }
-        binding
-            .catalog
-            .with_ready(|snapshot| enqueue(binding, snapshot, provider))
+        let binding = if provider.accepting && provider.active_revision.is_some() {
+            row.live_binding(&PluginAccess::global())
+                .filter(|binding| provider.generation == binding.key().provider_generation)
+        } else {
+            None
+        };
+        Some(check(binding, provider))
     }
 
     /// Apply committed per-server admission before admitting new work.

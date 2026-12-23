@@ -15,6 +15,8 @@ pub enum DelegationError {
     InvalidSnapshot,
     #[error("PR check snapshot is outside the granted scope")]
     ScopeMismatch,
+    #[error("PR delegation service temporarily unavailable")]
+    Unavailable,
     #[error("PR delegation version or operation conflict")]
     Conflict,
     #[error("PR delegation not found")]

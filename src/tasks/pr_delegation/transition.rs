@@ -117,6 +117,10 @@ enum Mode {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Progress {
+    // Resuming changes the active binding, never the permissions needed to read earlier evidence.
+    // An empty set means a legacy row has no complete history of agents.
+    #[serde(default)]
+    pub(super) history_agents: std::collections::BTreeSet<String>,
     mode: Mode,
     errors: u32,
     pub next_read: Option<i64>,
@@ -144,6 +148,7 @@ impl Row {
             return Err(DelegationError::ScopeMismatch);
         }
         let grant = Grant::validate(grant.draft().clone(), now)?;
+        let history_agents = [binding.record().handoff.agent_id.clone()].into();
         Ok(Self {
             id: DelegationId(Uuid::new_v4().to_string()),
             grant,
@@ -153,6 +158,7 @@ impl Row {
             observation_seq: 0,
             latest: None,
             progress: Progress {
+                history_agents,
                 mode: Mode::Waiting,
                 errors: 0,
                 next_read: Some(now),
@@ -291,6 +297,11 @@ impl Row {
                 }
                 if self.remaining_reads() == 0 || self.remaining_sends() == 0 {
                     return Err(DelegationError::InvalidBudget);
+                }
+                if !self.progress.history_agents.is_empty() {
+                    self.progress
+                        .history_agents
+                        .insert(binding.record().handoff.agent_id.clone());
                 }
                 self.binding = binding;
                 Mode::Waiting

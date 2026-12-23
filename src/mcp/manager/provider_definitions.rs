@@ -97,6 +97,14 @@ impl Definitions {
         self.servers.get(id)
     }
 
+    pub(super) fn active_persisted(&self, id: &str) -> Option<&Definition> {
+        self.get(id).filter(|row| {
+            row.owner == DefinitionOwner::Persisted
+                && !row.stopped
+                && self.server_enabled.get(id) != Some(&false)
+        })
+    }
+
     pub(super) fn iter(&self) -> impl Iterator<Item = &Definition> {
         self.servers.values()
     }

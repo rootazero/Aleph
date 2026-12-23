@@ -1,17 +1,19 @@
 use super::{
     domain::{Binding, BindingRecord, DelegationError, Grant, Result},
     registration::{input_schema, Registration, TOOL},
-    store::load,
+    store::{load, Store},
     transition::{Attempt, Change, Due, Outcome, Row},
 };
 use crate::{
     gateway::{
         caller_identity::current_session_control_user,
-        handoff::{DelegationTurn, HandoffService},
+        handoff::{DelegationAccess, DelegationTurn, HandoffError, HandoffService},
+        mcp_provider::ProviderSnapshot,
         router::SessionKey,
     },
     mcp::manager::{McpBinding, McpManagerHandle},
     scope::{current_scope, ScopeAttribution, ScopeId},
+    session::events::RunHandoff,
     sync_primitives::Arc,
 };
 use aleph_mcp_provider_ipc::CatalogSnapshot;
@@ -36,27 +38,132 @@ fn owner(principal: &str) -> Result<()> {
     Ok(())
 }
 
+impl From<HandoffError> for DelegationError {
+    fn from(error: HandoffError) -> Self {
+        match error {
+            HandoffError::Unavailable => Self::Unavailable,
+            _ => Self::ScopeMismatch,
+        }
+    }
+}
+
 pub(crate) struct Authority<'a> {
-    registration: Arc<Registration>,
-    manager: McpManagerHandle,
+    source: Arc<Source>,
     handoff: &'a HandoffService,
+}
+
+struct Source {
+    registration: Registration,
+    manager: McpManagerHandle,
 }
 
 struct Lease {
     turn: DelegationTurn,
     binding: Binding,
-    source: McpBinding,
+    connection: McpBinding,
     catalog: Arc<CatalogSnapshot>,
 }
 
+enum Access {
+    Control,
+    History(Arc<Source>, DelegationAccess),
+    Live(Arc<Source>, Lease, Option<AttemptKind>),
+}
+
 pub(crate) struct Permit {
-    registration: Arc<Registration>,
-    manager: McpManagerHandle,
+    store: Store,
     due: Due,
     grant: Grant,
     original: Binding,
-    dispatch_kind: Option<AttemptKind>,
-    lease: Option<Lease>,
+    access: Access,
+}
+
+impl Source {
+    fn target(&self, principal: &str, grant: &Grant) -> Result<SessionKey> {
+        let draft = grant.draft();
+        let m = &self.registration.manifest;
+        if draft.source != m.definition.id
+            || draft.account != m.account
+            || principal != m.recipient
+            || !m.locations.contains(&draft.destination)
+        {
+            return Err(DelegationError::ScopeMismatch);
+        }
+        SessionKey::from_key_string(&draft.session)
+            .filter(|key| key.to_key_string() == draft.session)
+            .ok_or(DelegationError::InvalidTarget)
+    }
+
+    fn binding(&self, principal: &str, grant: &Grant, handoff: RunHandoff) -> Result<Binding> {
+        let m = &self.registration.manifest;
+        Binding::restore(BindingRecord {
+            principal: principal.into(),
+            scope: ScopeId::Personal(principal.into()),
+            session: grant.draft().session.clone(),
+            handoff,
+            source_instance: m.source_instance.to_string(),
+            source_version: m.source_version,
+            recipient: m.recipient.clone(),
+            destination_instance: m.destination_instance.to_string(),
+            destination_version: m.destination_version,
+        })
+    }
+
+    fn with_definition<T>(
+        &self,
+        check: impl FnOnce(
+            Option<&McpBinding>,
+            tokio::sync::watch::Ref<'_, ProviderSnapshot>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        let m = &self.registration.manifest;
+        self.registration.check_files()?;
+        self.manager
+            .with_active_definition(
+                &m.definition.id,
+                &m.provider_revision,
+                |binding, provider| {
+                    // Retirement outranks a transient disconnect, including after a failed config write.
+                    {
+                        let conn = self.registration.store.connect()?;
+                        self.registration.check(&conn)?;
+                    }
+                    check(binding, provider)
+                },
+            )
+            .ok_or(DelegationError::ScopeMismatch)?
+    }
+
+    fn with_catalog<T>(
+        &self,
+        check: impl FnOnce(
+            &McpBinding,
+            &Arc<CatalogSnapshot>,
+            tokio::sync::watch::Ref<'_, ProviderSnapshot>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        self.with_definition(|binding, provider| {
+            let binding = binding.ok_or(DelegationError::Unavailable)?;
+            binding
+                .with_ready_catalog(|catalog| {
+                    let expected = format!("{}:{TOOL}", self.registration.manifest.definition.id);
+                    let mut tools = catalog
+                        .tools
+                        .iter()
+                        .filter(|tool| tool.name == expected || tool.name == TOOL);
+                    let tool = tools.next().ok_or(DelegationError::ScopeMismatch)?;
+                    if tool.name != expected
+                        || tool.input_schema != input_schema()
+                        || tool.requires_confirmation
+                        || tools.next().is_some()
+                    {
+                        return Err(DelegationError::ScopeMismatch);
+                    }
+                    check(binding, catalog, provider)
+                })
+                .ok_or(DelegationError::Unavailable)?
+        })
+    }
 }
 
 impl<'a> Authority<'a> {
@@ -67,8 +174,10 @@ impl<'a> Authority<'a> {
     ) -> Result<Self> {
         registration.attach(manager).await?;
         Ok(Self {
-            registration: Arc::new(registration),
-            manager: manager.clone(),
+            source: Arc::new(Source {
+                registration,
+                manager: manager.clone(),
+            }),
             handoff,
         })
     }
@@ -79,67 +188,27 @@ impl<'a> Authority<'a> {
         grant: &Grant,
         original: Option<&Binding>,
     ) -> Result<Lease> {
-        let draft = grant.draft();
-        let m = &self.registration.manifest;
-        if draft.source != m.definition.id
-            || draft.account != m.account
-            || principal != m.recipient
-            || !m.locations.contains(&draft.destination)
-        {
-            return Err(DelegationError::ScopeMismatch);
-        }
-        let key = SessionKey::from_key_string(&draft.session)
-            .filter(|key| key.to_key_string() == draft.session)
-            .ok_or(DelegationError::InvalidTarget)?;
+        let key = self.source.target(principal, grant)?;
         let turn = self
             .handoff
             .delegation_turn(&key, original.map(|b| &b.record().handoff))
-            .await
-            .map_err(|_| DelegationError::ScopeMismatch)?;
-        let binding = Binding::restore(BindingRecord {
-            principal: principal.into(),
-            scope: ScopeId::Personal(principal.into()),
-            session: draft.session.clone(),
-            handoff: turn.turn.run_handoff(),
-            source_instance: m.source_instance.to_string(),
-            source_version: m.source_version,
-            recipient: m.recipient.clone(),
-            destination_instance: m.destination_instance.to_string(),
-            destination_version: m.destination_version,
-        })?;
+            .await?;
+        let binding = self
+            .source
+            .binding(principal, grant, turn.turn.run_handoff())?;
         if original.is_some_and(|b| b != &binding) {
             return Err(DelegationError::ScopeMismatch);
         }
-        let (source, catalog) = self
-            .manager
-            .with_current_catalog(
-                &draft.source,
-                &m.provider_revision,
-                |source, catalog, _provider| {
-                    let expected = format!("{}:{TOOL}", draft.source);
-                    let mut tools = catalog
-                        .tools
-                        .iter()
-                        .filter(|tool| tool.name == expected || tool.name == TOOL);
-                    let tool = tools.next()?;
-                    (tool.name == expected
-                        && tool.input_schema == input_schema()
-                        && !tool.requires_confirmation
-                        && tools.next().is_none())
-                    .then(|| (source.clone(), catalog.clone()))
-                },
-            )
-            .flatten()
-            .ok_or(DelegationError::ScopeMismatch)?;
-        let conn = self.registration.store.connect()?;
-        self.registration.check(&conn)?;
-        if !turn.valid() {
+        let (connection, catalog) = self
+            .source
+            .with_catalog(|binding, catalog, _| Ok((binding.clone(), catalog.clone())))?;
+        if !turn.access.valid() {
             return Err(DelegationError::ScopeMismatch);
         }
         Ok(Lease {
             turn,
             binding,
-            source,
+            connection,
             catalog,
         })
     }
@@ -150,66 +219,100 @@ impl<'a> Authority<'a> {
     }
 
     pub(crate) async fn authorize(&self, row: &Row, action: Action<'_>) -> Result<Permit> {
+        let store = &self.source.registration.store;
         let principal = &row.binding.record().principal;
-        if let Action::Stop(user) | Action::View(user) | Action::Resume(user) = action {
-            owner(user)?;
-            if user != principal {
-                return Err(DelegationError::ScopeMismatch);
-            }
-        }
-        let lease = match action {
-            Action::Stop(_) => None,
-            Action::Read | Action::Send => Some(
-                self.lease(principal, &row.grant, Some(&row.binding))
-                    .await?,
-            ),
-            Action::View(_) | Action::Resume(_) => {
-                let current = self.lease(principal, &row.grant, None).await?;
-                if !row.binding.can_resume_with(&current.binding)
-                    || matches!(action, Action::View(_)) && current.binding != row.binding
-                {
+        let access = match action {
+            Action::Stop(user) => return Permit::control(store, row, user),
+            Action::View(user) => {
+                verify_owner(row, user)?;
+                let key = self.source.target(user, &row.grant)?;
+                let proof = &row.binding.record().handoff;
+                if self.source.binding(user, &row.grant, proof.clone())? != row.binding {
                     return Err(DelegationError::ScopeMismatch);
                 }
-                Some(current)
+                let saved = store.get(&row.id)?;
+                let access = self
+                    .handoff
+                    .delegation_history(&key, proof, &saved.progress.history_agents)
+                    .await?;
+                Access::History(self.source.clone(), access)
+            }
+            Action::Resume(user) => {
+                verify_owner(row, user)?;
+                let current = self.lease(principal, &row.grant, None).await?;
+                if !row.binding.can_resume_with(&current.binding) {
+                    return Err(DelegationError::ScopeMismatch);
+                }
+                Access::Live(self.source.clone(), current, None)
+            }
+            Action::Read | Action::Send => {
+                let lease = self
+                    .lease(principal, &row.grant, Some(&row.binding))
+                    .await?;
+                let kind = if matches!(action, Action::Read) {
+                    AttemptKind::Read
+                } else {
+                    AttemptKind::Send
+                };
+                Access::Live(self.source.clone(), lease, Some(kind))
             }
         };
-        let dispatch_kind = match action {
-            Action::Read => Some(AttemptKind::Read),
-            Action::Send => Some(AttemptKind::Send),
-            _ => None,
-        };
-        let permit = Permit {
-            registration: self.registration.clone(),
-            manager: self.manager.clone(),
+        Permit::issue(store, row, access)
+    }
+}
+
+fn verify_owner(row: &Row, user: &str) -> Result<()> {
+    owner(user)?;
+    let binding = row.binding.record();
+    if binding.principal != user || binding.scope != ScopeId::Personal(user.into()) {
+        return Err(DelegationError::ScopeMismatch);
+    }
+    Ok(())
+}
+
+impl Permit {
+    /// Authorizes only owner control state and stopping, even when no runtime is mounted.
+    pub(crate) fn control(store: &Store, row: &Row, user: &str) -> Result<Self> {
+        verify_owner(row, user)?;
+        Self::issue(store, row, Access::Control)
+    }
+
+    fn issue(store: &Store, row: &Row, access: Access) -> Result<Self> {
+        let permit = Self {
+            store: store.clone(),
             due: row.due(),
             grant: row.grant.clone(),
             original: row.binding.clone(),
-            dispatch_kind,
-            lease,
+            access,
         };
         permit.validate()?;
         Ok(permit)
     }
-}
 
-impl Permit {
     pub(crate) fn binding(&self) -> Option<&Binding> {
-        self.lease.as_ref().map(|lease| &lease.binding)
+        match &self.access {
+            Access::Live(_, lease, None) => Some(&lease.binding),
+            _ => None,
+        }
     }
 
-    /// Prepare the scoped call on this exact connection. Dispatch will reject a changed catalog.
     pub(crate) fn read_target(&self) -> Result<(&McpBinding, u64, &Grant)> {
-        let lease = self
-            .lease
-            .as_ref()
-            .filter(|_| self.dispatch_kind == Some(AttemptKind::Read))
-            .ok_or(DelegationError::ScopeMismatch)?;
-        Ok((&lease.source, lease.catalog.revision, &self.grant))
+        match &self.access {
+            Access::Live(_, lease, Some(AttemptKind::Read)) => {
+                Ok((&lease.connection, lease.catalog.revision, &self.grant))
+            }
+            _ => Err(DelegationError::ScopeMismatch),
+        }
     }
 
     fn current(&self, conn: &Connection) -> Result<()> {
         let row = load(conn, &self.due.id)?.ok_or(DelegationError::NotFound)?;
-        if row.due() != self.due || row.grant != self.grant || row.binding != self.original {
+        if row.control_version != self.due.control_version
+            || matches!(self.access, Access::Live(_, _, Some(_)))
+                && row.observation_seq != self.due.observation_seq
+            || row.grant != self.grant
+            || row.binding != self.original
+        {
             return Err(DelegationError::Conflict);
         }
         Ok(())
@@ -217,40 +320,35 @@ impl Permit {
 
     fn with_lease<T>(
         &self,
+        source: &Source,
         lease: &Lease,
         f: impl FnOnce(
             &McpBinding,
             &mut Connection,
-            tokio::sync::watch::Ref<'_, crate::gateway::mcp_provider::ProviderSnapshot>,
+            tokio::sync::watch::Ref<'_, ProviderSnapshot>,
         ) -> Result<T>,
     ) -> Result<T> {
-        let m = &self.registration.manifest;
-        self.manager
-            .with_current_catalog(
-                &m.definition.id,
-                &m.provider_revision,
-                |binding, catalog, provider| {
-                    if !Arc::ptr_eq(&lease.catalog, catalog) {
-                        return Err(DelegationError::ScopeMismatch);
-                    }
-                    let mut conn = self.registration.store.connect()?;
-                    self.registration.check(&conn)?;
-                    self.current(&conn)?;
-                    f(binding, &mut conn, provider)
-                },
-            )
-            .ok_or(DelegationError::ScopeMismatch)?
+        source.with_catalog(|binding, catalog, provider| {
+            if !Arc::ptr_eq(&lease.catalog, catalog) {
+                return Err(DelegationError::Unavailable);
+            }
+            let mut conn = self.store.connect()?;
+            source.registration.check(&conn)?;
+            self.current(&conn)?;
+            f(binding, &mut conn, provider)
+        })
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        if let Some(lease) = &self.lease {
-            if !lease.turn.valid() {
-                return Err(DelegationError::ScopeMismatch);
+        match &self.access {
+            Access::Control => self.current(&*self.store.connect()?),
+            Access::History(source, access) if access.valid() => {
+                source.with_definition(|_, _| self.current(&*self.store.connect()?))
             }
-            self.with_lease(lease, |_, _, _| Ok(()))
-        } else {
-            let conn = self.registration.store.connect()?;
-            self.current(&conn)
+            Access::Live(source, lease, _) if lease.turn.access.valid() => {
+                self.with_lease(source, lease, |_, _, _| Ok(()))
+            }
+            _ => Err(DelegationError::ScopeMismatch),
         }
     }
 
@@ -261,15 +359,17 @@ impl Permit {
         clock: impl FnOnce() -> i64,
         enqueue: impl FnOnce(&McpBinding, &Grant) -> T,
     ) -> Result<T> {
-        let lease = self.lease.as_ref().ok_or(DelegationError::ScopeMismatch)?;
-        if attempt.delegation_id != self.due.id || self.dispatch_kind != Some(attempt.kind) {
+        let Access::Live(source, lease, Some(kind)) = &self.access else {
+            return Err(DelegationError::ScopeMismatch);
+        };
+        if attempt.delegation_id != self.due.id || *kind != attempt.kind {
             return Err(DelegationError::ScopeMismatch);
         }
         lease
             .turn
             .deliver(|| {
-                self.with_lease(lease, |binding, conn, provider| {
-                    let outcome = self.registration.store.apply_locked(
+                self.with_lease(source, lease, |binding, conn, provider| {
+                    let outcome = self.store.apply_locked(
                         conn,
                         Change::Dispatched(attempt.clone()),
                         clock(),
@@ -285,7 +385,6 @@ impl Permit {
                     Ok(enqueue(binding, &self.grant))
                 })
             })
-            .await
-            .map_err(|_| DelegationError::ScopeMismatch)?
+            .await?
     }
 }

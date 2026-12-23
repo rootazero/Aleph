@@ -105,6 +105,14 @@ impl McpBinding {
         self.timeout.as_secs()
     }
 
+    /// Pin this exact publication until synchronous admission has finished.
+    pub(crate) fn with_ready_catalog<T>(
+        &self,
+        enqueue: impl FnOnce(&Arc<CatalogSnapshot>) -> T,
+    ) -> Option<T> {
+        self.catalog.with_ready(enqueue)
+    }
+
     pub(crate) fn is_ready(&self) -> bool {
         !self.is_retired() && self.catalog.ready().is_some()
     }

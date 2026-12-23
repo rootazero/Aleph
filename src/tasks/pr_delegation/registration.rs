@@ -238,14 +238,19 @@ impl Registration {
             )?;
             return Err(DelegationError::ScopeMismatch);
         }
+        self.check_files()?;
         let conn = self.store.connect()?;
         self.check(&conn)
     }
 
-    pub(super) fn check(&self, conn: &Connection) -> Result<()> {
-        if self.manifest.identities()? != self.identities {
+    pub(super) fn check_files(&self) -> Result<()> {
+        if self.manifest.identities().ok().as_ref() != Some(&self.identities) {
             return Err(DelegationError::ScopeMismatch);
         }
+        Ok(())
+    }
+
+    pub(super) fn check(&self, conn: &Connection) -> Result<()> {
         for identity in &self.identities {
             let current: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pr_registrations
