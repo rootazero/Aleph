@@ -241,6 +241,75 @@ export type Args = {
   "agents.panel.trace_trace_task_id": undefined;
   "agents.panel.trace_trace_task_task_id_status_event": { "event_count": number, "status": string, "task_id": string };
   "agents.panel.trace_waiting_for_agent_trace_events": undefined;
+  "approval.panel.agent_value": { "value": string };
+  "approval.panel.alerts": undefined;
+  "approval.panel.allow_for_this_conversation": undefined;
+  "approval.panel.allow_once": undefined;
+  "approval.panel.always_allow": undefined;
+  "approval.panel.approve": undefined;
+  "approval.panel.ask_the_operator_to_open_the_trusted_desktop_on_the": undefined;
+  "approval.panel.back_to_more": undefined;
+  "approval.panel.binding_value": { "value": string };
+  "approval.panel.caller_value": { "value": string };
+  "approval.panel.cancel_native_authorization": undefined;
+  "approval.panel.channel": undefined;
+  "approval.panel.close_alerts": undefined;
+  "approval.panel.confirm_always_allow": undefined;
+  "approval.panel.confirm_denial": undefined;
+  "approval.panel.connection_value": { "value": string };
+  "approval.panel.could_not_confirm_execution_approvals": undefined;
+  "approval.panel.could_not_confirm_the_decision_review_the_pending_approval_again": undefined;
+  "approval.panel.could_not_load_telecom_approvals": undefined;
+  "approval.panel.could_not_review_this_approval": undefined;
+  "approval.panel.count_count": { "count": string };
+  "approval.panel.deny": undefined;
+  "approval.panel.disclosure": undefined;
+  "approval.panel.dismiss": undefined;
+  "approval.panel.dismiss_all_system_alerts": undefined;
+  "approval.panel.dismiss_name": { "name": string };
+  "approval.panel.execution_approval": undefined;
+  "approval.panel.expires_in": { "seconds": number };
+  "approval.panel.host_value": { "value": string };
+  "approval.panel.impact_value": { "value": string };
+  "approval.panel.install_package": undefined;
+  "approval.panel.loading_execution_approvals": undefined;
+  "approval.panel.local_desktop": undefined;
+  "approval.panel.native_authorization_declined_or_canceled": undefined;
+  "approval.panel.native_authorization_is_unavailable_on_this_host": undefined;
+  "approval.panel.native_operation_verified": undefined;
+  "approval.panel.no_active_system_alerts": undefined;
+  "approval.panel.no_deadline": undefined;
+  "approval.panel.no_execution_approvals_waiting": undefined;
+  "approval.panel.paired_panel": undefined;
+  "approval.panel.phone_execution_approvals": undefined;
+  "approval.panel.private_read": undefined;
+  "approval.panel.reason_for_denial": undefined;
+  "approval.panel.reason_for_denial_optional": undefined;
+  "approval.panel.refresh_approvals": undefined;
+  "approval.panel.requested_via_value": { "value": string };
+  "approval.panel.requester_value": { "value": string };
+  "approval.panel.retry_desktop_handoff": undefined;
+  "approval.panel.review_full_request": undefined;
+  "approval.panel.scope_value": { "value": string };
+  "approval.panel.session_epoch_value": { "value": string };
+  "approval.panel.session_value": { "value": string };
+  "approval.panel.shell_authorization_request": undefined;
+  "approval.panel.sign_in_to_github": undefined;
+  "approval.panel.sms": undefined;
+  "approval.panel.source_value": { "value": string };
+  "approval.panel.system_alerts": undefined;
+  "approval.panel.target_value": { "value": string };
+  "approval.panel.telecom_approval": undefined;
+  "approval.panel.the_outcome_could_not_be_verified": undefined;
+  "approval.panel.this_approval_has_expired": undefined;
+  "approval.panel.this_approval_has_expired_refresh_before_deciding": undefined;
+  "approval.panel.this_grants_persistent_approval_for_the_requested_action": undefined;
+  "approval.panel.turn_value": { "value": string };
+  "approval.panel.unlock_credential_use": undefined;
+  "approval.panel.verifying_the_native_operation": undefined;
+  "approval.panel.voice": undefined;
+  "approval.panel.waiting_for_the_bound_desktop_operator": undefined;
+  "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted": undefined;
   "capabilities.panel.a_recovery_command_is_always_available_and_cannot": undefined;
   "capabilities.panel.already_saved": undefined;
   "capabilities.panel.applied": undefined;
@@ -4957,6 +5026,489 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Waiting for agent trace events…";
           case "zh-Hans": return "正在等待 Agent 追踪事件…";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.agent_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent: " + String(args["value"]);
+          case "zh-Hans": return "智能体：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.alerts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Alerts";
+          case "zh-Hans": return "提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.allow_for_this_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow for this conversation";
+          case "zh-Hans": return "本次会话允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.allow_once":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow once";
+          case "zh-Hans": return "允许一次";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.always_allow":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Always allow";
+          case "zh-Hans": return "始终允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.approve":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approve";
+          case "zh-Hans": return "批准";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.ask_the_operator_to_open_the_trusted_desktop_on_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ask the operator to open the trusted desktop on the execution host, then retry from your paired Panel.";
+          case "zh-Hans": return "请让操作员在执行主机上打开受信任的桌面，然后在已配对的 Panel 中重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.back_to_more":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to more";
+          case "zh-Hans": return "返回更多";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.binding_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Binding " + String(args["value"]);
+          case "zh-Hans": return "绑定 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.caller_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Caller " + String(args["value"]);
+          case "zh-Hans": return "呼叫方 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.cancel_native_authorization":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel native authorization";
+          case "zh-Hans": return "取消原生授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.channel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Channel";
+          case "zh-Hans": return "频道";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.close_alerts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close alerts";
+          case "zh-Hans": return "关闭提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.confirm_always_allow":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm always allow";
+          case "zh-Hans": return "确认始终允许";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.confirm_denial":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm denial";
+          case "zh-Hans": return "确认拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.connection_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection " + String(args["value"]);
+          case "zh-Hans": return "连接 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.could_not_confirm_execution_approvals":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm execution approvals.";
+          case "zh-Hans": return "无法确认执行审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.could_not_confirm_the_decision_review_the_pending_approval_again":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the decision. Review the pending approval again.";
+          case "zh-Hans": return "无法确认审批结果。请重新查看待处理的审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.could_not_load_telecom_approvals":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load Telecom approvals.";
+          case "zh-Hans": return "无法加载通信审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.could_not_review_this_approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not review this approval.";
+          case "zh-Hans": return "无法查看此审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.count_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Count: " + String(args["count"]);
+          case "zh-Hans": return "数量：" + String(args["count"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.deny":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny";
+          case "zh-Hans": return "拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.disclosure":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disclosure";
+          case "zh-Hans": return "披露信息";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.dismiss":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss";
+          case "zh-Hans": return "忽略";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.dismiss_all_system_alerts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss all system alerts";
+          case "zh-Hans": return "忽略所有系统提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.dismiss_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss " + String(args["name"]);
+          case "zh-Hans": return "忽略" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.execution_approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Execution approval";
+          case "zh-Hans": return "执行审批";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.expires_in":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "seconds") || typeof args["seconds"] !== "number" || !Number.isSafeInteger(args["seconds"]) || args["seconds"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["seconds"] === 1) ? "Expires in " + String(args["seconds"]) + " second." : "Expires in " + String(args["seconds"]) + " seconds.";
+          case "zh-Hans": return String(args["seconds"]) + " 秒后过期。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.host_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Host: " + String(args["value"]);
+          case "zh-Hans": return "主机：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.impact_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Impact: " + String(args["value"]);
+          case "zh-Hans": return "影响：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.install_package":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Install package";
+          case "zh-Hans": return "安装软件包";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.loading_execution_approvals":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading execution approvals…";
+          case "zh-Hans": return "正在加载执行审批…";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.local_desktop":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local desktop";
+          case "zh-Hans": return "本地桌面";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.native_authorization_declined_or_canceled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Native authorization declined or canceled.";
+          case "zh-Hans": return "原生授权已拒绝或取消。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.native_authorization_is_unavailable_on_this_host":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Native authorization is unavailable on this host.";
+          case "zh-Hans": return "此主机不支持原生授权。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.native_operation_verified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Native operation verified.";
+          case "zh-Hans": return "原生操作已验证。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.no_active_system_alerts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No active system alerts.";
+          case "zh-Hans": return "没有当前系统提醒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.no_deadline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No deadline.";
+          case "zh-Hans": return "无截止时间。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.no_execution_approvals_waiting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No execution approvals waiting.";
+          case "zh-Hans": return "没有待处理的执行审批。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.paired_panel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paired Panel";
+          case "zh-Hans": return "已配对的 Panel";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.phone_execution_approvals":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Phone execution approvals";
+          case "zh-Hans": return "手机执行审批";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.private_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Private read";
+          case "zh-Hans": return "读取私密信息";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.reason_for_denial":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reason for denial";
+          case "zh-Hans": return "拒绝原因";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.reason_for_denial_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reason for denial (optional)";
+          case "zh-Hans": return "拒绝原因（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.refresh_approvals":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh approvals";
+          case "zh-Hans": return "刷新审批";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.requested_via_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Requested via " + String(args["value"]);
+          case "zh-Hans": return "请求来源：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.requester_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Requester: " + String(args["value"]);
+          case "zh-Hans": return "请求者：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.retry_desktop_handoff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry desktop handoff";
+          case "zh-Hans": return "重试移交到桌面";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.review_full_request":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review full request";
+          case "zh-Hans": return "查看完整请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.scope_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Scope: " + String(args["value"]);
+          case "zh-Hans": return "范围：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.session_epoch_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session epoch " + String(args["value"]);
+          case "zh-Hans": return "会话世代 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.session_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session: " + String(args["value"]);
+          case "zh-Hans": return "会话：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.shell_authorization_request":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shell authorization request";
+          case "zh-Hans": return "Shell 授权请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.sign_in_to_github":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sign in to GitHub";
+          case "zh-Hans": return "登录 GitHub";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.sms":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SMS";
+          case "zh-Hans": return "短信";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.source_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source: " + String(args["value"]);
+          case "zh-Hans": return "来源：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.system_alerts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "System alerts";
+          case "zh-Hans": return "系统提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.target_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Target: " + String(args["value"]);
+          case "zh-Hans": return "目标：" + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.telecom_approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Telecom approval";
+          case "zh-Hans": return "通信审批";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.the_outcome_could_not_be_verified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The outcome could not be verified.";
+          case "zh-Hans": return "无法验证操作结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.this_approval_has_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This approval has expired.";
+          case "zh-Hans": return "此审批已过期。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.this_approval_has_expired_refresh_before_deciding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This approval has expired. Refresh before deciding.";
+          case "zh-Hans": return "此审批已过期。请刷新后再决定。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.this_grants_persistent_approval_for_the_requested_action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This grants persistent approval for the requested action.";
+          case "zh-Hans": return "这将持续授权所请求的操作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.turn_value":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value") || typeof args["value"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Turn " + String(args["value"]);
+          case "zh-Hans": return "轮次 " + String(args["value"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.unlock_credential_use":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unlock credential use";
+          case "zh-Hans": return "解锁凭据使用权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.verifying_the_native_operation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Verifying the native operation.";
+          case "zh-Hans": return "正在验证原生操作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.voice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice";
+          case "zh-Hans": return "语音";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.waiting_for_the_bound_desktop_operator":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for the bound desktop operator.";
+          case "zh-Hans": return "正在等待已绑定的桌面操作员。";
+        }
+        throw new RangeError("Unknown locale");
+      case "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting for the bound operator to respond on the trusted desktop.";
+          case "zh-Hans": return "正在等待已绑定的操作员在受信任的桌面上响应。";
         }
         throw new RangeError("Unknown locale");
       case "capabilities.panel.a_recovery_command_is_always_available_and_cannot":

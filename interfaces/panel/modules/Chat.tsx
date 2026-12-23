@@ -2899,7 +2899,7 @@ export function Chat(props: {
             <View class="gap-2">
               <Questionnaire state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
-                <ExecutionApprovalList state={approvals} />
+                <ExecutionApprovalList t={props.t} state={approvals} />
               </If>
               <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
             </View>
@@ -3106,7 +3106,7 @@ export function Chat(props: {
             </View>
           </Scroll>,
         approvals: () => <Scroll class="flex-1 min-h-0" scrollbar>
-          <View class="gap-2 p-3"><ExecutionApprovalList state={approvals} showEmpty /></View>
+          <View class="gap-2 p-3"><ExecutionApprovalList t={props.t} state={approvals} showEmpty /></View>
         </Scroll>,
         design: () => <DesignPreview sdk={sdk} sessionKey={sessionKey()!} t={props.t} beginCapture={beginDesignCapture} />,
       }} />

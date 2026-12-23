@@ -1367,7 +1367,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
               <Each of={[state()]} key={(item) => item.generation}>
-                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
+                {(item) => <PhoneAlerts t={i18n.t} approvals={item().approvals} sdk={item().sdk} alerts={alerts}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
                   back={wideWorkbench() ? undefined : backFromAlerts}

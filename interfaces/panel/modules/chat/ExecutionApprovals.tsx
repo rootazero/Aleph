@@ -1,13 +1,14 @@
+import { type Translator } from "../../i18n";
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 
 const DECISIONS = {
-  "allow-once": "Allow once",
-  "allow-session": "Allow for this conversation",
-  "allow-always": "Always allow",
-  deny: "Deny",
+  "allow-once": (t: Translator) => t("approval.panel.allow_once"),
+  "allow-session": (t: Translator) => t("approval.panel.allow_for_this_conversation"),
+  "allow-always": (t: Translator) => t("approval.panel.always_allow"),
+  deny: (t: Translator) => t("approval.panel.deny"),
 };
 
 type Decision = keyof typeof DECISIONS;
@@ -23,16 +24,16 @@ type Approval = {
 type Entry = Approval & { deadline_ms: number | null };
 
 const NATIVE_STATES = {
-  needs_operator: "Waiting for the bound desktop operator.",
-  awaiting_consent: "Waiting for the bound operator to respond on the trusted desktop.",
-  verifying: "Verifying the native operation.",
-  verified: "Native operation verified.",
-  denied: "Native authorization declined or canceled.",
-  unavailable: "Native authorization is unavailable on this host.",
-  unknown: "The outcome could not be verified.",
+  needs_operator: (t: Translator) => t("approval.panel.waiting_for_the_bound_desktop_operator"),
+  awaiting_consent: (t: Translator) => t("approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted"),
+  verifying: (t: Translator) => t("approval.panel.verifying_the_native_operation"),
+  verified: (t: Translator) => t("approval.panel.native_operation_verified"),
+  denied: (t: Translator) => t("approval.panel.native_authorization_declined_or_canceled"),
+  unavailable: (t: Translator) => t("approval.panel.native_authorization_is_unavailable_on_this_host"),
+  unknown: (t: Translator) => t("approval.panel.the_outcome_could_not_be_verified"),
 };
-const NATIVE_OPERATIONS = { install: "Install package", github_login: "Sign in to GitHub", unlock: "Unlock credential use" };
-const NATIVE_ORIGINS = { paired_panel: "Paired Panel", channel: "Channel", local_desktop: "Local desktop" };
+const NATIVE_OPERATIONS = { install: (t: Translator) => t("approval.panel.install_package"), github_login: (t: Translator) => t("approval.panel.sign_in_to_github"), unlock: (t: Translator) => t("approval.panel.unlock_credential_use") };
+const NATIVE_ORIGINS = { paired_panel: (t: Translator) => t("approval.panel.paired_panel"), channel: (t: Translator) => t("approval.panel.channel"), local_desktop: (t: Translator) => t("approval.panel.local_desktop") };
 type NativeStatus = keyof typeof NATIVE_STATES;
 type NativeAction = "retry" | "cancel";
 type NativeApproval = {
@@ -239,48 +240,48 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     resolve, controlNative, remainingSeconds, expired, showEmpty: !sessionKey };
 }
 
-export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean }) {
+export function ExecutionApprovalList(props: { t: Translator; state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean }) {
   const { entries, nativeEntries, loaded, failed, writing, confirming, denial, refresh, options, resolve,
     controlNative, remainingSeconds, expired, showEmpty } = props.state;
   cleanup(() => { confirming.set(null); denial.set(null); });
   return (
     <View class="gap-1">
       <If when={(props.showEmpty ?? showEmpty) && !failed() && entries().length === 0 && nativeEntries().length === 0}>
-        <PanelStatus message={loaded() ? "No execution approvals waiting." : "Loading execution approvals…"} />
+        <PanelStatus message={loaded() ? props.t("approval.panel.no_execution_approvals_waiting") : props.t("approval.panel.loading_execution_approvals")} />
       </If>
       <If when={failed()}>
         <View class="flex-row flex-wrap items-center gap-2">
-          <PanelStatus error message="Could not confirm execution approvals." />
-          <PanelAction onPress={() => void refresh()} label="Refresh approvals" />
+          <PanelStatus error message={props.t("approval.panel.could_not_confirm_execution_approvals")} />
+          <PanelAction onPress={() => void refresh()} label={props.t("approval.panel.refresh_approvals")} />
         </View>
       </If>
       <Each of={nativeEntries()} key={(entry) => entry.id}>
         {(entry) => (
-          <PanelSection title="Shell authorization request">
-            <Text class="whitespace-normal text-base text-foreground">{NATIVE_OPERATIONS[entry().operation]}</Text>
-            <Text class="whitespace-normal text-sm text-foreground">Host: {entry().host}</Text>
+          <PanelSection title={props.t("approval.panel.shell_authorization_request")}>
+            <Text class="whitespace-normal text-base text-foreground">{NATIVE_OPERATIONS[entry().operation](props.t)}</Text>
+            <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.host_value", { value: String(entry().host) })}</Text>
             <If when={entry().requester}>
-              <Text class="whitespace-normal text-sm text-foreground">Requester: {entry().requester}</Text>
+              <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.requester_value", { value: String(entry().requester) })}</Text>
             </If>
-            <Text class="whitespace-normal text-sm text-foreground">Source: {entry().source}</Text>
+            <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.source_value", { value: String(entry().source) })}</Text>
             <If when={entry().target}>
-              <Text class="whitespace-normal text-sm text-foreground">Target: {entry().target}</Text>
+              <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.target_value", { value: String(entry().target) })}</Text>
             </If>
-            <Text class="whitespace-normal text-sm text-foreground">Scope: {entry().scope}</Text>
+            <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.scope_value", { value: String(entry().scope) })}</Text>
             <If when={entry().impact}>
-              <Text class="whitespace-normal text-sm text-foreground">Impact: {entry().impact}</Text>
+              <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.impact_value", { value: String(entry().impact) })}</Text>
             </If>
-            <Text class="whitespace-normal text-sm text-muted-foreground">Requested via {NATIVE_ORIGINS[entry().origin]}</Text>
-            <PanelStatus message={NATIVE_STATES[entry().status]} />
+            <Text class="whitespace-normal text-sm text-muted-foreground">{props.t("approval.panel.requested_via_value", { value: String(NATIVE_ORIGINS[entry().origin](props.t)) })}</Text>
+            <PanelStatus message={NATIVE_STATES[entry().status](props.t)} />
             <If when={entry().status === "needs_operator"}>
               <Text class="whitespace-normal text-sm text-muted-foreground">
-                Ask the operator to open the trusted desktop on the execution host, then retry from your paired Panel.
+                {props.t("approval.panel.ask_the_operator_to_open_the_trusted_desktop_on_the")}
               </Text>
             </If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={nativeApprovalActions(entry().status)}>
                 {(action) => <PanelAction disabled={writing() !== null} onPress={() => void controlNative(entry(), action())}
-                  label={action() === "retry" ? "Retry desktop handoff" : "Cancel native authorization"} />}
+                  label={action() === "retry" ? props.t("approval.panel.retry_desktop_handoff") : props.t("approval.panel.cancel_native_authorization")} />}
               </Each>
             </View>
           </PanelSection>
@@ -288,30 +289,30 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
       </Each>
       <Each of={entries()} key={(entry) => entry.id}>
         {(entry) => (
-          <PanelSection title="Execution approval">
-            <Text class="text-xs text-muted-foreground">Session: {entry().session_key}</Text>
+          <PanelSection title={props.t("approval.panel.execution_approval")}>
+            <Text class="text-xs text-muted-foreground">{props.t("approval.panel.session_value", { value: String(entry().session_key) })}</Text>
             <Text class="whitespace-normal text-base text-foreground">{entry().command}</Text>
-            <If when={entry().agent_id}><Text class="text-sm text-foreground">Agent: {entry().agent_id}</Text></If>
-            <Text class="text-sm text-muted-foreground">{remainingSeconds(entry()) === null ? "No deadline."
+            <If when={entry().agent_id}><Text class="text-sm text-foreground">{props.t("approval.panel.agent_value", { value: String(entry().agent_id) })}</Text></If>
+            <Text class="text-sm text-muted-foreground">{remainingSeconds(entry()) === null ? props.t("approval.panel.no_deadline")
               : remainingSeconds(entry())! > 0
-                ? `Expires in ${remainingSeconds(entry())} seconds.`
-                : "This approval has expired. Refresh before deciding."}</Text>
+                ? props.t("approval.panel.expires_in", { seconds: remainingSeconds(entry())! })
+                : props.t("approval.panel.this_approval_has_expired_refresh_before_deciding")}</Text>
             <If when={entry().reason}><Text class="whitespace-normal text-sm text-foreground">{entry().reason}</Text></If>
             <If when={confirming() === entry().id}>
-              <Text class="whitespace-normal text-sm text-foreground">This grants persistent approval for the requested action.</Text>
+              <Text class="whitespace-normal text-sm text-foreground">{props.t("approval.panel.this_grants_persistent_approval_for_the_requested_action")}</Text>
               <View class="flex-row flex-wrap gap-2">
-                <PanelAction onPress={() => confirming.set(null)} label="Cancel" />
+                <PanelAction onPress={() => confirming.set(null)} label={props.t("common.cancel")} />
                 <PanelAction tone="primary" disabled={expired(entry())} onPress={() => void resolve(entry(), "allow-always")}
-                  label="Confirm always allow" />
+                  label={props.t("approval.panel.confirm_always_allow")} />
               </View>
             </If>
             <If when={denial()?.id === entry().id}>
-              <PanelInput accessibilityLabel="Reason for denial" placeholder="Reason for denial (optional)"
+              <PanelInput accessibilityLabel={props.t("approval.panel.reason_for_denial")} placeholder={props.t("approval.panel.reason_for_denial_optional")}
                 value={denial()?.reason ?? ""} onChange={({ value }) => denial.set({ id: entry().id, reason: value })} />
               <View class="flex-row flex-wrap gap-2">
-                <PanelAction onPress={() => denial.set(null)} label="Cancel" />
+                <PanelAction onPress={() => denial.set(null)} label={props.t("common.cancel")} />
                 <PanelAction tone="danger" disabled={expired(entry())} onPress={() => void resolve(entry(), "deny", denial()?.reason)}
-                  label="Confirm denial" />
+                  label={props.t("approval.panel.confirm_denial")} />
               </View>
             </If>
             <If when={confirming() !== entry().id && denial()?.id !== entry().id}>
@@ -322,7 +323,7 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
                       if (decision() === "allow-always") confirming.set(entry().id);
                       else if (decision() === "deny") denial.set({ id: entry().id, reason: "" });
                       else void resolve(entry(), decision());
-                    }} label={DECISIONS[decision()]} />
+                    }} label={DECISIONS[decision()](props.t)} />
                   )}
                 </Each>
               </View>

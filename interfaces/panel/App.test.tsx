@@ -7552,7 +7552,7 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   await app.waitUntil(() => !app.shows("2 pending"));
 });
 
-test("Phone Telecom approvals resolve only the fully reviewed request", async () => {
+test("i18n_approval_switch Phone Telecom approvals resolve only the fully reviewed request", async () => {
   const request = {
     id: "telecom-fixture", stage: "disclosure", channel: "sms", preview: "Preview only",
     binding_ref: "fixture-binding", connection_generation: 1, caller_digest: "fixture-caller",
@@ -7577,6 +7577,13 @@ test("Phone Telecom approvals resolve only the fully reviewed request", async ()
   await app.press("Review full request");
   await app.waitFor(body);
   expect(app.shows("Binding fixture-binding")).toBe(true);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("绑定 fixture-binding");
+  await app.waitFor("label:拒绝");
+  expect(app.shows(body)).toBe(true);
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Binding fixture-binding");
+  expect(app.shows(body)).toBe(true);
   await app.press("Deny");
   expect(rpcParams(app, "telecom.approval.resolve")).toEqual([{ id: request.id, stage: request.stage, body, approve: false }]);
   await app.waitUntil(() => !app.shows("Telecom approval"));
