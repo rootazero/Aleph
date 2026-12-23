@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 // The command table (shell, menu and module commands) and its keyboard
 // bindings. Which key a command gets — defaults, the user's overrides,
 // conflicts, invalid text — is decided in Rust (`PanelModel.resolveBindings`,
@@ -6,7 +7,7 @@ import { keymap, type KeyEvent } from "nsh";
 import { PanelModel } from "aleph/panel";
 import type { ChatAction } from "../modules/chat/chatActions";
 import type { CommandSpec } from "./sdk";
-import type { PanelView } from "./view";
+import { tabLabel, type PanelView } from "./view";
 
 // The shape `PanelModel.resolveBindings` returns (`src/lib.rs`).
 export type ResolvedKey = {
@@ -18,7 +19,8 @@ export type ResolvedKey = {
 
 // Whether `mod` means Command here: NSH labels it ⌘ on Apple platforms and
 // in a browser on one. Rust needs the same answer to normalise keystrokes.
-export const APPLE = keymap.label("mod+k").includes("⌘");
+const platformProbe = "mod+k";
+export const APPLE = keymap.label(platformProbe).includes("⌘");
 
 const PHYSICAL_KEYS: Record<string, string> = {
   Backquote: "`", Minus: "minus", Equal: "plus", BracketLeft: "[", BracketRight: "]", Backslash: "\\",
@@ -91,19 +93,19 @@ export function shellCommands(
     openSlot(index: number): void;
   },
   web: boolean,
-  chinese: boolean,
+  t: Translator,
 ): CommandSpec[] {
   const commands: CommandSpec[] = [
     // Keep the key used by existing device preferences.
-    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: defaultKey("shell.palette"), run: actions.focusFilter },
-    { id: "shell.settings", label: "Settings", defaultKey: defaultKey("shell.settings"), run: actions.settings },
-    { id: "shell.scheme", label: "Toggle light and dark", run: actions.toggleScheme },
-    { id: "shell.reconnect", label: "Reconnect to Aleph", run: actions.reconnect },
+    { id: "shell.palette", label: t("shell.panel.focus_filter"), defaultKey: defaultKey("shell.palette"), run: actions.focusFilter },
+    { id: "shell.settings", label: t("shell.panel.settings"), defaultKey: defaultKey("shell.settings"), run: actions.settings },
+    { id: "shell.scheme", label: t("shell.panel.toggle_light_and_dark"), run: actions.toggleScheme },
+    { id: "shell.reconnect", label: t("shell.panel.reconnect_to_aleph"), run: actions.reconnect },
   ];
   for (let index = 0; index < SLOT_SHORTCUTS; index += 1) {
     commands.push({
       id: `shell.slot.${index + 1}`,
-      label: `Open menu entry ${index + 1}`,
+      label: t("shell.panel.open_menu_entry_index", { index: String(index + 1) }),
       defaultKey: web ? undefined : defaultKey(`shell.slot.${index + 1}`),
       run: () => actions.openSlot(index),
     });
@@ -112,13 +114,13 @@ export function shellCommands(
 }
 
 /** One "Open X" per live menu entry, community tabs included. */
-export function menuCommands(view: PanelView | null, open: (key: string) => void): CommandSpec[] {
+export function menuCommands(t: Translator, view: PanelView | null, open: (key: string) => void): CommandSpec[] {
   if (!view) return [];
   return view.slots
     .filter((slot) => slot.state === "live")
     .map((slot) => {
-      const label = view.tabs.find((tab) => tab.key === slot.key)?.label ?? slot.key;
-      return { id: `open:${slot.key}`, label: `Open ${label}`, run: () => open(slot.key) };
+      const label = tabLabel(view, slot.key, t);
+      return { id: `open:${slot.key}`, label: t("shell.panel.open_name", { name: String(label) }), run: () => open(slot.key) };
     });
 }
 

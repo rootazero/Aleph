@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { DesktopUpdateAction, type DesktopUpdate } from "./desktopUpdate";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
@@ -13,16 +14,14 @@ export type ChatSidebarContent = {
   disabled: () => boolean;
 };
 
-export function WorkbenchAlertsButton(props: Pick<MoreModulesProps, "chinese" | "openAlerts" | "pendingApprovals" | "alertCount"> & {
+export function WorkbenchAlertsButton(props: Pick<MoreModulesProps, "t" | "openAlerts" | "pendingApprovals" | "alertCount"> & {
   disabled?: boolean;
   buttonRef?: (node: ViewRef) => void;
 }) {
-  const label = () => props.chinese() ? "通知" : "Alerts";
+  const label = () => props.t("shell.panel.notifications");
   const count = () => props.pendingApprovals() + props.alertCount();
   return <PanelAction tone="quiet" icon ref={props.buttonRef} accessibilityLabel={label()} tooltip={label()} disabled={props.disabled}
-    onPress={props.openAlerts} accessibilityDescription={props.chinese()
-      ? `${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`
-      : `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`} class="relative">
+    onPress={props.openAlerts} accessibilityDescription={props.t("shell.panel.pending_alerts", { pending: String(props.t("shell.panel.pending_approvals", { count: props.pendingApprovals() })), alerts: String(props.t("shell.panel.alerts_count", { count: props.alertCount() })) })} class="relative">
     <WorkbenchIcon name="alerts" />
     <If when={count() > 0}>
       <Text accessibilityElementsHidden
@@ -49,20 +48,19 @@ export function ChatSidebar(props: MoreModulesProps & {
   let menuTrigger: ViewRef | undefined;
   const closeMenu = () => menuOpen.set(false);
   const live = (key: string) => props.view()?.slots.some((slot) => slot.key === key && slot.state === "live");
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   return (
     <PaneFrame role="navigation" column class="w-[230px] gap-1.5 px-2 pb-1" testID="desktop-chat-sidebar">
       <View class="flex-row items-center gap-2 px-1 py-1">
         <View class="size-5 items-center justify-center rounded-full bg-sidebar-primary">
-          <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
+          <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>{props.t("shell.panel.aleph_mark")}</Text>
         </View>
-        <Text class="flex-1 text-base font-semibold text-sidebar-foreground">Aleph</Text>
+        <Text class="flex-1 text-base font-semibold text-sidebar-foreground">{props.t("shell.panel.aleph")}</Text>
         <If when={touchLayout()}>
-          <WorkbenchAlertsButton chinese={props.chinese} openAlerts={props.openAlerts}
+          <WorkbenchAlertsButton t={props.t} openAlerts={props.openAlerts}
             pendingApprovals={props.pendingApprovals} alertCount={props.alertCount} />
         </If>
         <ThemePicker {...props.theme} />
-        <PanelAction tone="quiet" icon accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}>
+        <PanelAction tone="quiet" icon accessibilityLabel={props.t("shell.panel.appearance_settings")} onPress={props.toggleSettings}>
           <WorkbenchIcon name="settings" />
         </PanelAction>
       </View>
@@ -71,21 +69,21 @@ export function ChatSidebar(props: MoreModulesProps & {
           <View class="gap-0.5">
             <If when={live("aleph:teams")}>{chat().createTeam()}</If>
             <If when={live("aleph:projects")}>
-              <NavigationRow label={label("项目管理", "Projects")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:projects")}>
+              <NavigationRow label={props.t("shell.panel.manage_projects")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:projects")}>
                 <WorkbenchIcon name="projects" color="muted-foreground" />
-                <Text class="text-sm text-sidebar-foreground">{label("项目管理", "Projects")}</Text>
+                <Text class="text-sm text-sidebar-foreground">{props.t("shell.panel.manage_projects")}</Text>
               </NavigationRow>
             </If>
             <If when={live("aleph:overview")}>
-              <NavigationRow label="Aleph Hub" selected={false} density={props.density()} onPress={props.openHub}>
+              <NavigationRow label={props.t("shell.panel.aleph_hub")} selected={false} density={props.density()} onPress={props.openHub}>
                 <WorkbenchIcon name="overview" color="muted-foreground" />
-                <Text class="text-sm text-sidebar-foreground">Aleph Hub</Text>
+                <Text class="text-sm text-sidebar-foreground">{props.t("shell.panel.aleph_hub")}</Text>
               </NavigationRow>
             </If>
           </View>
           <View class="flex-row items-start gap-1.5">
             {chat().agent()}
-            <PanelAction tone="primary" icon accessibilityLabel={label("开始新对话", "Start new conversation")} disabled={chat().disabled()}
+            <PanelAction tone="primary" icon accessibilityLabel={props.t("shell.panel.start_new_conversation")} disabled={chat().disabled()}
               onPress={() => chat().newConversation()}>
               <WorkbenchIcon name="plus" color="primary-foreground" />
             </PanelAction>
@@ -93,13 +91,13 @@ export function ChatSidebar(props: MoreModulesProps & {
           {chat().sessions()}
         </View>}
       </If>
-      <DesktopUpdateAction update={props.update} chinese={props.chinese} />
+      <DesktopUpdateAction update={props.update} t={props.t} />
       <View class="flex-row items-center gap-1.5 border-t border-sidebar-border px-1 py-2">
         <View class={props.connected ? "size-1.5 rounded-full bg-emerald-600" : "size-1.5 rounded-full bg-muted-foreground"} />
-        <Text class="flex-1 text-xs text-muted-foreground">{props.connected ? label("已连接", "Connected") : label("未连接", "Disconnected")}</Text>
+        <Text class="flex-1 text-xs text-muted-foreground">{props.connected ? props.t("shell.panel.connected") : props.t("shell.panel.not_connected")}</Text>
         <If when={props.connected && props.runningSessions !== null}>
           <Text class="text-xs text-muted-foreground" testID="sidebar-running-sessions">
-            {label(`${props.runningSessions} 个会话运行中`, `${props.runningSessions} active ${props.runningSessions === 1 ? "session" : "sessions"}`)}
+            {props.t("shell.panel.active_sessions", { count: props.runningSessions ?? 0 })}
           </Text>
         </If>
       </View>
@@ -107,9 +105,9 @@ export function ChatSidebar(props: MoreModulesProps & {
         <PanelPopover open={menuOpen()} setOpen={(open) => menuOpen.set(open)} placement="top"
           returnFocus={() => menuTrigger} popupStyle={{ width: menuWidth() }}
           trigger={
-            <NavigationRow label={label("聊天工具与页面", "Chat tools and pages")} selected={false}
+            <NavigationRow label={props.t("shell.panel.chat_tools_and_pages")} selected={false}
               expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>
-              <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? label("对话", "Chat")}</Text>
+              <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? props.t("shell.panel.tab_chat")}</Text>
               <WorkbenchIcon name={menuOpen() ? "collapse" : "expand"} color="muted-foreground" />
             </NavigationRow>
           }>

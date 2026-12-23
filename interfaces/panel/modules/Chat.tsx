@@ -170,14 +170,12 @@ export function Chat(props: {
   openProviderSettings?: () => void;
   sdk: PanelSdk;
   registerFilterFocus?: import("../shell/ListFilter").FilterFocusRegistration;
-  chinese: () => boolean;
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   projectRoom?: { draft: Signal<string>; back: () => void; unavailable: () => void };
   showPixelCompanion: () => boolean;
   voiceAvailable: () => boolean;
   desktop?: {
-    chinese: () => boolean;
     showSidebar: () => boolean;
     toggleSidebar: () => void;
     setSidebarToggle: (toggle: (() => void) | null) => void;
@@ -2196,7 +2194,6 @@ export function Chat(props: {
   const showCommands = () => !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
-  const chinese = props.chinese;
   const appearanceChoices = () => {
     const menu = appearanceMenu();
     const choice = (label: string, next: string) => ({ label, next });

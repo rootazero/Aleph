@@ -4623,6 +4623,178 @@
     "settings.saved": {},
     "settings.system": {},
     "settings.unknown": {},
+    "shell.panel.active_sessions": {
+      "count": "integer"
+    },
+    "shell.panel.aleph": {},
+    "shell.panel.aleph_hub": {},
+    "shell.panel.aleph_mark": {},
+    "shell.panel.aleph_will_install_the_verified_update_and_restart_you_may": {},
+    "shell.panel.alerts": {},
+    "shell.panel.alerts_count": {
+      "count": "integer"
+    },
+    "shell.panel.appearance_settings": {},
+    "shell.panel.cancel_shortcut_recording_for_title": {
+      "title": "string"
+    },
+    "shell.panel.capabilities_rejected_reason": {
+      "reason": "string"
+    },
+    "shell.panel.capabilities_unavailable_reason": {
+      "reason": "string"
+    },
+    "shell.panel.change_which_tabs_appear_in_the_switcher_and_in_what": {},
+    "shell.panel.chat_tools_and_pages": {},
+    "shell.panel.clear": {},
+    "shell.panel.clear_shortcut_for_title": {
+      "title": "string"
+    },
+    "shell.panel.close_more": {},
+    "shell.panel.confirm_gateway_restart": {},
+    "shell.panel.confirm_restart_gateway": {},
+    "shell.panel.confirm_update_to_aleph_version": {
+      "version": "string"
+    },
+    "shell.panel.conflicts_with_owner": {
+      "owner": "string"
+    },
+    "shell.panel.connected": {},
+    "shell.panel.connecting": {},
+    "shell.panel.connection_changed": {},
+    "shell.panel.connection_state": {
+      "state": "string"
+    },
+    "shell.panel.connection_unavailable": {},
+    "shell.panel.could_not_disconnect_from_gateway": {},
+    "shell.panel.could_not_disconnect_from_gateway_reason": {
+      "reason": "string"
+    },
+    "shell.panel.could_not_read_preferences_restore_them_and_reopen_the_panel": {},
+    "shell.panel.count_active": {
+      "count": "string"
+    },
+    "shell.panel.count_pending": {
+      "count": "string"
+    },
+    "shell.panel.disabled": {},
+    "shell.panel.disconnected": {},
+    "shell.panel.dismiss": {},
+    "shell.panel.enabled": {},
+    "shell.panel.execution_pending": {
+      "count": "integer"
+    },
+    "shell.panel.failed": {},
+    "shell.panel.focus_filter": {},
+    "shell.panel.gateway_restart_failed": {},
+    "shell.panel.gateway_restarted": {},
+    "shell.panel.gateway_web": {},
+    "shell.panel.hide": {},
+    "shell.panel.hide_label": {
+      "label": "string"
+    },
+    "shell.panel.hide_sidebar": {},
+    "shell.panel.incompatible": {},
+    "shell.panel.invalid_config": {},
+    "shell.panel.invalid_shortcut": {},
+    "shell.panel.layout_unavailable": {},
+    "shell.panel.live_appearance_updates_unavailable": {},
+    "shell.panel.lm_studio": {},
+    "shell.panel.manage_projects": {},
+    "shell.panel.more": {},
+    "shell.panel.more_modules": {},
+    "shell.panel.more_text": {
+      "text": "string"
+    },
+    "shell.panel.move_label_down": {
+      "label": "string"
+    },
+    "shell.panel.move_label_up": {
+      "label": "string"
+    },
+    "shell.panel.new_shortcut": {},
+    "shell.panel.no_matching_tabs": {},
+    "shell.panel.none": {},
+    "shell.panel.not_connected": {},
+    "shell.panel.notifications": {},
+    "shell.panel.ollama": {},
+    "shell.panel.open_menu_entry_index": {
+      "index": "string"
+    },
+    "shell.panel.open_name": {
+      "name": "string"
+    },
+    "shell.panel.pending_alerts": {
+      "alerts": "string",
+      "pending": "string"
+    },
+    "shell.panel.pending_approvals": {
+      "count": "integer"
+    },
+    "shell.panel.press_the_keys_to_record": {},
+    "shell.panel.reconnect_to_aleph": {},
+    "shell.panel.record_shortcut": {},
+    "shell.panel.record_shortcut_for_title": {
+      "title": "string"
+    },
+    "shell.panel.reopen_from_the_local_tui": {},
+    "shell.panel.reserved_by_the_system_reserved": {
+      "reserved": "string"
+    },
+    "shell.panel.reset": {},
+    "shell.panel.reset_shortcut_for_title": {
+      "title": "string"
+    },
+    "shell.panel.restart_gateway": {},
+    "shell.panel.restarting_gateway": {},
+    "shell.panel.retry": {},
+    "shell.panel.retry_loading_tab_layout": {},
+    "shell.panel.retry_saving_tab_layout": {},
+    "shell.panel.save_or_clear_drafts_before_disconnecting": {},
+    "shell.panel.save_shortcut": {},
+    "shell.panel.save_shortcut_for_title": {
+      "title": "string"
+    },
+    "shell.panel.saved_settings_check_tui_for_active_values": {},
+    "shell.panel.saving_tab_layout": {},
+    "shell.panel.search_tabs": {},
+    "shell.panel.session_only": {},
+    "shell.panel.settings": {},
+    "shell.panel.shortcut_for_title": {
+      "title": "string"
+    },
+    "shell.panel.shortcut_recording_for_title": {
+      "title": "string"
+    },
+    "shell.panel.show": {},
+    "shell.panel.show_label": {
+      "label": "string"
+    },
+    "shell.panel.show_sidebar": {},
+    "shell.panel.start_new_conversation": {},
+    "shell.panel.tab_agents": {},
+    "shell.panel.tab_chat": {},
+    "shell.panel.tab_layout_saved": {},
+    "shell.panel.tab_memory_nebula": {},
+    "shell.panel.tab_overview": {},
+    "shell.panel.tab_projects": {},
+    "shell.panel.tab_teams": {},
+    "shell.panel.tab_terminal": {},
+    "shell.panel.the_community_module_is_unavailable": {},
+    "shell.panel.the_device_could_not_read_the_tab_layout": {},
+    "shell.panel.the_device_could_not_save_the_tab_layout": {},
+    "shell.panel.the_local_connection_will_be_interrupted_while_gateway_restarts": {},
+    "shell.panel.toggle_light_and_dark": {},
+    "shell.panel.tui_requires_a_local_desktop_connection": {},
+    "shell.panel.unavailable": {},
+    "shell.panel.update": {},
+    "shell.panel.update_and_restart": {},
+    "shell.panel.update_failed": {},
+    "shell.panel.updating": {},
+    "shell.panel.web_navigation_failed": {},
+    "shell.panel.web_navigation_failed_reason": {
+      "reason": "string"
+    },
     "startup.authorize": {},
     "startup.authorize_device": {},
     "startup.connected": {},

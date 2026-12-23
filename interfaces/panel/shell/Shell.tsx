@@ -32,7 +32,7 @@ import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
-import type { createPanelI18n } from "../i18n";
+import { MessageError, messageSignal, type MessageRef, type createPanelI18n } from "../i18n";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
@@ -152,10 +152,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const traceWarnings = signal<string[]>([]);
   const publishAlerts = () => alerts.set(alertModel.visible() as SystemAlert[]);
   const view = signal<PanelView | null>(null);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.i18n.t);
   const settingsSection = signal<SettingsSection | null>(null);
   const i18n = props.i18n;
-  const chinese = () => i18n.locale() === "zh-Hans";
   const general = createGatewayGeneral(i18n);
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
@@ -302,7 +301,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     }
     const community = "community" in route ? PanelModel.communityKey(route.community) : undefined;
     if ("community" in route && !view()?.tabs.some((tab) => tab.key === community && tab.renderer === "dom" && tab.status === "enabled")) {
-      notice.set("The community module is unavailable.");
+      notice.set({ key: "shell.panel.the_community_module_is_unavailable", args: undefined });
       return false;
     }
     const target = "section" in route ? OVERVIEW
@@ -344,11 +343,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     workspacePending.set(true);
     const current = () => loading === generation() && request === snapshotRequest && (!room || room.current());
     let next: unknown = null;
-    let failure: string | null = null;
+    let failure: MessageRef | null = null;
     try {
       next = await rpc("panel.capabilities.snapshot", {});
     } catch (error) {
-      failure = `Capabilities unavailable: ${(error as Error).message}`;
+      failure = { key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } };
     }
     if (!current()) return;
     const state = connection();
@@ -384,7 +383,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       batch(() => {
         view.set(made);
         workspacePending.set(false);
-        notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
+        notice.set(failure ?? (made.projectionError ? { key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } } : ""));
         const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
         if (!navigated && (welcome() || (NATIVE_DESKTOP && stored == null)) && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
           access.navigate(CHAT);
@@ -445,7 +444,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         storageKey = null;
         webRoute.set(null);
         view.set(null);
-        notice.set(null);
+        notice.set("");
         const section = settingsSection();
         const availableOffline = section === "all" || section === "appearance" || section === "shortcuts"
           || section === "network" || section === "workspaces";
@@ -480,17 +479,17 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     void host.call("aleph.navigate", replace ? { ...route, replace: true } : route).then((response) => {
       if (generationAtNavigation !== generation()) return;
       const error = (response as { error?: { message?: string } } | null)?.error;
-      if (error) notice.set(error.message ?? "Web navigation failed");
+      if (error) notice.set(error.message ?? { key: "shell.panel.web_navigation_failed", args: undefined });
       else applyWebRoute(route);
     }, (error) => {
-      if (generationAtNavigation === generation()) notice.set(`Web navigation failed: ${(error as Error).message}`);
+      if (generationAtNavigation === generation()) notice.set({ key: "shell.panel.web_navigation_failed_reason", args: { reason: String((error as Error).message) } });
     });
   }
 
   const access: ShellAccess = {
     quitClient: async () => {
       if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
-        throw new Error(chinese() ? "请先保存或清空草稿。" : "Save or clear drafts before disconnecting.");
+        throw new MessageError(i18n.t, { key: "shell.panel.save_or_clear_drafts_before_disconnecting", args: undefined });
       }
       await disconnect(true);
     },
@@ -763,7 +762,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
 
   const appearance = appearanceController(NATIVE_DESKTOP, prefs, (next) => prefs.set(next),
-    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation, chinese);
+    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation, i18n.t);
   const keepPrefs = appearance.keep;
   const changeAppearance = appearance.change;
   const resetAppearance = () => changeAppearance();
@@ -962,8 +961,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (answer?.error) throw new Error(answer.error.message);
     } catch (error) {
       if (current === generation()) {
-        const message = chinese() ? "无法断开 Gateway 连接" : "Could not disconnect from Gateway";
-        notice.set(error instanceof Error && error.message ? `${message} · ${error.message}` : message);
+        notice.set(error instanceof Error && error.message
+          ? { key: "shell.panel.could_not_disconnect_from_gateway_reason", args: { reason: String(error.message) } }
+          : { key: "shell.panel.could_not_disconnect_from_gateway", args: undefined });
       }
       if (propagate === true) throw error;
     }
@@ -982,9 +982,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         },
       },
       platform.os === "web",
-      chinese(),
+      i18n.t,
     ),
-    ...menuCommands(view(), openModule),
+    ...menuCommands(i18n.t, view(), openModule),
     ...moduleCommands(),
   ]);
   // Keys resolve over the live commands and the module commands seen
@@ -1061,7 +1061,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             JSON.stringify(made.workspace) !== JSON.stringify(current.workspace)) {
           snapshot = next;
           view.set(made);
-          if (made.projectionError) notice.set(`Capabilities rejected: ${made.projectionError}`);
+          if (made.projectionError) notice.set({ key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } });
         }
       } catch (error) {
         if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
@@ -1069,7 +1069,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         if (!current || current.layout.active !== selected.slot.key) return;
         snapshot = null;
         view.set(project(null, current.stored));
-        notice.set(`Capabilities unavailable: ${(error as Error).message}`);
+        notice.set({ key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } });
       }
       if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
     };
@@ -1142,7 +1142,6 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const terminalSidebar = () => terminalSelected() ? activeModuleSidebar()?.render ?? null : null;
   let chatSidebarToggle: (() => void) | null = null;
   const desktopChatControls = {
-    chinese,
     showSidebar: sidebarOpen,
     toggleSidebar: () => sidebarOpen.update((open) => !open),
     setSidebarToggle: (toggle: (() => void) | null) => { chatSidebarToggle = toggle; },
@@ -1151,14 +1150,14 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
   const toggleBandSidebar = () => (chatSidebarToggle ?? desktopChatControls.toggleSidebar)();
   const currentSidebarLabel = () => {
-    if (settingsOpen()) return chinese() ? "设置" : "Settings";
+    if (settingsOpen()) return i18n.t("shell.panel.settings");
     const active = view()?.layout.active;
-    return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
+    return active && active !== CHAT ? tabLabel(view(), active, i18n.t) : undefined;
   };
   watchWindowChrome();
   reportWindowScheme(colorScheme);
   const sidebarToggleLabel = () => sidebarOpen()
-    ? (chinese() ? "隐藏侧栏" : "Hide sidebar") : (chinese() ? "显示侧栏" : "Show sidebar");
+    ? (i18n.t("shell.panel.hide_sidebar")) : (i18n.t("shell.panel.show_sidebar"));
   return (
     <If when={prefs()} else={<View class="flex-1 bg-background" />}>
       {(current) => (
@@ -1186,13 +1185,13 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                   openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
               </Each>
               <If when={!touchLayout() && !readerMode()}>
-                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
+                <WorkbenchAlertsButton t={i18n.t} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
                   buttonRef={(ref) => { bandAlertsTrigger = ref; }} pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
               </If>
             </>}
           />
           <If when={showWorkbenchSidebar()}>
-            <ChatSidebar view={view} chinese={chinese} density={() => current().density}
+            <ChatSidebar view={view} t={i18n.t} density={() => current().density}
               update={desktopUpdate} navigate={openModule}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
@@ -1203,7 +1202,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                 <If when={terminalSelected() ? null : activeModuleSidebar()} else={
                   <If when={!dashboardSelected()}>
                     <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                      density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter}
+                      density={() => current().density} t={i18n.t} onOpen={openModule} registerFilterFocus={navigationFilter}
                       activeChildren={terminalSidebar} />
                   </If>
                 }>
@@ -1225,7 +1224,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
               hideModules={dashboardSelected}
               activeChildren={terminalSidebar}
               density={() => current().density}
-              chinese={chinese}
+              t={i18n.t}
               onOpen={openModule}
               registerFilterFocus={navigationFilter}
               onSettings={toggleSettings}
@@ -1237,7 +1236,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             />
           </If>
           <PaneFrame role="main" column testID="panel-main-pane" class={mainInset()}>
-            <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
+            <LocalRestartNotice restart={localRestart} t={i18n.t} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -1262,7 +1261,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                         return <ModuleSlot t={i18n.t} slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           voiceAvailable={() => view()?.voiceAvailable === true}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
+                          density={() => current().density} traceAlertCount={() => traceWarnings().length}
                           clearTraceAlerts={() => traceWarnings.set([])}
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
@@ -1303,7 +1302,6 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                 {(item) => <Settings t={i18n.t}
                 section={() => item().section}
                 belowHeader={localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice())}
-                chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
                 registerFilterFocus={settingsFilter}
                 openSection={selectSettingsSection}
@@ -1359,7 +1357,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             </If>
           </PaneFrame>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} chinese={chinese} density={() => current().density} navigate={openModule}
+            <MoreDrawer view={view} t={i18n.t} density={() => current().density} navigate={openModule}
               settingsOpen={settingsOpen} openSettings={() => { if (settingsOpen()) closeMore(); else setSettingsOpen(true); }}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount}
               alertCount={alertCount} close={closeMore} />
@@ -1388,7 +1386,6 @@ function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   voiceAvailable: () => boolean;
   revision: number; projectGeneration: number;
-  chinese: () => boolean;
   density: () => Prefs["density"];
   traceAlertCount: () => number;
   clearTraceAlerts: () => void;
@@ -1430,16 +1427,16 @@ function ModuleSlot(props: {
     </View>;
   }
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
-    ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
+    ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.t)}>{content}</PanelWorkspace>
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview t={props.t} sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
+      return workspace(<Overview t={props.t} sdk={sdk} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:chat":
-      return <Chat t={props.t} sdk={sdk} chinese={props.chinese} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
+      return <Chat t={props.t} sdk={sdk} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         voiceAvailable={props.voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
@@ -1460,7 +1457,7 @@ function ModuleSlot(props: {
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
-          return <Chat t={props.t} sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
+          return <Chat t={props.t} sdk={roomSdk} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

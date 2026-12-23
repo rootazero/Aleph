@@ -69,7 +69,7 @@ function Tasks(props: { t: Translator; sdk: PanelSdk; initialAgentId: () => stri
 
 function OverviewHome(props: {
   t: Translator;
-  sdk: PanelSdk; chinese: () => boolean; open: (next: DashboardSection) => void;
+  sdk: PanelSdk; open: (next: DashboardSection) => void;
   restart: LocalRestart; reconnect: () => void; disconnect: () => Promise<void>;
 }) {
   const { t } = props;
@@ -87,7 +87,7 @@ function OverviewHome(props: {
           <If when={props.sdk.connection().can_disconnect === true}>
             <PanelAction onPress={() => void props.disconnect()} label={t("dashboard.panel.disconnect_from_gateway")} />
           </If>
-          <LocalRestartButton restart={props.restart} chinese={props.chinese} />
+          <LocalRestartButton restart={props.restart} t={props.t} />
           <MemoryExport sdk={props.sdk} t={props.t} />
           <PanelAction onPress={() => props.open("heartbeat")} label={t("dashboard.panel.open_heartbeat")} />
           <PanelAction onPress={() => props.open("extensions")} label={t("dashboard.panel.open_extensions")} />
@@ -103,7 +103,6 @@ export function Overview(props: {
   route?: () => PanelRoute | null;
   setSidebarContent?: SetWorkbenchSidebarContent;
   registerFilterFocus?: FilterFocusRegistration;
-  chinese: () => boolean;
   density: () => Density;
   traceAlertCount: () => number;
   clearTraceAlerts: () => void;
@@ -170,7 +169,7 @@ export function Overview(props: {
       <If when={!compact()}>
         <View class={`shrink-0 gap-1 border-t ${PANEL_DIVIDER} py-2 ${workbench ? "px-1" : "px-3"}`}>
           <If when={!workbench}>
-            <ConnectionBadge connection={sdk.connection} chinese={props.chinese} />
+            <ConnectionBadge connection={sdk.connection} t={props.t} />
           </If>
           <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint === "desktop-ipc"
             ? (props.t("dashboard.panel.local_gateway_desktop_ipc"))
@@ -203,7 +202,7 @@ export function Overview(props: {
                   : (props.t("dashboard.panel.back_to_dashboard_menu"))} />
             </View>
           </If>
-          <If when={page() === "overview"}><OverviewHome t={props.t} sdk={sdk} chinese={props.chinese} open={open}
+          <If when={page() === "overview"}><OverviewHome t={props.t} sdk={sdk} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
           <If when={page() === "sessions"}><Sessions t={props.t} sdk={sdk} directory
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>

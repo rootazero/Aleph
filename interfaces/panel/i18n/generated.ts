@@ -3671,6 +3671,119 @@ export type Args = {
   "settings.saved": undefined;
   "settings.system": undefined;
   "settings.unknown": undefined;
+  "shell.panel.active_sessions": { "count": number };
+  "shell.panel.aleph": undefined;
+  "shell.panel.aleph_hub": undefined;
+  "shell.panel.aleph_mark": undefined;
+  "shell.panel.aleph_will_install_the_verified_update_and_restart_you_may": undefined;
+  "shell.panel.alerts": undefined;
+  "shell.panel.alerts_count": { "count": number };
+  "shell.panel.appearance_settings": undefined;
+  "shell.panel.cancel_shortcut_recording_for_title": { "title": string };
+  "shell.panel.capabilities_rejected_reason": { "reason": string };
+  "shell.panel.capabilities_unavailable_reason": { "reason": string };
+  "shell.panel.change_which_tabs_appear_in_the_switcher_and_in_what": undefined;
+  "shell.panel.chat_tools_and_pages": undefined;
+  "shell.panel.clear": undefined;
+  "shell.panel.clear_shortcut_for_title": { "title": string };
+  "shell.panel.close_more": undefined;
+  "shell.panel.confirm_gateway_restart": undefined;
+  "shell.panel.confirm_restart_gateway": undefined;
+  "shell.panel.confirm_update_to_aleph_version": { "version": string };
+  "shell.panel.conflicts_with_owner": { "owner": string };
+  "shell.panel.connected": undefined;
+  "shell.panel.connecting": undefined;
+  "shell.panel.connection_changed": undefined;
+  "shell.panel.connection_state": { "state": string };
+  "shell.panel.connection_unavailable": undefined;
+  "shell.panel.could_not_disconnect_from_gateway": undefined;
+  "shell.panel.could_not_disconnect_from_gateway_reason": { "reason": string };
+  "shell.panel.could_not_read_preferences_restore_them_and_reopen_the_panel": undefined;
+  "shell.panel.count_active": { "count": string };
+  "shell.panel.count_pending": { "count": string };
+  "shell.panel.disabled": undefined;
+  "shell.panel.disconnected": undefined;
+  "shell.panel.dismiss": undefined;
+  "shell.panel.enabled": undefined;
+  "shell.panel.execution_pending": { "count": number };
+  "shell.panel.failed": undefined;
+  "shell.panel.focus_filter": undefined;
+  "shell.panel.gateway_restart_failed": undefined;
+  "shell.panel.gateway_restarted": undefined;
+  "shell.panel.gateway_web": undefined;
+  "shell.panel.hide": undefined;
+  "shell.panel.hide_label": { "label": string };
+  "shell.panel.hide_sidebar": undefined;
+  "shell.panel.incompatible": undefined;
+  "shell.panel.invalid_config": undefined;
+  "shell.panel.invalid_shortcut": undefined;
+  "shell.panel.layout_unavailable": undefined;
+  "shell.panel.live_appearance_updates_unavailable": undefined;
+  "shell.panel.lm_studio": undefined;
+  "shell.panel.manage_projects": undefined;
+  "shell.panel.more": undefined;
+  "shell.panel.more_modules": undefined;
+  "shell.panel.more_text": { "text": string };
+  "shell.panel.move_label_down": { "label": string };
+  "shell.panel.move_label_up": { "label": string };
+  "shell.panel.new_shortcut": undefined;
+  "shell.panel.no_matching_tabs": undefined;
+  "shell.panel.none": undefined;
+  "shell.panel.not_connected": undefined;
+  "shell.panel.notifications": undefined;
+  "shell.panel.ollama": undefined;
+  "shell.panel.open_menu_entry_index": { "index": string };
+  "shell.panel.open_name": { "name": string };
+  "shell.panel.pending_alerts": { "alerts": string, "pending": string };
+  "shell.panel.pending_approvals": { "count": number };
+  "shell.panel.press_the_keys_to_record": undefined;
+  "shell.panel.reconnect_to_aleph": undefined;
+  "shell.panel.record_shortcut": undefined;
+  "shell.panel.record_shortcut_for_title": { "title": string };
+  "shell.panel.reopen_from_the_local_tui": undefined;
+  "shell.panel.reserved_by_the_system_reserved": { "reserved": string };
+  "shell.panel.reset": undefined;
+  "shell.panel.reset_shortcut_for_title": { "title": string };
+  "shell.panel.restart_gateway": undefined;
+  "shell.panel.restarting_gateway": undefined;
+  "shell.panel.retry": undefined;
+  "shell.panel.retry_loading_tab_layout": undefined;
+  "shell.panel.retry_saving_tab_layout": undefined;
+  "shell.panel.save_or_clear_drafts_before_disconnecting": undefined;
+  "shell.panel.save_shortcut": undefined;
+  "shell.panel.save_shortcut_for_title": { "title": string };
+  "shell.panel.saved_settings_check_tui_for_active_values": undefined;
+  "shell.panel.saving_tab_layout": undefined;
+  "shell.panel.search_tabs": undefined;
+  "shell.panel.session_only": undefined;
+  "shell.panel.settings": undefined;
+  "shell.panel.shortcut_for_title": { "title": string };
+  "shell.panel.shortcut_recording_for_title": { "title": string };
+  "shell.panel.show": undefined;
+  "shell.panel.show_label": { "label": string };
+  "shell.panel.show_sidebar": undefined;
+  "shell.panel.start_new_conversation": undefined;
+  "shell.panel.tab_agents": undefined;
+  "shell.panel.tab_chat": undefined;
+  "shell.panel.tab_layout_saved": undefined;
+  "shell.panel.tab_memory_nebula": undefined;
+  "shell.panel.tab_overview": undefined;
+  "shell.panel.tab_projects": undefined;
+  "shell.panel.tab_teams": undefined;
+  "shell.panel.tab_terminal": undefined;
+  "shell.panel.the_community_module_is_unavailable": undefined;
+  "shell.panel.the_device_could_not_read_the_tab_layout": undefined;
+  "shell.panel.the_device_could_not_save_the_tab_layout": undefined;
+  "shell.panel.the_local_connection_will_be_interrupted_while_gateway_restarts": undefined;
+  "shell.panel.toggle_light_and_dark": undefined;
+  "shell.panel.tui_requires_a_local_desktop_connection": undefined;
+  "shell.panel.unavailable": undefined;
+  "shell.panel.update": undefined;
+  "shell.panel.update_and_restart": undefined;
+  "shell.panel.update_failed": undefined;
+  "shell.panel.updating": undefined;
+  "shell.panel.web_navigation_failed": undefined;
+  "shell.panel.web_navigation_failed_reason": { "reason": string };
   "startup.authorize": undefined;
   "startup.authorize_device": undefined;
   "startup.connected": undefined;
@@ -30228,6 +30341,797 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "The outcome is unknown. Refresh before retrying.";
           case "zh-Hans": return "操作结果未知，请先刷新再重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.active_sessions":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " active session" : String(args["count"]) + " active sessions";
+          case "zh-Hans": return String(args["count"]) + " 个会话运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.aleph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph";
+          case "zh-Hans": return "Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.aleph_hub":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph Hub";
+          case "zh-Hans": return "Aleph Hub";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.aleph_mark":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "א";
+          case "zh-Hans": return "א";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.aleph_will_install_the_verified_update_and_restart_you_may":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph will install the verified update and restart. You may lose unsaved changes.";
+          case "zh-Hans": return "校验通过后将安装并重启 Aleph。未保存的更改可能会丢失。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.alerts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Alerts";
+          case "zh-Hans": return "提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.alerts_count":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " alert" : String(args["count"]) + " alerts";
+          case "zh-Hans": return String(args["count"]) + " 条提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.appearance_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings";
+          case "zh-Hans": return "外观与设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.cancel_shortcut_recording_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel shortcut recording for " + String(args["title"]);
+          case "zh-Hans": return "取消录入 " + String(args["title"]) + " 的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.capabilities_rejected_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Capabilities rejected: " + String(args["reason"]);
+          case "zh-Hans": return "能力被拒绝：" + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.capabilities_unavailable_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Capabilities unavailable: " + String(args["reason"]);
+          case "zh-Hans": return "能力不可用：" + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.change_which_tabs_appear_in_the_switcher_and_in_what":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Change which tabs appear in the switcher and in what order.";
+          case "zh-Hans": return "调整切换器中的页签显隐和顺序。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.chat_tools_and_pages":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat tools and pages";
+          case "zh-Hans": return "聊天工具与页面";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.clear":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear";
+          case "zh-Hans": return "清除";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.clear_shortcut_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clear shortcut for " + String(args["title"]);
+          case "zh-Hans": return "清除 " + String(args["title"]) + " 的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.close_more":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close more";
+          case "zh-Hans": return "关闭更多";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.confirm_gateway_restart":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm Gateway restart";
+          case "zh-Hans": return "确认重启 Gateway";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.confirm_restart_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart Gateway?";
+          case "zh-Hans": return "重启 Gateway？";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.confirm_update_to_aleph_version":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "version") || typeof args["version"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update to Aleph " + String(args["version"]) + "?";
+          case "zh-Hans": return "更新到 Aleph " + String(args["version"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.conflicts_with_owner":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "owner") || typeof args["owner"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conflicts with " + String(args["owner"]);
+          case "zh-Hans": return "与 " + String(args["owner"]) + " 冲突";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connected";
+          case "zh-Hans": return "已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.connecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connecting";
+          case "zh-Hans": return "连接中";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.connection_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection changed";
+          case "zh-Hans": return "连接已切换";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.connection_state":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "state") || typeof args["state"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection: " + String(args["state"]);
+          case "zh-Hans": return "连接：" + String(args["state"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.connection_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.could_not_disconnect_from_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not disconnect from Gateway";
+          case "zh-Hans": return "无法断开 Gateway 连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.could_not_disconnect_from_gateway_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not disconnect from Gateway · " + String(args["reason"]);
+          case "zh-Hans": return "无法断开 Gateway 连接 · " + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.could_not_read_preferences_restore_them_and_reopen_the_panel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read preferences. Restore them and reopen the Panel.";
+          case "zh-Hans": return "无法读取偏好，请恢复数据后重新打开面板。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.count_active":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " active";
+          case "zh-Hans": return String(args["count"]) + " 项活动提醒";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.count_pending":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["count"]) + " pending";
+          case "zh-Hans": return String(args["count"]) + " 项待批准";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "disabled";
+          case "zh-Hans": return "已停用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnected";
+          case "zh-Hans": return "已断开";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.dismiss":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Dismiss";
+          case "zh-Hans": return "关闭";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "enabled";
+          case "zh-Hans": return "已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.execution_pending":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? "More, " + String(args["count"]) + " execution approval pending" : "More, " + String(args["count"]) + " execution approvals pending";
+          case "zh-Hans": return "更多，" + String(args["count"]) + " 项待批准的执行请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.focus_filter":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Focus filter";
+          case "zh-Hans": return "聚焦过滤框";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.gateway_restart_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway restart failed.";
+          case "zh-Hans": return "Gateway 重启失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.gateway_restarted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway restarted";
+          case "zh-Hans": return "Gateway 已重启";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.gateway_web":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway Web";
+          case "zh-Hans": return "Gateway Web";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.hide":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide";
+          case "zh-Hans": return "隐藏";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.hide_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide " + String(args["label"]);
+          case "zh-Hans": return "隐藏 " + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.hide_sidebar":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide sidebar";
+          case "zh-Hans": return "隐藏侧栏";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.incompatible":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "incompatible";
+          case "zh-Hans": return "不兼容";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.invalid_config":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid /config";
+          case "zh-Hans": return "无效的 /config 命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.invalid_shortcut":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid shortcut";
+          case "zh-Hans": return "无效的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.layout_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unavailable";
+          case "zh-Hans": return "暂不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.live_appearance_updates_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Live appearance updates unavailable";
+          case "zh-Hans": return "外观实时更新不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.lm_studio":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "LM Studio ↗";
+          case "zh-Hans": return "LM Studio ↗";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.manage_projects":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Projects";
+          case "zh-Hans": return "项目管理";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.more":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More";
+          case "zh-Hans": return "更多";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.more_modules":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More modules";
+          case "zh-Hans": return "更多模块";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.more_text":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "text") || typeof args["text"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More: " + String(args["text"]);
+          case "zh-Hans": return "更多：" + String(args["text"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.move_label_down":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Move " + String(args["label"]) + " down";
+          case "zh-Hans": return "下移 " + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.move_label_up":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Move " + String(args["label"]) + " up";
+          case "zh-Hans": return "上移 " + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.new_shortcut":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New shortcut";
+          case "zh-Hans": return "新快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.no_matching_tabs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching tabs";
+          case "zh-Hans": return "没有匹配的标签页";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.none":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "None";
+          case "zh-Hans": return "无";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.not_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnected";
+          case "zh-Hans": return "未连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.notifications":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Alerts";
+          case "zh-Hans": return "通知";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.ollama":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ollama ↗";
+          case "zh-Hans": return "Ollama ↗";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.open_menu_entry_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open menu entry " + String(args["index"]);
+          case "zh-Hans": return "打开菜单项 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.open_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open " + String(args["name"]);
+          case "zh-Hans": return "打开" + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.pending_alerts":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "alerts") || typeof args["alerts"] !== "string" || !Object.hasOwn(args, "pending") || typeof args["pending"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["pending"]) + ", " + String(args["alerts"]);
+          case "zh-Hans": return String(args["pending"]) + "，" + String(args["alerts"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.pending_approvals":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " pending approval" : String(args["count"]) + " pending approvals";
+          case "zh-Hans": return String(args["count"]) + " 项待批准";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.press_the_keys_to_record":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Press the keys to record";
+          case "zh-Hans": return "按下要录入的按键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.reconnect_to_aleph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconnect to Aleph";
+          case "zh-Hans": return "重新连接 Aleph";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.record_shortcut":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Record shortcut";
+          case "zh-Hans": return "录入快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.record_shortcut_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Record shortcut for " + String(args["title"]);
+          case "zh-Hans": return "录入 " + String(args["title"]) + " 的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.reopen_from_the_local_tui":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reopen from the local TUI";
+          case "zh-Hans": return "请在本机 TUI 中执行重开命令";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.reserved_by_the_system_reserved":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reserved") || typeof args["reserved"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reserved by the system: " + String(args["reserved"]);
+          case "zh-Hans": return "系统保留：" + String(args["reserved"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.reset":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset";
+          case "zh-Hans": return "恢复默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.reset_shortcut_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reset shortcut for " + String(args["title"]);
+          case "zh-Hans": return "恢复 " + String(args["title"]) + " 的默认快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.restart_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart Gateway";
+          case "zh-Hans": return "重启 Gateway";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.restarting_gateway":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restarting Gateway…";
+          case "zh-Hans": return "正在重启 Gateway…";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry";
+          case "zh-Hans": return "重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.retry_loading_tab_layout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry loading tab layout";
+          case "zh-Hans": return "重新读取页签布局";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.retry_saving_tab_layout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry saving tab layout";
+          case "zh-Hans": return "重新保存页签布局";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.save_or_clear_drafts_before_disconnecting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save or clear drafts before disconnecting.";
+          case "zh-Hans": return "请先保存或清空草稿。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.save_shortcut":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save shortcut";
+          case "zh-Hans": return "保存快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.save_shortcut_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save shortcut for " + String(args["title"]);
+          case "zh-Hans": return "保存 " + String(args["title"]) + " 的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.saved_settings_check_tui_for_active_values":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "saved settings, check TUI for active values";
+          case "zh-Hans": return "保存值，生效情况请在 TUI 查看";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.saving_tab_layout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saving tab layout…";
+          case "zh-Hans": return "正在保存页签布局…";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.search_tabs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search tabs";
+          case "zh-Hans": return "搜索标签页";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.session_only":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return " · session only";
+          case "zh-Hans": return " · 仅本次生效";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settings";
+          case "zh-Hans": return "设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.shortcut_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shortcut for " + String(args["title"]);
+          case "zh-Hans": return String(args["title"]) + " 的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.shortcut_recording_for_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shortcut recording for " + String(args["title"]);
+          case "zh-Hans": return "正在录入 " + String(args["title"]) + " 的快捷键";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.show":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show";
+          case "zh-Hans": return "显示";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.show_label":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show " + String(args["label"]);
+          case "zh-Hans": return "显示 " + String(args["label"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.show_sidebar":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show sidebar";
+          case "zh-Hans": return "显示侧栏";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.start_new_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start new conversation";
+          case "zh-Hans": return "开始新对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_agents":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agents";
+          case "zh-Hans": return "智能体";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat";
+          case "zh-Hans": return "对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_layout_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tab layout saved";
+          case "zh-Hans": return "页签布局已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_memory_nebula":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Memory Nebula";
+          case "zh-Hans": return "记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_overview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Overview";
+          case "zh-Hans": return "仪表盘";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_projects":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Projects";
+          case "zh-Hans": return "项目";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_teams":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Teams";
+          case "zh-Hans": return "团队";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tab_terminal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal";
+          case "zh-Hans": return "终端";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.the_community_module_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The community module is unavailable.";
+          case "zh-Hans": return "社区模块不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.the_device_could_not_read_the_tab_layout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The device could not read the tab layout.";
+          case "zh-Hans": return "此设备未能读取页签布局。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.the_device_could_not_save_the_tab_layout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The device could not save the tab layout.";
+          case "zh-Hans": return "此设备未能保存页签布局。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.the_local_connection_will_be_interrupted_while_gateway_restarts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The local connection will be interrupted while Gateway restarts.";
+          case "zh-Hans": return "重启期间，本机 Gateway 连接会中断。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.toggle_light_and_dark":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Toggle light and dark";
+          case "zh-Hans": return "切换浅色和深色模式";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.tui_requires_a_local_desktop_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "TUI requires a local Desktop connection";
+          case "zh-Hans": return "仅本机 Desktop 连接可访问 TUI 外观";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "unavailable";
+          case "zh-Hans": return "不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.update":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update";
+          case "zh-Hans": return "更新";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.update_and_restart":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update and restart";
+          case "zh-Hans": return "更新并重启";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.update_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update failed.";
+          case "zh-Hans": return "更新失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.updating":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Updating…";
+          case "zh-Hans": return "更新中…";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.web_navigation_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Web navigation failed";
+          case "zh-Hans": return "网页导航失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "shell.panel.web_navigation_failed_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Web navigation failed: " + String(args["reason"]);
+          case "zh-Hans": return "网页导航失败：" + String(args["reason"]);
         }
         throw new RangeError("Unknown locale");
       case "startup.authorize":

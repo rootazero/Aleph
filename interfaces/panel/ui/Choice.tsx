@@ -129,7 +129,6 @@ export function PanelSwitch(props: BooleanControl & {
 export type SegmentChoice<V extends string = string> = {
   value: V;
   label: string;
-  chinese?: string;
   /** Colour stops shown before the label (a theme's gradient). */
   swatch?: readonly string[];
 };
@@ -145,10 +144,8 @@ const option = () => `${controlSize()} rounded-(--radius) border border-border t
 type ChoiceGroupProps<V extends string, C extends SegmentChoice<V>> = {
   label: string;
   testIDPrefix?: string;
-  chineseLabel?: string;
   choices: readonly C[];
   selected: V;
-  chinese?: boolean;
   disabled?: boolean;
   change(value: V): void;
 };
@@ -165,7 +162,7 @@ function ChoiceOption<V extends string, C extends SegmentChoice<V>>(props: {
   children: (chosen: () => boolean, text: () => string) => JSX.Element;
 }) {
   const chosen = () => props.group.selected === props.choice.value;
-  const text = () => props.group.chinese && props.choice.chinese ? props.choice.chinese : props.choice.label;
+  const text = () => props.choice.label;
   return <Radio checked={chosen()} disabled={props.group.disabled} accessibilityLabel={text()}
     testID={`${props.group.testIDPrefix ?? props.group.label} ${props.choice.value}`}
     onChange={({ checked }) => { if (checked) props.group.change(props.choice.value); }}
@@ -180,7 +177,7 @@ function ChoiceOption<V extends string, C extends SegmentChoice<V>>(props: {
  */
 export function PanelSegmented<V extends string>(props: ChoiceGroupProps<V, SegmentChoice<V>> & { gap?: string }) {
   return (
-    <RadioGroup accessibilityLabel={props.chinese && props.chineseLabel ? props.chineseLabel : props.label} axis="horizontal"
+    <RadioGroup accessibilityLabel={props.label} axis="horizontal"
       class={`flex-row flex-wrap items-center ${props.gap ?? "gap-1.5"}`}>
       <Each of={props.choices} key={(choice) => choice.value}>
         {(choice) => <ChoiceOption group={props} choice={choice()} class="flex-row items-center justify-center gap-1.5 px-2.5 py-1">
@@ -211,7 +208,7 @@ export type CardChoice<V extends string = string> = SegmentChoice<V> & {
  */
 export function PanelCardChoice<V extends string>(props: ChoiceGroupProps<V, CardChoice<V>>) {
   return (
-    <RadioGroup accessibilityLabel={props.chinese && props.chineseLabel ? props.chineseLabel : props.label} axis="horizontal"
+    <RadioGroup accessibilityLabel={props.label} axis="horizontal"
       class="flex-row flex-wrap gap-2">
       <Each of={props.choices} key={(choice) => choice.value}>
         {(choice) => <ChoiceOption group={props} choice={choice()} class="w-24 flex-col items-stretch justify-start gap-1.5 p-1.5">

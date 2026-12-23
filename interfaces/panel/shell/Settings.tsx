@@ -50,7 +50,6 @@ export function Settings(props: FontStatusProps & {
   t: import("../i18n").Translator;
   section: () => SettingsSection;
   belowHeader: boolean;
-  chinese: () => boolean;
   sidebarVisible: () => boolean;
   registerFilterFocus?: FilterFocusRegistration;
   openSection: (section: SettingsSection) => void;
@@ -192,7 +191,7 @@ export function Settings(props: FontStatusProps & {
 
         <If when={shows("shortcuts")}>
           <Each of={props.shortcuts()} key={(row) => row.id}>
-            {(row) => <ShortcutEditor row={row} chinese={props.chinese} activeRecorder={props.activeRecorder}
+            {(row) => <ShortcutEditor row={row} t={props.t} activeRecorder={props.activeRecorder}
               onRecord={props.onRecord} labelOf={props.labelOf} onBinding={props.onBinding} />}
           </Each>
         </If>
@@ -200,7 +199,7 @@ export function Settings(props: FontStatusProps & {
           <If when={props.view()} else={<Text class="text-muted-foreground">
             {props.t("settings.panel.settings_connect_to_aleph_to_arrange_the_menu")}
           </Text>}>
-            {(current) => <LayoutEditor view={current()} chinese={props.chinese} save={props.layoutSave}
+            {(current) => <LayoutEditor view={current()} t={props.t} save={props.layoutSave}
               onRetry={props.onRetryLayout} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
         </If>

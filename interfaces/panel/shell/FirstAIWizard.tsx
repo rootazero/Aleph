@@ -115,7 +115,7 @@ export function FirstAIWizard(props: { t: Translator; connected(chatOnly: boolea
   return <Scroll class="flex-1 bg-background" scrollbar>
     <View class="items-center px-4 py-10">
       <View class="w-full max-w-xl gap-4 p-5">
-        <Text class="text-3xl text-primary">א</Text>
+        <Text class="text-3xl text-primary">{props.t("shell.panel.aleph_mark")}</Text>
         <Text role="header" class="text-2xl font-semibold text-foreground">{t("common.wizard.welcome")}</Text>
         <Text class="text-muted-foreground">{t("common.wizard.introduction")}</Text>
         <If when={busy()} else={<>
@@ -128,7 +128,7 @@ export function FirstAIWizard(props: { t: Translator; connected(chatOnly: boolea
           </If>
           <If when={page() === "install"}>
             <Text class="text-foreground">{studio() ? t("common.wizard.studio") : t("common.wizard.ollama")}</Text>
-            <PanelAction label={studio() ? "LM Studio ↗" : "Ollama ↗"} onPress={() => link(studio() ? "https://lmstudio.ai/download" : "https://ollama.com/download")} />
+            <PanelAction label={studio() ? props.t("shell.panel.lm_studio") : props.t("shell.panel.ollama")} onPress={() => link(studio() ? "https://lmstudio.ai/download" : "https://ollama.com/download")} />
           </If>
           <If when={page() === "catalog"}>
             <Text class="text-foreground">{scanning() ? t("common.wizard.loading_services") : t("common.wizard.choose_service")}</Text>

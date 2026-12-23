@@ -18933,17 +18933,22 @@ test("palette replacement focuses the visible pane on wide Web", async () => {
   expect(app.shows("label:Search conversations")).toBe(false);
 });
 
-test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
+test("i18n_shell_switch a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
   const app = await openPanel({ platform: "web", host: { handlers: {
-    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    ...gateway(),
     "aleph.initialRoute": () => ({ settings: "shortcuts" }),
   } } });
-  await app.waitFor("label:Settings 的快捷键");
-  await app.type("label:Settings 的快捷键", "mod+j");
-  await app.submit("label:Settings 的快捷键");
+  await app.waitFor("label:Shortcut for Settings");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:设置 的快捷键");
+  await app.type("label:设置 的快捷键", "mod+j");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Shortcut for Settings");
+  expect(app.value("label:Shortcut for Settings")).toBe("mod+j");
+  await app.submit("label:Shortcut for Settings");
   await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
-  await app.press("label:清除 Settings 的快捷键");
+  await app.press("label:Clear shortcut for Settings");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
 });
 

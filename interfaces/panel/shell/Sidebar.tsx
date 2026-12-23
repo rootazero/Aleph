@@ -1,3 +1,4 @@
+import { type Translator, createTranslator, localeOptions, resolveLocale } from "../i18n";
 // The fixed left column: one entry per menu slot (the user's layout, from
 // `PanelModel.view`), then the connection state and Settings at the bottom.
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
@@ -7,7 +8,7 @@ import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { NavigationRow, PaneFrame } from "../ui";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
-import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
+import { localizedTabLabel, tabLabel, type PanelView } from "./view";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 import { WorkbenchIcon, type WorkbenchIconName } from "./WorkbenchIcon";
 
@@ -21,18 +22,11 @@ const MODULE_ICONS: Readonly<Record<string, WorkbenchIconName>> = {
   "aleph:terminal": "terminal",
 };
 
-const CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
-  connecting: "Connecting",
-  connected: "Connected",
-  disconnected: "Disconnected",
-  unavailable: "Unavailable",
-};
-
-const CHINESE_CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
-  connecting: "连接中",
-  connected: "已连接",
-  disconnected: "已断开",
-  unavailable: "不可用",
+const connectionLabels: Record<ConnectionState["state"], (t: Translator) => string> = {
+  connecting: t => t("shell.panel.connecting"),
+  connected: t => t("shell.panel.connected"),
+  disconnected: t => t("shell.panel.disconnected"),
+  unavailable: t => t("shell.panel.connection_unavailable"),
 };
 
 const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
@@ -44,13 +38,13 @@ const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
 
 export function ConnectionBadge(props: {
   connection: () => ConnectionState;
-  chinese: () => boolean;
+  t: Translator;
   compact?: () => boolean;
   class?: string;
 }) {
-  const label = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
+  const label = () => connectionLabels[props.connection().state](props.t);
   return <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}
-    accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${label()}`}>
+    accessibilityLabel={props.t("shell.panel.connection_state", { state: String(label()) })}>
     <View class={`size-1.5 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
     <If when={!props.compact?.()}><Text class="text-xs text-muted-foreground">{label()}</Text></If>
   </View>;
@@ -61,7 +55,7 @@ type SidebarModulesProps = {
   settingsOpen: () => boolean;
   compact: () => boolean;
   density: () => Density;
-  chinese: () => boolean;
+  t: Translator;
   onOpen: (key: string) => void;
   registerFilterFocus?: FilterFocusRegistration;
   activeChildren?: () => (() => JSX.Element) | null;
@@ -69,14 +63,14 @@ type SidebarModulesProps = {
 
 export function SidebarModules(props: SidebarModulesProps) {
   const query = signal("");
-  const label = (key: string) => tabLabel(props.view(), key, props.chinese());
+  const label = (key: string) => tabLabel(props.view(), key, props.t);
   const slots = computed(() => {
     const rows = props.view()?.slots ?? [];
     const search = props.compact() ? "" : query().trim().toLowerCase();
     if (!search) return rows;
     const labels = new Map(props.view()?.tabs.map((tab) => [tab.key, tab.label]));
     const activeWithChildren = props.activeChildren?.() ? props.view()?.layout.active : undefined;
-    return rows.filter(({ key }) => key === activeWithChildren || [labels.get(key), CHINESE_TABS[key], key]
+    return rows.filter(({ key }) => key === activeWithChildren || [labels.get(key), ...localeOptions.map(option => localizedTabLabel(key, "", createTranslator(() => resolveLocale(option.tag)))), key]
       .some((text) => text?.toLowerCase().includes(search)));
   });
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
@@ -84,7 +78,7 @@ export function SidebarModules(props: SidebarModulesProps) {
   return (
     <View class={`flex-1 min-h-0 ${DENSITY_CLASSES[props.density()].gap}`}>
       <If when={!props.compact()}>
-        <ListFilter label={props.chinese() ? "搜索标签页" : "Search tabs"} value={query} onChange={query.set}
+        <ListFilter label={props.t("shell.panel.search_tabs")} value={query} onChange={query.set}
           registerFocus={props.registerFilterFocus} />
       </If>
       <Scroll class="flex-1">
@@ -92,10 +86,10 @@ export function SidebarModules(props: SidebarModulesProps) {
           <Each of={slots()} key={(slot) => `${slot.key}#${slot.state}`}>
           {(slot) => (
             <If when={slot().state === "live"}
-              else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · ${props.chinese() ? "不可用" : "unavailable"}`)}</Text>}>
+              else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · ${props.t("shell.panel.unavailable")}`)}</Text>}>
               <NavigationRow
                 onPress={() => props.onOpen(slot().key)}
-                label={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
+                label={props.t("shell.panel.open_name", { name: String(label(slot().key)) })}
                 density={props.density()}
                 class={props.compact() ? "justify-center" : undefined}
                 selected={!props.settingsOpen() && slot().key === props.view()?.layout.active}
@@ -112,7 +106,7 @@ export function SidebarModules(props: SidebarModulesProps) {
           )}
           </Each>
           <If when={!props.compact() && query().trim() && slots().length === 0}>
-            <Text class="px-2 text-sm text-muted-foreground">{props.chinese() ? "没有匹配的标签页" : "No matching tabs"}</Text>
+            <Text class="px-2 text-sm text-muted-foreground">{props.t("shell.panel.no_matching_tabs")}</Text>
           </If>
         </View>
       </Scroll>
@@ -131,14 +125,13 @@ export function Sidebar(props: SidebarModulesProps & {
   theme: ThemePickerProps;
   pendingApprovals: () => number;
 }) {
-  const moreText = () => props.chinese() ? "更多" : "More";
-  const settingsText = () => props.chinese() ? "设置" : "Settings";
+  const moreText = () => props.t("shell.panel.more");
+  const settingsText = () => props.t("shell.panel.settings");
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   const moreLabel = () => {
     const count = props.pendingApprovals();
     if (!count) return moreText();
-    if (props.chinese()) return `更多，${count} 项待批准的执行请求`;
-    return `More, ${count} execution ${count === 1 ? "approval" : "approvals"} pending`;
+    return props.t("shell.panel.execution_pending", { count: count });
   };
 
   return (
@@ -147,7 +140,7 @@ export function Sidebar(props: SidebarModulesProps & {
     >
       <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
         <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
-          density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus}
+          density={props.density} t={props.t} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus}
           activeChildren={props.activeChildren} />
       </If>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
@@ -159,8 +152,8 @@ export function Sidebar(props: SidebarModulesProps & {
           </If>
         </NavigationRow>
       </If>
-      <DesktopUpdateAction update={props.update} chinese={props.chinese} compact={props.compact} />
-      <ConnectionBadge connection={props.connection} chinese={props.chinese} compact={props.compact} class={row()} />
+      <DesktopUpdateAction update={props.update} t={props.t} compact={props.compact} />
+      <ConnectionBadge connection={props.connection} t={props.t} compact={props.compact} class={row()} />
       <ThemePicker {...props.theme} placement="top" />
       <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}
         class={props.compact() ? "justify-center" : undefined}>
