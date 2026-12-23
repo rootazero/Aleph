@@ -1,3 +1,4 @@
+import { type Translator } from "../../i18n";
 import { cleanup, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { defaultKey } from "../../shell/commands";
 import type { PanelSdk } from "../../shell/sdk";
@@ -18,13 +19,13 @@ export function ModelPicker(props: {
   select: (choice: ChatModelChoice | null) => void;
   disabled: boolean;
   compact?: boolean;
-  chinese?: boolean;
+  t: Translator;
 }) {
   const opened = signal(false);
   const choices = signal<ChatModelChoice[] | null>(null);
   const failed = signal(false);
   let generation = 0;
-  const useAgent = () => props.chinese ? "使用代理模型" : "Use Agent model";
+  const useAgent = () => props.t("providers.panel.model_picker_use_agent_model");
   cleanup(() => { generation += 1; });
 
   props.request?.(query => { if (!props.disabled) void open(query); });
@@ -68,7 +69,7 @@ export function ModelPicker(props: {
     <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
       placement={props.compact ? "top" : "bottom"} trigger={
         <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
-          accessibilityLabel={props.chinese ? "选择对话模型" : "Choose chat model"} disabled={props.disabled}>
+          accessibilityLabel={props.t("providers.panel.model_picker_choose_chat_model")} disabled={props.disabled}>
           <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>
             {props.selected ? `${props.selected.provider_label} · ${props.selected.model_label}` : useAgent()}
           </Text>
@@ -78,21 +79,21 @@ export function ModelPicker(props: {
           <ComposerChoice title={useAgent()} onPress={() => pick(null)} disabled={props.disabled}
             selected={props.selected === null} />
           <If when={failed()}>
-            <PanelStatus error message={props.chinese ? "模型暂不可用。" : "Chat models are unavailable."} />
+            <PanelStatus error message={props.t("providers.panel.model_picker_chat_models_are_unavailable")} />
             <PanelAction class="self-start" onPress={() => void open()} disabled={props.disabled}
-              label={props.chinese ? "重试读取模型" : "Retry chat models"} />
+              label={props.t("providers.panel.model_picker_retry_chat_models")} />
           </If>
           <If when={!failed() && choices() === null}>
-            <PanelStatus message={props.chinese ? "正在读取模型…" : "Loading chat models…"} />
+            <PanelStatus message={props.t("providers.panel.model_picker_loading_chat_models")} />
           </If>
           <If when={choices()?.length === 0}>
-            <PanelStatus message={props.chinese ? "没有可用模型。" : "No model choices are available."} />
+            <PanelStatus message={props.t("providers.panel.model_picker_no_model_choices_are_available")} />
           </If>
           <If when={(choices()?.length ?? 0) > 0}>
             <Scroll class="max-h-48" scrollbar>
               <Each of={choices() ?? []} key={(choice) => JSON.stringify([choice.provider, choice.model])}>
                 {(choice) => <ComposerChoice
-                  accessibilityLabel={`${props.chinese ? "选择" : "Choose "}${choice().provider_label} ${choice().model_label}`}
+                  accessibilityLabel={`${props.t("providers.panel.model_picker_choose")}${choice().provider_label} ${choice().model_label}`}
                   title={`${choice().provider_label} · ${choice().model_label}`} disabled={props.disabled}
                   selected={props.selected?.provider === choice().provider && props.selected?.model === choice().model}
                   onPress={() => pick(choice())} />}
@@ -100,7 +101,7 @@ export function ModelPicker(props: {
             </Scroll>
           </If>
           <PanelAction tone="quiet" class="self-end" onPress={close}>
-            <Text class="text-xs text-foreground">{props.chinese ? "关闭模型选择" : "Close model picker"}</Text>
+            <Text class="text-xs text-foreground">{props.t("providers.panel.model_picker_close_model_picker")}</Text>
           </PanelAction>
         </View>
     </ComposerPopover>

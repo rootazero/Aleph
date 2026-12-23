@@ -1,3 +1,4 @@
+import { MessageError, resolveMessage, type MessageRef, type Translator } from "../i18n";
 import { cleanup, openUrl, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
@@ -9,12 +10,12 @@ import { PanelAction, PanelCheck, PanelDialog, PanelEmpty, PanelInput, PanelPopo
 import { RpcError, type PanelSdk } from "./sdk";
 
 const advancedFields = [
-  ["timeout_seconds", "Timeout (s)", "超时（秒）", Number.MAX_SAFE_INTEGER],
-  ["max_tokens", "Max Tokens", "最大令牌数", 0xffffffff],
-  ["temperature", "Temperature", "温度", null],
-  ["context_window", "Context window", "上下文窗口", 0xffffffff],
-  ["top_p", "Top P", "Top P（核采样）", null],
-  ["top_k", "Top K", "Top K", 0xffffffff],
+  ["timeout_seconds", (t: Translator) => t("providers.panel.providers_timeout_s"), Number.MAX_SAFE_INTEGER],
+  ["max_tokens", (t: Translator) => t("providers.panel.providers_max_tokens"), 0xffffffff],
+  ["temperature", (t: Translator) => t("providers.panel.providers_temperature"), null],
+  ["context_window", (t: Translator) => t("providers.panel.providers_context_window"), 0xffffffff],
+  ["top_p", (t: Translator) => t("providers.panel.providers_top_p"), null],
+  ["top_k", (t: Translator) => t("providers.panel.providers_top_k"), 0xffffffff],
 ] as const;
 
 type AdvancedKey = typeof advancedFields[number][0];
@@ -68,16 +69,16 @@ function providerDraft(row: Provider): Draft {
     advanced: Object.fromEntries(advancedFields.map(([key]) => [key, String(row[key] ?? "")])) };
 }
 
-function ProviderProtocolPicker(props: { protocol: string; chinese: boolean; disabled: boolean; select: (protocol: string) => void }) {
+function ProviderProtocolPicker(props: { protocol: string; t: Translator; disabled: boolean; select: (protocol: string) => void }) {
   const open = signal(false);
   const current = () => protocols.find(([protocol]) => protocol === props.protocol)?.[1] ?? props.protocol;
   return <View class="gap-1">
-    <Text class="text-sm text-foreground">{props.chinese ? "协议" : "Protocol"}</Text>
+    <Text class="text-sm text-foreground">{props.t("providers.panel.providers_protocol")}</Text>
     <PanelPopover open={open()} setOpen={next => open.set(next)} class="w-64"
-      trigger={<PanelAction label={`${current()} ▾`} accessibilityLabel={props.chinese ? "选择提供商协议" : "Choose provider protocol"}
+      trigger={<PanelAction label={`${current()} ▾`} accessibilityLabel={props.t("providers.panel.providers_choose_provider_protocol")}
         disabled={props.disabled} />}>
       <Each of={protocols} key={([protocol]) => protocol}>{(option) => <PanelAction tone="quiet" label={option()[1]}
-        accessibilityLabel={props.chinese ? `使用 ${option()[1]} 协议` : `Use ${option()[1]} protocol`}
+        accessibilityLabel={props.t("providers.panel.providers_use_value1_protocol", { value1: String(option()[1]) })}
         selected={props.protocol === option()[0]} disabled={props.disabled}
         onPress={() => { props.select(option()[0]); open.set(false); }} />}</Each>
     </PanelPopover>
@@ -94,7 +95,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   const dirty = () => draft() !== original;
   const discard = signal<(() => void) | null>(null);
   const busy = signal<"read" | "save" | "test" | "oauth" | "other" | null>(null);
-  const status = signal<{ text: string; error?: boolean } | null>(null);
+  const status = signal<{ text: string | MessageRef; error?: boolean } | null>(null);
   const catalog = signal<string[]>([]);
   const presets = signal<Preset[] | null>(null);
   const catalogUnavailable = signal(false);
@@ -109,8 +110,8 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   const active = () => !disposed && sdk.active();
   cleanup(() => { disposed = true; });
 
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
-  const backLabel = () => t("Back to model providers", "返回模型提供商");
+  const t = props.t;
+  const backLabel = () => t("providers.panel.providers_back_to_model_providers");
   const locked = () => !!busy() || !!discard();
   const presetMatches = (preset: Preset, name: string) => preset.id === name || preset.aliases?.includes(name);
   const presetFor = (name: string) => presets()?.find((preset) => presetMatches(preset, name));
@@ -130,21 +131,21 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     const minutes = Math.ceil(seconds / 60);
     const hours = Math.floor(minutes / 60);
     const remaining = minutes % 60;
-    return hours ? t(`Expires in ${hours}h ${remaining}m`, `${hours} 小时 ${remaining} 分钟后过期`)
-      : t(`Expires in ${minutes}m`, `${minutes} 分钟后过期`);
+    return hours ? t("providers.panel.providers_expires_in_hours_h_remaining_m", { hours: String(hours), remaining: String(remaining) })
+      : t("providers.panel.providers_expires_in_minutes_m", { minutes: String(minutes) });
   };
-  const report = (text: string, error = false) => status.set({ text, error });
+  const report = (text: string | MessageRef, error = false) => status.set({ text, error });
 
   async function readList() {
     const list = await sdk.invoke("providers.list") as { providers?: Provider[] } | null;
-    if (!Array.isArray(list?.providers)) throw new Error(t("Provider directory unavailable", "无法读取提供商目录"));
+    if (!Array.isArray(list?.providers)) throw new MessageError(t, { key: "providers.panel.providers_provider_directory_unavailable", args: undefined });
     return list.providers;
   }
 
   async function readProvider(name: string) {
     const result = await sdk.invoke("providers.get", { name }) as { provider?: Provider } | null;
     const row = result?.provider;
-    if (row?.name !== name || !Array.isArray(row.models)) throw new Error(t("Provider detail unavailable", "无法读取提供商详情"));
+    if (row?.name !== name || !Array.isArray(row.models)) throw new MessageError(t, { key: "providers.panel.providers_provider_detail_unavailable", args: undefined });
     return row;
   }
 
@@ -157,8 +158,8 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     } catch (error) {
       if (!active()) return;
       report(error instanceof RpcError && error.code === -32000
-        ? t("Provider settings require administrator permission.", "提供商设置需要管理员权限。")
-        : error instanceof Error ? error.message : t("The Gateway could not confirm the provider operation.", "网关无法确认提供商操作。"), true);
+        ? ({ key: "providers.panel.providers_provider_settings_require_administrator_permission", args: undefined } as const)
+        : error instanceof MessageError ? error.ref : error instanceof Error ? error.message : ({ key: "providers.panel.providers_the_gateway_could_not_confirm_the_provider_operation", args: undefined } as const), true);
     } finally {
       if (active()) busy.set(null);
     }
@@ -271,17 +272,17 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   }
 
   function buildConfig(value: Draft, row: Provider | null) {
-    if (!value.name.trim()) throw new Error(t("Provider name is required", "请填写提供商名称"));
+    if (!value.name.trim()) throw new MessageError(t, { key: "providers.panel.providers_provider_name_is_required", args: undefined });
     const pending = modelInput().trim();
     const models = pending && !value.models.includes(pending) ? [...value.models, pending] : value.models;
-    if (!models.length) throw new Error(t("At least one model is required", "至少需要一个模型"));
+    if (!models.length) throw new MessageError(t, { key: "providers.panel.providers_at_least_one_model_is_required", args: undefined });
     const limits: Partial<Record<AdvancedKey, number>> = {};
-    for (const [key, en, zh, max] of advancedFields) {
+    for (const [key, label, max] of advancedFields) {
       const raw = value.advanced[key]?.trim();
       if (!raw) continue;
       const number = Number(raw);
       if (!Number.isFinite(number) || number < 0 || (max !== null && (!Number.isSafeInteger(number) || number < 1 || number > max)) || (key === "top_p" && number > 1)) {
-        throw new Error(t(`Invalid ${en}.`, `${zh}的值无效。`));
+        throw new Error(t("providers.panel.invalid_field", {field: label(t)}));
       }
       limits[key] = number;
     }
@@ -300,7 +301,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       const name = editing?.name ?? value.name.trim();
       const config = buildConfig(value, editing);
       const receipt = await sdk.invoke(editing ? "providers.update" : "providers.create", { name, config }) as { ok?: boolean } | null;
-      if (receipt?.ok !== true) throw new Error(t("Provider write unconfirmed", "提供商保存尚未确认"));
+      if (receipt?.ok !== true) throw new MessageError(t, { key: "providers.panel.providers_provider_write_unconfirmed", args: undefined });
       const [rows, row] = await Promise.all([readList(), readProvider(name), readCatalog()]);
       if (!active()) return;
       providers.set(rows);
@@ -321,27 +322,26 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
           (config.api_key && !row.has_api_key) ||
           advancedFields.some(([key]) => config[key] !== undefined && Math.abs((row[key] ?? -1) - config[key]!) > 0.000001) ||
           config.clear_sampling?.some((key) => row[key] != null) || !overridesMatch) {
-        report(t("The Gateway reports different provider settings. Review the saved values before retrying.",
-          "网关报告的设置不同。请检查已保存的值后重试。"), true);
+        report(({ key: "providers.panel.providers_the_gateway_reports_different_provider_settings_review_the", args: undefined } as const), true);
         return;
       }
       setDraft(providerDraft(row));
-      report(t("Model provider saved.", "已保存模型提供商。"));
+      report(({ key: "providers.panel.providers_model_provider_saved", args: undefined } as const));
     });
   }
 
   function setDefault(name: string) {
     return request("other", async () => {
       const changed = await sdk.invoke("providers.setDefault", { name }) as { ok?: unknown } | null;
-      if (changed?.ok !== true) throw new Error(t("Default update unavailable", "无法保存默认提供商"));
+      if (changed?.ok !== true) throw new MessageError(t, { key: "providers.panel.providers_default_update_unavailable", args: undefined });
       const [rows, row] = await Promise.all([readList(), readProvider(name)]);
       if (!active()) return;
       providers.set(rows);
       selected.set(row);
       setDraft(providerDraft(row));
       const confirmed = row.is_default && rows.some((item) => item.name === name && item.is_default);
-      report(confirmed ? t("Default provider saved.", "已保存默认提供商。")
-        : t("The Gateway reports a different default provider.", "网关报告了不同的默认提供商。"), !confirmed);
+      report(confirmed ? ({ key: "providers.panel.providers_default_provider_saved", args: undefined } as const)
+        : ({ key: "providers.panel.providers_the_gateway_reports_a_different_default_provider", args: undefined } as const), !confirmed);
     });
   }
 
@@ -349,14 +349,14 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     confirmDelete.set(false);
     return request("other", async () => {
       const result = await sdk.invoke("providers.delete", { name: row.name }) as { ok?: boolean } | null;
-      if (result?.ok !== true) throw new Error(t("Delete unconfirmed", "删除尚未确认"));
+      if (result?.ok !== true) throw new MessageError(t, { key: "providers.panel.providers_delete_unconfirmed", args: undefined });
       const rows = await readList();
       if (!active()) return;
       providers.set(rows);
       const remains = rows.some((item) => item.name === row.name);
       if (!remains) closeDetail();
-      report(remains ? t("The Gateway still lists this model provider.", "网关仍列出此模型提供商。")
-        : t("Model provider deleted.", "已删除模型提供商。"), remains);
+      report(remains ? ({ key: "providers.panel.providers_the_gateway_still_lists_this_model_provider", args: undefined } as const)
+        : ({ key: "providers.panel.providers_model_provider_deleted", args: undefined } as const), remains);
     });
   }
 
@@ -368,14 +368,14 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       const config = buildConfig(value, row);
       const result = await sdk.invoke("providers.test", { name: row?.name, config }) as { success?: boolean; error?: string } | null;
       if (!active()) return;
-      if (result?.success !== true) throw new Error(`${t("Connection failed", "连接失败")}${result?.error ? ` · ${result.error}` : ""}`);
+      if (result?.success !== true) throw new Error(`${t("providers.panel.providers_connection_failed")}${result?.error ? ` · ${result.error}` : ""}`);
       if (row) {
         const [confirmed, rows] = await Promise.all([readProvider(row.name), readList()]);
         if (!active()) return;
         selected.set(confirmed);
         providers.set(rows);
       }
-      report(t("Connection successful", "连接成功"));
+      report(({ key: "providers.panel.providers_connection_successful", args: undefined } as const));
     });
   }
 
@@ -386,13 +386,13 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       const refreshed = PanelModel.providerModelRefresh(result, row.name) as {
         models: string[]; outcome: "live" | "stale" | "unavailable" | "failed"; error?: string;
       } | null;
-      if (!refreshed) throw new Error(t("Model catalog response unavailable", "无法读取模型目录响应"));
+      if (!refreshed) throw new MessageError(t, { key: "providers.panel.providers_model_catalog_response_unavailable", args: undefined });
       catalog.set(refreshed.models);
       const messages = {
-        live: t("Provider model catalog refreshed.", "已刷新提供商模型目录。"),
-        stale: t("Showing the last model catalog returned by this provider.", "正在显示上一次取得的模型目录。"),
-        unavailable: t("This provider uses manually configured models.", "此提供商使用手动配置的模型。"),
-        failed: refreshed.error ?? t("Provider model catalog could not be refreshed.", "无法刷新提供商模型目录。"),
+        live: ({ key: "providers.panel.providers_provider_model_catalog_refreshed", args: undefined } as const),
+        stale: ({ key: "providers.panel.providers_showing_the_last_model_catalog_returned_by_this", args: undefined } as const),
+        unavailable: ({ key: "providers.panel.providers_this_provider_uses_manually_configured_models", args: undefined } as const),
+        failed: refreshed.error ?? ({ key: "providers.panel.providers_provider_model_catalog_could_not_be_refreshed", args: undefined } as const),
       };
       report(messages[refreshed.outcome], refreshed.outcome === "failed");
     });
@@ -409,7 +409,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       setDraft(row ? providerDraft(row) : null);
       const result = oauth();
       if (!result || result.error || result.connected === disconnect) {
-        report(result?.error ?? t("The Gateway could not confirm the subscription action.", "网关无法确认订阅操作。"), true);
+        report(result?.error ?? ({ key: "providers.panel.providers_the_gateway_could_not_confirm_the_subscription_action", args: undefined } as const), true);
       }
     });
   }
@@ -417,8 +417,8 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   function vendorLink(url: string, label: string) {
     if (!/^https?:\/\/[^\s\\/]/i.test(url)) return null;
     return <PanelAction label={label} onPress={() => void openUrl(url).then(({ opened }) => {
-      if (active() && !opened) report(t("Could not open vendor link.", "无法打开供应商链接。"), true);
-    }, () => { if (active()) report(t("Could not open vendor link.", "无法打开供应商链接。"), true); })} />;
+      if (active() && !opened) report(({ key: "providers.panel.providers_could_not_open_vendor_link", args: undefined } as const), true);
+    }, () => { if (active()) report(({ key: "providers.panel.providers_could_not_open_vendor_link", args: undefined } as const), true); })} />;
   }
 
   function offer(query: string) {
@@ -436,55 +436,55 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     });
   }
 
-  const defaultBadge = (row: Provider | undefined) => row?.is_default ? t("Default", "默认") : undefined;
-  const verifiedBadge = (row: Provider | undefined) => row?.verified ? t("Verified", "已验证") : undefined;
+  const defaultBadge = (row: Provider | undefined) => row?.is_default ? t("providers.panel.embedding_providers_default") : undefined;
+  const verifiedBadge = (row: Provider | undefined) => row?.verified ? t("providers.panel.embedding_providers_verified") : undefined;
   const pendingModel = () => !!modelInput().trim();
   const requestBack = () => navigate(closeDetail);
 
   void list();
   const directory = () => <View class="gap-4">
-    <If when={catalogUnavailable()}><Text class="text-sm text-muted-foreground">{t("Provider presets are unavailable.", "无法加载提供商预设。")}</Text></If>
-    <If when={!providers() && busy()}><Text class="text-sm text-muted-foreground">{t("Loading model providers…", "正在加载模型提供商…")}</Text></If>
-    <ProviderPresetPicker expanded={browse()} disabled={locked()} title={t("Browse provider presets", "浏览提供商预设")}
-      filterLabel={t("Filter provider presets", "筛选提供商预设")} emptyLabel={t("No matching provider presets", "没有匹配的提供商预设")}
+    <If when={catalogUnavailable()}><Text class="text-sm text-muted-foreground">{t("providers.panel.providers_provider_presets_are_unavailable")}</Text></If>
+    <If when={!providers() && busy()}><Text class="text-sm text-muted-foreground">{t("providers.panel.providers_loading_model_providers")}</Text></If>
+    <ProviderPresetPicker expanded={browse()} disabled={locked()} title={t("providers.panel.providers_browse_provider_presets")}
+      filterLabel={t("providers.panel.providers_filter_provider_presets")} emptyLabel={t("providers.panel.providers_no_matching_provider_presets")}
       offer={offer} identify={(entry) => entry.id} toggle={() => browse.set(!browse())}
       select={(entry) => { const row = configured(entry); if (row) open(row); else startDraft(entry); }}
       render={(entry, choose, highlighted) => <ProviderDirectoryRow title={entry().display_name} subtitle={entry().default_model || entry().notes || entry().base_url}
-        color={entry().color} badge={configured(entry()) ? t("Configured", "已配置") : undefined}
+        color={entry().color} badge={configured(entry()) ? t("providers.panel.generation_configured") : undefined}
         defaultBadge={defaultBadge(configured(entry()))} verifiedBadge={verifiedBadge(configured(entry()))}
         selected={highlighted()} disabled={locked() || !providers()} onPress={choose} />} />
     <If when={oauthEntries().length > 0}>
-      <ProviderSectionTitle>{t("Subscription Login", "订阅登录")}</ProviderSectionTitle>
+      <ProviderSectionTitle>{t("providers.panel.providers_subscription_login")}</ProviderSectionTitle>
       <Each of={oauthEntries()} key={(entry) => entry.id}>{(entry) => <ProviderDirectoryRow
         title={entry().display_name} subtitle={entry().default_model} color={entry().color} chevron
         defaultBadge={defaultBadge(configured(entry()))} verifiedBadge={verifiedBadge(configured(entry()))}
         selected={oauthTarget()?.id === entry().id} disabled={locked() || !providers()} onPress={() => open(configured(entry()), entry())} />}</Each>
     </If>
-    <ProviderSectionTitle>{t("Your Providers", "已配置的提供商")}</ProviderSectionTitle>
-    <If when={providers()?.length === 0}><PanelEmpty text={t("No configured providers.", "尚未配置提供商。")} /></If>
+    <ProviderSectionTitle>{t("providers.panel.providers_your_providers")}</ProviderSectionTitle>
+    <If when={providers()?.length === 0}><PanelEmpty text={t("providers.panel.providers_no_configured_providers")} /></If>
     <Each of={(providers() ?? []).filter((row) => !oauthEntries().some((entry) => presetMatches(entry, row.name)))}
       key={(row) => row.name}>{(row) => <ProviderDirectoryRow title={row().name} color={row().color || presetFor(row().name)?.color}
         subtitle={row().models[0] || row().provider_type} defaultBadge={defaultBadge(row())} verifiedBadge={verifiedBadge(row())}
         selected={selected()?.name === row().name} onPress={() => open(row(), accountFor(row()))} disabled={locked()} />}</Each>
-    <AddProviderRow label={t("Add Custom Provider", "添加自定义提供商")} onPress={() => startDraft(null)} disabled={locked() || !providers()} />
-    <PanelAction label={t("Refresh model providers", "刷新模型提供商")} class="self-start" disabled={locked()}
+    <AddProviderRow label={t("providers.panel.providers_add_custom_provider")} onPress={() => startDraft(null)} disabled={locked() || !providers()} />
+    <PanelAction label={t("providers.panel.providers_refresh_model_providers")} class="self-start" disabled={locked()}
       onPress={() => navigate(() => void list())} />
   </View>;
 
   const defaultAction = () => <If when={selected()?.is_default === true}>
-    <Text class="text-sm text-primary">{t("Default", "默认")}</Text>
+    <Text class="text-sm text-primary">{t("providers.panel.embedding_providers_default")}</Text>
   </If>;
   const setDefaultAction = () => <If when={selected()?.is_default === false}>
     <View class="gap-1">
-      <PanelAction label={t("Set Default", "设为默认")} class="self-start"
+      <PanelAction label={t("providers.panel.providers_set_default")} class="self-start"
         disabled={locked() || !selected()?.verified || !selected()?.enabled || dirty() || pendingModel()}
         onPress={() => { const row = selected(); if (row) void setDefault(row.name); }} />
-      <If when={!selected()?.verified}><Text class="text-xs text-muted-foreground">{t("Test the connection before setting as default.", "请先测试通过后再设为默认。")}</Text></If>
+      <If when={!selected()?.verified}><Text class="text-xs text-muted-foreground">{t("providers.panel.providers_test_the_connection_before_setting_as_default")}</Text></If>
     </View>
   </If>;
 
-  const save = () => <PanelAction tone="primary" label={busy() === "save" ? t("Saving…", "正在保存…") : t("Save", "保存")}
-    accessibilityLabel={t("Save model provider", "保存模型提供商")} disabled={locked()} onPress={() => void saveDraft()} />;
+  const save = () => <PanelAction tone="primary" label={busy() === "save" ? t("providers.panel.providers_saving") : t("providers.panel.providers_save")}
+    accessibilityLabel={t("providers.panel.providers_save_model_provider")} disabled={locked()} onPress={() => void saveDraft()} />;
 
   function moveModel(models: string[], index: number, offset: number) {
     const next = [...models];
@@ -501,80 +501,79 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     if (!row?.cost && !row?.cost_tiers?.length) return null;
     const format = (rates: RateCard, base?: RateCard) => {
       const components = [
-        [rates.input_per_mtok ?? base?.input_per_mtok, t("input", "输入")],
-        [rates.output_per_mtok ?? base?.output_per_mtok, t("output", "输出")],
-        [rates.cache_read_per_mtok ?? base?.cache_read_per_mtok, t("cache read", "缓存读取")],
-        [rates.cache_creation_per_mtok ?? base?.cache_creation_per_mtok, t("cache write", "缓存写入")],
-        [rates.reasoning_per_mtok ?? base?.reasoning_per_mtok, t("reasoning", "推理")],
+        [rates.input_per_mtok ?? base?.input_per_mtok, t("providers.panel.providers_input")],
+        [rates.output_per_mtok ?? base?.output_per_mtok, t("providers.panel.providers_output")],
+        [rates.cache_read_per_mtok ?? base?.cache_read_per_mtok, t("providers.panel.providers_cache_read")],
+        [rates.cache_creation_per_mtok ?? base?.cache_creation_per_mtok, t("providers.panel.providers_cache_write")],
+        [rates.reasoning_per_mtok ?? base?.reasoning_per_mtok, t("providers.panel.providers_reasoning")],
       ] as const;
       return components.filter(([number]) => number != null).map(([number, label]) => `${label} $${number}`).join(" · ");
     };
-    const basis = (rates: RateCard) => rates.basis === "vendor_inferred" ? t("Vendor reference", "厂商参考费率")
-      : rates.basis === "configured" ? t("Configured tariff", "配置费率") : t("Provider tariff", "供应商费率");
+    const basis = (rates: RateCard) => rates.basis === "vendor_inferred" ? t("providers.panel.providers_vendor_reference")
+      : rates.basis === "configured" ? t("providers.panel.providers_configured_tariff") : t("providers.panel.providers_provider_tariff");
     return <View class="gap-1">
-      <Text class="text-xs text-muted-foreground">{t("USD per million tokens", "美元／百万 Token")}</Text>
+      <Text class="text-xs text-muted-foreground">{t("providers.panel.providers_usd_per_million_tokens")}</Text>
       <If when={row.cost && format(row.cost)}><Text class="text-xs text-muted-foreground">
         {row.cost && `${basis(row.cost)} · ${format(row.cost)}`}</Text></If>
       <Each of={row.cost_tiers ?? []} key={(tier) => tier.min_input_tokens}>{(tier) => <Text class="text-xs text-muted-foreground">{
-        t(`From ${tier().min_input_tokens.toLocaleString("en-US")} prompt tokens`, `提示词达到 ${tier().min_input_tokens.toLocaleString("zh-CN")} Token`) +
+        t("providers.panel.pricing_threshold", { count: String(tier().min_input_tokens.toLocaleString(t.locale())) }) +
         ` · ${basis(tier().rates)} · ${format(tier().rates, row.cost)}`
       }</Text>}</Each>
     </View>;
   }
 
   const modelsEditor = (value: () => Draft) => <View class="gap-2">
-    <Text class="text-sm text-foreground">{t("Models", "模型")}</Text>
+    <Text class="text-sm text-foreground">{t("providers.panel.providers_models")}</Text>
     <Each of={value().models} key={(model) => model}>{(model, index) => <View class="gap-1">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{model()}</Text>
         <If when={value().models.length > 1}>
-          <PanelAction tone="quiet" label="↑" accessibilityLabel={t(`Move ${model()} up`, `上移 ${model()}`)}
+          <PanelAction tone="quiet" label="↑" accessibilityLabel={t("providers.panel.providers_move_model_up", { model: String(model()) })}
             disabled={locked() || index() === 0} onPress={() => moveModel(value().models, index(), -1)} />
-          <PanelAction tone="quiet" label="↓" accessibilityLabel={t(`Move ${model()} down`, `下移 ${model()}`)}
+          <PanelAction tone="quiet" label="↓" accessibilityLabel={t("providers.panel.providers_move_model_down", { model: String(model()) })}
             disabled={locked() || index() === value().models.length - 1} onPress={() => moveModel(value().models, index(), 1)} />
         </If>
-        <PanelAction tone="quiet" label={t("Remove", "移除")} accessibilityLabel={`${t("Remove", "移除")} ${model()}`}
+        <PanelAction tone="quiet" label={t("providers.panel.providers_remove")} accessibilityLabel={`${t("providers.panel.providers_remove")} ${model()}`}
           disabled={locked()} onPress={() => patch({ models: value().models.filter((id) => id !== model()) })} />
       </View>
       {() => tariff(model(), value())}
     </View>}</Each>
-    <PanelInput accessibilityLabel={t("Provider models", "提供商模型")} disabled={locked()}
-      placeholder={t("Any model id - it does not have to be listed above", "任意模型 ID，不限于上面列出的")}
+    <PanelInput accessibilityLabel={t("providers.panel.providers_provider_models")} disabled={locked()}
+      placeholder={t("providers.panel.providers_any_model_id_it_does_not_have_to")}
       value={modelInput()} onChange={({ value: next }) => modelInput.set(next)} onSubmit={() => addModel(modelInput())} />
-    <PanelAction label={t("Add model", "添加模型")} class="self-start" disabled={locked() || !pendingModel()} onPress={() => addModel(modelInput())} />
+    <PanelAction label={t("providers.panel.providers_add_model")} class="self-start" disabled={locked() || !pendingModel()} onPress={() => addModel(modelInput())} />
     <If when={presetInfo()?.discoverable === false ? null : selected()}>{(row) => <PanelAction
-      label={t("Refresh provider model catalog", "刷新提供商模型目录")} class="self-start"
+      label={t("providers.panel.providers_refresh_provider_model_catalog")} class="self-start"
       disabled={locked()} onPress={() => void refreshModels(row())} />}</If>
-    <If when={catalog().length > 0}><ProviderSectionTitle>{t("Discovered models", "发现的模型")}</ProviderSectionTitle></If>
+    <If when={catalog().length > 0}><ProviderSectionTitle>{t("providers.panel.providers_discovered_models")}</ProviderSectionTitle></If>
     <PanelRow><Each of={catalog()} key={(model) => model}>{(model) => <PanelAction label={model()}
       disabled={locked() || value().models.includes(model())} onPress={() => patch({ models: [...value().models, model()] })} />}</Each></PanelRow>
   </View>;
 
   const detail = () => <View class="gap-4">
-    <If when={!draft() && !oauthTarget()}><ProviderDetailEmpty title={t("Select a provider to view details", "选择提供商以查看详情")} /></If>
+    <If when={!draft() && !oauthTarget()}><ProviderDetailEmpty title={t("providers.panel.generation_select_a_provider_to_view_details")} /></If>
     <If when={props.wide() && (draft() || oauthTarget())}>
       <PanelAction tone="quiet" label={backLabel()} class="self-start" disabled={locked()} onPress={requestBack} />
     </If>
-    <If when={discard()}>{(action) => <PanelDialog title={t("Discard unsaved changes?", "丢弃未保存的更改？")}
-      cancel={{ label: t("Keep editing", "继续编辑"), run: () => discard.set(null) }}
-      confirm={{ label: t("Discard changes", "丢弃更改"), tone: "danger", run: () => { const next = action(); discard.set(null); next(); } }} />}</If>
+    <If when={discard()}>{(action) => <PanelDialog title={t("providers.panel.embedding_providers_discard_unsaved_changes")}
+      cancel={{ label: t("providers.panel.embedding_providers_keep_editing"), run: () => discard.set(null) }}
+      confirm={{ label: t("providers.panel.embedding_providers_discard_changes"), tone: "danger", run: () => { const next = action(); discard.set(null); next(); } }} />}</If>
     <If when={oauthTarget()}>{(account) => <View class="gap-4">
       <Text class="text-xl font-semibold text-foreground">{account().display_name}</Text>
-      <ProviderSectionTitle>{t("Connection Status", "连接状态")}</ProviderSectionTitle>
+      <ProviderSectionTitle>{t("providers.panel.providers_connection_status")}</ProviderSectionTitle>
       <Text class={oauth()?.connected ? "text-sm font-medium text-emerald-600" : "text-sm text-muted-foreground"}>
-        {busy() === "read" ? t("Checking...", "检查中...") : oauth()?.error || (!oauth() ? t("OAuth status unavailable", "无法读取 OAuth 状态")
-          : oauth()?.connected ? t("Connected", "已连接") : t("Not connected", "未连接"))}
+        {busy() === "read" ? t("providers.panel.providers_checking") : oauth()?.error || (!oauth() ? t("providers.panel.providers_oauth_status_unavailable")
+          : oauth()?.connected ? t("providers.panel.providers_connected") : t("providers.panel.providers_not_connected"))}
       </Text>
       <If when={oauth()?.connected && oauthExpiry()}><Text class="text-xs text-muted-foreground">{oauthExpiry()}</Text></If>
-      <Text class="text-sm text-muted-foreground">{t("Use your ChatGPT Plus or Pro subscription to access Codex models. No API key needed.",
-        "使用您的 ChatGPT Plus 或 Pro 订阅访问 Codex 模型，无需 API 密钥。")}</Text>
-      <PanelAction class="self-start" label={oauth()?.connected ? t("Logout", "退出登录") : busy() === "oauth"
-        ? t("Logging in...", "登录中...") : t("Login with ChatGPT", "使用 ChatGPT 登录")}
+      <Text class="text-sm text-muted-foreground">{t("providers.panel.providers_use_your_chatgpt_plus_or_pro_subscription_to")}</Text>
+      <PanelAction class="self-start" label={oauth()?.connected ? t("providers.panel.providers_logout") : busy() === "oauth"
+        ? t("providers.panel.providers_logging_in") : t("providers.panel.providers_login_with_chatgpt")}
         disabled={locked() || dirty() || pendingModel()} onPress={() => void oauthAction(account(), oauth()?.connected === true)} />
       <If when={draft()}>{(value) => <View class="gap-3">
-        <ProviderSectionTitle>{t("Configuration", "配置")}</ProviderSectionTitle>
+        <ProviderSectionTitle>{t("providers.panel.providers_configuration")}</ProviderSectionTitle>
         {modelsEditor(value)}
-        <ModelSettingsField title={t("Timeout (s)", "超时（秒）")} value={value().advanced.timeout_seconds ?? ""} disabled={locked()}
+        <ModelSettingsField title={t("providers.panel.providers_timeout_s")} value={value().advanced.timeout_seconds ?? ""} disabled={locked()}
           onChange={({ value: input }) => patch({ advanced: { ...value().advanced, timeout_seconds: input } })} />
         <PanelRow>{save()}{defaultAction()}{setDefaultAction()}</PanelRow>
       </View>}</If>
@@ -582,51 +581,51 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     <If when={oauthTarget() ? null : draft()}>{(value) => <View class="gap-4">
       <View class="gap-1 border-b border-border pb-4">
         <Text class="text-xl font-semibold text-foreground">{selected()?.name ?? (presetTarget()
-          ? `${t("Setup", "配置")} ${presetTarget()?.display_name}` : t("Custom Provider", "自定义提供商"))}</Text>
+          ? `${t("providers.panel.providers_setup")} ${presetTarget()?.display_name}` : t("providers.panel.providers_custom_provider"))}</Text>
         <If when={presetInfo()?.notes}>{(notes) => <Text class="text-xs text-muted-foreground">{notes()}</Text>}</If>
-        <If when={!selected() && !presetTarget()}><Text class="text-xs text-muted-foreground">{t("Custom provider configuration", "自定义提供商配置")}</Text></If>
+        <If when={!selected() && !presetTarget()}><Text class="text-xs text-muted-foreground">{t("providers.panel.providers_custom_provider_configuration")}</Text></If>
       </View>
-      <ProviderSectionTitle>{t("Configuration", "配置")}</ProviderSectionTitle>
-      <ModelSettingsField title={t("Name", "名称")} accessibilityLabel={t("Provider name", "提供商名称")}
+      <ProviderSectionTitle>{t("providers.panel.providers_configuration")}</ProviderSectionTitle>
+      <ModelSettingsField title={t("providers.panel.providers_name")} accessibilityLabel={t("providers.panel.providers_provider_name")}
         value={value().name} disabled={locked() || !!selected()} onChange={({ value: name }) => patch({ name })} />
-      <ProviderProtocolPicker protocol={value().protocol} chinese={props.chinese()} disabled={locked()} select={(protocol) => patch({ protocol })} />
-      <ModelSettingsField title={t("API Key", "API 密钥")} accessibilityLabel={t("Provider API key", "提供商 API 密钥")}
-        placeholder={selected()?.has_api_key ? t("Configured · leave blank to keep", "已配置 · 留空保持不变")
-          : t("Not set · enter API key", "未配置 · 请输入密钥")}
+      <ProviderProtocolPicker protocol={value().protocol} t={props.t} disabled={locked()} select={(protocol) => patch({ protocol })} />
+      <ModelSettingsField title={t("providers.panel.providers_api_key")} accessibilityLabel={t("providers.panel.providers_provider_api_key")}
+        placeholder={selected()?.has_api_key ? t("providers.panel.providers_configured_leave_blank_to_keep")
+          : t("providers.panel.providers_not_set_enter_api_key")}
         masked value={value().apiKey} disabled={locked()} onChange={({ value: apiKey }) => patch({ apiKey })}>
-        <Text class="text-xs text-muted-foreground">{selected()?.has_api_key ? t("A key is on file.", "已保存密钥。")
-          : presetInfo()?.endpoint === "local" || value().protocol === "ollama" ? t("Not required for local providers", "本地提供商不需要")
-          : t("No key configured.", "尚未配置密钥。")}</Text>
+        <Text class="text-xs text-muted-foreground">{selected()?.has_api_key ? t("providers.panel.providers_a_key_is_on_file")
+          : presetInfo()?.endpoint === "local" || value().protocol === "ollama" ? t("providers.panel.providers_not_required_for_local_providers")
+          : t("providers.panel.providers_no_key_configured")}</Text>
         <PanelRow>
-          <If when={presetInfo()?.signup_url}>{(url) => vendorLink(url(), t("Get an API key", "获取 API 密钥"))}</If>
-          <If when={presetInfo()?.homepage}>{(url) => vendorLink(url(), t("Vendor docs", "供应商文档"))}</If>
+          <If when={presetInfo()?.signup_url}>{(url) => vendorLink(url(), t("providers.panel.providers_get_an_api_key"))}</If>
+          <If when={presetInfo()?.homepage}>{(url) => vendorLink(url(), t("providers.panel.providers_vendor_docs"))}</If>
         </PanelRow>
       </ModelSettingsField>
-      <ModelSettingsField title={t("Base URL", "基础 URL")} accessibilityLabel={t("Provider base URL", "提供商基础地址")}
+      <ModelSettingsField title={t("providers.panel.providers_base_url")} accessibilityLabel={t("providers.panel.providers_provider_base_url")}
         placeholder={presetInfo()?.base_url || "https://api.example.com/v1"}
         value={value().baseUrl} disabled={locked()} onChange={({ value: baseUrl }) => patch({ baseUrl })} />
-      <PanelCheck label={t("Enabled", "已启用")} checked={value().enabled} disabled={locked()}
-        hint={t("Include this provider in the available providers list", "将此提供商纳入可用提供商列表")}
+      <PanelCheck label={t("providers.panel.providers_enabled")} checked={value().enabled} disabled={locked()}
+        hint={t("providers.panel.providers_include_this_provider_in_the_available_providers_list")}
         change={enabled => patch({ enabled })} />
-      <Text class="text-xs text-muted-foreground">{t("Include this provider in the available providers list", "将此提供商纳入可用提供商列表")}</Text>
+      <Text class="text-xs text-muted-foreground">{t("providers.panel.providers_include_this_provider_in_the_available_providers_list")}</Text>
       {modelsEditor(value)}
-      <ProviderSectionTitle>{t("Advanced Settings", "高级设置")}</ProviderSectionTitle>
-      <Each of={advancedFields} key={(field) => field[0]}>{(field) => <ModelSettingsField title={t(field()[1], field()[2])}
-        placeholder={t("Optional", "选填")} value={value().advanced[field()[0]] ?? ""} disabled={locked()}
+      <ProviderSectionTitle>{t("providers.panel.providers_advanced_settings")}</ProviderSectionTitle>
+      <Each of={advancedFields} key={(field) => field[0]}>{(field) => <ModelSettingsField title={field()[1](t)}
+        placeholder={t("providers.panel.providers_optional")} value={value().advanced[field()[0]] ?? ""} disabled={locked()}
         onChange={({ value: input }) => patch({ advanced: { ...value().advanced, [field()[0]]: input } })} />}</Each>
       <ProviderModelOverrides rows={value().overrides ?? selected()?.model_defs ?? []} disabled={locked()}
         t={t} change={(overrides) => patch({ overrides })} />
       <PanelRow>
-        <PanelAction label={busy() === "test" ? t("Testing...", "测试中...") : t("Test Connection", "测试连接")}
+        <PanelAction label={busy() === "test" ? t("providers.panel.providers_testing") : t("providers.panel.providers_test_connection")}
           disabled={locked()} onPress={() => void testProvider()} />
         {save()}
-        <If when={selected()}>{() => <PanelAction label={t("Delete", "删除")} tone="danger" disabled={locked() || confirmDelete()}
+        <If when={selected()}>{() => <PanelAction label={t("providers.panel.providers_delete")} tone="danger" disabled={locked() || confirmDelete()}
           onPress={() => setDeleteConfirmation()} />}</If>
       </PanelRow>
       {defaultAction()}{setDefaultAction()}
-      <If when={confirmDelete() ? selected() : null}>{(row) => <PanelDialog title={t(`Delete ${row().name}?`, `删除 ${row().name}？`)}
-        cancel={{ label: t("Cancel provider deletion", "取消删除提供商"), run: () => confirmDelete.set(false) }}
-        confirm={{ label: t("Confirm provider deletion", "确认删除提供商"), tone: "danger", disabled: locked(), run: () => void remove(row()) }} />}</If>
+      <If when={confirmDelete() ? selected() : null}>{(row) => <PanelDialog title={t("providers.panel.embedding_providers_delete_name", { name: String(row().name) })}
+        cancel={{ label: t("providers.panel.providers_cancel_provider_deletion"), run: () => confirmDelete.set(false) }}
+        confirm={{ label: t("providers.panel.providers_confirm_provider_deletion"), tone: "danger", disabled: locked(), run: () => void remove(row()) }} />}</If>
     </View>}</If>
   </View>;
 
@@ -641,10 +640,10 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   }
 
   return <View class="min-h-0 flex-1">
-    <ModelSettingsLayout page="providers" chinese={props.chinese} wide={props.wide} detailOpen={detailOpen}
+    <ModelSettingsLayout page="providers" t={props.t} wide={props.wide} detailOpen={detailOpen}
       onBack={requestBack} backLabel={backLabel} backDisabled={locked} list={directory} detail={detail} />
     <If when={status()}>{(notice) => <View class="border-t border-border px-6 py-2">
-      <PanelStatus error={notice().error} message={notice().text} />
+      <PanelStatus error={notice().error} message={resolveMessage(t, notice().text)} />
     </View>}</If>
   </View>;
 }

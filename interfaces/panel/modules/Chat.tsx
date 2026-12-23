@@ -2470,7 +2470,7 @@ export function Chat(props: {
     </ComposerPopover>
   </If>;
   const pickModel = () => <ModelPicker sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
-    disabled={composersBlocked()} compact={wideComposer()} chinese={desktop() && chinese()} />;
+    disabled={composersBlocked()} compact={wideComposer()} t={props.t} />;
   const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} t={props.t}
     disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}

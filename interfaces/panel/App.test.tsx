@@ -4437,7 +4437,7 @@ test("generation recovers changed non-secret fields in the chosen legacy modalit
   expect(app.value("label:Generation API base URL")).toBe("");
 });
 
-test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
+test("i18n_providers_switch rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
   let saved = { provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
     timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true };
   const app = await openPanel({ host: { handlers: gateway({
@@ -4462,6 +4462,14 @@ test("rerank settings distinguishes a draft probe from verification and reads th
   await app.press("Test reranking connection");
   await app.waitFor("Reranking connection test succeeded. Save and retest to verify the stored configuration.");
   await app.waitFor("Results: 3 · Top score: 0.875");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:重排序超时");
+  await app.waitFor("结果数：3 · 最高分：0.875");
+  expect(app.value("label:重排序超时")).toBe("7000");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Results: 3 · Top score: 0.875");
+  expect(app.value("label:Reranking timeout")).toBe("7000");
+  expect(rpcCalls(app, "rerank_config.test")).toBe(1);
   expect(saved.timeout_ms).toBe(5000);
   expect(rpcCalls(app, "rerank_config.update")).toBe(0);
   await app.press("Save reranking settings");

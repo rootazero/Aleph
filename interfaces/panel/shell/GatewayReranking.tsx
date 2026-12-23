@@ -1,3 +1,4 @@
+import { MessageError, resolveMessage, type MessageRef } from "../i18n";
 import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
@@ -32,7 +33,7 @@ type Draft = {
 type Target = { kind: "preset"; preset: Preset } | { kind: "custom"; adding: boolean };
 type Operation = "load" | "select" | "save" | "test";
 type Receipt = { success?: boolean; error?: string; results_count?: number; top_score?: number; reload_impact?: { kind: string } | null };
-type Feedback = { message: string; tone: "error" | "success"; detail?: string };
+type Feedback = { message: string | MessageRef; tone: "error" | "success"; detail?: string | MessageRef };
 
 const CUSTOM_PROVIDER = "vllm";
 const DEFAULT_TIMEOUT = 5000;
@@ -100,10 +101,10 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
   let disposed = false;
   cleanup(() => { disposed = true; });
 
-  const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
-  const backLabel = () => t("Back to reranking providers", "返回重排序服务商");
-  const addLabel = () => t("Add Custom Provider", "添加自定义提供商");
-  const customTitle = () => saved()?.custom_name || t("Custom Reranking Provider", "自定义重排序提供商");
+  const t = props.t;
+  const backLabel = () => t("providers.panel.reranking_back_to_reranking_providers");
+  const addLabel = () => t("providers.panel.providers_add_custom_provider");
+  const customTitle = () => saved()?.custom_name || t("providers.panel.reranking_custom_reranking_provider");
   const locked = () => pending() !== null || discard() !== null;
   const live = () => !disposed && sdk.active();
   const dirty = computed(() => {
@@ -119,8 +120,8 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
     return preset ? { kind: "preset", preset } : null;
   }
   const savedTarget = computed(() => targetFor(saved()));
-  const activeLabel = () => t("Active", "当前启用");
-  const verifiedLabel = () => t("Verified", "已验证");
+  const activeLabel = () => t("providers.panel.reranking_active");
+  const verifiedLabel = () => t("providers.panel.embedding_providers_verified");
   const verified = computed(() => {
     const selected = target();
     const current = draft();
@@ -137,9 +138,9 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
       await action();
     } catch (failure) {
       if (!live()) return;
-      const message = failure instanceof RpcError && failure.code === -32000
-        ? t("Reranking settings require administrator permission.", "重排序设置需要管理员权限。")
-        : failure instanceof Error ? failure.message : String(failure);
+      const message: string | MessageRef = failure instanceof RpcError && failure.code === -32000
+        ? { key: "providers.panel.reranking_reranking_settings_require_administrator_permission", args: undefined }
+        : failure instanceof MessageError ? failure.ref : failure instanceof Error ? failure.message : String(failure);
       feedback.set({ message, tone: "error" });
     } finally {
       if (!disposed) pending.set(null);
@@ -151,7 +152,7 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
     if (!config || typeof config.provider !== "string" || !Array.isArray(config.models) ||
       config.models.some(model => typeof model !== "string") || typeof config.api_base !== "string" ||
       !Number.isFinite(config.timeout_ms) || !Number.isFinite(config.rerank_weight)) {
-      throw new Error(t("Gateway returned unreadable reranking settings.", "Gateway 返回了无法读取的重排序设置。"));
+      throw new MessageError(t, { key: "providers.panel.reranking_gateway_returned_unreadable_reranking_settings", args: undefined });
     }
     return config;
   }
@@ -216,13 +217,13 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
     const weight = matchesTarget(selected, config) && current.weight === initialDraft()?.weight
       ? config.rerank_weight : Number(current.weight);
     if (!Number.isSafeInteger(timeout) || timeout < 1 || !current.weight.trim() || !Number.isFinite(weight) || weight < 0 || weight > 1) {
-      throw new Error(t("Enter a positive whole timeout and a weight between 0 and 1.", "请输入正整数超时和 0 到 1 之间的权重。"));
+      throw new MessageError(t, { key: "providers.panel.reranking_enter_a_positive_whole_timeout_and_a_weight", args: undefined });
     }
     const models = modelsFrom(current.models);
-    if (!models.length) throw new Error(t("Enter at least one reranking model.", "请至少输入一个重排序模型。"));
+    if (!models.length) throw new MessageError(t, { key: "providers.panel.reranking_enter_at_least_one_reranking_model", args: undefined });
     const endpoint = current.endpoint.trim();
     if (selected.kind === "custom" && !endpoint) {
-      throw new Error(t("API Base URL is required for custom providers.", "自定义提供商必须填写 API 基础 URL。"));
+      throw new MessageError(t, { key: "providers.panel.reranking_api_base_url_is_required_for_custom_providers", args: undefined });
     }
     return {
       provider: providerOf(selected),
@@ -245,9 +246,8 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
     const receipt = await sdk.invoke(action === "save" ? "rerank_config.update" : "rerank_config.test", params) as Receipt | null;
     if (!live()) return;
     if (receipt?.success !== true) {
-      throw new Error(receipt?.error ?? (action === "save"
-        ? t("Gateway did not confirm the reranking save.", "网关未确认重排序设置已保存。")
-        : t("Reranking connection test failed.", "重排序连接测试失败。")));
+      if (receipt?.error != null) throw new Error(receipt.error);
+      throw new MessageError(t, { key: action === "save" ? "providers.panel.reranking_gateway_did_not_confirm_the_reranking_save" : "providers.panel.reranking_reranking_connection_test_failed", args: undefined });
     }
     const stored = await readSettings(params.provider);
     if (!live()) return;
@@ -257,32 +257,32 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
       if (stored.provider !== params.provider || stored.api_base !== params.api_base || (stored.custom_name ?? null) !== (params.custom_name ?? null)
         || !sameModels(stored.models, params.models) || stored.timeout_ms !== params.timeout_ms || stored.enabled !== params.enabled
         || Math.abs(stored.rerank_weight - params.rerank_weight) > 0.000001 || (params.api_key && !stored.has_api_key)) {
-        throw new Error(t("Gateway read-back did not confirm the saved reranking settings.", "网关回读未确认已保存的重排序设置。"));
+        throw new MessageError(t, { key: "providers.panel.reranking_gateway_read_back_did_not_confirm_the_saved", args: undefined });
       }
       show(selected.kind === "custom" ? { kind: "custom", adding: false } : selected, stored);
-      const detail = receipt.reload_impact?.kind === "restart"
-        ? t("Restart aleph-server to apply changes to memory retrieval.", "重启 aleph-server 后，改动将应用到记忆检索。") : undefined;
-      feedback.set({ message: t("Reranking settings saved.", "重排序设置已保存。"), detail, tone: "success" });
+      const detail: MessageRef | undefined = receipt.reload_impact?.kind === "restart"
+        ? { key: "providers.panel.reranking_restart_aleph_server_to_apply_changes_to_memory", args: undefined } : undefined;
+      feedback.set({ message: { key: "providers.panel.reranking_reranking_settings_saved", args: undefined }, detail, tone: "success" });
     } else {
-      const message = verified()
-        ? t("Reranking connection verified.", "重排序连接已验证。")
-        : t("Reranking connection test succeeded. Save and retest to verify the stored configuration.", "重排序连接测试成功。请保存后重新测试以验证配置。");
+      const message: MessageRef = verified()
+        ? { key: "providers.panel.reranking_reranking_connection_verified", args: undefined }
+        : { key: "providers.panel.reranking_reranking_connection_test_succeeded_save_and_retest_to", args: undefined };
       const count = receipt.results_count;
       const score = receipt.top_score;
-      const detail = typeof count === "number" && typeof score === "number"
-        ? t(`Results: ${count} · Top score: ${score.toFixed(3)}`, `结果数：${count} · 最高分：${score.toFixed(3)}`) : undefined;
+      const detail: MessageRef | undefined = typeof count === "number" && typeof score === "number"
+        ? { key: "providers.panel.reranking_results_count_top_score_value2", args: { count: String(count), value2: String(score.toFixed(3)) } } : undefined;
       feedback.set({ message, detail, tone: "success" });
     }
   }
 
   const feedbackView = () => <If when={feedback()}>{notice => <View class="gap-1">
-    <PanelStatus error={notice().tone === "error"} message={notice().message} />
-    <If when={notice().detail}><Text class="text-sm text-muted-foreground">{notice().detail}</Text></If>
+    <PanelStatus error={notice().tone === "error"} message={resolveMessage(t, notice().message)} />
+    <If when={notice().detail}><Text class="text-sm text-muted-foreground">{resolveMessage(t, notice().detail ?? "")}</Text></If>
   </View>}</If>;
 
   const list = () => <View class="gap-3">
-    <ProviderSectionTitle>{t("Preset Providers", "预设提供商")}</ProviderSectionTitle>
-    <If when={pending() === "load" && !saved()}><PanelStatus message={t("Loading reranking providers…", "正在加载重排序提供商…")} /></If>
+    <ProviderSectionTitle>{t("providers.panel.reranking_preset_providers")}</ProviderSectionTitle>
+    <If when={pending() === "load" && !saved()}><PanelStatus message={t("providers.panel.reranking_loading_reranking_providers")} /></If>
     <Each of={presets} key={row => row.key}>{row => <ProviderDirectoryRow
       title={row().name} subtitle={row().model} color={row().color}
       defaultBadge={savedTarget()?.kind === "preset" && row().key === saved()?.provider && saved()?.enabled ? activeLabel() : undefined}
@@ -290,13 +290,13 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
       selected={presetOf(target())?.key === row().key} disabled={locked()}
       onPress={() => select({ kind: "preset", preset: row() })} />}</Each>
     <If when={isCustom(saved())}>
-      <ProviderSectionTitle>{t("Custom Provider", "自定义提供商")}</ProviderSectionTitle>
+      <ProviderSectionTitle>{t("providers.panel.providers_custom_provider")}</ProviderSectionTitle>
       <ProviderDirectoryRow title={customTitle()} subtitle={saved()?.models[0]} defaultBadge={saved()?.enabled ? activeLabel() : undefined}
         verifiedBadge={saved()?.verified ? verifiedLabel() : undefined}
         selected={target()?.kind === "custom" && !adding()} disabled={locked()} onPress={() => select({ kind: "custom", adding: false })} />
     </If>
     <AddProviderRow label={addLabel()} disabled={locked()} onPress={() => select({ kind: "custom", adding: true })} />
-    <PanelAction class="self-start" label={t("Refresh reranking settings", "刷新重排序设置")}
+    <PanelAction class="self-start" label={t("providers.panel.reranking_refresh_reranking_settings")}
       disabled={locked() || dirty()} onPress={() => void run("load", load)} />
     <If when={!props.wide() && !opened()}>{feedbackView()}</If>
   </View>;
@@ -311,19 +311,19 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
         <Text class="text-lg font-semibold text-foreground">{presetOf(selected())?.name ?? (adding() ? addLabel() : customTitle())}</Text>
         <View class="flex-row flex-wrap gap-1">
           <ProviderStatusBadge label={matchesTarget(selected(), saved()) && saved()?.enabled ? activeLabel() : undefined} tone="primary" />
-          <If when={adding()} else={<ProviderStatusBadge label={verified() ? verifiedLabel() : t("Unverified", "未验证")}
+          <If when={adding()} else={<ProviderStatusBadge label={verified() ? verifiedLabel() : t("providers.panel.generation_unverified")}
             tone={verified() ? "success" : "neutral"} />}>
-            <PanelAction tone="quiet" label={t("Cancel", "取消")} disabled={locked()} onPress={cancelAdd} />
+            <PanelAction tone="quiet" label={t("common.cancel")} disabled={locked()} onPress={cancelAdd} />
           </If>
         </View>
       </View>
       <Text class="text-sm text-muted-foreground">{selected().kind === "custom"
-        ? t("Configure a vLLM-compatible reranking endpoint.", "配置兼容 vLLM 的重排序端点。")
-        : t("Cross-encoder reranking provider.", "交叉编码器重排序提供商。")}</Text>
+        ? t("providers.panel.reranking_configure_a_vllm_compatible_reranking_endpoint")
+        : t("providers.panel.reranking_cross_encoder_reranking_provider")}</Text>
     </View>}</If>
-    <If when={discard()}>{action => <PanelDialog title={t("Discard unsaved changes?", "丢弃未保存的更改？")}
-      cancel={{ label: t("Keep editing", "继续编辑"), run: () => discard.set(null) }}
-      confirm={{ label: t("Discard changes", "丢弃更改"), tone: "danger", run: () => {
+    <If when={discard()}>{action => <PanelDialog title={t("providers.panel.embedding_providers_discard_unsaved_changes")}
+      cancel={{ label: t("providers.panel.embedding_providers_keep_editing"), run: () => discard.set(null) }}
+      confirm={{ label: t("providers.panel.embedding_providers_discard_changes"), tone: "danger", run: () => {
         const { proceed } = action();
         discard.set(null);
         proceed();
@@ -331,60 +331,60 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
   </>;
 
   const detail = () => <View class="gap-4">
-    <If when={!draft() && pending() !== "load"}><ProviderDetailEmpty title={t("Select a provider to configure", "选择提供商以配置")}
-      description={t("or add a custom reranking provider", "或添加自定义重排序提供商")} /></If>
+    <If when={!draft() && pending() !== "load"}><ProviderDetailEmpty title={t("providers.panel.reranking_select_a_provider_to_configure")}
+      description={t("providers.panel.reranking_or_add_a_custom_reranking_provider")} /></If>
     <If when={draft()}>{current => <>
       <If when={target()?.kind === "custom"}>
         <PanelSection gap="gap-3">
-          <ProviderSectionTitle>{t("Provider Information", "提供商信息")}</ProviderSectionTitle>
-          <RerankField label={t("Provider name", "提供商名称")} value={current().name} disabled={locked()}
-            placeholder={t("My reranking provider (optional)", "我的重排序提供商（可选）")} onChange={name => patch({ name })} />
+          <ProviderSectionTitle>{t("providers.panel.reranking_provider_information")}</ProviderSectionTitle>
+          <RerankField label={t("providers.panel.providers_provider_name")} value={current().name} disabled={locked()}
+            placeholder={t("providers.panel.reranking_my_reranking_provider_optional")} onChange={name => patch({ name })} />
         </PanelSection>
       </If>
       <PanelSection gap="gap-3">
-        <ProviderSectionTitle>{t("Configuration", "配置")}</ProviderSectionTitle>
-        <RerankField label={t("Reranking API key", "重排序 API 密钥")} disabled={locked()} value={current().secret} masked={!showKey()}
-          action={() => <PanelAction tone="quiet" label={showKey() ? t("Hide key", "隐藏密钥") : t("Show key", "显示密钥")}
+        <ProviderSectionTitle>{t("providers.panel.providers_configuration")}</ProviderSectionTitle>
+        <RerankField label={t("providers.panel.reranking_reranking_api_key")} disabled={locked()} value={current().secret} masked={!showKey()}
+          action={() => <PanelAction tone="quiet" label={showKey() ? t("providers.panel.reranking_hide_key") : t("providers.panel.reranking_show_key")}
             disabled={locked() || !current().secret} onPress={() => showKey.set(!showKey())} />}
-          placeholder={t("Enter an API key", "输入 API 密钥")}
-          hint={keyStored() ? t("API key stored in Gateway. Leave blank to keep it.", "Gateway 已存储 API 密钥。留空则保留原有密钥。")
-            : target()?.kind === "custom" ? t("No key stored. Optional for endpoints without authentication.", "未存储密钥。端点无需认证时可留空。")
-              : t("No API key stored.", "未存储 API 密钥。")}
+          placeholder={t("providers.panel.reranking_enter_an_api_key")}
+          hint={keyStored() ? t("providers.panel.reranking_api_key_stored_in_gateway_leave_blank_to")
+            : target()?.kind === "custom" ? t("providers.panel.reranking_no_key_stored_optional_for_endpoints_without_authentication")
+              : t("providers.panel.reranking_no_api_key_stored")}
           onChange={secret => patch({ secret })} />
-        <RerankField label={t("Reranking models", "重排序模型")} disabled={locked()} value={current().models}
-          placeholder={t("Model identifiers", "模型标识符")}
-          hint={t("Separate model IDs with commas. The first model is used for reranking.", "用逗号分隔模型标识符。第一个模型用于重排序。")}
+        <RerankField label={t("providers.panel.reranking_reranking_models")} disabled={locked()} value={current().models}
+          placeholder={t("providers.panel.reranking_model_identifiers")}
+          hint={t("providers.panel.reranking_separate_model_ids_with_commas_the_first_model")}
           onChange={models => patch({ models })} />
-        <RerankField label={t("Reranking endpoint", "重排序服务端点")} disabled={locked()} value={current().endpoint} keyboardType="url"
+        <RerankField label={t("providers.panel.reranking_reranking_endpoint")} disabled={locked()} value={current().endpoint} keyboardType="url"
           placeholder={presetOf(target())?.endpoint ?? customEndpoint}
           onChange={endpoint => patch({ endpoint })} />
         <If when={!adding()}><View class="gap-0.5">
-          <PanelCheck label={t("Enable reranking", "启用重排序")} checked={current().enabled} disabled={locked()}
+          <PanelCheck label={t("providers.panel.reranking_enable_reranking")} checked={current().enabled} disabled={locked()}
             change={enabled => patch({ enabled })} />
-          <Text class="text-xs text-muted-foreground">{t("Reorder retrieved memory results with this provider.", "使用此提供商对检索到的记忆结果重新排序。")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("providers.panel.reranking_reorder_retrieved_memory_results_with_this_provider")}</Text>
         </View></If>
       </PanelSection>
       <PanelSection gap="gap-3">
-        <ProviderSectionTitle>{t("Parameters", "参数")}</ProviderSectionTitle>
+        <ProviderSectionTitle>{t("providers.panel.reranking_parameters")}</ProviderSectionTitle>
         <View class={props.wide() ? "flex-row gap-4" : "gap-3"}>
-          <View class="min-w-0 flex-1"><RerankField label={t("Reranking timeout", "重排序超时")} disabled={locked()} keyboardType="number-pad"
-            value={current().timeout} hint={t("Milliseconds", "单位为毫秒")} onChange={timeout => patch({ timeout })} /></View>
-          <View class="min-w-0 flex-1"><RerankField label={t("Reranking weight", "重排序权重")} disabled={locked()} keyboardType="decimal-pad"
-            value={current().weight} hint={t("0 uses the original retrieval score. 1 uses the reranking score.", "0 使用原始检索分数，1 使用重排序分数。")}
+          <View class="min-w-0 flex-1"><RerankField label={t("providers.panel.reranking_reranking_timeout")} disabled={locked()} keyboardType="number-pad"
+            value={current().timeout} hint={t("providers.panel.reranking_milliseconds")} onChange={timeout => patch({ timeout })} /></View>
+          <View class="min-w-0 flex-1"><RerankField label={t("providers.panel.reranking_reranking_weight")} disabled={locked()} keyboardType="decimal-pad"
+            value={current().weight} hint={t("providers.panel.reranking_0_uses_the_original_retrieval_score_1_uses")}
             onChange={weight => patch({ weight })} /></View>
         </View>
       </PanelSection>
     </>}</If>
     {feedbackView()}
     <If when={draft()}><View class="flex-row flex-wrap gap-2">
-      <PanelAction label={pending() === "test" ? t("Testing connection…", "正在测试连接…") : t("Test reranking connection", "测试重排序连接")}
+      <PanelAction label={pending() === "test" ? t("providers.panel.reranking_testing_connection") : t("providers.panel.reranking_test_reranking_connection")}
         disabled={locked()} onPress={() => void run("test", () => apply("test"))} />
-      <PanelAction tone="primary" label={pending() === "save" ? t("Saving…", "正在保存…") : adding() ? t("Add Provider", "添加提供商") : t("Save reranking settings", "保存重排序设置")}
+      <PanelAction tone="primary" label={pending() === "save" ? t("providers.panel.providers_saving") : adding() ? t("providers.panel.reranking_add_provider") : t("providers.panel.reranking_save_reranking_settings")}
         disabled={locked()} onPress={() => void run("save", () => apply("save"))} />
     </View></If>
   </View>;
 
   void run("load", load);
-  return <ModelSettingsLayout page="reranking" chinese={props.chinese} wide={props.wide} detailOpen={opened}
+  return <ModelSettingsLayout page="reranking" t={props.t} wide={props.wide} detailOpen={opened}
     onBack={leaveDetail} backLabel={backLabel} backDisabled={locked} list={list} detailHeader={detailHeader} detail={detail} />;
 }

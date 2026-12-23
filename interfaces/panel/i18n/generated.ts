@@ -1543,6 +1543,475 @@ export type Args = {
   "policies.panel.usage_mode": undefined;
   "policies.panel.use_the_standard_tool_set_for_general_tasks": undefined;
   "policies.panel.work": undefined;
+  "providers.panel.credential_cleanup": { "detail": string };
+  "providers.panel.embedding_providers_active": undefined;
+  "providers.panel.embedding_providers_active_embedding_provider_saved": undefined;
+  "providers.panel.embedding_providers_add_custom_embedding_provider": undefined;
+  "providers.panel.embedding_providers_add_embedding_provider": undefined;
+  "providers.panel.embedding_providers_add_name": { "name": string };
+  "providers.panel.embedding_providers_an_api_key_is_stored_leave_blank_to": undefined;
+  "providers.panel.embedding_providers_an_embedding_provider_with_this_id_already_exists": undefined;
+  "providers.panel.embedding_providers_automatic_value1": { "value1": string };
+  "providers.panel.embedding_providers_back_to_embedding_providers": undefined;
+  "providers.panel.embedding_providers_built_in_providers": undefined;
+  "providers.panel.embedding_providers_cancel_deletion": undefined;
+  "providers.panel.embedding_providers_cancel_memory_re_embedding": undefined;
+  "providers.panel.embedding_providers_cancellation_requested_waiting_for_the_job_to_finish": undefined;
+  "providers.panel.embedding_providers_check_current_migration": undefined;
+  "providers.panel.embedding_providers_checking_re_embedding_status": undefined;
+  "providers.panel.embedding_providers_confirm_embedding_provider_deletion": undefined;
+  "providers.panel.embedding_providers_connection_and_model": undefined;
+  "providers.panel.embedding_providers_connection_test_failed": undefined;
+  "providers.panel.embedding_providers_connection_test_succeeded": undefined;
+  "providers.panel.embedding_providers_could_not_confirm_deletion_of_the_embedding_provider": undefined;
+  "providers.panel.embedding_providers_could_not_confirm_the_cancellation_request": undefined;
+  "providers.panel.embedding_providers_could_not_confirm_the_default_provider_refresh_to": undefined;
+  "providers.panel.embedding_providers_could_not_load_embedding_providers": undefined;
+  "providers.panel.embedding_providers_could_not_load_provider_presets": undefined;
+  "providers.panel.embedding_providers_could_not_read_re_embedding_status_from_this": undefined;
+  "providers.panel.embedding_providers_could_not_save_and_confirm_the_embedding_provider": undefined;
+  "providers.panel.embedding_providers_could_not_start_memory_re_embedding": undefined;
+  "providers.panel.embedding_providers_custom_providers": undefined;
+  "providers.panel.embedding_providers_default": undefined;
+  "providers.panel.embedding_providers_delete_name": { "name": string };
+  "providers.panel.embedding_providers_delete_name_embedding_provider": { "name": string };
+  "providers.panel.embedding_providers_dimensions": undefined;
+  "providers.panel.embedding_providers_discard_changes": undefined;
+  "providers.panel.embedding_providers_discard_unsaved_changes": undefined;
+  "providers.panel.embedding_providers_draft_connection_test_succeeded": undefined;
+  "providers.panel.embedding_providers_embedding_api_base_url": undefined;
+  "providers.panel.embedding_providers_embedding_api_key": undefined;
+  "providers.panel.embedding_providers_embedding_dimensions": undefined;
+  "providers.panel.embedding_providers_embedding_provider_connection_test_could_not_be_completed": undefined;
+  "providers.panel.embedding_providers_embedding_provider_deleted": undefined;
+  "providers.panel.embedding_providers_embedding_provider_enabled": undefined;
+  "providers.panel.embedding_providers_embedding_provider_id": undefined;
+  "providers.panel.embedding_providers_embedding_provider_models": undefined;
+  "providers.panel.embedding_providers_embedding_provider_name": undefined;
+  "providers.panel.embedding_providers_embedding_provider_saved": undefined;
+  "providers.panel.embedding_providers_embedding_provider_settings_require_administrator_permission": undefined;
+  "providers.panel.embedding_providers_embedding_runtime_is_unavailable": undefined;
+  "providers.panel.embedding_providers_enter_an_id_name_api_base_url_at": undefined;
+  "providers.panel.embedding_providers_failed": undefined;
+  "providers.panel.embedding_providers_keep_editing": undefined;
+  "providers.panel.embedding_providers_last_known_phase": undefined;
+  "providers.panel.embedding_providers_loading_embedding_providers": undefined;
+  "providers.panel.embedding_providers_match_the_embedding_model_s_output_dimensions": undefined;
+  "providers.panel.embedding_providers_new_custom_embedding_provider": undefined;
+  "providers.panel.embedding_providers_none": undefined;
+  "providers.panel.embedding_providers_notes": undefined;
+  "providers.panel.embedding_providers_or_add_a_new_embedding_provider": undefined;
+  "providers.panel.embedding_providers_provider_deleted_credential_cleanup_failed_credential_cleanup": { "credential_cleanup": string };
+  "providers.panel.embedding_providers_re_embed_memories": undefined;
+  "providers.panel.embedding_providers_re_embedding": undefined;
+  "providers.panel.embedding_providers_re_embedding_cancelled": undefined;
+  "providers.panel.embedding_providers_re_embedding_completed_value1_memories_updated": { "value1": string };
+  "providers.panel.embedding_providers_re_embedding_completed_with_errors": undefined;
+  "providers.panel.embedding_providers_re_embedding_failed": undefined;
+  "providers.panel.embedding_providers_re_embedding_in_progress": undefined;
+  "providers.panel.embedding_providers_re_embedding_live_status_unknown_after_disconnect": undefined;
+  "providers.panel.embedding_providers_re_embedding_progress": undefined;
+  "providers.panel.embedding_providers_re_embedding_started": undefined;
+  "providers.panel.embedding_providers_rebuild_stored_embeddings_with_the_running_provider": undefined;
+  "providers.panel.embedding_providers_refresh_embedding_providers": undefined;
+  "providers.panel.embedding_providers_required_by_some_providers_keys_are_stored_in": undefined;
+  "providers.panel.embedding_providers_restart_the_gateway_to_apply_the_saved_embedding": undefined;
+  "providers.panel.embedding_providers_retry_re_embedding": undefined;
+  "providers.panel.embedding_providers_running": undefined;
+  "providers.panel.embedding_providers_save_embedding_provider": undefined;
+  "providers.panel.embedding_providers_saved": undefined;
+  "providers.panel.embedding_providers_scanned": undefined;
+  "providers.panel.embedding_providers_select_a_provider_to_view_details": undefined;
+  "providers.panel.embedding_providers_separate_models_with_commas_the_first_is_the": undefined;
+  "providers.panel.embedding_providers_set_as_default": undefined;
+  "providers.panel.embedding_providers_set_name_as_active_embedding_provider": { "name": string };
+  "providers.panel.embedding_providers_skipped": undefined;
+  "providers.panel.embedding_providers_starting": undefined;
+  "providers.panel.embedding_providers_starting_re_embedding": undefined;
+  "providers.panel.embedding_providers_task_specific_cancellation_is_unavailable_on_this_connection": undefined;
+  "providers.panel.embedding_providers_test_embedding_provider_connection": undefined;
+  "providers.panel.embedding_providers_test_the_saved_connection_before_setting_this_provider": undefined;
+  "providers.panel.embedding_providers_the_gateway_did_not_confirm_whether_re_embedding": undefined;
+  "providers.panel.embedding_providers_the_gateway_has_no_record_of_the_tracked": undefined;
+  "providers.panel.embedding_providers_the_gateway_has_not_confirmed_verification": undefined;
+  "providers.panel.embedding_providers_use_the_provider_s_openai_compatible_api_base": undefined;
+  "providers.panel.embedding_providers_verified": undefined;
+  "providers.panel.field_aac": undefined;
+  "providers.panel.field_context_window": undefined;
+  "providers.panel.field_credit_card_numbers": undefined;
+  "providers.panel.field_email_addresses": undefined;
+  "providers.panel.field_flac": undefined;
+  "providers.panel.field_independent_web_index": undefined;
+  "providers.panel.field_input_cost_usd_per_1m_tokens": undefined;
+  "providers.panel.field_max_output_tokens": undefined;
+  "providers.panel.field_microsoft_web_search": undefined;
+  "providers.panel.field_mp3": undefined;
+  "providers.panel.field_opus": undefined;
+  "providers.panel.field_output_cost_usd_per_1m_tokens": undefined;
+  "providers.panel.field_phone_numbers": undefined;
+  "providers.panel.field_privacy_focused_search": undefined;
+  "providers.panel.field_programmable_search_engine": undefined;
+  "providers.panel.field_search_and_page_content": undefined;
+  "providers.panel.field_search_optimized_for_ai": undefined;
+  "providers.panel.field_self_hosted_metasearch": undefined;
+  "providers.panel.field_semantic_web_search": undefined;
+  "providers.panel.field_social_security_numbers": undefined;
+  "providers.panel.field_web_search_and_page_extraction": undefined;
+  "providers.panel.generation_add_custom_generation_provider": undefined;
+  "providers.panel.generation_aleph_saves_these_preferences_for_future_use": undefined;
+  "providers.panel.generation_attachment_threshold_slider": undefined;
+  "providers.panel.generation_audio": undefined;
+  "providers.panel.generation_automatic_generation_timeout": undefined;
+  "providers.panel.generation_available_voices": undefined;
+  "providers.panel.generation_back_to_generation_providers": undefined;
+  "providers.panel.generation_background_threshold_slider": undefined;
+  "providers.panel.generation_browse_generation_provider_presets": undefined;
+  "providers.panel.generation_cancel_removal": undefined;
+  "providers.panel.generation_configured": undefined;
+  "providers.panel.generation_configured_presets": undefined;
+  "providers.panel.generation_configured_providers": undefined;
+  "providers.panel.generation_confirm_generation_provider_removal": undefined;
+  "providers.panel.generation_could_not_confirm_the_saved_generation_provider": undefined;
+  "providers.panel.generation_could_not_confirm_the_saved_media_settings": undefined;
+  "providers.panel.generation_could_not_load_generated_media_settings": undefined;
+  "providers.panel.generation_could_not_load_generation_presets": undefined;
+  "providers.panel.generation_could_not_load_generation_providers": undefined;
+  "providers.panel.generation_could_not_open_the_provider_link": undefined;
+  "providers.panel.generation_could_not_read_the_saved_verification_status": undefined;
+  "providers.panel.generation_could_not_read_the_selected_provider": undefined;
+  "providers.panel.generation_could_not_reload_the_provider_for_the_retained": undefined;
+  "providers.panel.generation_default_generation_provider_saved": undefined;
+  "providers.panel.generation_default_voice": undefined;
+  "providers.panel.generation_disabled": undefined;
+  "providers.panel.generation_enable_generation_provider": undefined;
+  "providers.panel.generation_enter_a_positive_number": undefined;
+  "providers.panel.generation_enter_a_positive_whole_number": undefined;
+  "providers.panel.generation_enter_a_provider_name_and_type": undefined;
+  "providers.panel.generation_enter_an_api_key_to_test_this_draft": undefined;
+  "providers.panel.generation_enter_the_provider_s_api_base_or_a": undefined;
+  "providers.panel.generation_gateway_did_not_confirm_the_change_refresh_to": undefined;
+  "providers.panel.generation_gateway_did_not_return_a_connection_test_result": undefined;
+  "providers.panel.generation_gateway_read_back_did_not_confirm_the_change": undefined;
+  "providers.panel.generation_generated_media": undefined;
+  "providers.panel.generation_generated_media_settings": undefined;
+  "providers.panel.generation_generated_media_settings_saved": undefined;
+  "providers.panel.generation_generation_api_base_url": undefined;
+  "providers.panel.generation_generation_api_key": undefined;
+  "providers.panel.generation_generation_attachment_threshold": undefined;
+  "providers.panel.generation_generation_background_threshold": undefined;
+  "providers.panel.generation_generation_connection_test_failed": undefined;
+  "providers.panel.generation_generation_connection_test_succeeded": undefined;
+  "providers.panel.generation_generation_language": undefined;
+  "providers.panel.generation_generation_models": undefined;
+  "providers.panel.generation_generation_output_directory": undefined;
+  "providers.panel.generation_generation_provider_name": undefined;
+  "providers.panel.generation_generation_provider_presets": undefined;
+  "providers.panel.generation_generation_provider_removed": undefined;
+  "providers.panel.generation_generation_provider_saved": undefined;
+  "providers.panel.generation_generation_provider_type": undefined;
+  "providers.panel.generation_generation_timeout": undefined;
+  "providers.panel.generation_generation_timeout_slider": undefined;
+  "providers.panel.generation_hide_generation_provider_catalogue": undefined;
+  "providers.panel.generation_image": undefined;
+  "providers.panel.generation_image_edit_url": undefined;
+  "providers.panel.generation_leave_blank_to_derive_the_catalogue_url_from": undefined;
+  "providers.panel.generation_load_available_voices": undefined;
+  "providers.panel.generation_loading_voice_catalogue": undefined;
+  "providers.panel.generation_maximum_generated_attachment_size_to_paste_automatically_in": undefined;
+  "providers.panel.generation_new_generation_provider": undefined;
+  "providers.panel.generation_no_matching_presets_for_this_modality": undefined;
+  "providers.panel.generation_no_providers_for_this_modality": undefined;
+  "providers.panel.generation_open_provider_homepage": undefined;
+  "providers.panel.generation_open_signup_page": undefined;
+  "providers.panel.generation_optional_endpoint_for_editing_existing_images": undefined;
+  "providers.panel.generation_provider_default": undefined;
+  "providers.panel.generation_recovered_unsaved_generation_settings": undefined;
+  "providers.panel.generation_refresh_generation_settings": undefined;
+  "providers.panel.generation_remove_generation_provider": undefined;
+  "providers.panel.generation_remove_name": { "name": string };
+  "providers.panel.generation_retry_generated_media_settings": undefined;
+  "providers.panel.generation_save_generated_media_settings": undefined;
+  "providers.panel.generation_save_generation_provider": undefined;
+  "providers.panel.generation_search_generation_presets": undefined;
+  "providers.panel.generation_search_name_or_model": undefined;
+  "providers.panel.generation_select_a_provider_to_view_details": undefined;
+  "providers.panel.generation_separate_model_ids_with_commas": undefined;
+  "providers.panel.generation_set_default_generation_provider": undefined;
+  "providers.panel.generation_set_up_display_name": { "display_name": string };
+  "providers.panel.generation_speech": undefined;
+  "providers.panel.generation_speech_endpoint": undefined;
+  "providers.panel.generation_speech_output_format": undefined;
+  "providers.panel.generation_test_generation_connection": undefined;
+  "providers.panel.generation_the_voice_catalogue_is_unavailable_enter_a_voice": undefined;
+  "providers.panel.generation_time_before_generation_moves_to_the_background_in": undefined;
+  "providers.panel.generation_transcription": undefined;
+  "providers.panel.generation_unverified": undefined;
+  "providers.panel.generation_use_a_name_that_is_unique_across_all": undefined;
+  "providers.panel.generation_use_the_configured_or_provider_default_timeout": undefined;
+  "providers.panel.generation_use_the_type_supported_by_your_speech_service": undefined;
+  "providers.panel.generation_video": undefined;
+  "providers.panel.generation_voice_catalogue_url": undefined;
+  "providers.panel.generation_voice_speed": undefined;
+  "providers.panel.generation_voice_speed_slider": undefined;
+  "providers.panel.invalid_field": { "field": string };
+  "providers.panel.model_picker_chat_models_are_unavailable": undefined;
+  "providers.panel.model_picker_choose": undefined;
+  "providers.panel.model_picker_choose_chat_model": undefined;
+  "providers.panel.model_picker_close_model_picker": undefined;
+  "providers.panel.model_picker_loading_chat_models": undefined;
+  "providers.panel.model_picker_no_model_choices_are_available": undefined;
+  "providers.panel.model_picker_retry_chat_models": undefined;
+  "providers.panel.model_picker_use_agent_model": undefined;
+  "providers.panel.model_settings_layout_acp_harnesses": undefined;
+  "providers.panel.model_settings_layout_ai_providers": undefined;
+  "providers.panel.model_settings_layout_back_to_list": undefined;
+  "providers.panel.model_settings_layout_configure_ai_model_providers": undefined;
+  "providers.panel.model_settings_layout_configure_embedding_model_providers": undefined;
+  "providers.panel.model_settings_layout_configure_external_agent_clis": undefined;
+  "providers.panel.model_settings_layout_configure_generation_model_providers": undefined;
+  "providers.panel.model_settings_layout_configure_reranking_providers": undefined;
+  "providers.panel.model_settings_layout_configure_web_search_and_url_fetch_providers": undefined;
+  "providers.panel.model_settings_layout_embedding_providers": undefined;
+  "providers.panel.model_settings_layout_generation_providers": undefined;
+  "providers.panel.model_settings_layout_reranking_providers": undefined;
+  "providers.panel.model_settings_layout_search": undefined;
+  "providers.panel.pricing_threshold": { "count": string };
+  "providers.panel.provider_model_overrides_add_model_override": undefined;
+  "providers.panel.provider_model_overrides_display_name": undefined;
+  "providers.panel.provider_model_overrides_enter_a_model_id_for_each_override": undefined;
+  "providers.panel.provider_model_overrides_image_input": undefined;
+  "providers.panel.provider_model_overrides_invalid_field_in_model_override": { "field": string };
+  "providers.panel.provider_model_overrides_model_base_url": undefined;
+  "providers.panel.provider_model_overrides_model_id": undefined;
+  "providers.panel.provider_model_overrides_model_override_index": { "index": string };
+  "providers.panel.provider_model_overrides_multiple_overrides_use_id": { "id": string };
+  "providers.panel.provider_model_overrides_per_model_overrides": undefined;
+  "providers.panel.provider_model_overrides_reasoning": undefined;
+  "providers.panel.provider_model_overrides_remove_model_override_index": { "index": string };
+  "providers.panel.provider_model_overrides_text_input": undefined;
+  "providers.panel.providers_a_key_is_on_file": undefined;
+  "providers.panel.providers_add_custom_provider": undefined;
+  "providers.panel.providers_add_model": undefined;
+  "providers.panel.providers_advanced_settings": undefined;
+  "providers.panel.providers_any_model_id_it_does_not_have_to": undefined;
+  "providers.panel.providers_api_key": undefined;
+  "providers.panel.providers_at_least_one_model_is_required": undefined;
+  "providers.panel.providers_back_to_model_providers": undefined;
+  "providers.panel.providers_base_url": undefined;
+  "providers.panel.providers_browse_provider_presets": undefined;
+  "providers.panel.providers_cache_read": undefined;
+  "providers.panel.providers_cache_write": undefined;
+  "providers.panel.providers_cancel_provider_deletion": undefined;
+  "providers.panel.providers_checking": undefined;
+  "providers.panel.providers_choose_provider_protocol": undefined;
+  "providers.panel.providers_configuration": undefined;
+  "providers.panel.providers_configured_leave_blank_to_keep": undefined;
+  "providers.panel.providers_configured_tariff": undefined;
+  "providers.panel.providers_confirm_provider_deletion": undefined;
+  "providers.panel.providers_connected": undefined;
+  "providers.panel.providers_connection_failed": undefined;
+  "providers.panel.providers_connection_status": undefined;
+  "providers.panel.providers_connection_successful": undefined;
+  "providers.panel.providers_context_window": undefined;
+  "providers.panel.providers_could_not_open_vendor_link": undefined;
+  "providers.panel.providers_custom_provider": undefined;
+  "providers.panel.providers_custom_provider_configuration": undefined;
+  "providers.panel.providers_default_provider_saved": undefined;
+  "providers.panel.providers_default_update_unavailable": undefined;
+  "providers.panel.providers_delete": undefined;
+  "providers.panel.providers_delete_unconfirmed": undefined;
+  "providers.panel.providers_discovered_models": undefined;
+  "providers.panel.providers_enabled": undefined;
+  "providers.panel.providers_expires_in_hours_h_remaining_m": { "hours": string, "remaining": string };
+  "providers.panel.providers_expires_in_minutes_m": { "minutes": string };
+  "providers.panel.providers_filter_provider_presets": undefined;
+  "providers.panel.providers_get_an_api_key": undefined;
+  "providers.panel.providers_include_this_provider_in_the_available_providers_list": undefined;
+  "providers.panel.providers_input": undefined;
+  "providers.panel.providers_loading_model_providers": undefined;
+  "providers.panel.providers_logging_in": undefined;
+  "providers.panel.providers_login_with_chatgpt": undefined;
+  "providers.panel.providers_logout": undefined;
+  "providers.panel.providers_max_tokens": undefined;
+  "providers.panel.providers_model_catalog_response_unavailable": undefined;
+  "providers.panel.providers_model_provider_deleted": undefined;
+  "providers.panel.providers_model_provider_saved": undefined;
+  "providers.panel.providers_models": undefined;
+  "providers.panel.providers_move_model_down": { "model": string };
+  "providers.panel.providers_move_model_up": { "model": string };
+  "providers.panel.providers_name": undefined;
+  "providers.panel.providers_no_configured_providers": undefined;
+  "providers.panel.providers_no_key_configured": undefined;
+  "providers.panel.providers_no_matching_provider_presets": undefined;
+  "providers.panel.providers_not_connected": undefined;
+  "providers.panel.providers_not_required_for_local_providers": undefined;
+  "providers.panel.providers_not_set_enter_api_key": undefined;
+  "providers.panel.providers_oauth_status_unavailable": undefined;
+  "providers.panel.providers_optional": undefined;
+  "providers.panel.providers_output": undefined;
+  "providers.panel.providers_protocol": undefined;
+  "providers.panel.providers_provider_api_key": undefined;
+  "providers.panel.providers_provider_base_url": undefined;
+  "providers.panel.providers_provider_detail_unavailable": undefined;
+  "providers.panel.providers_provider_directory_unavailable": undefined;
+  "providers.panel.providers_provider_model_catalog_could_not_be_refreshed": undefined;
+  "providers.panel.providers_provider_model_catalog_refreshed": undefined;
+  "providers.panel.providers_provider_models": undefined;
+  "providers.panel.providers_provider_name": undefined;
+  "providers.panel.providers_provider_name_is_required": undefined;
+  "providers.panel.providers_provider_presets_are_unavailable": undefined;
+  "providers.panel.providers_provider_settings_require_administrator_permission": undefined;
+  "providers.panel.providers_provider_tariff": undefined;
+  "providers.panel.providers_provider_write_unconfirmed": undefined;
+  "providers.panel.providers_reasoning": undefined;
+  "providers.panel.providers_refresh_model_providers": undefined;
+  "providers.panel.providers_refresh_provider_model_catalog": undefined;
+  "providers.panel.providers_remove": undefined;
+  "providers.panel.providers_save": undefined;
+  "providers.panel.providers_save_model_provider": undefined;
+  "providers.panel.providers_saving": undefined;
+  "providers.panel.providers_set_default": undefined;
+  "providers.panel.providers_setup": undefined;
+  "providers.panel.providers_showing_the_last_model_catalog_returned_by_this": undefined;
+  "providers.panel.providers_subscription_login": undefined;
+  "providers.panel.providers_temperature": undefined;
+  "providers.panel.providers_test_connection": undefined;
+  "providers.panel.providers_test_the_connection_before_setting_as_default": undefined;
+  "providers.panel.providers_testing": undefined;
+  "providers.panel.providers_the_gateway_could_not_confirm_the_provider_operation": undefined;
+  "providers.panel.providers_the_gateway_could_not_confirm_the_subscription_action": undefined;
+  "providers.panel.providers_the_gateway_reports_a_different_default_provider": undefined;
+  "providers.panel.providers_the_gateway_reports_different_provider_settings_review_the": undefined;
+  "providers.panel.providers_the_gateway_still_lists_this_model_provider": undefined;
+  "providers.panel.providers_this_provider_uses_manually_configured_models": undefined;
+  "providers.panel.providers_timeout_s": undefined;
+  "providers.panel.providers_top_k": undefined;
+  "providers.panel.providers_top_p": undefined;
+  "providers.panel.providers_usd_per_million_tokens": undefined;
+  "providers.panel.providers_use_value1_protocol": { "value1": string };
+  "providers.panel.providers_use_your_chatgpt_plus_or_pro_subscription_to": undefined;
+  "providers.panel.providers_vendor_docs": undefined;
+  "providers.panel.providers_vendor_reference": undefined;
+  "providers.panel.providers_your_providers": undefined;
+  "providers.panel.reranking_0_uses_the_original_retrieval_score_1_uses": undefined;
+  "providers.panel.reranking_active": undefined;
+  "providers.panel.reranking_add_provider": undefined;
+  "providers.panel.reranking_api_base_url_is_required_for_custom_providers": undefined;
+  "providers.panel.reranking_api_key_stored_in_gateway_leave_blank_to": undefined;
+  "providers.panel.reranking_back_to_reranking_providers": undefined;
+  "providers.panel.reranking_configure_a_vllm_compatible_reranking_endpoint": undefined;
+  "providers.panel.reranking_cross_encoder_reranking_provider": undefined;
+  "providers.panel.reranking_custom_reranking_provider": undefined;
+  "providers.panel.reranking_enable_reranking": undefined;
+  "providers.panel.reranking_enter_a_positive_whole_timeout_and_a_weight": undefined;
+  "providers.panel.reranking_enter_an_api_key": undefined;
+  "providers.panel.reranking_enter_at_least_one_reranking_model": undefined;
+  "providers.panel.reranking_gateway_did_not_confirm_the_reranking_save": undefined;
+  "providers.panel.reranking_gateway_read_back_did_not_confirm_the_saved": undefined;
+  "providers.panel.reranking_gateway_returned_unreadable_reranking_settings": undefined;
+  "providers.panel.reranking_hide_key": undefined;
+  "providers.panel.reranking_loading_reranking_providers": undefined;
+  "providers.panel.reranking_milliseconds": undefined;
+  "providers.panel.reranking_model_identifiers": undefined;
+  "providers.panel.reranking_my_reranking_provider_optional": undefined;
+  "providers.panel.reranking_no_api_key_stored": undefined;
+  "providers.panel.reranking_no_key_stored_optional_for_endpoints_without_authentication": undefined;
+  "providers.panel.reranking_or_add_a_custom_reranking_provider": undefined;
+  "providers.panel.reranking_parameters": undefined;
+  "providers.panel.reranking_preset_providers": undefined;
+  "providers.panel.reranking_provider_information": undefined;
+  "providers.panel.reranking_refresh_reranking_settings": undefined;
+  "providers.panel.reranking_reorder_retrieved_memory_results_with_this_provider": undefined;
+  "providers.panel.reranking_reranking_api_key": undefined;
+  "providers.panel.reranking_reranking_connection_test_failed": undefined;
+  "providers.panel.reranking_reranking_connection_test_succeeded_save_and_retest_to": undefined;
+  "providers.panel.reranking_reranking_connection_verified": undefined;
+  "providers.panel.reranking_reranking_endpoint": undefined;
+  "providers.panel.reranking_reranking_models": undefined;
+  "providers.panel.reranking_reranking_settings_require_administrator_permission": undefined;
+  "providers.panel.reranking_reranking_settings_saved": undefined;
+  "providers.panel.reranking_reranking_timeout": undefined;
+  "providers.panel.reranking_reranking_weight": undefined;
+  "providers.panel.reranking_restart_aleph_server_to_apply_changes_to_memory": undefined;
+  "providers.panel.reranking_results_count_top_score_value2": { "count": string, "value2": string };
+  "providers.panel.reranking_save_reranking_settings": undefined;
+  "providers.panel.reranking_select_a_provider_to_configure": undefined;
+  "providers.panel.reranking_separate_model_ids_with_commas_the_first_model": undefined;
+  "providers.panel.reranking_show_key": undefined;
+  "providers.panel.reranking_test_reranking_connection": undefined;
+  "providers.panel.reranking_testing_connection": undefined;
+  "providers.panel.search_add_crawl4ai": undefined;
+  "providers.panel.search_add_custom_search_provider": undefined;
+  "providers.panel.search_allow_private_upstream": undefined;
+  "providers.panel.search_api_key": undefined;
+  "providers.panel.search_browse_provider_catalog": undefined;
+  "providers.panel.search_comma_separated_engine_names": undefined;
+  "providers.panel.search_confirm_removal": undefined;
+  "providers.panel.search_connection": undefined;
+  "providers.panel.search_connection_succeeded_read_back_the_current_saved_configuration": undefined;
+  "providers.panel.search_custom_search_provider": undefined;
+  "providers.panel.search_default_provider_saved": undefined;
+  "providers.panel.search_disabled": undefined;
+  "providers.panel.search_draft_connection_succeeded_save_and_test_it_to": undefined;
+  "providers.panel.search_enable_only_for_a_trusted_private_service_save": undefined;
+  "providers.panel.search_enable_search": undefined;
+  "providers.panel.search_fetch_timeout_range": undefined;
+  "providers.panel.search_fetch_timeout_seconds": undefined;
+  "providers.panel.search_filter_search_providers": undefined;
+  "providers.panel.search_firecrawl_fetch": undefined;
+  "providers.panel.search_firecrawl_uses_the_endpoint_and_api_key_from": undefined;
+  "providers.panel.search_hide_provider_catalog": undefined;
+  "providers.panel.search_loading": undefined;
+  "providers.panel.search_max_results_results": { "max_results": string };
+  "providers.panel.search_maximum_search_results": undefined;
+  "providers.panel.search_maximum_search_results_range": undefined;
+  "providers.panel.search_no_default": undefined;
+  "providers.panel.search_no_matching_presets": undefined;
+  "providers.panel.search_open_firecrawl_search_settings": undefined;
+  "providers.panel.search_personal_information_filtering": undefined;
+  "providers.panel.search_provider_name": undefined;
+  "providers.panel.search_provider_removed": undefined;
+  "providers.panel.search_provider_saved": undefined;
+  "providers.panel.search_provider_type": undefined;
+  "providers.panel.search_provider_type_unavailable_kind": { "kind": string };
+  "providers.panel.search_read_current_settings_before_making_another_change": undefined;
+  "providers.panel.search_read_current_settings_to_confirm_the_saved_verification": undefined;
+  "providers.panel.search_read_the_current_gateway_settings_to_confirm_whether": undefined;
+  "providers.panel.search_remove_provider": undefined;
+  "providers.panel.search_remove_title": { "title": string };
+  "providers.panel.search_restart_gateway_to_apply_the_saved_settings": undefined;
+  "providers.panel.search_retry_fetch": undefined;
+  "providers.panel.search_retry_readback": undefined;
+  "providers.panel.search_retry_search": undefined;
+  "providers.panel.search_save_search_settings": undefined;
+  "providers.panel.search_save_the_private_upstream_setting_before_testing": undefined;
+  "providers.panel.search_saved_connection_verified": undefined;
+  "providers.panel.search_search_engine_id": undefined;
+  "providers.panel.search_search_providers": undefined;
+  "providers.panel.search_search_settings": undefined;
+  "providers.panel.search_search_settings_saved": undefined;
+  "providers.panel.search_search_timeout": undefined;
+  "providers.panel.search_search_timeout_range": undefined;
+  "providers.panel.search_search_timeout_seconds": undefined;
+  "providers.panel.search_searxng_engines": undefined;
+  "providers.panel.search_select_a_provider_or_open_search_settings": undefined;
+  "providers.panel.search_settings_choose_a_provider_type_and_enter_a_name": undefined;
+  "providers.panel.search_settings_enter_a_base_url": undefined;
+  "providers.panel.search_settings_enter_a_search_engine_id": undefined;
+  "providers.panel.search_settings_enter_an_api_key": undefined;
+  "providers.panel.search_settings_fetch_timeout": undefined;
+  "providers.panel.search_settings_firecrawl_is_reserved_for_the_firecrawl_provider": undefined;
+  "providers.panel.search_settings_label_must_be_an_integer_from_min_to": { "label": string, "max": string, "min": string };
+  "providers.panel.search_shared_key_configured": undefined;
+  "providers.panel.search_shared_key_required": undefined;
+  "providers.panel.search_shares_its_search_connection": undefined;
+  "providers.panel.search_stored_key_leave_blank_to_keep": undefined;
+  "providers.panel.search_test_connection": undefined;
+  "providers.panel.search_this_provider_name_already_exists": undefined;
+  "providers.panel.search_upgrade_the_gateway_to_edit_or_test_these": undefined;
+  "providers.panel.search_url_fetch_providers": undefined;
+  "providers.panel.search_verify_the_saved_connection_to_make_this_provider": undefined;
+  "providers.panel.search_working": undefined;
   "settings.automatic": undefined;
   "settings.chinese": undefined;
   "settings.english": undefined;
@@ -12804,6 +13273,3289 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Work";
           case "zh-Hans": return "工作";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.credential_cleanup":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "detail") || typeof args["detail"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation provider removed. Credential cleanup " + String(args["detail"]);
+          case "zh-Hans": return "已删除生成服务商。凭据清理失败（" + String(args["detail"]) + "）。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active";
+          case "zh-Hans": return "默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_active_embedding_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active embedding provider saved.";
+          case "zh-Hans": return "已保存默认嵌入服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_add_custom_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add custom embedding provider";
+          case "zh-Hans": return "添加自定义嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_add_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add embedding provider";
+          case "zh-Hans": return "添加嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_add_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add " + String(args["name"]);
+          case "zh-Hans": return "添加 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_an_api_key_is_stored_leave_blank_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "An API key is stored. Leave blank to keep it.";
+          case "zh-Hans": return "已有保存的 API 密钥。留空可保留原密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_an_embedding_provider_with_this_id_already_exists":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "An embedding provider with this id already exists.";
+          case "zh-Hans": return "已有使用此标识的嵌入服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_automatic_value1":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Automatic · " + String(args["value1"]);
+          case "zh-Hans": return "自动 · " + String(args["value1"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_back_to_embedding_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to embedding providers";
+          case "zh-Hans": return "返回嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_built_in_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Built-in providers";
+          case "zh-Hans": return "内置服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_cancel_deletion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel deletion";
+          case "zh-Hans": return "取消删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_cancel_memory_re_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel memory re-embedding";
+          case "zh-Hans": return "取消记忆重嵌入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_cancellation_requested_waiting_for_the_job_to_finish":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancellation requested; waiting for the job to finish.";
+          case "zh-Hans": return "已请求取消，正在等待任务结束。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_check_current_migration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check current migration";
+          case "zh-Hans": return "查询当前迁移";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_checking_re_embedding_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking re-embedding status…";
+          case "zh-Hans": return "正在查询重嵌入状态…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_confirm_embedding_provider_deletion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm embedding provider deletion";
+          case "zh-Hans": return "确认删除嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_connection_and_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection and model";
+          case "zh-Hans": return "连接与模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_connection_test_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection test failed.";
+          case "zh-Hans": return "连接测试失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_connection_test_succeeded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection test succeeded.";
+          case "zh-Hans": return "连接测试成功。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_confirm_deletion_of_the_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm deletion of the embedding provider.";
+          case "zh-Hans": return "无法确认嵌入服务商是否已删除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_confirm_the_cancellation_request":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the cancellation request.";
+          case "zh-Hans": return "无法确认是否已请求取消。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_confirm_the_default_provider_refresh_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the default provider. Refresh to check the saved settings.";
+          case "zh-Hans": return "无法确认默认服务商。请刷新以核对设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_load_embedding_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load embedding providers.";
+          case "zh-Hans": return "无法加载嵌入服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_load_provider_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load provider presets.";
+          case "zh-Hans": return "无法加载服务商预设。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_read_re_embedding_status_from_this":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read re-embedding status from this Gateway.";
+          case "zh-Hans": return "无法从当前网关读取重嵌入状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_save_and_confirm_the_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not save and confirm the embedding provider. Refresh to check the saved settings.";
+          case "zh-Hans": return "无法确认嵌入服务商是否保存成功。请刷新以核对设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_could_not_start_memory_re_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not start memory re-embedding.";
+          case "zh-Hans": return "无法启动记忆重嵌入。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_custom_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom providers";
+          case "zh-Hans": return "自定义服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default";
+          case "zh-Hans": return "默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_delete_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete " + String(args["name"]) + "?";
+          case "zh-Hans": return "删除 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_delete_name_embedding_provider":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete " + String(args["name"]) + " embedding provider";
+          case "zh-Hans": return "删除嵌入服务商 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_dimensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "dimensions";
+          case "zh-Hans": return "维";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_discard_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discard changes";
+          case "zh-Hans": return "丢弃更改";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_discard_unsaved_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discard unsaved changes?";
+          case "zh-Hans": return "丢弃未保存的更改？";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_draft_connection_test_succeeded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft connection test succeeded.";
+          case "zh-Hans": return "草稿连接测试成功。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_api_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding API base URL";
+          case "zh-Hans": return "嵌入 API 基础地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding API key";
+          case "zh-Hans": return "嵌入 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_dimensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding dimensions";
+          case "zh-Hans": return "嵌入维度";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_connection_test_could_not_be_completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider connection test could not be completed.";
+          case "zh-Hans": return "无法完成嵌入服务商连接测试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_deleted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider deleted.";
+          case "zh-Hans": return "已删除嵌入服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider enabled";
+          case "zh-Hans": return "启用嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider id";
+          case "zh-Hans": return "嵌入服务商标识";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider models";
+          case "zh-Hans": return "嵌入模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider name";
+          case "zh-Hans": return "嵌入服务商名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider saved.";
+          case "zh-Hans": return "已保存嵌入服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_provider_settings_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding provider settings require administrator permission.";
+          case "zh-Hans": return "嵌入服务商设置需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_embedding_runtime_is_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding runtime is unavailable.";
+          case "zh-Hans": return "嵌入运行服务不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_enter_an_id_name_api_base_url_at":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an id, name, API base URL, at least one model and a positive whole number of dimensions.";
+          case "zh-Hans": return "请输入标识、名称、API 基础地址、至少一个模型和正整数维度。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_keep_editing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep editing";
+          case "zh-Hans": return "继续编辑";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_last_known_phase":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last known phase";
+          case "zh-Hans": return "最后已知阶段";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_loading_embedding_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading embedding providers…";
+          case "zh-Hans": return "正在加载嵌入服务商…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_match_the_embedding_model_s_output_dimensions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Match the embedding model's output dimensions.";
+          case "zh-Hans": return "填写嵌入模型输出的向量维度。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_new_custom_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New custom embedding provider";
+          case "zh-Hans": return "新增自定义嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_none":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "None";
+          case "zh-Hans": return "无";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "notes";
+          case "zh-Hans": return "笔记";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_or_add_a_new_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "or add a new embedding provider";
+          case "zh-Hans": return "或添加新的嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_provider_deleted_credential_cleanup_failed_credential_cleanup":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "credential_cleanup") || typeof args["credential_cleanup"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider deleted. Credential cleanup failed: " + String(args["credential_cleanup"]);
+          case "zh-Hans": return "已删除服务商。凭据清理失败：" + String(args["credential_cleanup"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embed_memories":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embed memories";
+          case "zh-Hans": return "重新嵌入记忆";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding";
+          case "zh-Hans": return "重嵌入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_cancelled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding cancelled.";
+          case "zh-Hans": return "重嵌入已取消。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_completed_value1_memories_updated":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding completed. " + String(args["value1"]) + " memories updated.";
+          case "zh-Hans": return "重嵌入已完成。已更新 " + String(args["value1"]) + " 条记忆。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_completed_with_errors":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding completed with errors.";
+          case "zh-Hans": return "重嵌入已完成，部分记忆处理失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding failed.";
+          case "zh-Hans": return "重嵌入失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_in_progress":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding in progress";
+          case "zh-Hans": return "正在重嵌入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_live_status_unknown_after_disconnect":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding live status unknown after disconnect.";
+          case "zh-Hans": return "事件中断后，重嵌入实时状态未知。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_progress":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding progress";
+          case "zh-Hans": return "重嵌入进度";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_re_embedding_started":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Re-embedding started.";
+          case "zh-Hans": return "重嵌入已启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_rebuild_stored_embeddings_with_the_running_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rebuild stored embeddings with the running provider.";
+          case "zh-Hans": return "使用正在运行的服务商重建已存储的嵌入向量。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_refresh_embedding_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh embedding providers";
+          case "zh-Hans": return "刷新嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_required_by_some_providers_keys_are_stored_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Required by some providers. Keys are stored in the Gateway vault.";
+          case "zh-Hans": return "部分服务商需要密钥。密钥保存在 Gateway Vault 中。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_restart_the_gateway_to_apply_the_saved_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart the Gateway to apply the saved embedding settings.";
+          case "zh-Hans": return "重启 Gateway 后应用已保存的嵌入设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_retry_re_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry re-embedding";
+          case "zh-Hans": return "重试重嵌入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running:";
+          case "zh-Hans": return "正在运行：";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_save_embedding_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save embedding provider";
+          case "zh-Hans": return "保存嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved:";
+          case "zh-Hans": return "已保存：";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_scanned":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "scanned";
+          case "zh-Hans": return "条已扫描";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_select_a_provider_to_view_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a provider to view details";
+          case "zh-Hans": return "选择服务商以查看详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_separate_models_with_commas_the_first_is_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Separate models with commas. The first is the default.";
+          case "zh-Hans": return "用逗号分隔模型，首项为默认模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_set_as_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set as default";
+          case "zh-Hans": return "设为默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_set_name_as_active_embedding_provider":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set " + String(args["name"]) + " as active embedding provider";
+          case "zh-Hans": return "将 " + String(args["name"]) + " 设为默认嵌入服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_skipped":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "skipped";
+          case "zh-Hans": return "条已跳过";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_starting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "starting";
+          case "zh-Hans": return "启动中";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_starting_re_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Starting re-embedding…";
+          case "zh-Hans": return "正在启动重嵌入…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_task_specific_cancellation_is_unavailable_on_this_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task-specific cancellation is unavailable on this connection.";
+          case "zh-Hans": return "当前连接无法按任务取消。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_test_embedding_provider_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test embedding provider connection";
+          case "zh-Hans": return "测试嵌入服务商连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_test_the_saved_connection_before_setting_this_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test the saved connection before setting this provider as default.";
+          case "zh-Hans": return "将此服务商设为默认前，请先测试已保存的连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_the_gateway_did_not_confirm_whether_re_embedding":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway did not confirm whether re-embedding started.";
+          case "zh-Hans": return "网关未确认重嵌入是否已启动。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_the_gateway_has_no_record_of_the_tracked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway has no record of the tracked migration.";
+          case "zh-Hans": return "网关没有保留所跟踪任务的记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_the_gateway_has_not_confirmed_verification":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway has not confirmed verification.";
+          case "zh-Hans": return "网关尚未确认验证状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_use_the_provider_s_openai_compatible_api_base":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the provider's OpenAI-compatible API base URL.";
+          case "zh-Hans": return "请输入服务商兼容 OpenAI 的 API 基础地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.embedding_providers_verified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Verified";
+          case "zh-Hans": return "已验证";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_aac":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "AAC";
+          case "zh-Hans": return "AAC";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_context_window":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context Window";
+          case "zh-Hans": return "上下文窗口";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_credit_card_numbers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Credit card numbers";
+          case "zh-Hans": return "信用卡号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_email_addresses":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Email addresses";
+          case "zh-Hans": return "电子邮件地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_flac":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "FLAC";
+          case "zh-Hans": return "FLAC";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_independent_web_index":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Independent web index";
+          case "zh-Hans": return "独立网页索引";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_input_cost_usd_per_1m_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Input Cost (USD per 1M tokens)";
+          case "zh-Hans": return "输入费用（美元／百万令牌）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_max_output_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Max Output Tokens";
+          case "zh-Hans": return "最大输出令牌数";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_microsoft_web_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Microsoft web search";
+          case "zh-Hans": return "微软网页搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_mp3":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "MP3";
+          case "zh-Hans": return "MP3";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_opus":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Opus";
+          case "zh-Hans": return "Opus";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_output_cost_usd_per_1m_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Output Cost (USD per 1M tokens)";
+          case "zh-Hans": return "输出费用（美元／百万令牌）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_phone_numbers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Phone numbers";
+          case "zh-Hans": return "电话号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_privacy_focused_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Privacy-focused search";
+          case "zh-Hans": return "注重隐私的搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_programmable_search_engine":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Programmable Search Engine";
+          case "zh-Hans": return "可编程搜索引擎";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_search_and_page_content":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search and page content";
+          case "zh-Hans": return "搜索与网页内容";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_search_optimized_for_ai":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search optimized for AI";
+          case "zh-Hans": return "面向 AI 优化的搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_self_hosted_metasearch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Self-hosted metasearch";
+          case "zh-Hans": return "自托管元搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_semantic_web_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Semantic web search";
+          case "zh-Hans": return "语义网页搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_social_security_numbers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Social security numbers";
+          case "zh-Hans": return "社会保障号码";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.field_web_search_and_page_extraction":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Web search and page extraction";
+          case "zh-Hans": return "网页搜索与内容提取";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_add_custom_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add custom generation provider";
+          case "zh-Hans": return "添加自定义生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_aleph_saves_these_preferences_for_future_use":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Aleph saves these preferences for future use.";
+          case "zh-Hans": return "Aleph 保存这些偏好供后续使用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_attachment_threshold_slider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Attachment threshold slider";
+          case "zh-Hans": return "附件阈值滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_audio":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Audio";
+          case "zh-Hans": return "音频";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_automatic_generation_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Automatic generation timeout";
+          case "zh-Hans": return "自动生成超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_available_voices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Available voices";
+          case "zh-Hans": return "可用音色";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_back_to_generation_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to generation providers";
+          case "zh-Hans": return "返回生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_background_threshold_slider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Background threshold slider";
+          case "zh-Hans": return "后台任务阈值滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_browse_generation_provider_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse generation provider presets";
+          case "zh-Hans": return "浏览生成服务商预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_cancel_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel removal";
+          case "zh-Hans": return "取消删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured";
+          case "zh-Hans": return "已配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_configured_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured presets";
+          case "zh-Hans": return "已配置预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_configured_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured providers";
+          case "zh-Hans": return "已配置服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_confirm_generation_provider_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm generation provider removal";
+          case "zh-Hans": return "确认删除生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_confirm_the_saved_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the saved generation provider.";
+          case "zh-Hans": return "无法确认已保存的生成服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_confirm_the_saved_media_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm the saved media settings.";
+          case "zh-Hans": return "无法确认已保存的媒体设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_load_generated_media_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load generated media settings.";
+          case "zh-Hans": return "无法加载生成媒体设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_load_generation_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load generation presets.";
+          case "zh-Hans": return "无法加载生成预设。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_load_generation_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load generation providers.";
+          case "zh-Hans": return "无法加载生成服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_open_the_provider_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open the provider link.";
+          case "zh-Hans": return "无法打开服务商链接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_read_the_saved_verification_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read the saved verification status.";
+          case "zh-Hans": return "无法读取已保存的验证状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_read_the_selected_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read the selected provider.";
+          case "zh-Hans": return "无法读取所选服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_could_not_reload_the_provider_for_the_retained":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not reload the provider for the retained draft.";
+          case "zh-Hans": return "无法重新读取保留草稿所属的服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_default_generation_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default generation provider saved.";
+          case "zh-Hans": return "已保存默认生成服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_default_voice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default voice";
+          case "zh-Hans": return "默认音色";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "已禁用";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_enable_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable generation provider";
+          case "zh-Hans": return "启用生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_enter_a_positive_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a positive number.";
+          case "zh-Hans": return "请输入正数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_enter_a_positive_whole_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a positive whole number.";
+          case "zh-Hans": return "请输入正整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_enter_a_provider_name_and_type":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a provider name and type.";
+          case "zh-Hans": return "请输入服务商名称和类型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_enter_an_api_key_to_test_this_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an API key to test this draft connection.";
+          case "zh-Hans": return "请输入 API 密钥以测试此草稿连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_enter_the_provider_s_api_base_or_a":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter the provider’s API base or a complete operation endpoint.";
+          case "zh-Hans": return "输入服务商的 API 基础地址或完整操作端点。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_gateway_did_not_confirm_the_change_refresh_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway did not confirm the change. Refresh to check it.";
+          case "zh-Hans": return "网关未确认更改，请刷新核对。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_gateway_did_not_return_a_connection_test_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway did not return a connection test result.";
+          case "zh-Hans": return "网关未返回连接测试结果。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_gateway_read_back_did_not_confirm_the_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway read-back did not confirm the change.";
+          case "zh-Hans": return "网关回读未确认更改。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generated_media":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generated media";
+          case "zh-Hans": return "生成媒体";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generated_media_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generated media settings";
+          case "zh-Hans": return "生成媒体设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generated_media_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generated media settings saved.";
+          case "zh-Hans": return "已保存生成媒体设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_api_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation API base URL";
+          case "zh-Hans": return "生成 API 基础地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation API key";
+          case "zh-Hans": return "生成 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_attachment_threshold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation attachment threshold";
+          case "zh-Hans": return "附件自动粘贴阈值（MB）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_background_threshold":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation background threshold";
+          case "zh-Hans": return "转后台任务阈值（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_connection_test_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation connection test failed.";
+          case "zh-Hans": return "生成连接测试失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_connection_test_succeeded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation connection test succeeded.";
+          case "zh-Hans": return "生成连接测试成功。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_language":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation language";
+          case "zh-Hans": return "生成语言";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation models";
+          case "zh-Hans": return "生成模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_output_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation output directory";
+          case "zh-Hans": return "生成文件输出目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_provider_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation provider name";
+          case "zh-Hans": return "生成服务商名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_provider_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation provider presets";
+          case "zh-Hans": return "生成服务商预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_provider_removed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation provider removed.";
+          case "zh-Hans": return "已删除生成服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation provider saved.";
+          case "zh-Hans": return "已保存生成服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_provider_type":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation provider type";
+          case "zh-Hans": return "生成服务商类型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation timeout";
+          case "zh-Hans": return "生成超时（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_generation_timeout_slider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation timeout slider";
+          case "zh-Hans": return "生成超时滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_hide_generation_provider_catalogue":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide generation provider catalogue";
+          case "zh-Hans": return "隐藏生成服务商目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_image":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Image";
+          case "zh-Hans": return "图像";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_image_edit_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Image edit URL";
+          case "zh-Hans": return "图像编辑地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_leave_blank_to_derive_the_catalogue_url_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Leave blank to derive the catalogue URL from the API base.";
+          case "zh-Hans": return "留空时从 API 基础地址推导音色目录地址。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_load_available_voices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load available voices";
+          case "zh-Hans": return "加载可用音色";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_loading_voice_catalogue":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading voice catalogue…";
+          case "zh-Hans": return "正在加载音色目录…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_maximum_generated_attachment_size_to_paste_automatically_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum generated attachment size to paste automatically, in MB.";
+          case "zh-Hans": return "自动粘贴生成附件的最大大小，单位为 MB。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_new_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New generation provider";
+          case "zh-Hans": return "新增生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_no_matching_presets_for_this_modality":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching presets for this modality.";
+          case "zh-Hans": return "此模态没有匹配的预设。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_no_providers_for_this_modality":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No providers for this modality.";
+          case "zh-Hans": return "此模态暂无服务商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_open_provider_homepage":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open provider homepage";
+          case "zh-Hans": return "打开服务商主页";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_open_signup_page":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open signup page";
+          case "zh-Hans": return "打开注册页面";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_optional_endpoint_for_editing_existing_images":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Optional endpoint for editing existing images.";
+          case "zh-Hans": return "可选，用于编辑已有图像的端点。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_provider_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider default";
+          case "zh-Hans": return "服务商默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_recovered_unsaved_generation_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recovered unsaved generation settings.";
+          case "zh-Hans": return "已恢复未保存的生成设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_refresh_generation_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh generation settings";
+          case "zh-Hans": return "刷新生成设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_remove_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove generation provider";
+          case "zh-Hans": return "删除生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_remove_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["name"]) + "?";
+          case "zh-Hans": return "删除 " + String(args["name"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_retry_generated_media_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry generated media settings";
+          case "zh-Hans": return "重试生成媒体设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_save_generated_media_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save generated media settings";
+          case "zh-Hans": return "保存生成媒体设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_save_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save generation provider";
+          case "zh-Hans": return "保存生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_search_generation_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search generation presets";
+          case "zh-Hans": return "搜索生成服务商预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_search_name_or_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search name or model…";
+          case "zh-Hans": return "搜索名称或模型…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_select_a_provider_to_view_details":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a provider to view details";
+          case "zh-Hans": return "选择提供商以查看详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_separate_model_ids_with_commas":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Separate model IDs with commas.";
+          case "zh-Hans": return "用逗号分隔模型 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_set_default_generation_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set default generation provider";
+          case "zh-Hans": return "设为默认生成服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_set_up_display_name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "display_name") || typeof args["display_name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set up " + String(args["display_name"]);
+          case "zh-Hans": return "接入 " + String(args["display_name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_speech":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Speech";
+          case "zh-Hans": return "语音合成";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_speech_endpoint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Speech endpoint";
+          case "zh-Hans": return "语音合成端点";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_speech_output_format":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Speech output format";
+          case "zh-Hans": return "语音输出格式";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_test_generation_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test generation connection";
+          case "zh-Hans": return "测试生成连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_the_voice_catalogue_is_unavailable_enter_a_voice":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The voice catalogue is unavailable. Enter a voice ID manually.";
+          case "zh-Hans": return "音色目录不可用，可手动输入音色 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_time_before_generation_moves_to_the_background_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Time before generation moves to the background, in seconds.";
+          case "zh-Hans": return "生成任务转入后台前的等待时间，单位为秒。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_transcription":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Transcription";
+          case "zh-Hans": return "转录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_unverified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unverified";
+          case "zh-Hans": return "未验证";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_use_a_name_that_is_unique_across_all":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use a name that is unique across all generation modalities.";
+          case "zh-Hans": return "使用在所有生成模态中唯一的名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_use_the_configured_or_provider_default_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the configured or provider default timeout.";
+          case "zh-Hans": return "使用部署配置或服务商的默认超时。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_use_the_type_supported_by_your_speech_service":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use the type supported by your speech service, such as openai_tts or elevenlabs.";
+          case "zh-Hans": return "使用语音服务支持的类型，例如 openai_tts 或 elevenlabs。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_video":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Video";
+          case "zh-Hans": return "视频";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_voice_catalogue_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice catalogue URL";
+          case "zh-Hans": return "音色目录地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_voice_speed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice speed";
+          case "zh-Hans": return "语速";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.generation_voice_speed_slider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Voice speed slider";
+          case "zh-Hans": return "语速滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.invalid_field":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "field") || typeof args["field"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid " + String(args["field"]) + ".";
+          case "zh-Hans": return String(args["field"]) + "的值无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_chat_models_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat models are unavailable.";
+          case "zh-Hans": return "模型暂不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_choose":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose ";
+          case "zh-Hans": return "选择";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_choose_chat_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose chat model";
+          case "zh-Hans": return "选择对话模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_close_model_picker":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Close model picker";
+          case "zh-Hans": return "关闭模型选择";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_loading_chat_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading chat models…";
+          case "zh-Hans": return "正在读取模型…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_no_model_choices_are_available":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No model choices are available.";
+          case "zh-Hans": return "没有可用模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_retry_chat_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry chat models";
+          case "zh-Hans": return "重试读取模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_picker_use_agent_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use Agent model";
+          case "zh-Hans": return "使用代理模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_acp_harnesses":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ACP Harnesses";
+          case "zh-Hans": return "ACP 适配器";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_ai_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "AI Providers";
+          case "zh-Hans": return "AI 提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_back_to_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to list";
+          case "zh-Hans": return "返回列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_configure_ai_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure AI model providers";
+          case "zh-Hans": return "配置 AI 模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_configure_embedding_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure embedding model providers";
+          case "zh-Hans": return "配置嵌入模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_configure_external_agent_clis":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure external agent CLIs";
+          case "zh-Hans": return "配置外部 Agent CLI";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_configure_generation_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure generation model providers";
+          case "zh-Hans": return "配置生成模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_configure_reranking_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure reranking providers";
+          case "zh-Hans": return "配置重排序提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_configure_web_search_and_url_fetch_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure web search and URL fetch providers";
+          case "zh-Hans": return "配置网页搜索和 URL 抓取服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_embedding_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Embedding Providers";
+          case "zh-Hans": return "嵌入提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_generation_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Generation Providers";
+          case "zh-Hans": return "生成提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_reranking_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking Providers";
+          case "zh-Hans": return "重排序提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.model_settings_layout_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search";
+          case "zh-Hans": return "搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.pricing_threshold":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "From " + String(args["count"]) + " prompt tokens";
+          case "zh-Hans": return "提示词达到 " + String(args["count"]) + " Token";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_add_model_override":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add Model Override";
+          case "zh-Hans": return "添加模型覆盖";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_display_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Display Name";
+          case "zh-Hans": return "显示名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_enter_a_model_id_for_each_override":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a model ID for each override.";
+          case "zh-Hans": return "请为每条覆盖设置填写模型 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_image_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Image Input";
+          case "zh-Hans": return "图像输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_invalid_field_in_model_override":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "field") || typeof args["field"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid " + String(args["field"]) + " in model override.";
+          case "zh-Hans": return "逐模型覆盖中的「" + String(args["field"]) + "」无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_model_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model Base URL";
+          case "zh-Hans": return "模型基础地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_model_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model ID";
+          case "zh-Hans": return "模型 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_model_override_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model Override #" + String(args["index"]);
+          case "zh-Hans": return "模型覆盖 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_multiple_overrides_use_id":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Multiple overrides use " + String(args["id"]) + ".";
+          case "zh-Hans": return "模型 " + String(args["id"]) + " 有多条覆盖设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_per_model_overrides":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Per-Model Overrides";
+          case "zh-Hans": return "逐模型覆盖";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_reasoning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reasoning";
+          case "zh-Hans": return "推理";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_remove_model_override_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove model override " + String(args["index"]);
+          case "zh-Hans": return "移除模型覆盖 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.provider_model_overrides_text_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Text Input";
+          case "zh-Hans": return "文本输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_a_key_is_on_file":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "A key is on file.";
+          case "zh-Hans": return "已保存密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_add_custom_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add Custom Provider";
+          case "zh-Hans": return "添加自定义提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_add_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add model";
+          case "zh-Hans": return "添加模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_advanced_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Advanced Settings";
+          case "zh-Hans": return "高级设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_any_model_id_it_does_not_have_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Any model id - it does not have to be listed above";
+          case "zh-Hans": return "任意模型 ID，不限于上面列出的";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API Key";
+          case "zh-Hans": return "API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_at_least_one_model_is_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "At least one model is required";
+          case "zh-Hans": return "至少需要一个模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_back_to_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to model providers";
+          case "zh-Hans": return "返回模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Base URL";
+          case "zh-Hans": return "基础 URL";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_browse_provider_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse provider presets";
+          case "zh-Hans": return "浏览提供商预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_cache_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cache read";
+          case "zh-Hans": return "缓存读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_cache_write":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "cache write";
+          case "zh-Hans": return "缓存写入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_cancel_provider_deletion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel provider deletion";
+          case "zh-Hans": return "取消删除提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_checking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking...";
+          case "zh-Hans": return "检查中...";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_choose_provider_protocol":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose provider protocol";
+          case "zh-Hans": return "选择提供商协议";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configuration";
+          case "zh-Hans": return "配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_configured_leave_blank_to_keep":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured · leave blank to keep";
+          case "zh-Hans": return "已配置 · 留空保持不变";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_configured_tariff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configured tariff";
+          case "zh-Hans": return "配置费率";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_confirm_provider_deletion":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm provider deletion";
+          case "zh-Hans": return "确认删除提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connected";
+          case "zh-Hans": return "已连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_connection_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection failed";
+          case "zh-Hans": return "连接失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_connection_status":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection Status";
+          case "zh-Hans": return "连接状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_connection_successful":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection successful";
+          case "zh-Hans": return "连接成功";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_context_window":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Context window";
+          case "zh-Hans": return "上下文窗口";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_could_not_open_vendor_link":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not open vendor link.";
+          case "zh-Hans": return "无法打开供应商链接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_custom_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom Provider";
+          case "zh-Hans": return "自定义提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_custom_provider_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom provider configuration";
+          case "zh-Hans": return "自定义提供商配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_default_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default provider saved.";
+          case "zh-Hans": return "已保存默认提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_default_update_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default update unavailable";
+          case "zh-Hans": return "无法保存默认提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_delete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete";
+          case "zh-Hans": return "删除";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_delete_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delete unconfirmed";
+          case "zh-Hans": return "删除尚未确认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_discovered_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Discovered models";
+          case "zh-Hans": return "发现的模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_enabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enabled";
+          case "zh-Hans": return "已启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_expires_in_hours_h_remaining_m":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "hours") || typeof args["hours"] !== "string" || !Object.hasOwn(args, "remaining") || typeof args["remaining"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Expires in " + String(args["hours"]) + "h " + String(args["remaining"]) + "m";
+          case "zh-Hans": return String(args["hours"]) + " 小时 " + String(args["remaining"]) + " 分钟后过期";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_expires_in_minutes_m":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "minutes") || typeof args["minutes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Expires in " + String(args["minutes"]) + "m";
+          case "zh-Hans": return String(args["minutes"]) + " 分钟后过期";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_filter_provider_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Filter provider presets";
+          case "zh-Hans": return "筛选提供商预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_get_an_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Get an API key";
+          case "zh-Hans": return "获取 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_include_this_provider_in_the_available_providers_list":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Include this provider in the available providers list";
+          case "zh-Hans": return "将此提供商纳入可用提供商列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_input":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "input";
+          case "zh-Hans": return "输入";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_loading_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading model providers…";
+          case "zh-Hans": return "正在加载模型提供商…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_logging_in":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Logging in...";
+          case "zh-Hans": return "登录中...";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_login_with_chatgpt":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Login with ChatGPT";
+          case "zh-Hans": return "使用 ChatGPT 登录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_logout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Logout";
+          case "zh-Hans": return "退出登录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_max_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Max Tokens";
+          case "zh-Hans": return "最大令牌数";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_model_catalog_response_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model catalog response unavailable";
+          case "zh-Hans": return "无法读取模型目录响应";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_model_provider_deleted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model provider deleted.";
+          case "zh-Hans": return "已删除模型提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_model_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model provider saved.";
+          case "zh-Hans": return "已保存模型提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Models";
+          case "zh-Hans": return "模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_move_model_down":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "model") || typeof args["model"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Move " + String(args["model"]) + " down";
+          case "zh-Hans": return "下移 " + String(args["model"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_move_model_up":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "model") || typeof args["model"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Move " + String(args["model"]) + " up";
+          case "zh-Hans": return "上移 " + String(args["model"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Name";
+          case "zh-Hans": return "名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_no_configured_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No configured providers.";
+          case "zh-Hans": return "尚未配置提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_no_key_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No key configured.";
+          case "zh-Hans": return "尚未配置密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_no_matching_provider_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching provider presets";
+          case "zh-Hans": return "没有匹配的提供商预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_not_connected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not connected";
+          case "zh-Hans": return "未连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_not_required_for_local_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not required for local providers";
+          case "zh-Hans": return "本地提供商不需要";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_not_set_enter_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not set · enter API key";
+          case "zh-Hans": return "未配置 · 请输入密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_oauth_status_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "OAuth status unavailable";
+          case "zh-Hans": return "无法读取 OAuth 状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Optional";
+          case "zh-Hans": return "选填";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "output";
+          case "zh-Hans": return "输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_protocol":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Protocol";
+          case "zh-Hans": return "协议";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider API key";
+          case "zh-Hans": return "提供商 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider base URL";
+          case "zh-Hans": return "提供商基础地址";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_detail_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider detail unavailable";
+          case "zh-Hans": return "无法读取提供商详情";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_directory_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider directory unavailable";
+          case "zh-Hans": return "无法读取提供商目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_model_catalog_could_not_be_refreshed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider model catalog could not be refreshed.";
+          case "zh-Hans": return "无法刷新提供商模型目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_model_catalog_refreshed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider model catalog refreshed.";
+          case "zh-Hans": return "已刷新提供商模型目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider models";
+          case "zh-Hans": return "提供商模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider name";
+          case "zh-Hans": return "提供商名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_name_is_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider name is required";
+          case "zh-Hans": return "请填写提供商名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_presets_are_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider presets are unavailable.";
+          case "zh-Hans": return "无法加载提供商预设。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_settings_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider settings require administrator permission.";
+          case "zh-Hans": return "提供商设置需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_tariff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider tariff";
+          case "zh-Hans": return "供应商费率";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_provider_write_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider write unconfirmed";
+          case "zh-Hans": return "提供商保存尚未确认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_reasoning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "reasoning";
+          case "zh-Hans": return "推理";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_refresh_model_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh model providers";
+          case "zh-Hans": return "刷新模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_refresh_provider_model_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh provider model catalog";
+          case "zh-Hans": return "刷新提供商模型目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_remove":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove";
+          case "zh-Hans": return "移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save";
+          case "zh-Hans": return "保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_save_model_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save model provider";
+          case "zh-Hans": return "保存模型提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_saving":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saving…";
+          case "zh-Hans": return "正在保存…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_set_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Set Default";
+          case "zh-Hans": return "设为默认";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_setup":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Setup";
+          case "zh-Hans": return "配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_showing_the_last_model_catalog_returned_by_this":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Showing the last model catalog returned by this provider.";
+          case "zh-Hans": return "正在显示上一次取得的模型目录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_subscription_login":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Subscription Login";
+          case "zh-Hans": return "订阅登录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_temperature":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Temperature";
+          case "zh-Hans": return "温度";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_test_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test Connection";
+          case "zh-Hans": return "测试连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_test_the_connection_before_setting_as_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test the connection before setting as default.";
+          case "zh-Hans": return "请先测试通过后再设为默认。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_testing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Testing...";
+          case "zh-Hans": return "测试中...";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_the_gateway_could_not_confirm_the_provider_operation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway could not confirm the provider operation.";
+          case "zh-Hans": return "网关无法确认提供商操作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_the_gateway_could_not_confirm_the_subscription_action":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway could not confirm the subscription action.";
+          case "zh-Hans": return "网关无法确认订阅操作。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_the_gateway_reports_a_different_default_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway reports a different default provider.";
+          case "zh-Hans": return "网关报告了不同的默认提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_the_gateway_reports_different_provider_settings_review_the":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway reports different provider settings. Review the saved values before retrying.";
+          case "zh-Hans": return "网关报告的设置不同。请检查已保存的值后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_the_gateway_still_lists_this_model_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The Gateway still lists this model provider.";
+          case "zh-Hans": return "网关仍列出此模型提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_this_provider_uses_manually_configured_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This provider uses manually configured models.";
+          case "zh-Hans": return "此提供商使用手动配置的模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_timeout_s":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Timeout (s)";
+          case "zh-Hans": return "超时（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_top_k":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Top K";
+          case "zh-Hans": return "Top K";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_top_p":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Top P";
+          case "zh-Hans": return "Top P（核采样）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_usd_per_million_tokens":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "USD per million tokens";
+          case "zh-Hans": return "美元／百万 Token";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_use_value1_protocol":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use " + String(args["value1"]) + " protocol";
+          case "zh-Hans": return "使用 " + String(args["value1"]) + " 协议";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_use_your_chatgpt_plus_or_pro_subscription_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use your ChatGPT Plus or Pro subscription to access Codex models. No API key needed.";
+          case "zh-Hans": return "使用您的 ChatGPT Plus 或 Pro 订阅访问 Codex 模型，无需 API 密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_vendor_docs":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Vendor docs";
+          case "zh-Hans": return "供应商文档";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_vendor_reference":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Vendor reference";
+          case "zh-Hans": return "厂商参考费率";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.providers_your_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your Providers";
+          case "zh-Hans": return "已配置的提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_0_uses_the_original_retrieval_score_1_uses":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "0 uses the original retrieval score. 1 uses the reranking score.";
+          case "zh-Hans": return "0 使用原始检索分数，1 使用重排序分数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_active":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Active";
+          case "zh-Hans": return "当前启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_add_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add Provider";
+          case "zh-Hans": return "添加提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_api_base_url_is_required_for_custom_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API Base URL is required for custom providers.";
+          case "zh-Hans": return "自定义提供商必须填写 API 基础 URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_api_key_stored_in_gateway_leave_blank_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API key stored in Gateway. Leave blank to keep it.";
+          case "zh-Hans": return "Gateway 已存储 API 密钥。留空则保留原有密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_back_to_reranking_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to reranking providers";
+          case "zh-Hans": return "返回重排序服务商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_configure_a_vllm_compatible_reranking_endpoint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Configure a vLLM-compatible reranking endpoint.";
+          case "zh-Hans": return "配置兼容 vLLM 的重排序端点。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_cross_encoder_reranking_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cross-encoder reranking provider.";
+          case "zh-Hans": return "交叉编码器重排序提供商。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_custom_reranking_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom Reranking Provider";
+          case "zh-Hans": return "自定义重排序提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_enable_reranking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable reranking";
+          case "zh-Hans": return "启用重排序";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_enter_a_positive_whole_timeout_and_a_weight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a positive whole timeout and a weight between 0 and 1.";
+          case "zh-Hans": return "请输入正整数超时和 0 到 1 之间的权重。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_enter_an_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an API key";
+          case "zh-Hans": return "输入 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_enter_at_least_one_reranking_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter at least one reranking model.";
+          case "zh-Hans": return "请至少输入一个重排序模型。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_gateway_did_not_confirm_the_reranking_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway did not confirm the reranking save.";
+          case "zh-Hans": return "网关未确认重排序设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_gateway_read_back_did_not_confirm_the_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway read-back did not confirm the saved reranking settings.";
+          case "zh-Hans": return "网关回读未确认已保存的重排序设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_gateway_returned_unreadable_reranking_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gateway returned unreadable reranking settings.";
+          case "zh-Hans": return "Gateway 返回了无法读取的重排序设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_hide_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide key";
+          case "zh-Hans": return "隐藏密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_loading_reranking_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading reranking providers…";
+          case "zh-Hans": return "正在加载重排序提供商…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_milliseconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Milliseconds";
+          case "zh-Hans": return "单位为毫秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_model_identifiers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Model identifiers";
+          case "zh-Hans": return "模型标识符";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_my_reranking_provider_optional":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "My reranking provider (optional)";
+          case "zh-Hans": return "我的重排序提供商（可选）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_no_api_key_stored":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No API key stored.";
+          case "zh-Hans": return "未存储 API 密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_no_key_stored_optional_for_endpoints_without_authentication":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No key stored. Optional for endpoints without authentication.";
+          case "zh-Hans": return "未存储密钥。端点无需认证时可留空。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_or_add_a_custom_reranking_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "or add a custom reranking provider";
+          case "zh-Hans": return "或添加自定义重排序提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_parameters":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Parameters";
+          case "zh-Hans": return "参数";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_preset_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preset Providers";
+          case "zh-Hans": return "预设提供商";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_provider_information":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider Information";
+          case "zh-Hans": return "提供商信息";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_refresh_reranking_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh reranking settings";
+          case "zh-Hans": return "刷新重排序设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reorder_retrieved_memory_results_with_this_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reorder retrieved memory results with this provider.";
+          case "zh-Hans": return "使用此提供商对检索到的记忆结果重新排序。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking API key";
+          case "zh-Hans": return "重排序 API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_connection_test_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking connection test failed.";
+          case "zh-Hans": return "重排序连接测试失败。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_connection_test_succeeded_save_and_retest_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking connection test succeeded. Save and retest to verify the stored configuration.";
+          case "zh-Hans": return "重排序连接测试成功。请保存后重新测试以验证配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_connection_verified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking connection verified.";
+          case "zh-Hans": return "重排序连接已验证。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_endpoint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking endpoint";
+          case "zh-Hans": return "重排序服务端点";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_models":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking models";
+          case "zh-Hans": return "重排序模型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_settings_require_administrator_permission":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking settings require administrator permission.";
+          case "zh-Hans": return "重排序设置需要管理员权限。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking settings saved.";
+          case "zh-Hans": return "重排序设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking timeout";
+          case "zh-Hans": return "重排序超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_reranking_weight":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reranking weight";
+          case "zh-Hans": return "重排序权重";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_restart_aleph_server_to_apply_changes_to_memory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart aleph-server to apply changes to memory retrieval.";
+          case "zh-Hans": return "重启 aleph-server 后，改动将应用到记忆检索。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_results_count_top_score_value2":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "value2") || typeof args["value2"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Results: " + String(args["count"]) + " · Top score: " + String(args["value2"]);
+          case "zh-Hans": return "结果数：" + String(args["count"]) + " · 最高分：" + String(args["value2"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_save_reranking_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save reranking settings";
+          case "zh-Hans": return "保存重排序设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_select_a_provider_to_configure":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a provider to configure";
+          case "zh-Hans": return "选择提供商以配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_separate_model_ids_with_commas_the_first_model":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Separate model IDs with commas. The first model is used for reranking.";
+          case "zh-Hans": return "用逗号分隔模型标识符。第一个模型用于重排序。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_show_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show key";
+          case "zh-Hans": return "显示密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_test_reranking_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test reranking connection";
+          case "zh-Hans": return "测试重排序连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.reranking_testing_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Testing connection…";
+          case "zh-Hans": return "正在测试连接…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_add_crawl4ai":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add Crawl4AI";
+          case "zh-Hans": return "添加 Crawl4AI";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_add_custom_search_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Add custom search provider";
+          case "zh-Hans": return "添加自定义搜索服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_allow_private_upstream":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow private upstream";
+          case "zh-Hans": return "允许私网上游";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "API key";
+          case "zh-Hans": return "API 密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_browse_provider_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Browse provider catalog";
+          case "zh-Hans": return "浏览服务目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_comma_separated_engine_names":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Comma-separated engine names";
+          case "zh-Hans": return "用逗号分隔引擎名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_confirm_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm removal";
+          case "zh-Hans": return "确认移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection";
+          case "zh-Hans": return "连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_connection_succeeded_read_back_the_current_saved_configuration":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Connection succeeded. Read back the current saved configuration.";
+          case "zh-Hans": return "连接成功，已读回当前保存的配置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_custom_search_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Custom search provider";
+          case "zh-Hans": return "自定义搜索服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_default_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default provider saved.";
+          case "zh-Hans": return "默认服务已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_disabled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disabled";
+          case "zh-Hans": return "未启用";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_draft_connection_succeeded_save_and_test_it_to":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Draft connection succeeded. Save and test it to verify the provider.";
+          case "zh-Hans": return "草稿连接成功。请保存后再次测试，以验证此服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_enable_only_for_a_trusted_private_service_save":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable only for a trusted private service. Save before testing.";
+          case "zh-Hans": return "仅为可信的私网服务启用。请先保存再测试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_enable_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enable search";
+          case "zh-Hans": return "启用搜索";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_fetch_timeout_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fetch timeout range";
+          case "zh-Hans": return "抓取超时滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_fetch_timeout_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fetch timeout (seconds)";
+          case "zh-Hans": return "抓取超时（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_filter_search_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Filter search providers";
+          case "zh-Hans": return "筛选搜索服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_firecrawl_fetch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Firecrawl Fetch";
+          case "zh-Hans": return "Firecrawl 抓取";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_firecrawl_uses_the_endpoint_and_api_key_from":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Firecrawl uses the endpoint and API key from Search settings.";
+          case "zh-Hans": return "Firecrawl 使用搜索设置中的地址和 API 密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_hide_provider_catalog":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide provider catalog";
+          case "zh-Hans": return "收起服务目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_loading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading…";
+          case "zh-Hans": return "正在加载…";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_max_results_results":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "max_results") || typeof args["max_results"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["max_results"]) + " results";
+          case "zh-Hans": return String(args["max_results"]) + " 条结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_maximum_search_results":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum search results";
+          case "zh-Hans": return "搜索结果上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_maximum_search_results_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Maximum search results range";
+          case "zh-Hans": return "搜索结果上限滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_no_default":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No default";
+          case "zh-Hans": return "未设置默认服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_no_matching_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching presets.";
+          case "zh-Hans": return "没有匹配的预设。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_open_firecrawl_search_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open Firecrawl Search settings";
+          case "zh-Hans": return "打开 Firecrawl 搜索设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_personal_information_filtering":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Personal information filtering";
+          case "zh-Hans": return "个人信息过滤";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_provider_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider name";
+          case "zh-Hans": return "服务名称";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_provider_removed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider removed.";
+          case "zh-Hans": return "服务已移除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_provider_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider saved.";
+          case "zh-Hans": return "服务已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_provider_type":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider type";
+          case "zh-Hans": return "服务类型";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_provider_type_unavailable_kind":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "kind") || typeof args["kind"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Provider type unavailable: " + String(args["kind"]);
+          case "zh-Hans": return "服务类型不可用：" + String(args["kind"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_read_current_settings_before_making_another_change":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read current settings before making another change.";
+          case "zh-Hans": return "再次修改前请读回当前设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_read_current_settings_to_confirm_the_saved_verification":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read current settings to confirm the saved verification.";
+          case "zh-Hans": return "请读回当前设置以确认持久验证状态。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_read_the_current_gateway_settings_to_confirm_whether":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read the current Gateway settings to confirm whether the write was applied.";
+          case "zh-Hans": return "请读回 Gateway 当前设置以确认写入是否生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_remove_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove provider";
+          case "zh-Hans": return "移除服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_remove_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove " + String(args["title"]) + "?";
+          case "zh-Hans": return "移除 " + String(args["title"]) + "？";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_restart_gateway_to_apply_the_saved_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restart Gateway to apply the saved settings.";
+          case "zh-Hans": return "请重启 Gateway 以应用已保存的设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_retry_fetch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry Fetch";
+          case "zh-Hans": return "重试抓取设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_retry_readback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry readback";
+          case "zh-Hans": return "重试读回";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_retry_search":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry Search";
+          case "zh-Hans": return "重试搜索设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_save_search_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save search settings";
+          case "zh-Hans": return "保存搜索设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_save_the_private_upstream_setting_before_testing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save the private upstream setting before testing.";
+          case "zh-Hans": return "请先保存私网上游设置，再测试连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_saved_connection_verified":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved connection verified.";
+          case "zh-Hans": return "已验证保存的连接。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_engine_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search engine ID";
+          case "zh-Hans": return "搜索引擎 ID";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search providers";
+          case "zh-Hans": return "搜索服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search settings";
+          case "zh-Hans": return "搜索设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_settings_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search settings saved.";
+          case "zh-Hans": return "搜索设置已保存。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search timeout";
+          case "zh-Hans": return "搜索超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_timeout_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search timeout range";
+          case "zh-Hans": return "搜索超时滑块";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_search_timeout_seconds":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search timeout (seconds)";
+          case "zh-Hans": return "搜索超时（秒）";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_searxng_engines":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "SearXNG engines";
+          case "zh-Hans": return "SearXNG 引擎";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_select_a_provider_or_open_search_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a provider or open Search settings.";
+          case "zh-Hans": return "请选择服务或打开搜索设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_choose_a_provider_type_and_enter_a_name":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a provider type and enter a name.";
+          case "zh-Hans": return "请选择服务类型并输入名称。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_enter_a_base_url":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a Base URL.";
+          case "zh-Hans": return "请输入 Base URL。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_enter_a_search_engine_id":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a search engine ID.";
+          case "zh-Hans": return "请输入搜索引擎 ID。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_enter_an_api_key":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter an API key.";
+          case "zh-Hans": return "请输入 API 密钥。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_fetch_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fetch timeout";
+          case "zh-Hans": return "抓取超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_firecrawl_is_reserved_for_the_firecrawl_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Firecrawl is reserved for the Firecrawl provider.";
+          case "zh-Hans": return "Firecrawl 名称保留给 Firecrawl 服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_settings_label_must_be_an_integer_from_min_to":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "label") || typeof args["label"] !== "string" || !Object.hasOwn(args, "max") || typeof args["max"] !== "string" || !Object.hasOwn(args, "min") || typeof args["min"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["label"]) + " must be an integer from " + String(args["min"]) + " to " + String(args["max"]) + ".";
+          case "zh-Hans": return String(args["label"]) + "必须是 " + String(args["min"]) + " 至 " + String(args["max"]) + " 的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_shared_key_configured":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shared key configured";
+          case "zh-Hans": return "已配置共享密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_shared_key_required":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shared key required";
+          case "zh-Hans": return "需要共享密钥";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_shares_its_search_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Shares its Search connection";
+          case "zh-Hans": return "共享搜索连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_stored_key_leave_blank_to_keep":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stored key · leave blank to keep";
+          case "zh-Hans": return "已保存密钥，留空以保留";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_test_connection":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Test connection";
+          case "zh-Hans": return "测试连接";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_this_provider_name_already_exists":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This provider name already exists.";
+          case "zh-Hans": return "此服务名称已存在。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_upgrade_the_gateway_to_edit_or_test_these":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Upgrade the Gateway to edit or test these settings.";
+          case "zh-Hans": return "请升级 Gateway 以编辑或测试这些设置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_url_fetch_providers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "URL Fetch providers";
+          case "zh-Hans": return "URL 抓取服务";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_verify_the_saved_connection_to_make_this_provider":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Verify the saved connection to make this provider the default.";
+          case "zh-Hans": return "验证已保存的连接后即可设为默认服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "providers.panel.search_working":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Working…";
+          case "zh-Hans": return "正在处理…";
         }
         throw new RangeError("Unknown locale");
       case "settings.automatic":

@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { batch, cleanup, computed, signal, Text, View } from "nsh";
 import { Progress } from "nsh/base";
 import { PanelAction, PanelCheck, PanelDialog, PanelSection, PanelStatus } from "../ui";
@@ -36,7 +37,7 @@ export type EmbeddingDraftRecovery = {
   current: { id: string | null; initial: Draft; edits: Partial<Omit<Draft, "apiKey">> } | null;
   trackEdit: () => () => boolean;
 };
-type Label = (english: string, chinese: string) => string;
+type Label = Translator;
 type Notice = (label: Label) => string;
 const presetColors: Record<string, string> = { silicon_flow: "#6C5CE7", open_ai: "#10A37F", ollama: "#1D1D1F" };
 const emptyDraft: Draft = { id: "", name: "", preset: "custom", apiBase: "", models: "", dimensions: "", apiKey: "", enabled: true };
@@ -77,8 +78,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
   const confirmDelete = signal(false);
   const busy = signal(false);
   const status = signal<Notice | null>(null);
-  const label: Label = (english, chinese) => props.chinese() ? chinese : english;
-  const setStatus = (english: string, chinese: string) => status.set(t => t(english, chinese));
+  const label = props.t;
   let disposed = false;
   let refreshQueued = false;
   const active = () => !disposed && sdk.active();
@@ -172,7 +172,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
     } catch (error) {
       if (!active()) return;
       if (error instanceof RpcError && error.code === -32000) {
-        setStatus("Embedding provider settings require administrator permission.", "嵌入服务商设置需要管理员权限。");
+        status.set((t) => t({ key: "providers.panel.embedding_providers_embedding_provider_settings_require_administrator_permission", args: undefined }));
       } else status.set(failure);
     } finally {
       if (active()) {
@@ -190,7 +190,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
     return request(async () => {
       const confirmed = await readDirectory();
       if (active()) applyDirectory(confirmed);
-    }, t => t("Could not load embedding providers.", "无法加载嵌入服务商。"), false);
+    }, t => t("providers.panel.embedding_providers_could_not_load_embedding_providers"), false);
   }
 
   async function loadPresets() {
@@ -232,12 +232,11 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
     };
     if (!config.id || !config.name || !config.api_base || !config.models.length ||
         !Number.isInteger(config.dimensions) || config.dimensions < 1 || config.dimensions > 0xffffffff) {
-      setStatus("Enter an id, name, API base URL, at least one model and a positive whole number of dimensions.",
-        "请输入标识、名称、API 基础地址、至少一个模型和正整数维度。");
+      status.set((t) => t({ key: "providers.panel.embedding_providers_enter_an_id_name_api_base_url_at", args: undefined }));
       return null;
     }
     if (!selectedId() && byId().has(config.id)) {
-      setStatus("An embedding provider with this id already exists.", "已有使用此标识的嵌入服务商。");
+      status.set((t) => t({ key: "providers.panel.embedding_providers_an_embedding_provider_with_this_id_already_exists", args: undefined }));
       return null;
     }
     return config;
@@ -260,9 +259,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
           saved.models.length !== config.models.length || saved.models.some((model, index) => model !== config.models[index]) ||
           (config.api_key && !saved.has_api_key)) throw new Error("Embedding provider readback did not match");
       openRow(saved);
-      setStatus("Embedding provider saved.", "已保存嵌入服务商。");
-    }, t => t("Could not save and confirm the embedding provider. Refresh to check the saved settings.",
-      "无法确认嵌入服务商是否保存成功。请刷新以核对设置。"));
+      status.set((t) => t({ key: "providers.panel.embedding_providers_embedding_provider_saved", args: undefined }));
+    }, t => t("providers.panel.embedding_providers_could_not_save_and_confirm_the_embedding_provider"));
   }
 
   function remove(row: EmbeddingProvider) {
@@ -279,9 +277,9 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
       confirmDelete.set(false);
       applyDirectory(confirmed);
       if (result.credential_cleanup) {
-        setStatus(`Provider deleted. Credential cleanup failed: ${result.credential_cleanup}`, `已删除服务商。凭据清理失败：${result.credential_cleanup}`);
-      } else setStatus("Embedding provider deleted.", "已删除嵌入服务商。");
-    }, t => t("Could not confirm deletion of the embedding provider.", "无法确认嵌入服务商是否已删除。"));
+        status.set((t) => t({ key: "providers.panel.embedding_providers_provider_deleted_credential_cleanup_failed_credential_cleanup", args: { credential_cleanup: String(result.credential_cleanup) } }));
+      } else status.set((t) => t({ key: "providers.panel.embedding_providers_embedding_provider_deleted", args: undefined }));
+    }, t => t("providers.panel.embedding_providers_could_not_confirm_deletion_of_the_embedding_provider"));
   }
 
   function activate(row: EmbeddingProvider) {
@@ -293,8 +291,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
       if (!active()) return;
       applyDirectory(confirmed);
       if (!byId().get(row.id)?.is_active) throw new Error("Default provider readback did not match");
-      setStatus("Active embedding provider saved.", "已保存默认嵌入服务商。");
-    }, t => t("Could not confirm the default provider. Refresh to check the saved settings.", "无法确认默认服务商。请刷新以核对设置。"));
+      status.set((t) => t({ key: "providers.panel.embedding_providers_active_embedding_provider_saved", args: undefined }));
+    }, t => t("providers.panel.embedding_providers_could_not_confirm_the_default_provider_refresh_to"));
   }
 
   function testProvider() {
@@ -306,7 +304,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
       if (!active()) return;
       const message = result?.message ?? "";
       if (!result?.success) {
-        status.set(t => `${t("Connection test failed.", "连接测试失败。")} ${message}`.trim());
+        status.set(t => `${t("providers.panel.embedding_providers_connection_test_failed")} ${message}`.trim());
         return;
       }
       if (row) {
@@ -314,12 +312,12 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
         if (!active()) return;
         applyDirectory(confirmed);
         if (!byId().get(row.id)?.verified) {
-          setStatus("The Gateway has not confirmed verification.", "网关尚未确认验证状态。");
+          status.set((t) => t({ key: "providers.panel.embedding_providers_the_gateway_has_not_confirmed_verification", args: undefined }));
           return;
         }
       }
-      status.set(t => `${row ? t("Connection test succeeded.", "连接测试成功。") : t("Draft connection test succeeded.", "草稿连接测试成功。")} ${message}`.trim());
-    }, t => t("Embedding provider connection test could not be completed.", "无法完成嵌入服务商连接测试。"));
+      status.set(t => `${row ? t("providers.panel.embedding_providers_connection_test_succeeded") : t("providers.panel.embedding_providers_draft_connection_test_succeeded")} ${message}`.trim());
+    }, t => t("providers.panel.embedding_providers_embedding_provider_connection_test_could_not_be_completed"));
   }
 
   function patch<K extends keyof Draft>(key: K, value: Draft[K]) {
@@ -328,19 +326,19 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
     draft.update(current => current && ({ ...current, [key]: value }));
   }
 
-  const subtitle = (model: string, dimensions: number) => `${model} · ${dimensions} ${label("dimensions", "维")}`;
+  const subtitle = (model: string, dimensions: number) => `${model} · ${dimensions} ${label("providers.panel.embedding_providers_dimensions")}`;
   const configuredRow = (row: () => EmbeddingProvider) => <ProviderDirectoryRow
     title={row().name} subtitle={subtitle(row().models[0] ?? "", row().dimensions)} color={presetColors[row().preset]}
-    defaultBadge={row().is_active ? label("Active", "默认") : undefined} verifiedBadge={row().verified ? label("Verified", "已验证") : undefined}
+    defaultBadge={row().is_active ? label("providers.panel.embedding_providers_active") : undefined} verifiedBadge={row().verified ? label("providers.panel.embedding_providers_verified") : undefined}
     selected={row().id === selectedId()} disabled={busy()} onPress={() => select(row())} />;
-  const displayProvider = (id: string | null | undefined) => id ? byId().get(id)?.name ?? id : label("None", "无");
+  const displayProvider = (id: string | null | undefined) => id ? byId().get(id)?.name ?? id : label("providers.panel.embedding_providers_none");
   const reembedCard = () => <ReembedCard reembed={props.reembed} sdk={sdk} label={label}
     runtime={runtime} displayProvider={displayProvider} settingsBusy={busy} />;
   const providerList = () => <View class="gap-4">
-    <If when={!rows() && busy()}><Text class="text-muted-foreground">{label("Loading embedding providers…", "正在加载嵌入服务商…")}</Text></If>
+    <If when={!rows() && busy()}><Text class="text-muted-foreground">{label("providers.panel.embedding_providers_loading_embedding_providers")}</Text></If>
     <View class="gap-2">
-      <ProviderSectionTitle>{label("Built-in providers", "内置服务商")}</ProviderSectionTitle>
-      <If when={presetFailed()}><Text class="text-muted-foreground">{label("Could not load provider presets.", "无法加载服务商预设。")}</Text></If>
+      <ProviderSectionTitle>{label("providers.panel.embedding_providers_built_in_providers")}</ProviderSectionTitle>
+      <If when={presetFailed()}><Text class="text-muted-foreground">{label("providers.panel.embedding_providers_could_not_load_provider_presets")}</Text></If>
       <Each of={presets() ?? []} key={item => item.id}>{preset =>
         <If when={byId().get(preset().id)} else={<ProviderDirectoryRow title={preset().name}
           subtitle={subtitle(preset().model, preset().dimensions)} color={presetColors[preset().preset]}
@@ -351,80 +349,80 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
       </Each>
     </View>
     <If when={custom().length > 0}><View class="gap-2">
-      <ProviderSectionTitle>{label("Custom providers", "自定义服务商")}</ProviderSectionTitle>
+      <ProviderSectionTitle>{label("providers.panel.embedding_providers_custom_providers")}</ProviderSectionTitle>
       <Each of={custom()} key={row => row.id}>{configuredRow}</Each>
     </View></If>
-    <AddProviderRow label={label("Add custom embedding provider", "添加自定义嵌入服务商")} disabled={busy() || !rows()} onPress={() => add()} />
+    <AddProviderRow label={label("providers.panel.embedding_providers_add_custom_embedding_provider")} disabled={busy() || !rows()} onPress={() => add()} />
     <PanelAction class="self-start" disabled={busy() || !!discard()} onPress={refresh}
-      label={label("Refresh embedding providers", "刷新嵌入服务商")} />
+      label={label("providers.panel.embedding_providers_refresh_embedding_providers")} />
     <If when={!props.wide() && !detailOpen()}>{reembedCard}</If>
   </View>;
 
   const detail = () => <View class="gap-4">
     <If when={discard()}>{action => <PanelSection>
-      <Text class="text-sm text-foreground">{label("Discard unsaved changes?", "丢弃未保存的更改？")}</Text>
+      <Text class="text-sm text-foreground">{label("providers.panel.embedding_providers_discard_unsaved_changes")}</Text>
       <View class="flex-row flex-wrap gap-2">
-        <PanelAction label={label("Keep editing", "继续编辑")} onPress={() => {
+        <PanelAction label={label("providers.panel.embedding_providers_keep_editing")} onPress={() => {
           const stay = action().stay;
           discard.set(null);
           stay?.();
         }} />
-        <PanelAction tone="danger" label={label("Discard changes", "丢弃更改")} onPress={() => action().proceed()} />
+        <PanelAction tone="danger" label={label("providers.panel.embedding_providers_discard_changes")} onPress={() => action().proceed()} />
       </View>
     </PanelSection>}</If>
-    <If when={!draft()}><ProviderDetailEmpty title={label("Select a provider to view details", "选择服务商以查看详情")}
-      description={label("or add a new embedding provider", "或添加新的嵌入服务商")} /></If>
+    <If when={!draft()}><ProviderDetailEmpty title={label("providers.panel.embedding_providers_select_a_provider_to_view_details")}
+      description={label("providers.panel.embedding_providers_or_add_a_new_embedding_provider")} /></If>
     <If when={draft()}>{value => <View class="gap-4">
       <View class="gap-2 border-b border-border pb-4">
         <Text class="text-xl font-semibold text-foreground">{selected()?.name ?? (value().preset === "custom"
-          ? label("New custom embedding provider", "新增自定义嵌入服务商")
-          : label(`Add ${value().name}`, `添加 ${value().name}`))}</Text>
+          ? label("providers.panel.embedding_providers_new_custom_embedding_provider")
+          : label("providers.panel.embedding_providers_add_name", { name: String(value().name) }))}</Text>
         <If when={selected()}>{row => <View class="flex-row flex-wrap items-center gap-2">
           <Text class="text-sm text-muted-foreground">{row().id}</Text>
-          <ProviderStatusBadge label={row().is_active ? label("Default", "默认") : undefined} tone="primary" />
-          <ProviderStatusBadge label={row().verified ? label("Verified", "已验证") : undefined} tone="success" />
+          <ProviderStatusBadge label={row().is_active ? label("providers.panel.embedding_providers_default") : undefined} tone="primary" />
+          <ProviderStatusBadge label={row().verified ? label("providers.panel.embedding_providers_verified") : undefined} tone="success" />
         </View>}</If>
       </View>
       <PanelSection gap="gap-3">
-        <ProviderSectionTitle>{label("Connection and model", "连接与模型")}</ProviderSectionTitle>
-        <If when={!selectedId()}><EmbeddingField label={label("Embedding provider id", "嵌入服务商标识")} value={value().id}
+        <ProviderSectionTitle>{label("providers.panel.embedding_providers_connection_and_model")}</ProviderSectionTitle>
+        <If when={!selectedId()}><EmbeddingField label={label("providers.panel.embedding_providers_embedding_provider_id")} value={value().id}
           disabled={busy() || value().preset !== "custom"} onChange={next => patch("id", next)} /></If>
-        <EmbeddingField label={label("Embedding provider name", "嵌入服务商名称")} value={value().name} disabled={busy()} onChange={next => patch("name", next)} />
-        <EmbeddingField label={label("Embedding API key", "嵌入 API 密钥")} value={value().apiKey} masked disabled={busy()} onChange={next => patch("apiKey", next)}
-          hint={selected()?.has_api_key ? label("An API key is stored. Leave blank to keep it.", "已有保存的 API 密钥。留空可保留原密钥。")
-            : label("Required by some providers. Keys are stored in the Gateway vault.", "部分服务商需要密钥。密钥保存在 Gateway Vault 中。")} />
-        <EmbeddingField label={label("Embedding provider models", "嵌入模型")} value={value().models} disabled={busy()} onChange={next => patch("models", next)}
-          hint={label("Separate models with commas. The first is the default.", "用逗号分隔模型，首项为默认模型。")} />
-        <EmbeddingField label={label("Embedding API base URL", "嵌入 API 基础地址")} value={value().apiBase} disabled={busy()} onChange={next => patch("apiBase", next)}
-          hint={label("Use the provider's OpenAI-compatible API base URL.", "请输入服务商兼容 OpenAI 的 API 基础地址。")} />
-        <EmbeddingField label={label("Embedding dimensions", "嵌入维度")} value={value().dimensions} disabled={busy()} onChange={next => patch("dimensions", next)}
-          hint={label("Match the embedding model's output dimensions.", "填写嵌入模型输出的向量维度。")} />
-        <PanelCheck label={label("Embedding provider enabled", "启用嵌入服务商")} checked={value().enabled} disabled={busy()}
+        <EmbeddingField label={label("providers.panel.embedding_providers_embedding_provider_name")} value={value().name} disabled={busy()} onChange={next => patch("name", next)} />
+        <EmbeddingField label={label("providers.panel.embedding_providers_embedding_api_key")} value={value().apiKey} masked disabled={busy()} onChange={next => patch("apiKey", next)}
+          hint={selected()?.has_api_key ? label("providers.panel.embedding_providers_an_api_key_is_stored_leave_blank_to")
+            : label("providers.panel.embedding_providers_required_by_some_providers_keys_are_stored_in")} />
+        <EmbeddingField label={label("providers.panel.embedding_providers_embedding_provider_models")} value={value().models} disabled={busy()} onChange={next => patch("models", next)}
+          hint={label("providers.panel.embedding_providers_separate_models_with_commas_the_first_is_the")} />
+        <EmbeddingField label={label("providers.panel.embedding_providers_embedding_api_base_url")} value={value().apiBase} disabled={busy()} onChange={next => patch("apiBase", next)}
+          hint={label("providers.panel.embedding_providers_use_the_provider_s_openai_compatible_api_base")} />
+        <EmbeddingField label={label("providers.panel.embedding_providers_embedding_dimensions")} value={value().dimensions} disabled={busy()} onChange={next => patch("dimensions", next)}
+          hint={label("providers.panel.embedding_providers_match_the_embedding_model_s_output_dimensions")} />
+        <PanelCheck label={label("providers.panel.embedding_providers_embedding_provider_enabled")} checked={value().enabled} disabled={busy()}
           change={checked => patch("enabled", checked)} />
       </PanelSection>
       <View class="flex-row flex-wrap gap-2">
         <PanelAction disabled={busy() || !!discard()} onPress={() => void testProvider()}
-          label={label("Test embedding provider connection", "测试嵌入服务商连接")} />
+          label={label("providers.panel.embedding_providers_test_embedding_provider_connection")} />
         <PanelAction tone="primary" disabled={busy() || !!discard() || (!!selectedId() && !dirty())} onPress={() => void save()}
-          label={selectedId() ? label("Save embedding provider", "保存嵌入服务商") : label("Add embedding provider", "添加嵌入服务商")} />
+          label={selectedId() ? label("providers.panel.embedding_providers_save_embedding_provider") : label("providers.panel.embedding_providers_add_embedding_provider")} />
         <If when={!selectedId()}><PanelAction disabled={busy() || !!discard()}
-          onPress={() => navigate(() => detailOpen.set(false))} label={label("Cancel", "取消")} /></If>
+          onPress={() => navigate(() => detailOpen.set(false))} label={label("common.cancel")} /></If>
       </View>
       <If when={selected()}>{row => <View class="gap-2">
         <If when={!row().verified && !row().is_active}><Text class="text-sm text-muted-foreground">
-          {label("Test the saved connection before setting this provider as default.", "将此服务商设为默认前，请先测试已保存的连接。")}
+          {label("providers.panel.embedding_providers_test_the_saved_connection_before_setting_this_provider")}
         </Text></If>
         <View class="flex-row flex-wrap gap-2">
           <If when={!row().is_active}><PanelAction disabled={busy() || dirty() || !!discard() || !row().verified || !row().enabled}
-            accessibilityLabel={label(`Set ${row().name} as active embedding provider`, `将 ${row().name} 设为默认嵌入服务商`)}
-            onPress={() => void activate(row())} label={label("Set as default", "设为默认")} /></If>
+            accessibilityLabel={label("providers.panel.embedding_providers_set_name_as_active_embedding_provider", { name: String(row().name) })}
+            onPress={() => void activate(row())} label={label("providers.panel.embedding_providers_set_as_default")} /></If>
           <PanelAction tone="danger" disabled={busy() || dirty() || row().is_active || confirmDelete() || !!discard()}
-            onPress={() => confirmDelete.set(true)} label={label(`Delete ${row().name} embedding provider`, `删除嵌入服务商 ${row().name}`)} />
+            onPress={() => confirmDelete.set(true)} label={label("providers.panel.embedding_providers_delete_name_embedding_provider", { name: String(row().name) })} />
         </View>
         <If when={confirmDelete()}>
-          <PanelDialog title={label(`Delete ${row().name}?`, `删除 ${row().name}？`)}
-            cancel={{ label: label("Cancel deletion", "取消删除"), run: () => confirmDelete.set(false) }}
-            confirm={{ label: label("Confirm embedding provider deletion", "确认删除嵌入服务商"), tone: "danger", disabled: busy(),
+          <PanelDialog title={label("providers.panel.embedding_providers_delete_name", { name: String(row().name) })}
+            cancel={{ label: label("providers.panel.embedding_providers_cancel_deletion"), run: () => confirmDelete.set(false) }}
+            confirm={{ label: label("providers.panel.embedding_providers_confirm_embedding_provider_deletion"), tone: "danger", disabled: busy(),
               run: () => remove(row()) }} />
         </If>
       </View>}</If>
@@ -433,8 +431,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
   </View>;
 
   return <View class="min-h-0 flex-1">
-    <ModelSettingsLayout page="embedding" chinese={props.chinese} wide={props.wide} detailOpen={detailOpen}
-      backLabel={() => label("Back to embedding providers", "返回嵌入服务商")}
+    <ModelSettingsLayout page="embedding" t={props.t} wide={props.wide} detailOpen={detailOpen}
+      backLabel={() => label("providers.panel.embedding_providers_back_to_embedding_providers")}
       onBack={() => navigate(() => detailOpen.set(false))} backDisabled={() => busy() || !!discard()} list={providerList} detail={detail} />
     <If when={status()}>{message => <Text class="border-t border-border px-6 py-2 text-sm text-muted-foreground" accessibilityLiveRegion="polite">{message()(label)}</Text>}</If>
   </View>;
@@ -476,63 +474,63 @@ function ReembedCard(props: {
     return progress?.total ? 100 * ((progress.completed ?? 0) + (progress.failed ?? 0)) / progress.total : 0;
   };
   return <PanelSection>
-    <Text class="font-semibold text-foreground">{t("Re-embedding", "重嵌入")}</Text>
-    <Text class="text-sm text-muted-foreground">{t("Rebuild stored embeddings with the running provider.", "使用正在运行的服务商重建已存储的嵌入向量。")}</Text>
+    <Text class="font-semibold text-foreground">{t("providers.panel.embedding_providers_re_embedding")}</Text>
+    <Text class="text-sm text-muted-foreground">{t("providers.panel.embedding_providers_rebuild_stored_embeddings_with_the_running_provider")}</Text>
     <If when={props.runtime()}>{state => <View class="gap-1">
-      <Text class="text-sm text-muted-foreground">{t("Saved:", "已保存：")} {state().saved_selector === "auto" || !state().saved_selector
-        ? t(`Automatic · ${props.displayProvider(state().desired_provider_id)}`, `自动 · ${props.displayProvider(state().desired_provider_id)}`)
+      <Text class="text-sm text-muted-foreground">{t("providers.panel.embedding_providers_saved")} {state().saved_selector === "auto" || !state().saved_selector
+        ? t("providers.panel.embedding_providers_automatic_value1", { value1: String(props.displayProvider(state().desired_provider_id)) })
         : props.displayProvider(state().desired_provider_id ?? state().saved_selector)}</Text>
-      <Text class="text-sm text-muted-foreground">{t("Running:", "正在运行：")} {props.displayProvider(state().live_provider_id)}</Text>
+      <Text class="text-sm text-muted-foreground">{t("providers.panel.embedding_providers_running")} {props.displayProvider(state().live_provider_id)}</Text>
       <If when={state().state === "restart_required"}><Text accessibilityLiveRegion="polite" class="text-sm text-muted-foreground">
-        {t("Restart the Gateway to apply the saved embedding settings.", "重启 Gateway 后应用已保存的嵌入设置。")}
+        {t("providers.panel.embedding_providers_restart_the_gateway_to_apply_the_saved_embedding")}
       </Text></If>
     </View>}</If>
     <If when={!props.settingsBusy() && (!props.runtime() || props.runtime()?.state === "unavailable")}>
-      <Text class="text-sm text-muted-foreground">{t("Embedding runtime is unavailable.", "嵌入运行服务不可用。")}</Text>
+      <Text class="text-sm text-muted-foreground">{t("providers.panel.embedding_providers_embedding_runtime_is_unavailable")}</Text>
     </If>
-    <If when={reembed.pending() === "start"}><Text accessibilityLiveRegion="polite">{t("Starting re-embedding…", "正在启动重嵌入…")}</Text></If>
+    <If when={reembed.pending() === "start"}><Text accessibilityLiveRegion="polite">{t("providers.panel.embedding_providers_starting_re_embedding")}</Text></If>
     <If when={running()}>{(job) => <View class="gap-2">
-      <If when={job().stale} else={<Text accessibilityLiveRegion="polite">{t("Re-embedding started.", "重嵌入已启动。")}</Text>}>
-        <Text accessibilityLiveRegion="polite">{t("Re-embedding live status unknown after disconnect.", "事件中断后，重嵌入实时状态未知。")}</Text>
+      <If when={job().stale} else={<Text accessibilityLiveRegion="polite">{t("providers.panel.embedding_providers_re_embedding_started")}</Text>}>
+        <Text accessibilityLiveRegion="polite">{t("providers.panel.embedding_providers_re_embedding_live_status_unknown_after_disconnect")}</Text>
       </If>
-      <Text class="text-sm text-muted-foreground">{job().stale ? t("Last known phase", "最后已知阶段") : t("Re-embedding in progress", "正在重嵌入")}
-        {` · ${job().progress?.phase === "notes" ? t("notes", "笔记") : job().progress?.phase ?? t("starting", "启动中")}`}</Text>
+      <Text class="text-sm text-muted-foreground">{job().stale ? t("providers.panel.embedding_providers_last_known_phase") : t("providers.panel.embedding_providers_re_embedding_in_progress")}
+        {` · ${job().progress?.phase === "notes" ? t("providers.panel.embedding_providers_notes") : job().progress?.phase ?? t("providers.panel.embedding_providers_starting")}`}</Text>
       <If when={job().progress}>{(progress) => <View class="gap-1">
-        <Text class="text-sm tabular-nums text-foreground">{progress().completed ?? 0}/{progress().total ?? 0} · {progress().failed ?? 0} {t("failed", "失败")}</Text>
-        <If when={(progress().total ?? 0) > 0}><Progress value={percent()} accessibilityLabel={t("Re-embedding progress", "重嵌入进度")} /></If>
+        <Text class="text-sm tabular-nums text-foreground">{progress().completed ?? 0}/{progress().total ?? 0} · {progress().failed ?? 0} {t("providers.panel.embedding_providers_failed")}</Text>
+        <If when={(progress().total ?? 0) > 0}><Progress value={percent()} accessibilityLabel={t("providers.panel.embedding_providers_re_embedding_progress")} /></If>
       </View>}</If>
-      <If when={job().cancelling}><Text accessibilityLiveRegion="polite">{t("Cancellation requested; waiting for the job to finish.", "已请求取消，正在等待任务结束。")}</Text></If>
-      <If when={job().cancelFailed}><Text accessibilityLiveRegion="polite">{t("Could not confirm the cancellation request.", "无法确认是否已请求取消。")}</Text></If>
+      <If when={job().cancelling}><Text accessibilityLiveRegion="polite">{t("providers.panel.embedding_providers_cancellation_requested_waiting_for_the_job_to_finish")}</Text></If>
+      <If when={job().cancelFailed}><Text accessibilityLiveRegion="polite">{t("providers.panel.embedding_providers_could_not_confirm_the_cancellation_request")}</Text></If>
       <If when={!job().stale && !reembed.canCancel() && !reembed.checking()}>
-        <Text class="text-sm text-muted-foreground">{t("Task-specific cancellation is unavailable on this connection.", "当前连接无法按任务取消。")}</Text>
+        <Text class="text-sm text-muted-foreground">{t("providers.panel.embedding_providers_task_specific_cancellation_is_unavailable_on_this_connection")}</Text>
       </If>
     </View>}</If>
     <If when={finished()}>{(outcome) => <View class="gap-1">
-      <Text accessibilityLiveRegion="polite">{outcome().error ? t("Re-embedding failed.", "重嵌入失败。")
-        : outcome().cancelled ? t("Re-embedding cancelled.", "重嵌入已取消。")
-          : outcome().errors?.length ? t("Re-embedding completed with errors.", "重嵌入已完成，部分记忆处理失败。")
-            : t(`Re-embedding completed. ${outcome().facts_updated ?? 0} memories updated.`, `重嵌入已完成。已更新 ${outcome().facts_updated ?? 0} 条记忆。`)}</Text>
+      <Text accessibilityLiveRegion="polite">{outcome().error ? t("providers.panel.embedding_providers_re_embedding_failed")
+        : outcome().cancelled ? t("providers.panel.embedding_providers_re_embedding_cancelled")
+          : outcome().errors?.length ? t("providers.panel.embedding_providers_re_embedding_completed_with_errors")
+            : t("providers.panel.embedding_providers_re_embedding_completed_value1_memories_updated", { value1: String(outcome().facts_updated ?? 0) })}</Text>
       <If when={outcome().error}>{error => <PanelStatus error message={error()} />}</If>
       <If when={outcome().facts_total !== undefined}>
         <Text class="text-sm text-muted-foreground">
-          {outcome().facts_total} {t("scanned", "条已扫描")}
-          {outcome().facts_skipped === undefined ? "" : ` · ${outcome().facts_skipped} ${t("skipped", "条已跳过")}`}
+          {outcome().facts_total} {t("providers.panel.embedding_providers_scanned")}
+          {outcome().facts_skipped === undefined ? "" : ` · ${outcome().facts_skipped} ${t("providers.panel.embedding_providers_skipped")}`}
         </Text>
       </If>
       <Each of={outcome().errors ?? []}>{(error) => <PanelStatus error message={error()} />}</Each>
     </View>}</If>
     <If when={startStatus()}>{(failure) => <View class="gap-1">
       <Text accessibilityLiveRegion="polite">{failure().kind === "start-failed"
-        ? t("Could not start memory re-embedding.", "无法启动记忆重嵌入。")
-        : t("The Gateway did not confirm whether re-embedding started.", "网关未确认重嵌入是否已启动。")}</Text>
+        ? t("providers.panel.embedding_providers_could_not_start_memory_re_embedding")
+        : t("providers.panel.embedding_providers_the_gateway_did_not_confirm_whether_re_embedding")}</Text>
       <If when={failure().detail}><Text class="text-sm text-muted-foreground">{failure().detail}</Text></If>
     </View>}</If>
     <Text class={unconfirmed() ? "text-sm text-muted-foreground" : "hidden"} accessibilityLiveRegion="polite">
-      {unconfirmed() ? t("The Gateway has no record of the tracked migration.", "网关没有保留所跟踪任务的记录。") : ""}
+      {unconfirmed() ? t("providers.panel.embedding_providers_the_gateway_has_no_record_of_the_tracked") : ""}
     </Text>
     <Text class={reembed.checking() || reembed.statusUnavailable() ? "text-sm text-muted-foreground" : "hidden"} accessibilityLiveRegion="polite">
-      {reembed.checking() ? t("Checking re-embedding status…", "正在查询重嵌入状态…")
-        : reembed.statusUnavailable() ? t("Could not read re-embedding status from this Gateway.", "无法从当前网关读取重嵌入状态。") : ""}
+      {reembed.checking() ? t("providers.panel.embedding_providers_checking_re_embedding_status")
+        : reembed.statusUnavailable() ? t("providers.panel.embedding_providers_could_not_read_re_embedding_status_from_this") : ""}
     </Text>
     <View class="flex-row flex-wrap gap-2">
       <View class={actionBlocked() ? "hidden" : "self-start"}>
@@ -543,11 +541,11 @@ function ReembedCard(props: {
             if (running()) void reembed.cancel(props.sdk);
             else { const id = target(); if (id) void reembed.start(props.sdk, id); }
           }}
-          label={actionBlocked() ? "" : running() ? t("Cancel memory re-embedding", "取消记忆重嵌入")
-            : startStatus() ? t("Retry re-embedding", "重试重嵌入") : t("Re-embed memories", "重新嵌入记忆")} />
+          label={actionBlocked() ? "" : running() ? t("providers.panel.embedding_providers_cancel_memory_re_embedding")
+            : startStatus() ? t("providers.panel.embedding_providers_retry_re_embedding") : t("providers.panel.embedding_providers_re_embed_memories")} />
       </View>
       <PanelAction disabled={busy()} onPress={() => void reembed.reconcile(props.sdk, "current")}
-        label={t("Check current migration", "查询当前迁移")} />
+        label={t("providers.panel.embedding_providers_check_current_migration")} />
     </View>
   </PanelSection>;
 }

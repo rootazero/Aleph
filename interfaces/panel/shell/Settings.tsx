@@ -103,13 +103,13 @@ export function Settings(props: FontStatusProps & {
   const section = props.section();
   if (sdk && (section === "search" || section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
     if (section === "embedding-providers") void props.reembed.reconcile(sdk);
-    const presentation = { sdk, chinese: props.chinese, wide: modelWide };
+    const presentation = { sdk, t: props.t, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
         <BackToSettings class="ml-6 mt-3" t={props.t} onPress={() => props.openSection("all")} />
       </If>
       {section === "search" ? <GatewaySearch {...presentation} />
-        : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
+        : section === "acp" ? <GatewayAcp {...presentation} chinese={props.chinese} capabilitySettings={capabilities} />
         : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} recovery={props.generationRecovery} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />

@@ -1,3 +1,4 @@
+import { MessageError, type MessageRef, type Translator } from "../i18n";
 import { cleanup, openUrl, signal, Text, View } from "nsh";
 import { PanelAction, PanelCheck, PanelDialog, PanelEmpty, PanelInput, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import { AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation } from "./ModelSettingsLayout";
@@ -5,8 +6,8 @@ import { GenerationRange } from "./GenerationSettingsControls";
 import type { PanelSdk } from "./sdk";
 
 const modalities = {
-  image: ["Image", "图像"], video: ["Video", "视频"], audio: ["Audio", "音频"],
-  speech: ["Speech", "语音合成"], transcription: ["Transcription", "转录"],
+  image: ({ key: "providers.panel.generation_image", args: undefined } as const), video: ({ key: "providers.panel.generation_video", args: undefined } as const), audio: ({ key: "providers.panel.generation_audio", args: undefined } as const),
+  speech: ({ key: "providers.panel.generation_speech", args: undefined } as const), transcription: ({ key: "providers.panel.generation_transcription", args: undefined } as const),
 } as const;
 type Modality = keyof typeof modalities;
 type Preset = { id: string; display_name: string; provider_type: string; base_url?: string; default_model: string; modalities: (Modality | "music")[];
@@ -26,7 +27,7 @@ type Draft = {
 };
 type MediaDraft = { output: string; paste: string; background: string };
 type Voice = { id: string; name: string };
-type Label = readonly [string, string];
+type Label = MessageRef;
 type Page = { kind: "empty" } | { kind: "picker" } | { kind: "preset"; preset: Preset } |
   { kind: "custom" } | { kind: "existing"; name: string } | { kind: "media" };
 type ProviderPage = Extract<Page, { kind: "custom" | "existing" | "preset" }>;
@@ -35,8 +36,8 @@ type RecoveredDraft =
   | { page: { kind: "media" }; modality: Modality; initial: MediaDraft; draft: MediaDraft };
 export type GenerationDraftRecovery = { current: RecoveredDraft | null };
 
-const speechFormats = [{ value: "mp3", title: "MP3" }, { value: "opus", title: "Opus" },
-  { value: "aac", title: "AAC" }, { value: "flac", title: "FLAC" }];
+const speechFormats = (t: Translator) => [{ value: "mp3", title: t("providers.panel.field_mp3") }, { value: "opus", title: t("providers.panel.field_opus") },
+  { value: "aac", title: t("providers.panel.field_aac") }, { value: "flac", title: t("providers.panel.field_flac") }];
 const optional = (value: string) => value.trim() || null;
 const modelNames = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
 const sameItems = (left: readonly string[], right: readonly string[]) =>
@@ -78,7 +79,7 @@ const recoveryExcludedFields = new Set(["row", "key"]);
 
 export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: PanelSdk; recovery: GenerationDraftRecovery }) {
   const { sdk, recovery } = props;
-  const t = ([en, zh]: Label) => props.chinese() ? zh : en;
+  const t = props.t;
   const modality = signal<Modality>("image");
   const rows = signal<Provider[] | null>(null);
   const presets = signal<Preset[]>([]);
@@ -118,7 +119,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     try {
       await action();
     } catch (error) {
-      if (sdk.active()) status.set(error instanceof Error ? error.message : String(error));
+      if (sdk.active()) status.set(error instanceof MessageError ? error.ref : error instanceof Error ? error.message : String(error));
     } finally {
       if (sdk.active()) pending.set(false);
     }
@@ -126,7 +127,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
 
   async function directory() {
     const value = await sdk.invoke("generation_providers.list") as Provider[] | null;
-    if (!Array.isArray(value)) throw new Error(t(["Could not load generation providers.", "无法加载生成服务商。"]));
+    if (!Array.isArray(value)) throw new MessageError(t, ({ key: "providers.panel.generation_could_not_load_generation_providers", args: undefined } as const));
     if (sdk.active()) rows.set(value);
     return value;
   }
@@ -134,7 +135,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   async function readMedia() {
     const config = await sdk.invoke("generation_config.get") as Settings | null;
     if (typeof config?.auto_paste_threshold_mb !== "number" || typeof config.background_task_threshold_seconds !== "number") {
-      throw new Error(t(["Could not load generated media settings.", "无法加载生成媒体设置。"]));
+      throw new MessageError(t, ({ key: "providers.panel.generation_could_not_load_generated_media_settings", args: undefined } as const));
     }
     return config;
   }
@@ -155,7 +156,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       directory(),
       sdk.invoke("generation_providers.list_presets").then((catalogue) => {
         if (!sdk.active()) return;
-        if (!Array.isArray(catalogue)) throw new Error(t(["Could not load generation presets.", "无法加载生成预设。"]));
+        if (!Array.isArray(catalogue)) throw new MessageError(t, ({ key: "providers.panel.generation_could_not_load_generation_presets", args: undefined } as const));
         presets.set(catalogue as Preset[]);
       }),
       ...(page().kind === "media" ? [refreshMedia()] : []),
@@ -221,7 +222,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       if (!sdk.active()) return;
       const stillListed = rows()?.some((row) => row.name === name && row.generation_type === recovered.modality);
       if (persisted && (detail?.name !== name || !stillListed)) {
-        throw new Error(t(["Could not reload the provider for the retained draft.", "无法重新读取保留草稿所属的服务商。"]));
+        throw new MessageError(t, ({ key: "providers.panel.generation_could_not_reload_the_provider_for_the_retained", args: undefined } as const));
       }
       modality.set(recovered.modality);
       page.set(detail ? { kind: "existing", name } : recovered.page);
@@ -231,7 +232,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       if (recovered.acknowledged) acknowledgedDraft = restored;
     }
     recovery.current = null;
-    status.set(["Recovered unsaved generation settings.", "已恢复未保存的生成设置。"]);
+    status.set("providers.panel.generation_recovered_unsaved_generation_settings");
   }
 
   function applyDraft(next: Draft | null, edited = next) {
@@ -272,7 +273,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   function openProvider(row?: Provider, preset?: Preset) {
     navigate(() => void run(async () => {
       const detail = row ? await sdk.invoke("generation_providers.get", { name: row.name }) as Provider : undefined;
-      if (row && detail?.name !== row.name) throw new Error(t(["Could not read the selected provider.", "无法读取所选服务商。"]));
+      if (row && detail?.name !== row.name) throw new MessageError(t, ({ key: "providers.panel.generation_could_not_read_the_selected_provider", args: undefined } as const));
       if (!sdk.active()) return;
       const saved = row && detail ? { ...detail, generation_type: row.generation_type } : undefined;
       if (saved) modality.set(saved.generation_type);
@@ -295,14 +296,14 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   function positive(value: string, integer = true) {
     const number = Number(value);
     if (!Number.isFinite(number) || number <= 0 || (integer && !Number.isSafeInteger(number))) {
-      throw new Error(t(integer ? ["Enter a positive whole number.", "请输入正整数。"] : ["Enter a positive number.", "请输入正数。"]));
+      throw new Error(t(integer ? ({ key: "providers.panel.generation_enter_a_positive_whole_number", args: undefined } as const) : ({ key: "providers.panel.generation_enter_a_positive_number", args: undefined } as const)));
     }
     return number;
   }
 
   async function write(method: string, params: Record<string, unknown>) {
     const receipt = await sdk.invoke(method, params) as { success?: boolean; credential_cleanup?: string } | null;
-    if (receipt?.success !== true) throw new Error(t(["Gateway did not confirm the change. Refresh to check it.", "网关未确认更改，请刷新核对。"]));
+    if (receipt?.success !== true) throw new MessageError(t, ({ key: "providers.panel.generation_gateway_did_not_confirm_the_change_refresh_to", args: undefined } as const));
     return receipt;
   }
 
@@ -310,7 +311,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     void run(async () => {
       const name = current.name.trim();
       const type = current.type.trim();
-      if (!name || !type) throw new Error(t(["Enter a provider name and type.", "请输入服务商名称和类型。"]));
+      if (!name || !type) throw new MessageError(t, ({ key: "providers.panel.generation_enter_a_provider_name_and_type", args: undefined } as const));
       const previous = current.row?.config;
       const config = {
         ...previous, provider_type: type, base_url: optional(current.endpoint),
@@ -345,11 +346,11 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
             (config.defaults.speed == null ? null : Math.fround(config.defaults.speed)) ||
           (previous?.capabilities && !sameItems(actual.capabilities ?? [], previous.capabilities)) ||
           ((current.key.trim() || current.row?.has_api_key) && !confirmed?.has_api_key)) {
-        throw new Error(t(["Could not confirm the saved generation provider.", "无法确认已保存的生成服务商。"]));
+        throw new MessageError(t, ({ key: "providers.panel.generation_could_not_confirm_the_saved_generation_provider", args: undefined } as const));
       }
       page.set({ kind: "existing", name });
       applyDraft(fields(confirmed));
-      status.set(["Generation provider saved.", "已保存生成服务商。"]);
+      status.set("providers.panel.generation_generation_provider_saved");
     });
   }
 
@@ -361,17 +362,16 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         record.name === row.name && (remove || record.generation_type === modality()));
       if (!sdk.active()) return;
       if (remove ? !!confirmed : !confirmed?.is_default_for.includes(modality())) {
-        throw new Error(t(["Gateway read-back did not confirm the change.", "网关回读未确认更改。"]));
+        throw new MessageError(t, ({ key: "providers.panel.generation_gateway_read_back_did_not_confirm_the_change", args: undefined } as const));
       }
       applyDraft(confirmed ? fields(confirmed) : null);
       if (remove) {
         page.set({ kind: "empty" });
       }
       if (remove && receipt.credential_cleanup?.startsWith("failed:")) {
-        status.set([`Generation provider removed. Credential cleanup ${receipt.credential_cleanup}`,
-          `已删除生成服务商。凭据清理失败（${receipt.credential_cleanup.slice("failed:".length).trim()}）。`]);
+        status.set({ key: "providers.panel.credential_cleanup", args: { detail: String(receipt.credential_cleanup) } });
       } else {
-        status.set(remove ? ["Generation provider removed.", "已删除生成服务商。"] : ["Default generation provider saved.", "已保存默认生成服务商。"]);
+        status.set(remove ? ({ key: "providers.panel.generation_generation_provider_removed", args: undefined } as const) : ({ key: "providers.panel.generation_default_generation_provider_saved", args: undefined } as const));
       }
     });
   }
@@ -381,27 +381,27 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       const saved = storedConnection(current) ? current.row : undefined;
       const key = optional(current.key);
       if (!saved && !key) {
-        throw new Error(t(["Enter an API key to test this draft connection.", "请输入 API 密钥以测试此草稿连接。"]));
+        throw new MessageError(t, ({ key: "providers.panel.generation_enter_an_api_key_to_test_this_draft", args: undefined } as const));
       }
       const result = await sdk.invoke("generation_providers.test", {
         ...(saved && { name: saved.name }), provider_type: current.type.trim(), api_key: key,
         base_url: optional(current.endpoint),
       }) as { success?: boolean; message?: string } | null;
       if (typeof result?.success !== "boolean") {
-        throw new Error(t(["Gateway did not return a connection test result.", "网关未返回连接测试结果。"]));
+        throw new MessageError(t, ({ key: "providers.panel.generation_gateway_did_not_return_a_connection_test_result", args: undefined } as const));
       }
       if (!sdk.active()) return;
       if (saved) {
         const confirmed = (await directory()).find((row) => row.name === saved.name && row.generation_type === saved.generation_type);
         if (!sdk.active()) return;
-        if (!confirmed) throw new Error(t(["Could not read the saved verification status.", "无法读取已保存的验证状态。"]));
+        if (!confirmed) throw new MessageError(t, ({ key: "providers.panel.generation_could_not_read_the_saved_verification_status", args: undefined } as const));
         const next = { ...current, row: confirmed };
         if (current === original) original = next;
         else if (original) original = { ...original, row: confirmed };
         draft.set(next);
       }
-      status.set(result.success ? ["Generation connection test succeeded.", "生成连接测试成功。"]
-        : result.message ?? ["Generation connection test failed.", "生成连接测试失败。"]);
+      status.set(result.success ? ({ key: "providers.panel.generation_generation_connection_test_succeeded", args: undefined } as const)
+        : result.message ?? ({ key: "providers.panel.generation_generation_connection_test_failed", args: undefined } as const));
     });
   }
 
@@ -415,17 +415,17 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       if (!sdk.active()) return;
       if (confirmed.output_dir !== next.output_dir || confirmed.auto_paste_threshold_mb !== next.auto_paste_threshold_mb ||
           confirmed.background_task_threshold_seconds !== next.background_task_threshold_seconds) {
-        throw new Error(t(["Could not confirm the saved media settings.", "无法确认已保存的媒体设置。"]));
+        throw new MessageError(t, ({ key: "providers.panel.generation_could_not_confirm_the_saved_media_settings", args: undefined } as const));
       }
       applyMedia(confirmed);
-      status.set(["Generated media settings saved.", "已保存生成媒体设置。"]);
+      status.set("providers.panel.generation_generated_media_settings_saved");
     });
   }
 
   function openPresetLink(url: string) {
     void openUrl(url).then(
-      (result) => { if (sdk.active() && !result.opened) status.set(["Could not open the provider link.", "无法打开服务商链接。"]); },
-      () => { if (sdk.active()) status.set(["Could not open the provider link.", "无法打开服务商链接。"]); },
+      (result) => { if (sdk.active() && !result.opened) status.set("providers.panel.generation_could_not_open_the_provider_link"); },
+      () => { if (sdk.active()) status.set("providers.panel.generation_could_not_open_the_provider_link"); },
     );
   }
 
@@ -445,10 +445,10 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   const modalityMarks: Record<Modality, string> = { image: "▧", video: "▷", audio: "♫", speech: "◖", transcription: "≡" };
   const providerRows = (entries: Provider[]) => <Each of={entries} key={(row) => row.name}>{(row) => <ProviderDirectoryRow
     title={row().name} subtitle={[row().config.models[0] || row().config.provider_type,
-      row().config.verified ? t(["Verified", "已验证"]) : null,
-      !row().config.enabled && row().is_default_for.includes(modality()) ? t(["Disabled", "已禁用"]) : null].filter(Boolean).join(" · ")}
+      row().config.verified ? t("providers.panel.embedding_providers_verified") : null,
+      !row().config.enabled && row().is_default_for.includes(modality()) ? t("providers.panel.generation_disabled") : null].filter(Boolean).join(" · ")}
     color={row().config.color} mark={modalityMarks[modality()]}
-    badge={row().is_default_for.includes(modality()) ? t(["Default", "默认"]) : !row().config.enabled ? t(["Disabled", "已禁用"]) : undefined}
+    badge={row().is_default_for.includes(modality()) ? t("providers.panel.embedding_providers_default") : !row().config.enabled ? t("providers.panel.generation_disabled") : undefined}
     selected={selectedProvider() === row().name} disabled={locked()} onPress={() => openProvider(row())} />}</Each>;
   const list = () => <View class="gap-4">
     <View class="flex-row flex-wrap gap-1 border-b border-border pb-3">
@@ -462,54 +462,54 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       </Each>
     </View>
     <View class="gap-2">
-      <AddProviderRow label={page().kind === "picker" ? t(["Hide generation provider catalogue", "隐藏生成服务商目录"])
-        : t(["Browse generation provider presets", "浏览生成服务商预设"])} disabled={locked() || !rows()}
+      <AddProviderRow label={page().kind === "picker" ? t("providers.panel.generation_hide_generation_provider_catalogue")
+        : t("providers.panel.generation_browse_generation_provider_presets")} disabled={locked() || !rows()}
         onPress={() => navigate(() => { page.set(page().kind === "picker" ? { kind: "empty" } : { kind: "picker" }); applyDraft(null); })} />
     </View>
     <View class="gap-2">
-      <ProviderSectionTitle>{t(["Configured providers", "已配置服务商"])}</ProviderSectionTitle>
-      <If when={rows() && !visibleRows().length}><PanelEmpty text={t(["No providers for this modality.", "此模态暂无服务商。"])} /></If>
+      <ProviderSectionTitle>{t("providers.panel.generation_configured_providers")}</ProviderSectionTitle>
+      <If when={rows() && !visibleRows().length}><PanelEmpty text={t("providers.panel.generation_no_providers_for_this_modality")} /></If>
       <If when={visibleRows().some(isPreset)}>
-        <ProviderSectionTitle>{t(["Configured presets", "已配置预设"])}</ProviderSectionTitle>
+        <ProviderSectionTitle>{t("providers.panel.generation_configured_presets")}</ProviderSectionTitle>
         {() => providerRows(visibleRows().filter(isPreset))}
       </If>
       <If when={visibleRows().some((row) => !isPreset(row))}>
-        <ProviderSectionTitle>{t(["Custom providers", "自定义服务商"])}</ProviderSectionTitle>
+        <ProviderSectionTitle>{t("providers.panel.embedding_providers_custom_providers")}</ProviderSectionTitle>
         {() => providerRows(visibleRows().filter((row) => !isPreset(row)))}
       </If>
     </View>
-    <AddProviderRow label={t(["Add custom generation provider", "添加自定义生成服务商"])} disabled={locked() || !rows()} onPress={() => openProvider()} />
+    <AddProviderRow label={t("providers.panel.generation_add_custom_generation_provider")} disabled={locked() || !rows()} onPress={() => openProvider()} />
     <View class="border-t border-border pt-4">
       <PanelAction class="justify-start" disabled={locked()} onPress={() => navigate(() => {
         page.set({ kind: "media" });
         applyDraft(null);
         void run(refreshMedia);
       })}>
-        <Text class="text-lg font-semibold text-foreground">{t(["Generated media settings", "生成媒体设置"])}</Text>
+        <Text class="text-lg font-semibold text-foreground">{t("providers.panel.generation_generated_media_settings")}</Text>
       </PanelAction>
       <PanelAction class="self-start" disabled={locked()} onPress={() => navigate(() => void run(loadPage))}
-        label={t(["Refresh generation settings", "刷新生成设置"])} />
+        label={t("providers.panel.generation_refresh_generation_settings")} />
     </View>
   </View>;
 
   const detail = () => <View class="gap-3">
     <If when={discard()}><PanelSection>
-      <Text class="text-sm text-foreground">{t(["Discard unsaved changes?", "丢弃未保存的更改？"])}</Text>
+      <Text class="text-sm text-foreground">{t("providers.panel.embedding_providers_discard_unsaved_changes")}</Text>
       <View class="flex-row gap-2">
-        <PanelAction onPress={() => discard.set(null)} label={t(["Keep editing", "继续编辑"])} />
-        <PanelAction tone="danger" onPress={discardChanges} label={t(["Discard changes", "丢弃更改"])} />
+        <PanelAction onPress={() => discard.set(null)} label={t("providers.panel.embedding_providers_keep_editing")} />
+        <PanelAction tone="danger" onPress={discardChanges} label={t("providers.panel.embedding_providers_discard_changes")} />
       </View>
     </PanelSection></If>
     <If when={page().kind === "picker"}><PanelSection gap="gap-3">
-      <ProviderSectionTitle>{t(["Generation provider presets", "生成服务商预设"])}</ProviderSectionTitle>
-      <PanelInput accessibilityLabel={t(["Search generation presets", "搜索生成服务商预设"])}
-        placeholder={t(["Search name or model…", "搜索名称或模型…"])} value={catalogueQuery()}
+      <ProviderSectionTitle>{t("providers.panel.generation_generation_provider_presets")}</ProviderSectionTitle>
+      <PanelInput accessibilityLabel={t("providers.panel.generation_search_generation_presets")}
+        placeholder={t("providers.panel.generation_search_name_or_model")} value={catalogueQuery()}
         onChange={({ value }) => catalogueQuery.set(value)} />
       <If when={catalogue().length === 0}>
-        <PanelEmpty text={t(["No matching presets for this modality.", "此模态没有匹配的预设。"])} />
+        <PanelEmpty text={t("providers.panel.generation_no_matching_presets_for_this_modality")} />
       </If>
       <Each of={catalogue()} key={(entry) => entry.id}>{(entry) => <ProviderDirectoryRow title={entry().display_name} subtitle={entry().default_model}
-        badge={configuredPreset(entry().id) ? t(["Configured", "已配置"]) : undefined}
+        badge={configuredPreset(entry().id) ? t("providers.panel.generation_configured") : undefined}
         mark={modalityMarks[modality()]} disabled={locked() || !rows()}
         onPress={() => {
           const provider = configuredPreset(entry().id);
@@ -518,131 +518,131 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         }} />}</Each>
     </PanelSection></If>
     <If when={page().kind === "media" && !media()}><PanelSection gap="gap-3">
-      <Text class="text-lg font-semibold text-foreground">{t(["Generated media", "生成媒体"])}</Text>
+      <Text class="text-lg font-semibold text-foreground">{t("providers.panel.generation_generated_media")}</Text>
       <PanelAction class="self-start" disabled={locked()}
-        onPress={() => void run(refreshMedia)} label={t(["Retry generated media settings", "重试生成媒体设置"])} />
+        onPress={() => void run(refreshMedia)} label={t("providers.panel.generation_retry_generated_media_settings")} />
     </PanelSection></If>
     <If when={page().kind === "media" ? media() : null}>{(value) => <PanelSection gap="gap-3">
-      <Text class="text-lg font-semibold text-foreground">{t(["Generated media", "生成媒体"])}</Text>
-      <Text class="text-sm text-muted-foreground">{t(["Aleph saves these preferences for future use.", "Aleph 保存这些偏好供后续使用。"])}</Text>
-      {field(["Generation output directory", "生成文件输出目录"], () => value().output, (output) => media.set({ ...value(), output }))}
-      <GenerationRange label={t(["Generation attachment threshold", "附件自动粘贴阈值（MB）"])}
-        sliderLabel={t(["Attachment threshold slider", "附件阈值滑块"])}
-        hint={t(["Maximum generated attachment size to paste automatically, in MB.", "自动粘贴生成附件的最大大小，单位为 MB。"])}
+      <Text class="text-lg font-semibold text-foreground">{t("providers.panel.generation_generated_media")}</Text>
+      <Text class="text-sm text-muted-foreground">{t("providers.panel.generation_aleph_saves_these_preferences_for_future_use")}</Text>
+      {field(({ key: "providers.panel.generation_generation_output_directory", args: undefined } as const), () => value().output, (output) => media.set({ ...value(), output }))}
+      <GenerationRange label={t("providers.panel.generation_generation_attachment_threshold")}
+        sliderLabel={t("providers.panel.generation_attachment_threshold_slider")}
+        hint={t("providers.panel.generation_maximum_generated_attachment_size_to_paste_automatically_in")}
         value={value().paste} min={1} max={100} step={1} fallback={10} disabled={locked()}
         onChange={(paste) => media.set({ ...value(), paste })} />
-      <GenerationRange label={t(["Generation background threshold", "转后台任务阈值（秒）"])}
-        sliderLabel={t(["Background threshold slider", "后台任务阈值滑块"])}
-        hint={t(["Time before generation moves to the background, in seconds.", "生成任务转入后台前的等待时间，单位为秒。"])}
+      <GenerationRange label={t("providers.panel.generation_generation_background_threshold")}
+        sliderLabel={t("providers.panel.generation_background_threshold_slider")}
+        hint={t("providers.panel.generation_time_before_generation_moves_to_the_background_in")}
         value={value().background} min={5} max={300} step={5} fallback={30} disabled={locked()}
         onChange={(background) => media.set({ ...value(), background })} />
       <PanelAction tone="primary" class="self-start" disabled={locked()} onPress={() => saveMedia(value())}
-        label={t(["Save generated media settings", "保存生成媒体设置"])} />
+        label={t("providers.panel.generation_save_generated_media_settings")} />
     </PanelSection>}</If>
-    <If when={page().kind === "empty"}><ProviderDetailEmpty title={t(["Select a provider to view details", "选择提供商以查看详情"])} /></If>
+    <If when={page().kind === "empty"}><ProviderDetailEmpty title={t("providers.panel.generation_select_a_provider_to_view_details")} /></If>
     <If when={page().kind === "existing" || page().kind === "preset" || page().kind === "custom" ? draft() : null}>{(value) => <PanelSection gap="gap-3">
       <Text class="text-lg font-semibold text-foreground">{value().row?.name ?? (selectedPreset()
-        ? t([`Set up ${selectedPreset()?.display_name}`, `接入 ${selectedPreset()?.display_name}`])
-        : t(["New generation provider", "新增生成服务商"]))}</Text>
+        ? t(({ key: "providers.panel.generation_set_up_display_name", args: { display_name: String(selectedPreset()?.display_name) } } as const))
+        : t("providers.panel.generation_new_generation_provider"))}</Text>
       <If when={selectedPreset()}>{(preset) => <View class="gap-2">
         <If when={preset().notes}><Text class="text-sm text-muted-foreground">{preset().notes}</Text></If>
         <If when={preset().homepage}><PanelAction class="self-start" onPress={() => openPresetLink(preset().homepage!)}
-          label={t(["Open provider homepage", "打开服务商主页"])} /></If>
+          label={t("providers.panel.generation_open_provider_homepage")} /></If>
         <If when={preset().signup_url}><PanelAction class="self-start" onPress={() => openPresetLink(preset().signup_url!)}
-          label={t(["Open signup page", "打开注册页面"])} /></If>
+          label={t("providers.panel.generation_open_signup_page")} /></If>
       </View>}</If>
-      {field(["Generation provider name", "生成服务商名称"], () => value().name, (name) => patch({ name }), () => !!value().row || !!selectedPreset())}
+      {field(({ key: "providers.panel.generation_generation_provider_name", args: undefined } as const), () => value().name, (name) => patch({ name }), () => !!value().row || !!selectedPreset())}
       <If when={page().kind === "custom"}>
-        <Text class="text-xs text-muted-foreground">{t(["Use a name that is unique across all generation modalities.", "使用在所有生成模态中唯一的名称。"])}</Text>
+        <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_use_a_name_that_is_unique_across_all")}</Text>
       </If>
-      {field(["Generation provider type", "生成服务商类型"], () => value().type, (type) => patch({ type }), () => !!selectedPreset())}
+      {field(({ key: "providers.panel.generation_generation_provider_type", args: undefined } as const), () => value().type, (type) => patch({ type }), () => !!selectedPreset())}
       <If when={page().kind === "custom" && modality() === "speech"}>
-        <Text class="text-xs text-muted-foreground">{t(["Use the type supported by your speech service, such as openai_tts or elevenlabs.", "使用语音服务支持的类型，例如 openai_tts 或 elevenlabs。"])}</Text>
+        <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_use_the_type_supported_by_your_speech_service")}</Text>
       </If>
-      {field(["Generation API base URL", "生成 API 基础地址"], () => value().endpoint, (endpoint) => patch({ endpoint }))}
+      {field(({ key: "providers.panel.generation_generation_api_base_url", args: undefined } as const), () => value().endpoint, (endpoint) => patch({ endpoint }))}
       <If when={page().kind === "custom"}>
-        <Text class="text-xs text-muted-foreground">{t(["Enter the provider’s API base or a complete operation endpoint.", "输入服务商的 API 基础地址或完整操作端点。"])}</Text>
+        <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_enter_the_provider_s_api_base_or_a")}</Text>
       </If>
       <If when={modality() === "image"}>
-        {field(["Image edit URL", "图像编辑地址"], () => value().editEndpoint, (editEndpoint) => patch({ editEndpoint }))}
-        <Text class="text-xs text-muted-foreground">{t(["Optional endpoint for editing existing images.", "可选，用于编辑已有图像的端点。"])}</Text>
+        {field(({ key: "providers.panel.generation_image_edit_url", args: undefined } as const), () => value().editEndpoint, (editEndpoint) => patch({ editEndpoint }))}
+        <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_optional_endpoint_for_editing_existing_images")}</Text>
       </If>
-      {field(["Generation models", "生成模型"], () => value().models, (models) => patch({ models }))}
-      <Text class="text-xs text-muted-foreground">{t(["Separate model IDs with commas.", "用逗号分隔模型 ID。"])}</Text>
-      <PanelCheck label={t(["Automatic generation timeout", "自动生成超时"])} disabled={locked()}
+      {field(({ key: "providers.panel.generation_generation_models", args: undefined } as const), () => value().models, (models) => patch({ models }))}
+      <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_separate_model_ids_with_commas")}</Text>
+      <PanelCheck label={t("providers.panel.generation_automatic_generation_timeout")} disabled={locked()}
         checked={value().automaticTimeout} change={(checked) => patch({ automaticTimeout: checked })} />
       <If when={value().automaticTimeout}>
-        <Text class="text-xs text-muted-foreground">{t(["Use the configured or provider default timeout.", "使用部署配置或服务商的默认超时。"])}</Text>
+        <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_use_the_configured_or_provider_default_timeout")}</Text>
       </If>
-      <GenerationRange label={t(["Generation timeout", "生成超时（秒）"])}
-        sliderLabel={t(["Generation timeout slider", "生成超时滑块"])} value={value().timeout}
+      <GenerationRange label={t("providers.panel.generation_generation_timeout")}
+        sliderLabel={t("providers.panel.generation_generation_timeout_slider")} value={value().timeout}
         min={10} max={600} step={10} fallback={60} disabled={locked() || value().automaticTimeout}
         onChange={(timeout) => patch({ timeout })} />
-      {field(["Generation API key", "生成 API 密钥"], () => value().key, (key) => patch({ key }), () => false, true)}
-      <If when={value().row?.has_api_key}><Text class="text-sm text-muted-foreground">{t(["An API key is stored. Leave blank to keep it.", "已有保存的 API 密钥。留空可保留原密钥。"])}</Text></If>
-      <PanelCheck label={t(["Enable generation provider", "启用生成服务商"])} disabled={locked()}
+      {field(({ key: "providers.panel.generation_generation_api_key", args: undefined } as const), () => value().key, (key) => patch({ key }), () => false, true)}
+      <If when={value().row?.has_api_key}><Text class="text-sm text-muted-foreground">{t("providers.panel.embedding_providers_an_api_key_is_stored_leave_blank_to")}</Text></If>
+      <PanelCheck label={t("providers.panel.generation_enable_generation_provider")} disabled={locked()}
         checked={value().enabled} change={(checked) => patch({ enabled: checked })} />
       <If when={modality() === "speech" || modality() === "transcription"}>
-        {field(["Generation language", "生成语言"], () => value().language, (language) => patch({ language }))}
+        {field(({ key: "providers.panel.generation_generation_language", args: undefined } as const), () => value().language, (language) => patch({ language }))}
       </If>
       <If when={modality() === "speech"}>
         <If when={voiceState() === "ready"}>
-          <PanelSelect label={t(["Available voices", "可用音色"])} value={value().voice || null}
+          <PanelSelect label={t("providers.panel.generation_available_voices")} value={value().voice || null}
             items={voices().map((voice) => ({ value: voice.id, title: voice.name }))} disabled={locked()}
             onChange={(voice) => { if (voice) patch({ voice }); }} />
         </If>
-        {field(["Default voice", "默认音色"], () => value().voice, (voice) => patch({ voice }))}
-        <GenerationRange label={t(["Voice speed", "语速"])} sliderLabel={t(["Voice speed slider", "语速滑块"])}
+        {field(({ key: "providers.panel.generation_default_voice", args: undefined } as const), () => value().voice, (voice) => patch({ voice }))}
+        <GenerationRange label={t("providers.panel.generation_voice_speed")} sliderLabel={t("providers.panel.generation_voice_speed_slider")}
           value={value().speed} min={0.25} max={4} step={0.25} fallback={1} disabled={locked()}
           onChange={(speed) => patch({ speed })} />
-        <PanelSelect label={t(["Speech output format", "语音输出格式"])} value={value().format}
-          items={[{ value: "", title: t(["Provider default", "服务商默认"]) }, ...speechFormats,
-            ...(value().format && !speechFormats.some((format) => format.value === value().format)
+        <PanelSelect label={t("providers.panel.generation_speech_output_format")} value={value().format}
+          items={[{ value: "", title: t("providers.panel.generation_provider_default") }, ...speechFormats(t),
+            ...(value().format && !speechFormats(t).some((format) => format.value === value().format)
               ? [{ value: value().format, title: value().format }] : [])]}
           disabled={locked()} onChange={(format) => patch({ format: format ?? "" })} />
-        {field(["Voice catalogue URL", "音色目录地址"], () => value().voicesEndpoint, (voicesEndpoint) => patch({ voicesEndpoint }))}
-        <Text class="text-xs text-muted-foreground">{t(["Leave blank to derive the catalogue URL from the API base.", "留空时从 API 基础地址推导音色目录地址。"])}</Text>
+        {field(({ key: "providers.panel.generation_voice_catalogue_url", args: undefined } as const), () => value().voicesEndpoint, (voicesEndpoint) => patch({ voicesEndpoint }))}
+        <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_leave_blank_to_derive_the_catalogue_url_from")}</Text>
         <If when={speechEndpoint(value().type, value().endpoint)}>{(endpoint) => <View class="gap-1">
-          <Text class="text-sm font-medium text-foreground">{t(["Speech endpoint", "语音合成端点"])}</Text>
+          <Text class="text-sm font-medium text-foreground">{t("providers.panel.generation_speech_endpoint")}</Text>
           <Text class="text-xs text-muted-foreground">{endpoint()}</Text>
         </View>}</If>
         <If when={hasStoredVoiceSource(value())}>
           <PanelAction class="self-start" disabled={locked() || voiceState() === "loading"}
-            onPress={() => void loadVoices(value())} label={t(["Load available voices", "加载可用音色"])} />
+            onPress={() => void loadVoices(value())} label={t("providers.panel.generation_load_available_voices")} />
         </If>
         <If when={voiceState() === "loading"}>
-          <Text class="text-xs text-muted-foreground">{t(["Loading voice catalogue…", "正在加载音色目录…"])}</Text>
+          <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_loading_voice_catalogue")}</Text>
         </If>
         <If when={voiceState() === "failed" || voiceState() === "empty"}>
-          <Text class="text-xs text-muted-foreground">{t(["The voice catalogue is unavailable. Enter a voice ID manually.", "音色目录不可用，可手动输入音色 ID。"])}</Text>
+          <Text class="text-xs text-muted-foreground">{t("providers.panel.generation_the_voice_catalogue_is_unavailable_enter_a_voice")}</Text>
         </If>
       </If>
       <View class="flex-row flex-wrap gap-2">
         <PanelAction tone="primary" disabled={locked() || deleting()} onPress={() => saveProvider(value())}
-          label={t(["Save generation provider", "保存生成服务商"])} />
+          label={t("providers.panel.generation_save_generation_provider")} />
         <PanelAction disabled={locked() || deleting() || !value().type.trim()} onPress={() => probe(value())}
-          label={t(["Test generation connection", "测试生成连接"])} />
+          label={t("providers.panel.generation_test_generation_connection")} />
         <If when={value().row}>{(row) => <>
-          <Text class="text-sm text-muted-foreground">{row().config.verified ? t(["Verified", "已验证"]) : t(["Unverified", "未验证"])}</Text>
+          <Text class="text-sm text-muted-foreground">{row().config.verified ? t("providers.panel.embedding_providers_verified") : t("providers.panel.generation_unverified")}</Text>
           <PanelAction disabled={locked() || deleting() || value() !== original ||
             !row().config.verified || !row().config.enabled || row().is_default_for.includes(modality())}
-            onPress={() => changeProvider(row(), false)} label={t(["Set default generation provider", "设为默认生成服务商"])} />
+            onPress={() => changeProvider(row(), false)} label={t("providers.panel.generation_set_default_generation_provider")} />
           <PanelAction tone="danger" disabled={locked() || deleting()} onPress={() => deleting.set(true)}
-            label={t(["Remove generation provider", "删除生成服务商"])} />
+            label={t("providers.panel.generation_remove_generation_provider")} />
         </>}</If>
       </View>
       <If when={deleting() && value().row ? value().row : null}>{(row) =>
-        <PanelDialog title={t([`Remove ${row().name}?`, `删除 ${row().name}？`])}
-          cancel={{ label: t(["Cancel removal", "取消删除"]), run: () => { if (!pending()) deleting.set(false); } }}
-          confirm={{ label: t(["Confirm generation provider removal", "确认删除生成服务商"]), tone: "danger", disabled: locked(),
+        <PanelDialog title={t(({ key: "providers.panel.generation_remove_name", args: { name: String(row().name) } } as const))}
+          cancel={{ label: t("providers.panel.generation_cancel_removal"), run: () => { if (!pending()) deleting.set(false); } }}
+          confirm={{ label: t("providers.panel.generation_confirm_generation_provider_removal"), tone: "danger", disabled: locked(),
             run: () => changeProvider(row(), true) }} />}</If>
     </PanelSection>}</If>
   </View>;
 
   void run(loadPage);
   return <View class="min-h-0 flex-1">
-    <ModelSettingsLayout page="generation" chinese={props.chinese} wide={props.wide} detailOpen={() => page().kind !== "empty"} backDisabled={locked}
-      backLabel={() => t(["Back to generation providers", "返回生成服务商"])}
+    <ModelSettingsLayout page="generation" t={props.t} wide={props.wide} detailOpen={() => page().kind !== "empty"} backDisabled={locked}
+      backLabel={() => t("providers.panel.generation_back_to_generation_providers")}
       onBack={() => navigate(() => { page.set({ kind: "empty" }); applyDraft(null); })} list={list} detail={detail} />
     <If when={status()}>{(message) => <PanelStatus message={(() => {
       const value = message();

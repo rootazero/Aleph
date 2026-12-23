@@ -17,7 +17,7 @@ const hasCode = (error: unknown, code: number) => error instanceof RpcError && e
 const unknownWrite = (error: unknown) => !(error instanceof RpcError)
   || [HOST_UNAVAILABLE, -32603, -32010].includes(error.code);
 
-export function GatewayAcp(props: ModelSettingsPresentation & {
+export function GatewayAcp(props: ModelSettingsPresentation & { chinese: () => boolean;
   sdk: PanelSdk;
   capabilitySettings: CapabilitySettingsModel | null;
 }) {
@@ -365,7 +365,7 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
   const refreshButton = () => <PanelAction class="self-start" disabled={busy() || loading()} onPress={refresh}
     label={t("Refresh ACP settings", "刷新 ACP 设置")} />;
 
-  return <ModelSettingsLayout chinese={props.chinese} wide={props.wide} page="acp"
+  return <ModelSettingsLayout t={props.t} wide={props.wide} page="acp"
     detailOpen={() => !!draft() || !!selectedRow()} onBack={() => openRow()} backDisabled={() => busy() || loading()} list={() => <>
       {activationControls()}
       {refreshButton()}
