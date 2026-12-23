@@ -14,6 +14,13 @@ const terminalEffects = new Set(["pty.spawn", "pty.attach", "pty.input", "pty.re
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Error payloads are part of the third-party module protocol.
+export function communityFailureReply(reason: "identity" | "denied" | "call", failure?: unknown) {
+  if (reason === "identity") return { error: "Panel module identity mismatch" };
+  if (reason === "denied") return { error: "Panel capability denied" };
+  return { error: failure instanceof Error ? failure.message : "Panel call failed" };
+}
+
 export function CommunityModule(props: {
   t: Translator;
   sdk: PanelSdk;
@@ -122,7 +129,7 @@ export function CommunityModule(props: {
           described = true;
           reply({ result: null });
         } else {
-          reply({ error: props.t("operations.panel.panel_module_identity_mismatch") });
+          reply(communityFailureReply("identity"));
         }
         return;
       }
@@ -144,9 +151,9 @@ export function CommunityModule(props: {
         reply({ result: null });
         return;
       }
-      reply({ error: props.t("operations.panel.panel_capability_denied") });
+      reply(communityFailureReply("denied"));
     } catch (error) {
-      reply({ error: error instanceof Error ? error.message : props.t("operations.panel.panel_call_failed") });
+      reply(communityFailureReply("call", error));
     } finally {
       pending.delete(id);
     }

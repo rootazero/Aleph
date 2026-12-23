@@ -53,9 +53,6 @@
     "lines": "行数",
     "log_lines": "日志行数",
     "loading_gateway_logs": "正在加载 Gateway 日志…",
-    "no_log_entries": "没有日志条目。",
-    "panel_module_identity_mismatch": "面板模块标识不匹配",
-    "panel_capability_denied": "面板拒绝了能力请求",
-    "panel_call_failed": "面板调用失败"
+    "no_log_entries": "没有日志条目。"
   }
 }

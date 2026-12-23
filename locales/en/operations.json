@@ -53,9 +53,6 @@
     "lines": "Lines",
     "log_lines": "Log lines",
     "loading_gateway_logs": "Loading Gateway logs…",
-    "no_log_entries": "No log entries.",
-    "panel_module_identity_mismatch": "Panel module identity mismatch",
-    "panel_capability_denied": "Panel capability denied",
-    "panel_call_failed": "Panel call failed"
+    "no_log_entries": "No log entries."
   }
 }

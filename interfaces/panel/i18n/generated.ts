@@ -2704,9 +2704,6 @@ export type Args = {
   "operations.panel.no_runtimes_listed_by_the_gateway": undefined;
   "operations.panel.no_terminal_sessions": undefined;
   "operations.panel.older": undefined;
-  "operations.panel.panel_call_failed": undefined;
-  "operations.panel.panel_capability_denied": undefined;
-  "operations.panel.panel_module_identity_mismatch": undefined;
   "operations.panel.ready": undefined;
   "operations.panel.reconnecting": undefined;
   "operations.panel.refresh_gateway_logs": undefined;
@@ -23462,27 +23459,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Older";
           case "zh-Hans": return "更早记录";
-        }
-        throw new RangeError("Unknown locale");
-      case "operations.panel.panel_call_failed":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Panel call failed";
-          case "zh-Hans": return "面板调用失败";
-        }
-        throw new RangeError("Unknown locale");
-      case "operations.panel.panel_capability_denied":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Panel capability denied";
-          case "zh-Hans": return "面板拒绝了能力请求";
-        }
-        throw new RangeError("Unknown locale");
-      case "operations.panel.panel_module_identity_mismatch":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Panel module identity mismatch";
-          case "zh-Hans": return "面板模块标识不匹配";
         }
         throw new RangeError("Unknown locale");
       case "operations.panel.ready":
