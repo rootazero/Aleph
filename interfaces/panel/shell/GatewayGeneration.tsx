@@ -232,7 +232,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       if (recovered.acknowledged) acknowledgedDraft = restored;
     }
     recovery.current = null;
-    status.set("providers.panel.generation_recovered_unsaved_generation_settings");
+    status.set({ key: "providers.panel.generation_recovered_unsaved_generation_settings", args: undefined });
   }
 
   function applyDraft(next: Draft | null, edited = next) {
@@ -296,7 +296,10 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   function positive(value: string, integer = true) {
     const number = Number(value);
     if (!Number.isFinite(number) || number <= 0 || (integer && !Number.isSafeInteger(number))) {
-      throw new Error(t(integer ? ({ key: "providers.panel.generation_enter_a_positive_whole_number", args: undefined } as const) : ({ key: "providers.panel.generation_enter_a_positive_number", args: undefined } as const)));
+      throw new MessageError(t, {
+        key: integer ? "providers.panel.generation_enter_a_positive_whole_number" : "providers.panel.generation_enter_a_positive_number",
+        args: undefined,
+      });
     }
     return number;
   }
@@ -350,7 +353,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       }
       page.set({ kind: "existing", name });
       applyDraft(fields(confirmed));
-      status.set("providers.panel.generation_generation_provider_saved");
+      status.set({ key: "providers.panel.generation_generation_provider_saved", args: undefined });
     });
   }
 
@@ -418,14 +421,14 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         throw new MessageError(t, ({ key: "providers.panel.generation_could_not_confirm_the_saved_media_settings", args: undefined } as const));
       }
       applyMedia(confirmed);
-      status.set("providers.panel.generation_generated_media_settings_saved");
+      status.set({ key: "providers.panel.generation_generated_media_settings_saved", args: undefined });
     });
   }
 
   function openPresetLink(url: string) {
     void openUrl(url).then(
-      (result) => { if (sdk.active() && !result.opened) status.set("providers.panel.generation_could_not_open_the_provider_link"); },
-      () => { if (sdk.active()) status.set("providers.panel.generation_could_not_open_the_provider_link"); },
+      (result) => { if (sdk.active() && !result.opened) status.set({ key: "providers.panel.generation_could_not_open_the_provider_link", args: undefined }); },
+      () => { if (sdk.active()) status.set({ key: "providers.panel.generation_could_not_open_the_provider_link", args: undefined }); },
     );
   }
 

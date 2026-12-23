@@ -95,7 +95,12 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   const dirty = () => draft() !== original;
   const discard = signal<(() => void) | null>(null);
   const busy = signal<"read" | "save" | "test" | "oauth" | "other" | null>(null);
-  const status = signal<{ text: string | MessageRef; error?: boolean } | null>(null);
+  type ProviderNotice = { text: string | MessageRef | (() => MessageRef); error?: boolean; detail?: string };
+  const status = signal<ProviderNotice | null>(null);
+  const noticeText = ({ text, detail }: ProviderNotice) => {
+    const message = resolveMessage(t, typeof text === "function" ? text() : text);
+    return detail ? `${message} · ${detail}` : message;
+  };
   const catalog = signal<string[]>([]);
   const presets = signal<Preset[] | null>(null);
   const catalogUnavailable = signal(false);
@@ -282,7 +287,8 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       if (!raw) continue;
       const number = Number(raw);
       if (!Number.isFinite(number) || number < 0 || (max !== null && (!Number.isSafeInteger(number) || number < 1 || number > max)) || (key === "top_p" && number > 1)) {
-        throw new Error(t("providers.panel.invalid_field", {field: label(t)}));
+        status.set({ error: true, text: () => ({ key: "providers.panel.invalid_field", args: { field: label(t) } }) });
+        return null;
       }
       limits[key] = number;
     }
@@ -300,6 +306,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       const editing = selected();
       const name = editing?.name ?? value.name.trim();
       const config = buildConfig(value, editing);
+      if (!config) return;
       const receipt = await sdk.invoke(editing ? "providers.update" : "providers.create", { name, config }) as { ok?: boolean } | null;
       if (receipt?.ok !== true) throw new MessageError(t, { key: "providers.panel.providers_provider_write_unconfirmed", args: undefined });
       const [rows, row] = await Promise.all([readList(), readProvider(name), readCatalog()]);
@@ -366,9 +373,13 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       const value = draft();
       if (!value) return;
       const config = buildConfig(value, row);
+      if (!config) return;
       const result = await sdk.invoke("providers.test", { name: row?.name, config }) as { success?: boolean; error?: string } | null;
       if (!active()) return;
-      if (result?.success !== true) throw new Error(`${t("providers.panel.providers_connection_failed")}${result?.error ? ` · ${result.error}` : ""}`);
+      if (result?.success !== true) {
+        status.set({ error: true, text: { key: "providers.panel.providers_connection_failed", args: undefined }, detail: result?.error });
+        return;
+      }
       if (row) {
         const [confirmed, rows] = await Promise.all([readProvider(row.name), readList()]);
         if (!active()) return;
@@ -643,7 +654,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     <ModelSettingsLayout page="providers" t={props.t} wide={props.wide} detailOpen={detailOpen}
       onBack={requestBack} backLabel={backLabel} backDisabled={locked} list={directory} detail={detail} />
     <If when={status()}>{(notice) => <View class="border-t border-border px-6 py-2">
-      <PanelStatus error={notice().error} message={resolveMessage(t, notice().text)} />
+      <PanelStatus error={notice().error} message={noticeText(notice())} />
     </View>}</If>
   </View>;
 }

@@ -3968,11 +3968,12 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.waitFor("label:Secondary provider · Default · Verified");
 });
 
-test("settings providers confirms CRUD and preserves a masked secret", async () => {
+test("i18n_provider_errors_switch settings providers confirms CRUD and preserves a masked secret", async () => {
   const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
     models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number;
     top_p: number; top_k?: number; model_defs: { id: string; max_output_tokens?: number; compat: { vendor_behavior_profile: string } }[] }>();
   const calls: { method: string; params: unknown }[] = [];
+  let refuseProbe = true;
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [...current.values()] }),
     "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
@@ -4005,6 +4006,7 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
       return { ok: true };
     },
     "providers.test": (params) => {
+      if (refuseProbe) return { success: false, error: "Remote <detail> {count}" };
       const row = current.get((params as { name: string }).name)!;
       row.verified = true;
       return { success: true, latency_ms: 12 };
@@ -4044,6 +4046,14 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.clear("label:Provider models");
   expect(app.value("label:Top P")).toBe("0.75");
   await app.clear("label:Top P");
+  await app.type("label:Top P", "1.5");
+  await app.press("Save model provider");
+  await app.waitFor("Invalid Top P.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("Top P（核采样）的值无效。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Invalid Top P.");
+  await app.clear("label:Top P");
   await app.type("label:Top P", "0.8");
   await app.clear("label:Top K");
   await app.type("label:Max Output Tokens", "0");
@@ -4068,6 +4078,13 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
     id: "model-v1", max_output_tokens: 16000, compat: { vendor_behavior_profile: "vendor-fixture" },
   });
   expect(current.get("custom")?.has_api_key).toBe(true);
+  await app.press("Test Connection");
+  await app.waitFor("Connection failed · Remote <detail> {count}");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("连接失败 · Remote <detail> {count}");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Connection failed · Remote <detail> {count}");
+  refuseProbe = false;
   await app.press("Test Connection");
   await app.waitFor("Connection successful");
   await app.press("Refresh provider model catalog");
@@ -4195,7 +4212,7 @@ test("generation on a new installation opens the compact modality directory firs
   await app.waitFor("label:Transcription");
 });
 
-test("generation settings keep modality defaults and stored fields", async () => {
+test("i18n_provider_errors_switch generation settings keep modality defaults and stored fields", async () => {
   const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
     config: { provider_type: "openai_tts", base_url: "https://speech.test/v1", models: ["voice-1"], enabled: true,
       capabilities: ["speech", "audio"], verified: true, timeout_seconds: 700,
@@ -4262,6 +4279,16 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.press("New voice");
   await app.waitFor("text:https://speech.test/v1/audio/speech");
   expect(app.value("label:Generation timeout")).toBe("700");
+  await app.clear("label:Generation timeout");
+  await app.type("label:Generation timeout", "0");
+  await app.press("Save generation provider");
+  await app.waitFor("Enter a positive whole number.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请输入正整数。");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("Enter a positive whole number.");
+  await app.clear("label:Generation timeout");
+  await app.type("label:Generation timeout", "700");
   await app.press("Save generation provider");
   await app.waitFor("Generation provider saved.");
   expect((savedSpeech as { capabilities: string[] }).capabilities).toEqual(["speech", "audio"]);
