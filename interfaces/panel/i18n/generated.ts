@@ -4134,6 +4134,53 @@ export type Args = {
   "teams.panel.workers_shut_down": undefined;
   "teams.panel.workers_shut_down_acp_worker": undefined;
   "teams.panel.workers_the_gateway_did_not_confirm_the_action": undefined;
+  "transcript.panel.after": undefined;
+  "transcript.panel.back": undefined;
+  "transcript.panel.before": undefined;
+  "transcript.panel.cancel_questions": undefined;
+  "transcript.panel.collapse_title": { "title": string };
+  "transcript.panel.continue": undefined;
+  "transcript.panel.done": undefined;
+  "transcript.panel.enter_your_own_answer": undefined;
+  "transcript.panel.exit_full_screen": undefined;
+  "transcript.panel.expand_title": { "title": string };
+  "transcript.panel.failed": undefined;
+  "transcript.panel.hidden_answer": undefined;
+  "transcript.panel.hidden_hunks": { "count": number };
+  "transcript.panel.hide_preview": undefined;
+  "transcript.panel.hide_preview_for_option": { "option": string };
+  "transcript.panel.html_v_revision": { "revision": string };
+  "transcript.panel.image": undefined;
+  "transcript.panel.image_not_loaded": undefined;
+  "transcript.panel.in_progress": undefined;
+  "transcript.panel.invalid_preview": undefined;
+  "transcript.panel.load_more_output": undefined;
+  "transcript.panel.loading_tool_output": undefined;
+  "transcript.panel.mermaid_flowchart_nodes": { "nodes": string };
+  "transcript.panel.mermaid_source_reason": { "reason": string };
+  "transcript.panel.more_lines": { "count": number };
+  "transcript.panel.no_changed_lines": undefined;
+  "transcript.panel.no_output": undefined;
+  "transcript.panel.no_recorded_diff": undefined;
+  "transcript.panel.open_full_screen": undefined;
+  "transcript.panel.output_is_not_available_until_the_call_finishes": undefined;
+  "transcript.panel.output_preview_limited_to_256_kib": undefined;
+  "transcript.panel.preview": undefined;
+  "transcript.panel.preview_option": { "option": string };
+  "transcript.panel.question_index_of_total": { "index": string, "total": string };
+  "transcript.panel.recorded_changes_were_omitted": undefined;
+  "transcript.panel.refresh_questions": undefined;
+  "transcript.panel.retry_output": undefined;
+  "transcript.panel.review_answers": undefined;
+  "transcript.panel.review_your_answers": undefined;
+  "transcript.panel.running": undefined;
+  "transcript.panel.show_full_diff": undefined;
+  "transcript.panel.show_less_diff": undefined;
+  "transcript.panel.status_unknown": undefined;
+  "transcript.panel.submit_answers": undefined;
+  "transcript.panel.tool_output_expired": undefined;
+  "transcript.panel.use_choices": undefined;
+  "transcript.panel.your_answer": undefined;
   "usage.panel.active_tasks": undefined;
   "usage.panel.administrator_access_required": undefined;
   "usage.panel.agent": undefined;
@@ -33301,6 +33348,335 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "The Gateway did not confirm the action. Refresh ACP workers before trying again.";
           case "zh-Hans": return "Gateway 未确认操作。请刷新 ACP Worker 后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.after":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "After";
+          case "zh-Hans": return "更改后";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.back":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back";
+          case "zh-Hans": return "返回";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.before":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Before";
+          case "zh-Hans": return "更改前";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.cancel_questions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel questions";
+          case "zh-Hans": return "取消问答";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.collapse_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Collapse " + String(args["title"]);
+          case "zh-Hans": return "收起" + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.continue":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Continue";
+          case "zh-Hans": return "继续";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.done":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Done";
+          case "zh-Hans": return "完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.enter_your_own_answer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter your own answer";
+          case "zh-Hans": return "输入自己的回答";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.exit_full_screen":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exit full screen";
+          case "zh-Hans": return "退出全屏";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.expand_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Expand " + String(args["title"]);
+          case "zh-Hans": return "展开" + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.hidden_answer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hidden answer";
+          case "zh-Hans": return "已隐藏回答";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.hidden_hunks":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " hidden hunk" : String(args["count"]) + " hidden hunks";
+          case "zh-Hans": return "已隐藏 " + String(args["count"]) + " 个差异块";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.hide_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide preview";
+          case "zh-Hans": return "隐藏预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.hide_preview_for_option":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "option") || typeof args["option"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide preview for " + String(args["option"]);
+          case "zh-Hans": return "隐藏" + String(args["option"]) + "的预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.html_v_revision":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "HTML · v" + String(args["revision"]);
+          case "zh-Hans": return "HTML · 版本 " + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.image":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Image";
+          case "zh-Hans": return "图片";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.image_not_loaded":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Image not loaded";
+          case "zh-Hans": return "图片未加载";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.in_progress":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "In progress";
+          case "zh-Hans": return "进行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.invalid_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid preview";
+          case "zh-Hans": return "预览无效";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.load_more_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load more output";
+          case "zh-Hans": return "加载更多输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.loading_tool_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading tool output…";
+          case "zh-Hans": return "正在加载工具输出…";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.mermaid_flowchart_nodes":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "nodes") || typeof args["nodes"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mermaid flowchart: " + String(args["nodes"]);
+          case "zh-Hans": return "Mermaid 流程图：" + String(args["nodes"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.mermaid_source_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Mermaid source · " + String(args["reason"]);
+          case "zh-Hans": return "Mermaid 源码 · " + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.more_lines":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return (args["count"] === 1) ? String(args["count"]) + " more line" : String(args["count"]) + " more lines";
+          case "zh-Hans": return "另有 " + String(args["count"]) + " 行";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.no_changed_lines":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No changed lines.";
+          case "zh-Hans": return "没有变更行。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.no_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No output.";
+          case "zh-Hans": return "没有输出。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.no_recorded_diff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No recorded diff.";
+          case "zh-Hans": return "没有记录的差异。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.open_full_screen":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open full screen";
+          case "zh-Hans": return "全屏打开";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.output_is_not_available_until_the_call_finishes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Output is not available until the call finishes.";
+          case "zh-Hans": return "调用结束后才可查看输出。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.output_preview_limited_to_256_kib":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Output preview limited to 256 KiB.";
+          case "zh-Hans": return "输出预览上限为 256 KiB。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview";
+          case "zh-Hans": return "预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.preview_option":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "option") || typeof args["option"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview " + String(args["option"]);
+          case "zh-Hans": return "预览" + String(args["option"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.question_index_of_total":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Question " + String(args["index"]) + " of " + String(args["total"]);
+          case "zh-Hans": return "第 " + String(args["index"]) + " 题，共 " + String(args["total"]) + " 题";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.recorded_changes_were_omitted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recorded changes were omitted.";
+          case "zh-Hans": return "已省略记录的变更。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.refresh_questions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh questions";
+          case "zh-Hans": return "刷新问题";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.retry_output":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry output";
+          case "zh-Hans": return "重试加载输出";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.review_answers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review answers";
+          case "zh-Hans": return "检查回答";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.review_your_answers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review your answers";
+          case "zh-Hans": return "检查你的回答";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.show_full_diff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show full diff";
+          case "zh-Hans": return "显示完整差异";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.show_less_diff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show less diff";
+          case "zh-Hans": return "收起差异";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.status_unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Status unknown";
+          case "zh-Hans": return "状态未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.submit_answers":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Submit answers";
+          case "zh-Hans": return "提交回答";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.tool_output_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tool output expired.";
+          case "zh-Hans": return "工具输出已过期。";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.use_choices":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use choices";
+          case "zh-Hans": return "使用选项";
+        }
+        throw new RangeError("Unknown locale");
+      case "transcript.panel.your_answer":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your answer";
+          case "zh-Hans": return "你的回答";
         }
         throw new RangeError("Unknown locale");
       case "usage.panel.active_tasks":

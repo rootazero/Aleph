@@ -2897,7 +2897,7 @@ export function Chat(props: {
         <If when={!fullscreen()}>
           <Scroll class={wideComposer() ? "shrink-0" : plan() || directory.correction() ? "max-h-16 shrink-0" : "max-h-48 shrink-0"} scrollbar>
             <View class="gap-2">
-              <Questionnaire state={clarification} fontFactor={props.fontFactor} />
+              <Questionnaire t={props.t} state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
                 <ExecutionApprovalList t={props.t} state={approvals} />
               </If>

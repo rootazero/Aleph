@@ -365,7 +365,7 @@ export function SheetPane(props: Props) {
         </If>
       </View>
     </If>
-    <If when={preview()}>{p => <WorkbenchPreview html={p().html} revision={p().revision} />}</If>
+    <If when={preview()}>{p => <WorkbenchPreview t={props.t} html={p().html} revision={p().revision} />}</If>
     <If when={preview() ? null : draft.document()}>{doc => <View class="flex-1 min-h-0 gap-2">
       <View class="flex-row flex-wrap gap-1">
         <If when={report}><PanelAction label={t("chat.panel.sheet_editor_save_report")} disabled={draft.status() !== "saving" || busy()} onPress={() => void draft.flush()} /></If>

@@ -5159,6 +5159,74 @@
     "teams.panel.workers_shut_down": {},
     "teams.panel.workers_shut_down_acp_worker": {},
     "teams.panel.workers_the_gateway_did_not_confirm_the_action": {},
+    "transcript.panel.after": {},
+    "transcript.panel.back": {},
+    "transcript.panel.before": {},
+    "transcript.panel.cancel_questions": {},
+    "transcript.panel.collapse_title": {
+      "title": "string"
+    },
+    "transcript.panel.continue": {},
+    "transcript.panel.done": {},
+    "transcript.panel.enter_your_own_answer": {},
+    "transcript.panel.exit_full_screen": {},
+    "transcript.panel.expand_title": {
+      "title": "string"
+    },
+    "transcript.panel.failed": {},
+    "transcript.panel.hidden_answer": {},
+    "transcript.panel.hidden_hunks": {
+      "count": "integer"
+    },
+    "transcript.panel.hide_preview": {},
+    "transcript.panel.hide_preview_for_option": {
+      "option": "string"
+    },
+    "transcript.panel.html_v_revision": {
+      "revision": "string"
+    },
+    "transcript.panel.image": {},
+    "transcript.panel.image_not_loaded": {},
+    "transcript.panel.in_progress": {},
+    "transcript.panel.invalid_preview": {},
+    "transcript.panel.load_more_output": {},
+    "transcript.panel.loading_tool_output": {},
+    "transcript.panel.mermaid_flowchart_nodes": {
+      "nodes": "string"
+    },
+    "transcript.panel.mermaid_source_reason": {
+      "reason": "string"
+    },
+    "transcript.panel.more_lines": {
+      "count": "integer"
+    },
+    "transcript.panel.no_changed_lines": {},
+    "transcript.panel.no_output": {},
+    "transcript.panel.no_recorded_diff": {},
+    "transcript.panel.open_full_screen": {},
+    "transcript.panel.output_is_not_available_until_the_call_finishes": {},
+    "transcript.panel.output_preview_limited_to_256_kib": {},
+    "transcript.panel.preview": {},
+    "transcript.panel.preview_option": {
+      "option": "string"
+    },
+    "transcript.panel.question_index_of_total": {
+      "index": "string",
+      "total": "string"
+    },
+    "transcript.panel.recorded_changes_were_omitted": {},
+    "transcript.panel.refresh_questions": {},
+    "transcript.panel.retry_output": {},
+    "transcript.panel.review_answers": {},
+    "transcript.panel.review_your_answers": {},
+    "transcript.panel.running": {},
+    "transcript.panel.show_full_diff": {},
+    "transcript.panel.show_less_diff": {},
+    "transcript.panel.status_unknown": {},
+    "transcript.panel.submit_answers": {},
+    "transcript.panel.tool_output_expired": {},
+    "transcript.panel.use_choices": {},
+    "transcript.panel.your_answer": {},
     "usage.panel.active_tasks": {},
     "usage.panel.administrator_access_required": {},
     "usage.panel.agent": {},

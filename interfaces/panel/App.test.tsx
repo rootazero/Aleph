@@ -13674,7 +13674,7 @@ test("rereads current guards after advance and ignores a late ask after reconnec
   expect(rpcParams(app, "clarification.resolve").length).toBe(1);
 });
 
-test("keeps later drafts when another panel advances the same questionnaire", async () => {
+test("i18n_transcript_switch keeps later drafts when another panel advances the same questionnaire", async () => {
   let pending = [pendingQuestionnaire()];
   const { handlers } = chatGateway({
     "clarification.pending": () => ({ pending }),
@@ -13688,6 +13688,12 @@ test("keeps later drafts when another panel advances the same questionnaire", as
   await app.press("label:Existing reply");
   await app.press("Continue");
   await app.type("label:Your answer", "secret draft");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:检查回答");
+  await app.waitFor("label:你的回答");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.waitFor("label:Review answers");
+  await app.waitFor("label:Your answer");
   await app.press("Review answers");
   await app.waitFor("Beta, Alpha");
   pending = [pendingQuestionnaire("request-1", 1)];

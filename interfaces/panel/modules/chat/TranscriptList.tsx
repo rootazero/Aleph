@@ -90,7 +90,7 @@ function TranscriptItem(props: {
             <If when={copyStatus()}>{(status) => <Text class="text-xs text-muted-foreground">{status()}</Text>}</If>
           <If when={body()?.role === "assistant"} else={<Text class="text-foreground">{body()?.text}</Text>}>
             <View ref={(node) => bodyRef.set(node)} onLayout={() => props.layoutBody(body()?.key ?? "")}>
-              <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
+              <MessageBody t={props.t} text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
             <If when={body()?.settled_run_id}>
@@ -105,7 +105,7 @@ function TranscriptItem(props: {
         <Text class="border-t border-border py-2 text-muted-foreground">{body()?.text}</Text>
       </If>
     }>
-      <ToolCard row={tool} reader={() => props.reader(tool().key)}
+      <ToolCard t={props.t} row={tool} reader={() => props.reader(tool().key)}
         diff={props.diff}
         focusedReader={() => props.fullscreen() === tool().key}
         bindFullscreen={(ref) => launcherRef.set(ref)}
