@@ -77,11 +77,11 @@
 
 **接口**　消费任务 1 至 3。提供 `Control::invoke(&self, caller: Caller, op: Operation) -> Result<Reply>`、`invoke_rpc(op: Operation) -> Result<Reply>`、`invoke_tool(op: ToolOperation) -> Result<Reply>`，均异步。`Caller` 仅接受受信连接上下文或回合上下文。`ToolOperation` 只含 `Draft` 和本人 `Get`，`Draft` 只构造导航信息，不转换为 `PreviewCreate`。`control::mount(host: &ProjectionHost, control: Arc<Control>) -> Result<CapabilityId>` 注册 Task 能力。`handle_manage(request: JsonRpcRequest) -> JsonRpcResponse` 为异步网关适配器。
 
-- [ ] 写 `preview_is_not_a_grant`、`bound_confirmation`、`control_after_loss_of_access` 和 `duplicate_commit_after_disconnect`。断言 `assert_eq!(reads_before_confirmation, 0)`、`assert_eq!(first_id, replay_id)`、`assert!(tool_cannot_confirm)`。错误账户、连接、内容、过期、操作员代批、旧版本及断线后旧句柄均须拒绝。
-- [ ] 跑 `"${C[@]}" tasks::pr_delegation::control_tests`，确认未实现的本人确认用例失败。
-- [ ] `Caller` 由 Core 根据 `current_session_control_user()`、连接及调用来源构造。预览在原连接保留一次性句柄，绑定规范化操作、主体、会话版本、操作 ID 和 300000 毫秒有效期。确认时串行复核，持久成功后消费。重复操作先核对本人及内容，查询已有结果不再次执行。恢复只能重新确认原范围内当前 Agent，保留预算、限流和截止。撤销永久生效。受限工具仅生成无句柄草稿和读取本人脱敏状态。无确认入口时返回 Panel 导航信息。
-- [ ] 重跑控制用例，加入进度与撤销竞争、错误作用域、旧恢复、同时确认和确认后响应丢失。检查状态查询业务流量为零。
-- [ ] 提交 `feat: 约束本人确认和委托管理能力`。
+- [x] 写 `preview_is_not_a_grant`、`bound_confirmation`、`control_after_loss_of_access` 和 `duplicate_commit_after_disconnect`。断言 `assert_eq!(reads_before_confirmation, 0)`、`assert_eq!(first_id, replay_id)`、`assert!(tool_cannot_confirm)`。错误账户、连接、内容、过期、操作员代批、旧版本及断线后旧句柄均须拒绝。
+- [x] 跑 `"${C[@]}" tasks::pr_delegation::control_tests`，确认未实现的本人确认用例失败。
+- [x] `Caller` 由 Core 根据 `current_session_control_user()`、连接及调用来源构造。预览在原连接保留一次性句柄，绑定规范化操作、主体、会话版本、操作 ID 和 300000 毫秒有效期。确认时串行复核，持久成功后消费。重复操作先核对本人及内容，查询已有结果不再次执行。恢复只能重新确认原范围内当前 Agent，保留预算、限流和截止。撤销永久生效。受限工具仅生成无句柄草稿和读取本人脱敏状态。无确认入口时返回 Panel 导航信息。
+- [x] 重跑控制用例，加入进度与撤销竞争、错误作用域、旧恢复、同时确认和确认后响应丢失。检查状态查询业务流量为零。
+- [x] 提交 `feat: 约束本人确认和委托管理能力`。
 
 ### 任务 5　追踪一次受限读取到实际 MCP 派发
 
