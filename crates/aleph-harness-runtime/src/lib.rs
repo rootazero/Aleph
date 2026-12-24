@@ -6,7 +6,7 @@ pub use agent::*;
 pub use async_trait::async_trait;
 pub use serde_json::Value;
 
-pub use ports::{HarnessPorts, Limit, Turn, TurnError};
+pub use ports::{Limit, Turn, TurnContext, TurnDriver, TurnError, TurnOrder};
 
 pub use tokio_util::sync::CancellationToken;
 
@@ -38,7 +38,7 @@ pub enum Completion {
 pub struct HarnessLoop;
 
 impl HarnessLoop {
-    pub async fn run<P: HarnessPorts + ?Sized>(
+    pub async fn run<P: TurnDriver + ?Sized>(
         &self,
         request: HarnessRunRequest<P::Session>,
         ports: &mut P,
@@ -72,7 +72,12 @@ impl HarnessLoop {
                 break Ok(Completion::HitLimit);
             }
             let turn = ports
-                .turn(&session, counts.iterations, counts.tool_calls, cancel)
+                .advance(TurnContext {
+                    session: &session,
+                    iterations: counts.iterations,
+                    tool_calls: counts.tool_calls,
+                    cancel,
+                })
                 .await;
             match turn {
                 Err(TurnError::TimedOut(elapsed)) => {

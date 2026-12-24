@@ -4,7 +4,6 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
 };
 
 #[derive(Debug)]
@@ -204,6 +203,15 @@ impl<M: Model, T: Tools> Memory<'_, M, T> {
         index: usize,
         cancel: &CancellationToken,
     ) -> Result<Turn<String>, Error> {
+        let turn = self
+            .options
+            .first_turn
+            .checked_add(index)
+            .ok_or(Error::Protocol("turn overflow"))?;
+        let mut order = TurnOrder::default();
+        if !order.model(turn as u64) {
+            return Err(Error::Protocol("unexpected model phase"));
+        }
         let reply = self
             .model
             .respond(Request {
@@ -230,11 +238,9 @@ impl<M: Model, T: Tools> Memory<'_, M, T> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let turn = self
-            .options
-            .first_turn
-            .checked_add(index)
-            .ok_or(Error::Protocol("turn overflow"))?;
+        if !order.tools(turn as u64) {
+            return Err(Error::Protocol("unexpected tools phase"));
+        }
         let results = self
             .tools
             .execute(Batch {
@@ -270,16 +276,19 @@ impl<M: Model, T: Tools> Memory<'_, M, T> {
 }
 
 #[async_trait]
-impl<M: Model, T: Tools> HarnessPorts for Memory<'_, M, T> {
+impl<M: Model, T: Tools> TurnDriver for Memory<'_, M, T> {
     type Session = String;
     type Error = Error;
-    async fn turn(
+    async fn advance(
         &mut self,
-        session: &String,
-        iterations: usize,
-        _: usize,
-        cancel: &CancellationToken,
-    ) -> Result<Turn<String>, TurnError<Error>> {
+        ctx: TurnContext<'_, Self::Session>,
+    ) -> Result<Turn<Self::Session>, TurnError<Self::Error>> {
+        let TurnContext {
+            session,
+            iterations,
+            cancel,
+            ..
+        } = ctx;
         tokio::select! {
             biased;
             _ = cancel.cancelled()=>Err(TurnError::Failed(Error::Cancelled)),
@@ -289,23 +298,4 @@ impl<M: Model, T: Tools> HarnessPorts for Memory<'_, M, T> {
     fn cancelled(&mut self) -> Error {
         Error::Cancelled
     }
-    async fn attach(&mut self, _: &String) -> Option<u64> {
-        None
-    }
-    async fn reset_prompt_boundary(&mut self) {}
-    async fn stall_elapsed(&mut self) -> Option<Duration> {
-        None
-    }
-    async fn record_activity(&mut self) {}
-    async fn tool_errors_in_turn(&mut self, _: &String) -> Result<usize, Error> {
-        Ok(0)
-    }
-    async fn warn_consecutive_failures(&mut self, _: &String) {}
-    fn hit_limit(&mut self) -> bool {
-        false
-    }
-    async fn has_unanswered_user_message(&mut self, _: &String) -> bool {
-        false
-    }
-    async fn finish_limit(&mut self, _: &String, _: usize, _: Limit, _: &CancellationToken) {}
 }

@@ -627,8 +627,8 @@ impl AgentHarness {
             )))
         };
         let mut originals_only = false;
+        let mut order = aleph_harness_runtime::TurnOrder::default();
         let assemble = RequestAssembly::run(service, session_id, async |assembly| {
-            let mut admitted = false;
             let mut compacted = false;
             loop {
                 if parent_cancel.is_cancelled() {
@@ -788,7 +788,7 @@ impl AgentHarness {
                         guard.note_compaction_effect(&messages, system_prompt, budget_tool_tokens);
                     }
                 }
-                if !admitted {
+                if order.ready() {
                     self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
                         iteration: iterations,
                         state: crate::harness::trace::LoopTraceState::Think,
@@ -796,7 +796,9 @@ impl AgentHarness {
                     if let Some(gate) = gate {
                         gate.wait(TurnPhase::Model, parent_cancel).await?;
                     }
-                    admitted = true;
+                    if !order.model(iterations as u64) {
+                        return Err(failed(anyhow::anyhow!("unexpected model phase")));
+                    }
                 }
                 // The summary and phase gate can both race input or policy changes.
                 if !assembly
@@ -1198,18 +1200,23 @@ impl AgentHarness {
             }
             (Stop, verdict_metrics, TurnStep::done())
         } else {
-            if let Some(gate) = gate {
-                if let Err(error) = gate.wait(TurnPhase::Tools, parent_cancel).await {
-                    let pending = response
-                        .tool_calls
-                        .into_iter()
-                        .map(|call| call.id)
-                        .collect();
-                    let reason = "the tool phase ended before this call started";
-                    self.close_unexecuted_tool_uses(session_id, turn_id, pending, reason)
-                        .await;
-                    return Err(error);
-                }
+            let admission = if !order.tools(iterations as u64) {
+                Err(failed(anyhow::anyhow!("unexpected tools phase")))
+            } else if let Some(gate) = gate {
+                gate.wait(TurnPhase::Tools, parent_cancel).await
+            } else {
+                Ok(())
+            };
+            if let Err(error) = admission {
+                let pending = response
+                    .tool_calls
+                    .into_iter()
+                    .map(|call| call.id)
+                    .collect();
+                let reason = "the tool phase ended before this call started";
+                self.close_unexecuted_tool_uses(session_id, turn_id, pending, reason)
+                    .await;
+                return Err(error);
             }
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
                 iteration: iterations,
