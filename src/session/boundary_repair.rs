@@ -357,6 +357,7 @@ pub(crate) fn settlement_without_output(
 ) -> Option<String> {
     let status = match settlement {
         ToolExecutionSettlement::Succeeded => "the execution owner observed success",
+        ToolExecutionSettlement::ReadOnlyFailed => "the read-only handler reported failure",
         ToolExecutionSettlement::Failed => {
             "the execution owner observed failure; side effects may have landed"
         }

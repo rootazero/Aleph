@@ -64,6 +64,8 @@ pub enum ReplayAttestation {
 pub enum ToolExecutionSettlement {
     Succeeded,
     Failed,
+    /// A canonical, audited read failed without a mutable operation.
+    ReadOnlyFailed,
     AuthorizationRefusedBeforeEntry,
     Cancelled,
     OutcomeUnknown,
@@ -254,6 +256,14 @@ impl<'a> ToolExecutionEvidence<'a> {
             ToolExecutionState::Unknown
         } else {
             self.state()
+        }
+    }
+
+    pub(crate) fn active_attempt(&self) -> Option<Uuid> {
+        self.check_tracking().ok()?;
+        match self.attempt {
+            Some((attempt, None)) if !self.delivered => Some(attempt.attempt_id),
+            _ => None,
         }
     }
 

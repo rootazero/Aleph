@@ -966,7 +966,7 @@ async fn no_forced_recovery_order() {
     assert_eq!(
         state,
         TurnState::Continue,
-        "tool failure must keep the loop alive — the persistence hint is consumed next turn"
+        "tool failure must keep the loop alive so the model can decide how to recover"
     );
 
     let events = session.snapshot().await;

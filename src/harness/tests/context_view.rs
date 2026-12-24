@@ -800,7 +800,7 @@ async fn check_projection(retry: RetryProbe) {
             ),
         )
         .await;
-        result.unwrap();
+        assert_eq!(result.unwrap().executed, 0);
         assert!(!harness.has_unanswered_user_message(&id).await);
         let builtin = mode == ContextMode::BuiltinAllowed && retry != RetryProbe::Empty;
         let automatic = builtin || replace;
@@ -1750,7 +1750,7 @@ async fn check_screened_window(grace: bool, stale: bool) {
                 )
                 .await;
         } else {
-            harness
+            let step = harness
                 .run_turn_internal(
                     &id,
                     &mut ReceiptCallback(None),
@@ -1761,6 +1761,7 @@ async fn check_screened_window(grace: bool, stale: bool) {
                 )
                 .await
                 .unwrap();
+            assert_eq!(step.executed, 0);
         }
     })
     .await;

@@ -17,9 +17,7 @@ use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolRe
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// A File-family tool, so the ladder has a rung to name: an `Execution`
-/// failure of `file_read` is answered with `switch=file_ops`. `Some(error)`
-/// makes it fail with that error; `None` returns the file's content.
+/// Return file content or the configured execution error.
 struct FileRead(Option<&'static str>);
 
 #[async_trait::async_trait]
@@ -202,10 +200,9 @@ async fn a_block_line_is_a_policy_refusal() {
     assert_blocked(&format!("echo 'block: {reason}'"), reason).await;
 }
 
-/// The control: a genuine execution failure (no hook) keeps the kind its
-/// error text says and the ladder hint that goes with it.
+/// Preserve the error classification without prescribing recovery.
 #[tokio::test]
-async fn a_genuine_execution_failure_keeps_its_kind_and_its_hint() {
+async fn a_genuine_execution_failure_keeps_its_kind() {
     let err = service(FileRead(Some("HTTP 404 page not found")), Vec::new())
         .execute("file_read", json!({ "path": "missing.txt" }))
         .await

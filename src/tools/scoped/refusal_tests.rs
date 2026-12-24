@@ -28,7 +28,7 @@ use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolRe
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// A File-family tool, so the ladder has a rung to name (`switch=file_ops`).
+/// A file tool whose failure and confirmation requirements are configurable.
 /// `fail`: the error it fails with; `None` succeeds. `confirm`: declares its
 /// own confirmation gate.
 struct FileTool {
@@ -112,12 +112,14 @@ impl ApprovalRequester for Person {
 fn service(tool: FileTool, hooks: Vec<HookConfig>) -> ScopedToolService {
     let mut registry = LoopToolRegistry::new();
     registry.register(Box::new(tool));
-    ScopedToolService::new(Arc::new(registry), BTreeSet::new())
-        .with_hook_executor(Arc::new(HookExecutor::new(hooks)), "test-session")
+    ScopedToolService::new(Arc::new(registry), BTreeSet::new()).with_hook_executor(
+        Arc::new(HookExecutor::new(hooks)),
+        uuid::Uuid::new_v4().to_string(),
+    )
 }
 
 /// What the model reads for a failed call: `compose_tool_error_msg`'s
-/// `Display` + persistence hint (the harness fn is private; see
+/// `Display` + error facts (the harness fn is private; see
 /// `hook_block_tests`).
 fn model_facing(err: &ToolError, tool: &str) -> String {
     format!("{err}{}", error_facts(err, tool))
@@ -150,6 +152,38 @@ fn assert_refusal(err: &ToolError, tool: &str, says: &[&str], marker: &Path) {
 }
 
 // -- (A) refusals at the dispatch seam ---------------------------------------
+
+#[tokio::test]
+async fn cancellation_withdraws_a_pending_confirmation_before_entry() {
+    struct Pending(CancellationToken);
+    #[async_trait::async_trait]
+    impl ApprovalRequester for Pending {
+        async fn request_approval(&self, _: &ApprovalAction) -> ApprovalResponse {
+            self.0.cancel();
+            std::future::pending().await
+        }
+    }
+    let cancel = CancellationToken::new();
+    let tools = service(
+        FileTool {
+            name: "file_write",
+            fail: None,
+            confirm: true,
+        },
+        vec![],
+    )
+    .with_confirmation(Arc::new(Pending(cancel.clone())));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tools.execute_with_cancel("file_write", json!({"path": "a.txt"}), cancel),
+    )
+    .await
+    .expect("a stopped call must not wait for a human");
+    assert!(
+        matches!(result, Err(ToolError::Cancelled { .. })),
+        "{result:?}"
+    );
+}
 
 #[tokio::test]
 async fn a_card_the_person_declined_is_a_policy_refusal_whatever_they_wrote() {

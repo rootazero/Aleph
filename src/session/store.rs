@@ -933,6 +933,15 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
             ON session_events(session_id, json_extract(payload_json,'$.attempt.target.name'))
             WHERE event_type = 'tool_execution_admitted';
 
+        CREATE INDEX IF NOT EXISTS idx_session_attempt_settlement
+            ON session_events(session_id, turn_id, json_extract(payload_json,'$.attempt_id'),
+                json_extract(payload_json,'$.key.call_id'), json_extract(payload_json,'$.settlement'), seq)
+            WHERE event_type = 'tool_execution_settled' AND json_valid(payload_json);
+
+        CREATE INDEX IF NOT EXISTS idx_session_result_delivery
+            ON session_events(session_id, turn_id, json_extract(payload_json,'$.call_id'), seq)
+            WHERE event_type = 'tool_result' AND json_valid(payload_json);
+
         CREATE INDEX IF NOT EXISTS idx_session_events_subagent_child
             ON session_events(COALESCE(json_extract(payload_json, '$.child_id.ephemeral_id'),
                 json_extract(payload_json, '$.child_id.subagent_id')))
@@ -2047,26 +2056,33 @@ fn unresolved_operation(
     conn: &Connection,
     session: &str,
     attempt: &tool_execution::ToolExecutionAttempt,
+    parent: Option<&ToolExecutionKey>,
 ) -> Result<bool, SessionError> {
     use tool_execution::ToolExecutionInputEvidence::PublicJson;
     let mut stmt = conn.prepare_cached(
-        "SELECT a.seq, a.created_at, a.payload_json
+        "SELECT a.seq, a.created_at, a.payload_json, EXISTS (
+             SELECT 1 FROM session_events r INDEXED BY idx_session_attempt_settlement
+             WHERE r.session_id = a.session_id AND r.turn_id = a.turn_id
+               AND r.event_type = 'tool_execution_settled' AND json_valid(r.payload_json)
+               AND json_extract(r.payload_json,'$.attempt_id') = json_extract(a.payload_json,'$.attempt.attempt_id')
+               AND json_extract(r.payload_json,'$.settlement') IN ('outcome_unknown','failed','cancelled')
+         )
          FROM session_events a
          WHERE a.session_id = ?1 AND a.event_type = 'tool_execution_admitted'
            AND json_extract(a.payload_json,'$.attempt.target.name') = ?2
            AND NOT EXISTS (
-             SELECT 1 FROM session_events s INDEXED BY idx_session_events_session_turn
+             SELECT 1 FROM session_events s INDEXED BY idx_session_attempt_settlement
              WHERE s.session_id = a.session_id AND s.turn_id = a.turn_id
-               AND s.event_type = 'tool_execution_settled'
+               AND s.event_type = 'tool_execution_settled' AND json_valid(s.payload_json)
                AND json_extract(s.payload_json,'$.attempt_id') = json_extract(a.payload_json,'$.attempt.attempt_id')
                AND json_extract(s.payload_json,'$.key.call_id') = json_extract(a.payload_json,'$.key.call_id')
-               AND (json_extract(s.payload_json,'$.settlement') = 'authorization_refused_before_entry'
-                 OR (json_extract(s.payload_json,'$.settlement') = 'succeeded' AND NOT EXISTS (
-                   SELECT 1 FROM session_events e INDEXED BY idx_session_events_session_turn
+               AND (json_extract(s.payload_json,'$.settlement') IN ('authorization_refused_before_entry','read_only_failed')
+                 OR (json_extract(s.payload_json,'$.settlement') = 'succeeded' AND EXISTS (
+                   SELECT 1 FROM session_events e INDEXED BY idx_session_result_delivery
                    WHERE e.session_id = a.session_id AND e.turn_id = a.turn_id
-                     AND e.event_type = 'tool_error'
+                     AND e.event_type = 'tool_result' AND json_valid(e.payload_json)
+                     AND e.seq > s.seq
                      AND json_extract(e.payload_json,'$.call_id') = json_extract(a.payload_json,'$.key.call_id')
-                     AND json_extract(e.payload_json,'$.delivery_unavailable') = 1
                  )))
            )"
     ).map_err(recovery_sql_error)?;
@@ -2075,17 +2091,28 @@ fn unresolved_operation(
         .map_err(recovery_sql_error)?;
     while let Some(row) = rows.next().map_err(recovery_sql_error)? {
         let payload: String = row.get(2).map_err(recovery_sql_error)?;
-        let prior = match decode_row(
+        let (prior_key, prior) = match decode_row(
             row.get(0).map_err(recovery_sql_error)?,
             row.get(1).map_err(recovery_sql_error)?,
             &payload,
         ) {
             DecodedRow::Event(SessionEventRecord {
-                event: SessionEvent::ToolExecutionAdmitted { attempt, .. },
+                event: SessionEvent::ToolExecutionAdmitted { key, attempt, .. },
                 ..
-            }) => attempt,
+            }) => (key, attempt),
             _ => return Err(tool_execution::refused("invalid operation evidence")),
         };
+        // A facade can delegate to its own capability. Only the direct, still
+        // active parent is part of this dispatch. Siblings remain independent.
+        if Some(&prior_key) == parent {
+            let (rows, retired) = read_execution_rows(conn, session, &prior_key)?;
+            if !retired
+                && ToolExecutionEvidence::from_rows(&rows).active_attempt()
+                    == Some(prior.attempt_id)
+            {
+                continue;
+            }
+        }
         // A fresh authorized invocation may use the same trusted replay contract.
         if matches!(
             &attempt.replay,
@@ -2094,6 +2121,7 @@ fn unresolved_operation(
                     | tool_execution::ReplayAttestation::V2 { .. }
             )
         ) && attempt.replay == prior.replay
+            && row.get::<_, bool>(3).map_err(recovery_sql_error)?
             && matches!((&prior.input, &attempt.input), (PublicJson(a), PublicJson(b)) if a == b)
         {
             continue;
@@ -3151,7 +3179,14 @@ impl SessionEventStore for SqliteEventStore {
                 return Ok(ToolExecutionAppend::AlreadyRecorded);
             }
             if let SessionEvent::ToolExecutionAdmitted { attempt, .. } = event {
-                if unresolved_operation(&tx, &session_key, attempt)? {
+                let parent = rows.iter().find_map(|row| match &row.event {
+                    SessionEvent::ToolExecutionTracked {
+                        parent: Some(parent),
+                        ..
+                    } if parent.turn_id == key.turn_id => Some(parent),
+                    _ => None,
+                });
+                if unresolved_operation(&tx, &session_key, attempt, parent)? {
                     return Ok(ToolExecutionAppend::ReplayBlocked);
                 }
             }
@@ -5033,7 +5068,7 @@ mod tests {
     // -----------------------------------------------------------------------
     // SqliteEventStore tests
     use crate::routing::session_key::SessionKey;
-    use crate::session::events::{now_ms, MessageContent, ToolOutput, TurnTrigger};
+    use crate::session::events::{now_ms, MessageContent, TurnTrigger};
 
     fn make_store() -> SqliteEventStore {
         let conn = Connection::open_in_memory().unwrap();
@@ -5260,7 +5295,8 @@ mod tests {
                 call_id: "reused".into(),
             },
             "safe_tool",
-            serde_json::json!({}),
+            // Reuse the transport ID across turns, not the unresolved operation.
+            serde_json::json!({"request": turn_id}),
             ToolCallIdentity {
                 replay_contract_fingerprint: Some(
                     ReplayContractFingerprint::parse(&format!("v1:{}", "a".repeat(64))).unwrap(),
