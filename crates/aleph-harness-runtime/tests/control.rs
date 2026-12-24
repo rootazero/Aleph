@@ -18,6 +18,7 @@ struct Script {
     warnings: usize,
     followup: bool,
     unreadable_tail: bool,
+    history: Vec<u8>,
 }
 
 #[async_trait]
@@ -48,6 +49,9 @@ impl HarnessPorts for Script {
         _tool_calls: usize,
         _cancel: &CancellationToken,
     ) -> Result<Turn<Self::Session>, TurnError<Self::Error>> {
+        if !self.history.is_empty() {
+            std::hint::black_box(self.history.iter().fold(0u64, |n, b| n + *b as u64));
+        }
         Ok(self.turns.pop_front().expect("ran an unexpected turn"))
     }
 
@@ -79,6 +83,45 @@ impl HarnessPorts for Script {
         _cancel: &CancellationToken,
     ) {
         self.limits.push(reason);
+    }
+}
+
+#[tokio::test]
+#[ignore = "release timing via qa/harness/benchmark.py"]
+async fn measure_control() {
+    for (case, steps, bytes) in [
+        ("answer", 0, 0),
+        ("tool", 1, 0),
+        ("retry", 2, 0),
+        ("many", 32, 0),
+        ("history", 1, 131072),
+    ] {
+        for i in 0..1100 {
+            let mut script = Script {
+                history: vec![42; bytes],
+                ..Default::default()
+            };
+            for j in 0..steps {
+                let failed = case == "retry" && j == 0;
+                script
+                    .turns
+                    .push_back(next(usize::from(!failed), false, None));
+                script.errors.push_back(usize::from(failed));
+            }
+            script.turns.push_back(Turn::Done);
+            let cancel = CancellationToken::new();
+            let start = std::time::Instant::now();
+            let out = HarnessLoop
+                .run(request(), &mut script, &cancel)
+                .await
+                .unwrap();
+            let ns = start.elapsed().as_nanos();
+            assert_eq!(out.iterations, steps);
+            assert_eq!(out.result, Ok(Completion::Completed));
+            if i >= 100 {
+                println!("sample {case} {ns} {steps}");
+            }
+        }
     }
 }
 
