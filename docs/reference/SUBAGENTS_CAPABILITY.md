@@ -27,6 +27,8 @@ Ordinary parallel tasks can delegate directly. Explicit user workflows use the s
 
 前台子运行遵循父 Run 的生命周期，后台子运行归根 Session。后台工具发出持久化启动意图并登记子运行后，由 tracker 持有取消令牌。显式停止根 Session 也会停止它名下已登记的子运行。Core 持有会话、模型、工具和持久化权限。Companion 通过受限的类型化回调运行共享 Harness 控制循环。Core 验证回调对应的代际、子运行句柄和操作，继续使用原有会话授权、路由和工具策略。
 
+子进程的 `WorkerPorts` 和本地 `NativeControl` 都实现 `TurnDriver`。协议仍为 v1，工具请求必须对应刚才的模型回合。消息正文和执行回执留在 Core，子进程不能通过重复阶段或更换回合取得执行权。见 [阶段测试](../../crates/aleph-subagents-provider/tests/harness_ports.rs)。
+
 The parent Run owns foreground children. The root Session owns background children. After a background tool dispatch records its intent and registers its child, the tracker owns its cancellation token. An explicit stop on the root Session cancels its registered children. Core retains authority over sessions, models, tools, and persistence. The companion drives the shared Harness control loop through typed callbacks. Core checks the generation, child handle, and operation and applies the existing session authorization, routing, and tool policies.
 
 | 职责 / Responsibility | 实现 / Implementation |

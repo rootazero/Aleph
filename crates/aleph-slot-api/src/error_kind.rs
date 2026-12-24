@@ -16,18 +16,9 @@
 
 use crate::tool::{RefusedBy, ToolError};
 
-/// Synthetic `ToolError::Execution` cause emitted when cross-batch dedup
-/// refuses an identical repeat of a previously-failed `(name, args)` call.
-/// Shared by the serial and parallel dispatch paths so the two can never drift.
-///
-/// It names no next move: the earlier failure may have been a refusal (a
-/// policy hook, a person), and "try a different tool" is the route around
-/// it. The earlier error — already in the transcript — carries whatever hint
-/// its own kind admits. `tools::error_kind` recognises this cause by equality
-/// (kind `repeated`), so it must stay lowercase.
-///
-/// Moved verbatim from `src/thinker/nudges.rs` as part of the P0 Task 2
-/// tool-contract closure; the old Core path re-exports this definition.
+/// Stable cause from earlier hosts that refused a repeated call by name and
+/// arguments. Preserve it for recorded errors and external consumers. Current
+/// Core checks execution evidence and authorization independently of this tag.
 pub const CROSS_BATCH_REFUSED_CAUSE: &str = "this exact call already failed earlier in the run \
      and was not run again; the earlier error stands — read it before deciding what to do next";
 
@@ -70,12 +61,7 @@ pub enum ToolErrorKind {
     /// dispatch held the call back because its concurrency claim changed after
     /// it was scheduled. Says nothing about the call — nobody judged it.
     Cancelled,
-    /// The harness refused an identical repeat of a call that already failed
-    /// with a non-retryable error this run (`CROSS_BATCH_REFUSED_CAUSE`); the
-    /// call did not run. The earlier failure's kind is the one that means
-    /// something, and this error does not carry it — the per-call hint cannot
-    /// see it (no ladder here: the earlier error already had whatever hint its
-    /// own kind admitted), the run summary looks it up in the event log.
+    /// A legacy host refused a repeat. This tag conveys no execution authority.
     Repeated,
     /// Fallback when no other classifier matched. Treat as opaque —
     /// the LLM should switch methods rather than blindly retry.
@@ -138,10 +124,8 @@ impl ToolErrorKind {
         )
     }
 
-    /// Whether the model may be pointed at another route after a failure of
-    /// this kind — the one question both ladder surfaces ask:
-    /// `fallback_registry::render_persistence_hint` (per call) and
-    /// `attempt_summary::aggregate_failures` (per run).
+    /// Compatibility predicate for clients offering optional recovery hints.
+    /// Core reports error facts and leaves route selection to the model.
     ///
     /// `false` for a call nobody judged (`Cancelled`), for a call that was
     /// refused (`Permission`) and for a refused repeat whose own kind is
@@ -428,9 +412,7 @@ mod tests {
     /// The superset relationship `ToolError::kind`'s doc asserts, made
     /// checkable.
     ///
-    /// (The Core-coupled `a_cancelled_call_is_not_a_verdict_on_the_call`
-    /// test — it exercises `fallback_registry::render_persistence_hint` —
-    /// stays in the Core `src/tools/error_kind.rs` shim's test module.)
+    /// Core rendering is tested separately in `src/tools/error_kind.rs`.
     ///
     /// It matters because the two classifications feed opposite advice at the
     /// same moment: the tool layer silently respins anything `is_retryable`,

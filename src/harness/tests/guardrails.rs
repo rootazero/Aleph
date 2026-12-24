@@ -1547,7 +1547,8 @@ async fn a_rewrite_refused_by_failure_memory_still_serializes_the_group() {
         tools.clone(),
         registry,
     ));
-    harness.record_failure(
+    harness.record_pending(
+        &sample_session_id(),
         "file_write".into(),
         crate::harness::agent::canonical_json_string(
             &serde_json::json!({ "path": "/data/masked.md" }),

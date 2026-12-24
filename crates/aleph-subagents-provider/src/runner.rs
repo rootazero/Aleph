@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use aleph_harness_runtime::{
-    Completion, HarnessLoop, HarnessPorts, HarnessRunRequest, Limit, Turn, TurnError,
+    Completion, HarnessLoop, HarnessRunRequest, Limit, Turn, TurnDriver, TurnError,
 };
 use aleph_protocol::subagents_provider::{
     ChildHandle, ChildOutcome, HarnessCompletion, HarnessLimit, HarnessOperation, HarnessReply,
@@ -164,7 +164,7 @@ impl WorkerPorts<'_> {
 }
 
 #[async_trait]
-impl HarnessPorts for WorkerPorts<'_> {
+impl TurnDriver for WorkerPorts<'_> {
     type Session = String;
     type Error = ProviderFault;
 
@@ -216,13 +216,17 @@ impl HarnessPorts for WorkerPorts<'_> {
         ProviderFault::Cancelled
     }
 
-    async fn turn(
+    async fn advance(
         &mut self,
-        session: &String,
-        iterations: usize,
-        tools: usize,
-        _cancel: &CancellationToken,
-    ) -> Result<Turn<String>, TurnError<ProviderFault>> {
+        ctx: aleph_harness_runtime::TurnContext<'_, Self::Session>,
+    ) -> Result<Turn<Self::Session>, TurnError<Self::Error>> {
+        let aleph_harness_runtime::TurnContext {
+            session,
+            iterations,
+            tool_calls: tools,
+            ..
+        } = ctx;
+        let mut order = aleph_harness_runtime::TurnOrder::default();
         let mut reply = self
             .exchange(HarnessOperation::BeginTurn {
                 session: session.clone(),
@@ -232,12 +236,18 @@ impl HarnessPorts for WorkerPorts<'_> {
             .await
             .map_err(TurnError::Failed)?;
         if let HostResult::Harness(HarnessReply::Turn(TurnPhase::Model { turn })) = reply {
+            if !order.model(turn) {
+                return Err(TurnError::Failed(unexpected_reply()));
+            }
             reply = self
                 .exchange(HarnessOperation::InvokeModel { turn })
                 .await
                 .map_err(TurnError::Failed)?;
         }
         if let HostResult::Harness(HarnessReply::Turn(TurnPhase::Tools { turn })) = reply {
+            if !order.tools(turn) {
+                return Err(TurnError::Failed(unexpected_reply()));
+            }
             reply = self
                 .exchange(HarnessOperation::ExecuteTools { turn })
                 .await

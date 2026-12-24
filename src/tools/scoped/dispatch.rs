@@ -1138,7 +1138,7 @@ impl ScopedToolService {
         self.check_shell_ingress(name, is_shell_invocation(name, &input))
             .await?;
         // Config-tier authorization gate — suspended for live operator approval.
-        let mut approved_by_operator_gate = self.check_operator_gate(name, &input).await?;
+        let mut approved_by_operator_gate = self.check_operator_gate(name, &input, &cancel).await?;
 
         // Confirmation gate — user-approval for destructive / gated tools.
         // Skipped entirely when the operator gate above already approved this
@@ -1152,7 +1152,13 @@ impl ScopedToolService {
         // after an "allow once".
         let authorized = approved_by_operator_gate
             || self
-                .check_confirmation_gate(name, &input, approved_by_operator_gate, descriptor)
+                .check_confirmation_gate(
+                    name,
+                    &input,
+                    approved_by_operator_gate,
+                    descriptor,
+                    &cancel,
+                )
                 .await?;
 
         // Fire pre-hook (legacy observational decorator removed — extension
@@ -1163,7 +1169,7 @@ impl ScopedToolService {
         // is wired or when no hooks match the event. Runs BEFORE routing so a
         // blocked call never reaches the retry pipeline.
         let (effective_input, mut pre_hook_contexts, _hook_authorized) = match self
-            .run_before_tool_hooks(name, input.clone(), authorized)
+            .run_before_tool_hooks(name, input.clone(), authorized, &cancel)
             .await
         {
             Ok(outcome) => outcome,
@@ -1214,7 +1220,9 @@ impl ScopedToolService {
                 )
                 .await?;
             }
-            approved_by_operator_gate = self.check_operator_gate(name, &effective_input).await?;
+            approved_by_operator_gate = self
+                .check_operator_gate(name, &effective_input, &cancel)
+                .await?;
             // A hook's prior question does not authorize rewritten arguments against
             // system safety floors or destructive-argument confirmation gates.
             // Only true operator authorization can bypass confirmation.
@@ -1223,6 +1231,7 @@ impl ScopedToolService {
                 &effective_input,
                 approved_by_operator_gate,
                 descriptor,
+                &cancel,
             )
             .await?;
         }
@@ -1252,6 +1261,7 @@ impl ScopedToolService {
                 &effective_input,
                 approved_by_operator_gate,
                 descriptor,
+                &cancel,
             )
             .await?;
         }
@@ -1554,7 +1564,12 @@ impl ScopedToolService {
     /// Returns `Ok(true)` when the operator approved this specific call
     /// (skipping the subsequent confirmation gate), or `Ok(false)` when the
     /// gate isn't applicable (operator device / non-gated tool).
-    async fn check_operator_gate(&self, name: &str, input: &Value) -> Result<bool, ToolError> {
+    async fn check_operator_gate(
+        &self,
+        name: &str,
+        input: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ToolError> {
         if !crate::gateway::method_authz::tool_requires_operator(name) {
             return Ok(false);
         }
@@ -1576,7 +1591,8 @@ impl ScopedToolService {
                 let rule = super::gate_chain::GateRule::OperatorRequired;
                 let action = ApprovalAction::for_tool_call(name, input, rule.reason(name))
                     .gated_by(rule.id());
-                self.confirm_with_memory(&req, &action, input).await?;
+                self.confirm_with_memory(&req, &action, input, cancel)
+                    .await?;
                 Ok(true)
             }
             // Fail closed *and* on the record. This branch refuses without ever
@@ -1650,6 +1666,7 @@ impl ScopedToolService {
         input: &Value,
         approved_by_operator_gate: bool,
         descriptor: Option<&ToolCapabilityDescriptor>,
+        cancel: &CancellationToken,
     ) -> Result<bool, ToolError> {
         self.check_shell_ingress(name, is_shell_invocation(name, input))
             .await?;
@@ -1687,7 +1704,8 @@ impl ScopedToolService {
                 let action = ApprovalAction::for_tool_call(name, input, rule.reason(name))
                     .offering(offered)
                     .gated_by(rule.id());
-                self.confirm_with_memory(requester, &action, input).await?;
+                self.confirm_with_memory(requester, &action, input, cancel)
+                    .await?;
                 Ok(true)
             }
             // The confirm-gate twin of the branch above: refused without asking
@@ -1805,9 +1823,7 @@ impl ScopedToolService {
                     // `cancel.is_cancelled() == true` means cancel fired in
                     // the same instant the tool genuinely failed, and the
                     // real verdict is the tool's — not the run's. Rewriting
-                    // the real verdict to `Cancelled` would (a) ban the call
-                    // for the rest of the run in the cross-batch memo and
-                    // (b) hand the model an empty persistence hint.
+                    // the real verdict to `Cancelled` would hide the failure.
                     //
                     // The matcher accepts both spellings ("cancelled" UK,
                     // "canceled" US) and ignores trailing punctuation /
@@ -2090,6 +2106,7 @@ impl ScopedToolService {
             });
             let journal = journal.map(|journal| {
                 use crate::builtin_tools::runtime_control::MemoryRuntimeStatusTool;
+                let journal = journal.with_canonical_descriptor(&entry.descriptor);
                 if !MemoryRuntimeStatusTool::owns_replay_contract(&entry.descriptor, &input)
                     || crate::identity::current_actor().is_some()
                     || self
@@ -2703,6 +2720,7 @@ impl ScopedToolService {
         requester: &Arc<dyn ApprovalRequester>,
         action: &ApprovalAction,
         input: &Value,
+        cancel: &CancellationToken,
     ) -> Result<(), ToolError> {
         let name = action.tool_name.as_str();
         let once = self.shell_requires_once(name, input);
@@ -2910,11 +2928,6 @@ impl ScopedToolService {
         } else {
             crate::session::events::ParkReason::Approval
         };
-        self.record_parked(name, reason).await;
-        let asked_at = std::time::Instant::now();
-        // Correlation rides the ambient `CallIdentity` scoped around this
-        // dispatch (see above) — no per-call wrapper needed here. The response
-        // carries the outcome plus the human's optional free-text deny reason.
         // The park write and the approval wait both yield to authority changes.
         let recheck = async || {
             if let Err(error) = self.check_shell_ingress(name, shell).await {
@@ -2929,8 +2942,16 @@ impl ScopedToolService {
             }
             Ok(())
         };
+        self.record_parked(name, reason).await;
+        let asked_at = std::time::Instant::now();
         recheck().await?;
-        let request = requester.request_approval(action);
+        let request = async {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                response = requester.request_approval(action) => Some(response),
+            }
+        };
         let response = match channel_approval {
             Some(ingress) => {
                 crate::sandbox::context::SHELL_SUBMISSION
@@ -2948,6 +2969,18 @@ impl ScopedToolService {
                     .await
             }
             None => request.await,
+        };
+        let Some(response) = response.filter(|_| !cancel.is_cancelled()) else {
+            self.record_approval_decision(
+                name,
+                &fingerprint,
+                action.rule_id,
+                ApprovalRecord::Denied("Call cancelled while awaiting approval"),
+            )
+            .await;
+            return Err(ToolError::Cancelled {
+                name: name.to_owned(),
+            });
         };
         recheck().await?;
         let outcome = if once && response.outcome.grant_scope().is_some() {
@@ -3233,6 +3266,7 @@ impl ScopedToolService {
         name: &str,
         input: Value,
         already_authorized: bool,
+        cancel: &CancellationToken,
     ) -> Result<(Value, Vec<String>, bool), ToolError> {
         let executor =
             match self.hook_executor_for_memo(HookEvent::BeforeToolCall, "before_tool_call") {
@@ -3314,7 +3348,7 @@ impl ScopedToolService {
                     // appears for a tool their configuration allows.
                     let action = ApprovalAction::for_tool_call(name, &effective_input, reason)
                         .gated_by(super::gate_chain::GateRule::HookRequested.id());
-                    self.confirm_with_memory(requester, &action, &effective_input)
+                    self.confirm_with_memory(requester, &action, &effective_input, cancel)
                         .await?;
                     hook_authorized = true;
                 }

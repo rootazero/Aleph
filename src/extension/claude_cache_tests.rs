@@ -532,12 +532,9 @@ async fn the_model_may_disable_but_not_enable_a_claude_cache_row() {
         as_model_reads_it.kind(),
         crate::tools::error_kind::ToolErrorKind::Permission
     );
-    assert_eq!(
-        crate::tools::fallback_registry::render_persistence_hint(
-            &as_model_reads_it,
-            "plugin_manage"
-        ),
-        ""
+    assert!(
+        !crate::tools::error_kind::error_facts(&as_model_reads_it, "plugin_manage")
+            .contains("switch=")
     );
     assert!(!PluginsConfig::load(&cfg_path)
         .unwrap()

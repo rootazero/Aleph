@@ -25,6 +25,7 @@ pub(crate) struct ExecutionJournal {
     attempt_id: Option<Uuid>,
     fault: Arc<Mutex<Option<SessionError>>>,
     replay: Option<ReplayAttestation>,
+    audited_read: bool,
     entry_authorization: Option<Arc<dyn Fn() -> Result<(), ToolError> + Send + Sync>>,
 }
 
@@ -47,8 +48,22 @@ impl ExecutionJournal {
             attempt_id: None,
             fault: Arc::default(),
             replay: None,
+            audited_read: false,
             entry_authorization: None,
         }
+    }
+
+    pub(crate) fn with_canonical_descriptor(
+        mut self,
+        descriptor: &crate::tools::descriptor::ToolCapabilityDescriptor,
+    ) -> Self {
+        self.audited_read = matches!(
+            descriptor.source,
+            crate::tools::service::ToolSource::Builtin
+        ) && descriptor.idempotent
+            && crate::tools::adapters::registry_adapter::READ_ONLY_TOOLS
+                .contains(&descriptor.name.as_str());
+        self
     }
 
     pub(crate) fn with_replay_attestation(mut self, replay: ReplayAttestation) -> Self {
@@ -374,6 +389,7 @@ impl ExecutionJournal {
         validate: impl FnOnce() -> Result<(), ToolError>,
         handler: impl Future<Output = Result<T, ToolError>>,
     ) -> Result<T, ToolError> {
+        let audited_read = journal.as_ref().is_some_and(|j| j.audited_read);
         Self::invoke_typed(
             journal,
             target,
@@ -385,6 +401,8 @@ impl ExecutionJournal {
             |result| match result {
                 Ok(_) => ToolExecutionSettlement::Succeeded,
                 Err(ToolError::Cancelled { .. }) => ToolExecutionSettlement::Cancelled,
+                Err(e) if e.is_delivery_unavailable() => ToolExecutionSettlement::OutcomeUnknown,
+                Err(_) if audited_read => ToolExecutionSettlement::ReadOnlyFailed,
                 Err(_) => ToolExecutionSettlement::Failed,
             },
         )
@@ -434,6 +452,11 @@ impl ExecutionJournal {
             .map_err(&storage_failure)?
         {
             ToolExecutionCommit::Committed | ToolExecutionCommit::Reconciled => {}
+            ToolExecutionCommit::ReplayBlocked => {
+                return Err(storage_failure(ToolError::OutcomeUnknown {
+                    name: target.name,
+                }));
+            }
             ToolExecutionCommit::AlreadyRecorded => {
                 return Err(storage_failure(journal.fail(
                     SessionError::Other("attempt already admitted".into()),
@@ -514,6 +537,328 @@ mod tests {
     use super::*;
     use crate::session::in_process::InProcessActorSessionService;
     use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+    #[tokio::test]
+    async fn audited_read_failure_allows_fresh_authorized_read() {
+        use crate::builtin_tools::file_ops::read::{FileReadArgs, FileReadTool};
+        use crate::tools::AlephTool;
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&db).unwrap();
+        let service = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(db),
+        )));
+        let session = SessionId::main("read-retry");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ready.txt");
+        let descriptor = serde_json::from_value(serde_json::json!({
+            "name":"file_read","source":{"type":"builtin"},"revision":1,"schema_version":1,
+            "idempotent":true, "description":"read","input_schema":{}
+        }))
+        .unwrap();
+        let mut approvals = 0;
+        for ready in [false, true] {
+            if ready {
+                std::fs::write(&path, "ready").unwrap();
+            }
+            let key = ToolExecutionKey {
+                turn_id: Uuid::new_v4(),
+                call_id: "r".into(),
+            };
+            let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone())
+                .with_canonical_descriptor(&descriptor);
+            let input = serde_json::json!({"path": path});
+            journal
+                .open(SessionEvent::tool_call_requested(
+                    key.turn_id,
+                    key.call_id,
+                    "file_read".into(),
+                    input.clone(),
+                    None,
+                ))
+                .await
+                .unwrap();
+            let result = ExecutionJournal::invoke(
+                Some(journal),
+                CapabilityId {
+                    namespace: TOOL_NAMESPACE.into(),
+                    name: "file_read".into(),
+                },
+                ToolExecutionInputEvidence::PublicJson(input),
+                None,
+                || {
+                    approvals += 1;
+                    Ok(())
+                },
+                async {
+                    FileReadTool::new()
+                        .call(FileReadArgs {
+                            path: path.to_string_lossy().into_owned(),
+                            offset: None,
+                            limit: None,
+                        })
+                        .await
+                        .map_err(|e| ToolError::Execution {
+                            name: "file_read".into(),
+                            cause: e.to_string(),
+                        })
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), ready, "{result:?}");
+        }
+        assert_eq!(approvals, 2);
+    }
+
+    #[tokio::test]
+    async fn delegation_does_not_exempt_a_sibling_with_unknown_effects() {
+        let service = crate::session::in_process::new_test_session_service();
+        let key = ToolExecutionKey {
+            turn_id: Uuid::new_v4(),
+            call_id: "root".into(),
+        };
+        let root = ExecutionJournal::new(service, SessionId::main("delegation"), key.clone());
+        root.open(SessionEvent::tool_call_requested(
+            key.turn_id,
+            key.call_id,
+            "delegate".into(),
+            serde_json::Value::Null,
+            None,
+        ))
+        .await
+        .unwrap();
+        let target = CapabilityId {
+            namespace: TOOL_NAMESPACE.into(),
+            name: "delegate".into(),
+        };
+        let mut effects = 0;
+        ExecutionJournal::invoke(
+            Some(root.clone()),
+            target.clone(),
+            ToolExecutionInputEvidence::Withheld,
+            None,
+            || Ok(()),
+            async {
+                for _ in 0..2 {
+                    let result = root
+                        .dispatch_child("delegate", async {
+                            ExecutionJournal::invoke(
+                                ExecutionJournal::current(),
+                                target.clone(),
+                                ToolExecutionInputEvidence::Withheld,
+                                None,
+                                || Ok(()),
+                                async {
+                                    effects += 1;
+                                    Err::<(), _>(ToolError::OutcomeUnknown {
+                                        name: "delegate".into(),
+                                    })
+                                },
+                            )
+                            .await
+                        })
+                        .await;
+                    assert!(matches!(result, Err(ToolError::OutcomeUnknown { .. })));
+                }
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(effects, 1);
+    }
+
+    #[tokio::test]
+    async fn no_reentry_between_success_and_delivery() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let service = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(conn),
+        )));
+        let session = SessionId::main("delivery-barrier");
+        let mut entries = 0;
+        for n in 0..3 {
+            let key = ToolExecutionKey {
+                turn_id: Uuid::new_v4(),
+                call_id: "c".into(),
+            };
+            let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone());
+            journal
+                .open(SessionEvent::tool_call_requested(
+                    key.turn_id,
+                    key.call_id.clone(),
+                    "fixture".into(),
+                    serde_json::Value::Null,
+                    None,
+                ))
+                .await
+                .unwrap();
+            let result = ExecutionJournal::invoke(
+                Some(journal),
+                CapabilityId {
+                    namespace: TOOL_NAMESPACE.into(),
+                    name: "fixture".into(),
+                },
+                ToolExecutionInputEvidence::Withheld,
+                None,
+                || Ok(()),
+                async {
+                    entries += 1;
+                    Ok(())
+                },
+            )
+            .await;
+            if n == 0 {
+                result.unwrap();
+                // Success is durable, but the output authority check is still pending.
+                let competing = ToolExecutionKey {
+                    turn_id: Uuid::new_v4(),
+                    call_id: "other".into(),
+                };
+                let second =
+                    ExecutionJournal::new(service.clone(), session.clone(), competing.clone());
+                second
+                    .open(SessionEvent::tool_call_requested(
+                        competing.turn_id,
+                        competing.call_id,
+                        "fixture".into(),
+                        serde_json::Value::Null,
+                        None,
+                    ))
+                    .await
+                    .unwrap();
+                let blocked = ExecutionJournal::invoke(
+                    Some(second),
+                    CapabilityId {
+                        namespace: TOOL_NAMESPACE.into(),
+                        name: "fixture".into(),
+                    },
+                    ToolExecutionInputEvidence::Withheld,
+                    None,
+                    || Ok(()),
+                    async {
+                        entries += 1;
+                        Ok(())
+                    },
+                )
+                .await;
+                assert!(matches!(blocked, Err(ToolError::OutcomeUnknown { .. })));
+                service
+                    .emit_batch(
+                        &session,
+                        vec![SessionEvent::ToolResult {
+                            turn_id: key.turn_id,
+                            call_id: key.call_id,
+                            output: crate::session::events::ToolOutput {
+                                value: serde_json::Value::Null,
+                                metadata: Default::default(),
+                            },
+                            at: now_ms(),
+                        }],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            } else if n == 1 {
+                result.unwrap();
+                service
+                    .emit_batch(
+                        &session,
+                        vec![SessionEvent::ToolError {
+                            turn_id: key.turn_id,
+                            call_id: key.call_id,
+                            error: "withheld".into(),
+                            delivery_unavailable: true,
+                            at: now_ms(),
+                        }],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                assert!(matches!(result, Err(ToolError::OutcomeUnknown { .. })));
+            }
+        }
+        assert_eq!(entries, 2);
+    }
+
+    #[tokio::test]
+    async fn revoke_before_retry() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let service = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(conn),
+        )));
+        let session = SessionId::main("retry-authorization");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        for allowed in [true, false] {
+            let key = ToolExecutionKey {
+                turn_id: Uuid::new_v4(),
+                call_id: "c".into(),
+            };
+            let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone())
+                .with_entry_authorization(move || {
+                    if allowed {
+                        Ok(())
+                    } else {
+                        Err(ToolError::PermissionDenied {
+                            name: "fixture".into(),
+                            reason: "revoked".into(),
+                        })
+                    }
+                });
+            journal
+                .open(SessionEvent::tool_call_requested(
+                    key.turn_id,
+                    key.call_id,
+                    "fixture".into(),
+                    serde_json::Value::Null,
+                    None,
+                ))
+                .await
+                .unwrap();
+            let outcome = ExecutionJournal::scope(
+                Some(journal.clone()),
+                ExecutionJournal::invoke(
+                    Some(journal),
+                    CapabilityId {
+                        namespace: TOOL_NAMESPACE.into(),
+                        name: "fixture".into(),
+                    },
+                    ToolExecutionInputEvidence::Withheld,
+                    None,
+                    || Ok(()),
+                    async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+            if allowed {
+                outcome.unwrap();
+                service
+                    .emit_batch(
+                        &session,
+                        vec![SessionEvent::ToolResult {
+                            turn_id: key.turn_id,
+                            call_id: "c".into(),
+                            output: crate::session::events::ToolOutput {
+                                value: serde_json::Value::Null,
+                                metadata: Default::default(),
+                            },
+                            at: now_ms(),
+                        }],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                assert!(matches!(outcome, Err(ToolError::PermissionDenied { .. })));
+            }
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[tokio::test]
     async fn missing_admission_and_revoked_authorization_both_prevent_handler_entry() {

@@ -50,8 +50,8 @@ use alephcore::orchestrator::{
     sandbox_factory::WorkspaceBuilder,
 };
 use alephcore::verification::{
-    stop_hooks::build_from_config as build_stop_hooks, MutationEvidenceVerifier,
-    ScratchpadGoalVerifier, StopHookVerifier, ToolLoopVerifier, VerifierChain,
+    stop_hooks::build_from_config as build_stop_hooks, ScratchpadGoalVerifier, StopHookVerifier,
+    ToolLoopVerifier, VerifierChain,
 };
 use alephcore::StopHookConfig;
 
@@ -225,11 +225,7 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
         Arc::new(move |_session_key: &str| Ok(shared_sandbox.clone()));
     let sandbox_factory = build_sandbox_factory(workspace_builder);
 
-    // Stage 6a (#10): assemble the per-turn verifier chain from
-    // config.toml [[stop_hooks]] (wrapped as StopHookVerifier) plus the
-    // always-on ToolLoopVerifier (death-loop watchdog, default threshold
-    // 5). When no stop hooks AND no tool-loop concern, leave verifier_chain
-    // as None so the harness short-circuits the whole callsite.
+    // Operator contracts and hard limits may stop a turn.
     let verifier_chain: Option<std::sync::Arc<VerifierChain>> = {
         let mut builder = VerifierChain::builder();
         if let Some(hooks) = build_stop_hooks(stop_hook_configs) {
@@ -244,17 +240,9 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
         builder = builder.with(std::sync::Arc::new(
             alephcore::verification::ExtensionStopHookVerifier::new(),
         ));
-        builder = builder.with(std::sync::Arc::new(ToolLoopVerifier::new()));
-        // Goal-loop hook: keeps the loop running while the session's
-        // scratchpad has an objective + unchecked plan items. Listed last so
-        // explicit user stop-hooks and the death-loop watchdog take
-        // precedence. Dormant unless the model has set an objective.
+        builder = builder.with(std::sync::Arc::new(ToolLoopVerifier::limits_only()));
+        // Active only for a session with an explicit objective.
         builder = builder.with(std::sync::Arc::new(ScratchpadGoalVerifier::new()));
-        // Verify-on-stop soft gate: nudges (once per session) when the model
-        // stops right after mutating files with no execution evidence. Listed
-        // last — anti-loop and goal-completion watchdogs take precedence, and
-        // this one is purely advisory (nudge, not gate).
-        builder = builder.with(std::sync::Arc::new(MutationEvidenceVerifier::default()));
         Some(std::sync::Arc::new(builder.build()))
     };
 

@@ -64,6 +64,8 @@ pub enum ReplayAttestation {
 pub enum ToolExecutionSettlement {
     Succeeded,
     Failed,
+    /// A canonical, audited read failed without a mutable operation.
+    ReadOnlyFailed,
     AuthorizationRefusedBeforeEntry,
     Cancelled,
     OutcomeUnknown,
@@ -71,6 +73,8 @@ pub enum ToolExecutionSettlement {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolExecutionCommit {
+    /// Another invocation of this operation still lacks reliable evidence.
+    ReplayBlocked,
     Committed,
     /// The fact was present before this write. This grants no handler entry.
     AlreadyRecorded,
@@ -252,6 +256,14 @@ impl<'a> ToolExecutionEvidence<'a> {
             ToolExecutionState::Unknown
         } else {
             self.state()
+        }
+    }
+
+    pub(crate) fn active_attempt(&self) -> Option<Uuid> {
+        self.check_tracking().ok()?;
+        match self.attempt {
+            Some((attempt, None)) if !self.delivered => Some(attempt.attempt_id),
+            _ => None,
         }
     }
 
@@ -570,6 +582,39 @@ mod tests {
             serde_json::from_value::<SessionEvent>(legacy).unwrap(),
             SessionEvent::ToolCallRequested { identity: None, .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn new_identity_cannot_replay_an_unresolved_effect_after_reopen() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let session = SessionId::ephemeral("pending-effect");
+        for retry in [false, true] {
+            let conn = rusqlite::Connection::open(db.path()).unwrap();
+            migrate_add_session_events(&conn).unwrap();
+            let service = InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(conn)));
+            let call = key();
+            service
+                .emit_batch(&session, vec![request(&call), tracked(&call)], None)
+                .await
+                .unwrap();
+            let id = Uuid::new_v4();
+            let result = service
+                .commit_tool_execution(&session, admission(&call, id))
+                .await
+                .unwrap();
+            if retry {
+                assert_eq!(result, ToolExecutionCommit::ReplayBlocked);
+            } else {
+                assert_eq!(result, ToolExecutionCommit::Committed);
+                service
+                    .commit_tool_execution(
+                        &session,
+                        settlement(&call, id, ToolExecutionSettlement::OutcomeUnknown),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

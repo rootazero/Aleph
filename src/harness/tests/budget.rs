@@ -21,8 +21,16 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Production source files admitted to the Harness adapter.
-const BUDGETED: [&str; 15] = [
+/// All production sources in the native, standalone and companion crates.
+const BUDGETED: [&str; 23] = [
+    "crates/aleph-harness-runtime/src/agent.rs",
+    "crates/aleph-harness-runtime/src/lib.rs",
+    "crates/aleph-harness-runtime/src/ports.rs",
+    "crates/aleph-subagents-provider/src/children.rs",
+    "crates/aleph-subagents-provider/src/host.rs",
+    "crates/aleph-subagents-provider/src/lib.rs",
+    "crates/aleph-subagents-provider/src/main.rs",
+    "crates/aleph-subagents-provider/src/runner.rs",
     "src/harness/mod.rs",
     "src/harness/agent.rs",
     "src/harness/deps.rs",
@@ -823,7 +831,8 @@ const BUDGETED: [&str; 15] = [
 /// Shared success persistence and schema accounting keep the same 15 files at 5647 lines.
 /// 2026-12-22 — Request assembly owns handoff timing and session projection
 /// pairs scratchpad reminders. The same 15 files now measure 5646 lines (−1).
-const CEILING: usize = 5646;
+/// 2026-12-24 — Native adapter 5579. Include both external crates in R10.
+const CEILING: usize = 7028;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -835,7 +844,11 @@ fn harness_sources() -> BTreeSet<String> {
     let harness = root.join("src/harness");
     let test_dir = harness.join("tests");
     let mut found = BTreeSet::new();
-    let mut pending = vec![harness];
+    let mut pending = vec![
+        harness,
+        root.join("crates/aleph-harness-runtime/src"),
+        root.join("crates/aleph-subagents-provider/src"),
+    ];
     while let Some(dir) = pending.pop() {
         let entries = std::fs::read_dir(&dir)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
@@ -871,7 +884,7 @@ fn the_harness_inventory_matches_the_budget() {
 
     assert!(
         added.is_empty() && removed.is_empty(),
-        "src/harness/ differs from the R10 inventory.\n  \
+        "Harness differs from the R10 inventory.\n  \
          added:   {added:?}\n  removed: {removed:?}\n\n\
          Place new concerns with their source owner. For a Harness file change, \
          update BUDGETED and verify the production line budget."
@@ -894,10 +907,10 @@ fn the_harness_line_budget_does_not_grow() {
 
     assert_eq!(
         total, CEILING,
-        "src/harness/ has {total} budgeted lines and the frozen ceiling is {CEILING}.\n\n\
+        "Harness has {total} budgeted lines and the frozen ceiling is {CEILING}.\n\n\
          Lower CEILING to the measured total when removing lines. Before raising it, \
          answer R10's three questions in the commit:\n  \
-         1. Is this scaffolding or cognition? Cognition belongs in the prompt.\n  \
+         1. Is this scaffolding or cognition? The model owns strategy.\n  \
          2. Will a stronger model still need it? If not, delete it.\n  \
          3. How many real consumers does it have today? Zero means withdraw it.\n\n\
          per file: {per_file:#?}"
@@ -948,6 +961,6 @@ fn the_harness_names_no_concrete_backend() {
 
     assert!(
         found.is_empty(),
-        "src/harness/ names concrete backends: {found:?}"
+        "Harness names concrete backends: {found:?}"
     );
 }

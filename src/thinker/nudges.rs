@@ -77,35 +77,14 @@ pub const MUTATION_EVIDENCE_NUDGE: &str =
      targeted command) before finishing — or finish now if you are \
      confident verification is unnecessary.";
 
-/// Soft-landing reminder injected one turn before the consecutive-failure cap
-/// fires. Gives a weak model a final chance to change approach or wrap up
-/// before the hard stop. The model writes the user-facing text (R7).
+/// One more failure-dominated turn would reach the configured cap.
 pub const SOFT_FAILURE_WARNING: &str = "<system-reminder>\nRepeated tool failures \
-detected. You are one step from the safety cap stopping this run. Either change \
-your approach now (different tool, arguments, or strategy), or stop calling \
-tools and summarize for the user what you attempted and what is blocking you.\n\
-</system-reminder>";
+detected. The consecutive failure count is one below the configured safety limit.\n</system-reminder>";
 
-/// G1 (opencode-inspired): last-step soft warning. Injected as a synthetic
-/// trailing user message wrapped in `<system-reminder>` on the LAST allowed
-/// iteration so the model uses *this* turn to emit a final summary instead
-/// of triggering the post-hoc C1 grace turn (which costs an extra LLM
-/// round-trip). C1 remains as a fail-safe for the rare case where the
-/// model ignores this hint and still emits `tool_use`.
-///
-/// Text intentionally mirrors opencode's `max-steps.txt` shape so model
-/// behaviour transfers across harnesses.
-pub const MAX_STEPS_HINT: &str = "<system-reminder>\n\
-CRITICAL — MAXIMUM ITERATIONS REACHED\n\n\
-This is the LAST iteration allowed for this task. Tools are effectively \
-disabled — any tool_use you emit will be discarded after one more grace \
-turn. You MUST respond with TEXT ONLY now.\n\n\
-Your response should include:\n\
-- A short statement that the iteration cap was reached\n\
-- A summary of what was accomplished so far\n\
-- Any tasks that remain incomplete\n\
-- A recommendation for what should be done next\n\
-</system-reminder>";
+/// The cap is checked before the next iteration. This turn can still use tools.
+pub const MAX_STEPS_HINT: &str = "<system-reminder>\nThis is the last iteration \
+within the configured budget. No further tool-calling iterations remain after \
+this one.\n</system-reminder>";
 
 /// Meta user message appended on each `max_output_tokens` recovery
 /// retry. Text mirrors claude-code's wording (query.ts:1226) so model
@@ -371,36 +350,13 @@ pub const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
 /// (`deps_builder::context_budget` applies it when the TOML key is unset).
 pub const FOLD_NUDGE_GROWTH_TOKENS: u64 = 50_000;
 
-/// Growth-step nudge asking the model to fold the conversation itself
-/// (Context Fabric §1d). Fired by think.rs when the prompt has grown by at
-/// least `threshold` tokens since the last fold or the last fired nudge, and
-/// the compaction circuit breaker is not counting ineffective compactions.
-///
-/// The copy teaches the call, not just the timing: `instructions` is where
-/// the summary's quality is decided, so the nudge names the three things a
-/// good fold preserves — the user's goals, the open questions, and the file
-/// ledger. It also says *searchable, not gone*, because a model that believes
-/// compaction loses information hoards context instead.
-///
-/// Fenced and classified synthetic by [`is_synthetic_reminder`]'s default arm
-/// (the lead-in is not the interjection one), so the cache layer never places
-/// a breakpoint on it and the compaction focus anchor never mistakes it for
-/// the user's request. Transient by construction: think.rs appends it to the
-/// transient tail only — it is never emitted to the session log.
+/// Transient observation. The model chooses when and how to fold.
 #[must_use]
 pub fn compact_growth_nudge(grown_tokens: u64, threshold: u64) -> String {
     format!(
-        "{SYSTEM_REMINDER_OPEN}\n\
-         This conversation has grown by ~{grown_tokens} tokens since its last \
-         fold (nudge threshold: {threshold}). Consider calling `session_compact` \
-         yourself now, rather than waiting for context pressure to force an \
-         emergency compaction you do not control. In the `instructions` \
-         argument, tell the summarizer what to preserve: the user's goals, any \
-         unresolved questions and pending tasks, and the ledger of files read \
-         or modified. Summarized turns stay searchable and remain in the \
-         user's transcript — folding loses no information. Skip this if the \
-         recent turns are all still needed verbatim.\n\
-         </system-reminder>",
+        "{SYSTEM_REMINDER_OPEN}\nContext growth since the last fold or observation: \
+         ~{grown_tokens} tokens (threshold: {threshold}). Context tools: \
+         `context_status`, `session_compact`.\n</system-reminder>"
     )
 }
 
@@ -505,11 +461,14 @@ mod tests {
     // strings: an intentional rewording changes both sides, in one commit.
 
     #[test]
-    fn max_steps_hint_matches_pre_move_text() {
-        assert_eq!(
-            MAX_STEPS_HINT,
-            "<system-reminder>\nCRITICAL — MAXIMUM ITERATIONS REACHED\n\nThis is the LAST iteration allowed for this task. Tools are effectively disabled — any tool_use you emit will be discarded after one more grace turn. You MUST respond with TEXT ONLY now.\n\nYour response should include:\n- A short statement that the iteration cap was reached\n- A summary of what was accomplished so far\n- Any tasks that remain incomplete\n- A recommendation for what should be done next\n</system-reminder>"
-        );
+    fn budget_notices_leave_the_next_action_to_the_model() {
+        assert!(MAX_STEPS_HINT.contains("after this one"));
+        assert!(SOFT_FAILURE_WARNING.contains("one below"));
+        for notice in [SOFT_FAILURE_WARNING, MAX_STEPS_HINT] {
+            assert!(!notice.contains("TEXT ONLY"));
+            assert!(!notice.contains("change your approach"));
+            assert!(!notice.contains("disabled"));
+        }
     }
 
     #[test]

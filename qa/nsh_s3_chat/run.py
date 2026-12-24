@@ -29,8 +29,8 @@ _spec.loader.exec_module(s2)
 # No spaces: the Mac this runs on may have a Chinese input method selected,
 # where space picks a candidate instead of typing one.
 DESKTOP_MESSAGE = 'S3desktophello'
-# The rich main turn makes four measured requests of 100 input and 12 output tokens.
-RICH_TURN_TOKENS = 448
+# Write, edit, and answer are the three measured calls in the main turn.
+RICH_TURN_TOKENS = 3 * (100 + 12)
 OLDEST_MARKER = 'Scrollback fixture start 000'
 
 
@@ -430,7 +430,7 @@ def receipt(args):
         'web_index_sha256': s2.sha256(args.web / 'index.html') if args.web else None,
         'input_source': input_source(),
     }
-    with tempfile.TemporaryDirectory(prefix='aleph-s3-', dir='/tmp') as directory:
+    with tempfile.TemporaryDirectory(prefix='aleph-s3-', dir=os.getenv('ALEPH_QA_TMPDIR', '/tmp')) as directory:
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir(mode=0o700)
@@ -462,6 +462,7 @@ def receipt(args):
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),
+            'TMPDIR': str(root),
             'ALEPH_HOME': str(aleph),
             'RUST_LOG': 'info',
             'NO_PROXY': '127.0.0.1,localhost',
@@ -521,7 +522,7 @@ def receipt(args):
                         native_press(desktop, pid, 'Context', '上下文')
                         total = native_text(desktop, pid, 'desktop-context-usage', re.compile(
                             rf'^(Last completed turn\s*[·•]\s*{RICH_TURN_TOKENS} tokens|'
-                            rf'最近完成的回合累计\s*[·•]\s*{RICH_TURN_TOKENS}\s*个\s*token)$', re.I),
+                            rf'最近完成的?回合累计\s*[·•]\s*{RICH_TURN_TOKENS}\s*个\s*token)$', re.I),
                             chinese=True)
                         report['desktop_turn_usage'] = total['text']
                         native_press(desktop, pid, 'Close Context', '关闭上下文')

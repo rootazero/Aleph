@@ -827,7 +827,7 @@ fn nudge_fires_at_growth_threshold() {
         )
         .expect("growth at the threshold earns the nudge");
     assert!(nudge.contains("session_compact"), "{nudge}");
-    assert!(nudge.contains("instructions"), "{nudge}");
+    assert!(nudge.contains("context_status"), "{nudge}");
     assert!(
         is_synthetic_reminder(&nudge),
         "harness scaffolding, so the cache layer never breakpoints it"
@@ -928,7 +928,7 @@ fn nudge_custom_threshold_fires_earlier() {
         .consider(10_000 + CUSTOM, 0, false, CUSTOM)
         .expect("the custom step earns the nudge at its own threshold");
     assert!(nudge.contains("session_compact"), "{nudge}");
-    assert!(nudge.contains("nudge threshold: 5000"), "{nudge}");
+    assert!(nudge.contains("threshold: 5000"), "{nudge}");
 }
 
 /// Cross-run resume: a run whose session already folded seeds the baseline

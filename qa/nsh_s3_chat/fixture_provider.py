@@ -102,7 +102,7 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             # Match only fixture prompts, not injected system context or tool results.
             fixture_turn = next((marker for message in reversed(messages)
                                  if message.get('role') == 'user'
-                                 for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write',
+                                 for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write', 'Retry fixture write',
                                                 'Read the fixture attachment', PROJECT_BOARD_PROMPT, MOTION_PROMPT, QUEUE_PROMPT)
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
             if not rich_chat and fixture_turn in ('你好', 'desktophello'):
@@ -119,8 +119,10 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                     step = ('qa_s5_project_loop', 'loop', {'action': 'start', 'prompt': PROJECT_BOARD_LOOP})
                 else:
                     text = PROJECT_BOARD_REPLY
-            elif fixture_turn == 'Approve fixture write' and 'file_write' in tools and '"qa_s5_approval"' not in history:
-                step = ('qa_s5_approval', 'file_write', {'file_path': APPROVAL_FILE, 'content': APPROVAL_CONTENT})
+            elif fixture_turn in ('Approve fixture write', 'Retry fixture write') and 'file_write' in tools:
+                call_id = 'qa_s5_approval' if fixture_turn == 'Approve fixture write' else 'qa_s5_retry'
+                if json.dumps(call_id) not in history:
+                    step = (call_id, 'file_write', {'file_path': APPROVAL_FILE, 'content': APPROVAL_CONTENT})
             elif fixture_turn == '你好' and 'file_write' in tools:
                 if '"qa_s3_web_write"' not in history:
                     text = WEB_BEFORE
