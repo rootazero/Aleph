@@ -348,6 +348,24 @@ impl Permit {
         &self.original.record().principal
     }
 
+    pub(super) fn read_unavailable(&self) -> DelegationError {
+        // A stale mount can also mean the live catalog removed the granted tool.
+        // Validate the original lease only. Never acquire a replacement permit.
+        self.validate()
+            .err()
+            .unwrap_or(DelegationError::Unavailable)
+    }
+
+    pub(super) fn read_entry_error(
+        &self,
+        error: crate::tools::service::ToolError,
+    ) -> DelegationError {
+        match error {
+            crate::tools::service::ToolError::Execution { .. } => self.read_unavailable(),
+            _ => DelegationError::ScopeMismatch,
+        }
+    }
+
     pub(super) fn with_read_entry(mut self, entry: crate::tools::scoped::McpReadEntry) -> Self {
         self.read_entry = Some(entry);
         self
@@ -441,12 +459,7 @@ impl Permit {
                             &self.grant.read_arguments(),
                             submit,
                         )
-                        .map_err(|error| match error {
-                            crate::tools::service::ToolError::Execution { .. } => {
-                                DelegationError::Unavailable
-                            }
-                            _ => DelegationError::ScopeMismatch,
-                        })?,
+                        .map_err(|error| self.read_entry_error(error))?,
                     None => submit(),
                 }
             })

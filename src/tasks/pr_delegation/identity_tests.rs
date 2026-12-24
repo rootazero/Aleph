@@ -20,7 +20,7 @@ use serde_json::json;
 use std::{future::Future, time::Duration};
 use uuid::Uuid;
 
-async fn as_owner<T>(f: impl Future<Output = T>) -> T {
+pub(super) async fn as_owner<T>(f: impl Future<Output = T>) -> T {
     with_verified_caller_identity(
         Some("member".into()),
         Some("alice".into()),

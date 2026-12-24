@@ -1,7 +1,7 @@
 use super::{
     domain::DelegationError as Error,
     identity::{Action, Authority, Permit},
-    identity_tests::{connect, publish, Fixture},
+    identity_tests::{as_owner, connect, publish, Fixture},
     observe::Observer,
     transition::{Attempt, AttemptState, Change, Command, Outcome},
 };
@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use aleph_mcp_provider_ipc::{
-    CallbackRequest, CoreFrame, Diagnosis, Request, Response, WireFailure,
+    CallbackRequest, CoreFrame, Diagnosis, Request, Response, ToolDiagnostic, WireFailure,
 };
 use aleph_protocol::pr_delegation::{OperationId, Reason};
 use serde_json::{json, Value};
@@ -213,7 +213,7 @@ async fn revoked_at_handoff() {
         let mut r = Read::new().await;
         let permit = r.permit().await;
         let gate = r.live.hold_dispatch().await;
-        let change = async {
+        let mutate = async {
             while !r.journal().contains(&r.attempt.id.0) {
                 tokio::task::yield_now().await;
             }
@@ -258,11 +258,27 @@ async fn revoked_at_handoff() {
             drop(gate);
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(r.observer.read(&r.attempt, permit), change)
+            tokio::join!(r.observer.read(&r.attempt, permit), mutate)
         })
         .await
         .unwrap();
-        assert!(result.is_err());
+        let expected = match change {
+            "catalog" | "unmount" => Error::Unavailable,
+            "revoke" => Error::Conflict,
+            _ => Error::ScopeMismatch,
+        };
+        assert_eq!(result.unwrap_err(), expected, "{change}");
+        if matches!(change, "revoke" | "catalog" | "unmount") {
+            assert!(
+                r.journal().contains("\"settlement\":\"failed\""),
+                "{change}"
+            );
+        } else if matches!(change, "ask" | "deny") {
+            assert!(
+                r.journal().contains("authorization_refused_before_entry"),
+                "{change}"
+            );
+        }
         assert!(r.live.outgoing.try_recv().is_err());
         assert_eq!(
             r.fixture.store.attempts(&r.attempt.delegation_id).unwrap()[0].dispatched_at,
@@ -376,6 +392,10 @@ async fn rejected_or_malformed_read_cannot_become_a_candidate() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn capacity_refusal_is_a_failure_without_provider_dispatch() {
     let mut r = Read::new().await;
     assert!(matches!(
         r.reply(Err(WireFailure::NotDispatched {
@@ -383,10 +403,12 @@ async fn rejected_or_malformed_read_cannot_become_a_candidate() {
         }))
         .await,
         Err(Error::ReadFailed {
+            reason: Reason::Unavailable,
             not_dispatched: true,
             ..
         })
     ));
+    assert!(r.journal().contains("\"settlement\":\"failed\""));
 }
 
 #[tokio::test]
@@ -423,4 +445,224 @@ async fn already_sampling_connection_cannot_be_adopted() {
         f.authority(&manager).await,
         Err(Error::ScopeMismatch)
     ));
+}
+
+async fn remount(scope: &McpReadScope, live: &BindingFixture) -> ToolRegistrationScope {
+    scope.registry.unregister("checks__pr_checks").unwrap();
+    let mut mount = ToolRegistrationScope::new("mcp:server:checks");
+    let names = register_mcp_binding_tools(
+        &scope.registry,
+        None,
+        live.binding.clone(),
+        "checks",
+        &live.binding.list_tools(),
+        None,
+        &mut mount,
+    )
+    .await;
+    assert_eq!(names, ["checks__pr_checks"]);
+    mount
+}
+
+impl Read {
+    fn assert_not_submitted(&self) {
+        assert_eq!(self.live.outgoing.len(), 0);
+        assert_eq!(
+            self.fixture
+                .store
+                .attempts(&self.attempt.delegation_id)
+                .unwrap()[0],
+            self.attempt
+        );
+    }
+}
+
+#[tokio::test]
+async fn capture_separates_bridge_refresh_from_a_different_connection() {
+    for change in ["missing", "lagging", "replacement"] {
+        let r = Read::new().await;
+        let other = ManagerFixture::from_config(r.fixture.config.clone());
+        let replacement = connect(&other);
+        let _mount = match change {
+            "missing" => {
+                r.scope.registry.unregister("checks__pr_checks").unwrap();
+                None
+            }
+            "lagging" => {
+                publish(&r.live, 2, "pr_checks");
+                None
+            }
+            _ => Some(remount(&r.scope, &replacement).await),
+        };
+        let error = r
+            .observer
+            .read(&r.attempt, r.permit().await)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            if change == "replacement" {
+                Error::ScopeMismatch
+            } else {
+                Error::Unavailable
+            },
+            "{change}"
+        );
+        r.assert_not_submitted();
+        assert_eq!(replacement.outgoing.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn changes_after_reserve_cannot_submit_or_follow_a_new_mount() {
+    for change in [
+        "catalog",
+        "missing",
+        "remount",
+        "replacement",
+        "contract",
+        "deny",
+    ] {
+        let r = Read::new().await;
+        let permit = r.permit().await;
+        let other = ManagerFixture::from_config(r.fixture.config.clone());
+        let replacement = connect(&other);
+        let chat = &r.fixture.chat;
+        let params = serde_json::from_value(
+            json!({"message":"hi", "session_key":chat.key.to_key_string(), "expected_revision":1}),
+        )
+        .unwrap();
+        let admission = as_owner(chat.service().send(&params, &chat.key))
+            .await
+            .unwrap();
+        let mutate = async {
+            r.observer.reserved.notified().await;
+            let mount = match change {
+                "missing" => {
+                    r.scope.registry.unregister("checks__pr_checks").unwrap();
+                    None
+                }
+                "catalog" => {
+                    publish(&r.live, 2, "pr_checks");
+                    None
+                }
+                "remount" => {
+                    publish(&r.live, 2, "pr_checks");
+                    Some(remount(&r.scope, &r.live).await)
+                }
+                "replacement" => Some(remount(&r.scope, &replacement).await),
+                "contract" => {
+                    publish(&r.live, 2, "other");
+                    None
+                }
+                _ => {
+                    r.scope
+                        .config
+                        .write()
+                        .await
+                        .policies
+                        .tool_permissions
+                        .overrides
+                        .insert(
+                            "checks__pr_checks".into(),
+                            crate::extension::PermissionAction::Deny,
+                        );
+                    None
+                }
+            };
+            drop(admission);
+            mount
+        };
+        let (result, _mount) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(r.observer.read(&r.attempt, permit), mutate)
+        })
+        .await
+        .unwrap();
+        let expected = match change {
+            "catalog" | "missing" | "remount" => Error::Unavailable,
+            _ => Error::ScopeMismatch,
+        };
+        assert_eq!(result.unwrap_err(), expected, "{change}");
+        r.assert_not_submitted();
+        assert_eq!(replacement.outgoing.len(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reserve_timeout_is_not_an_authorization_refusal() {
+    let r = Read::new().await;
+    let permit = r.permit().await;
+    let _gate = r.live.hold_dispatch().await;
+    assert_eq!(
+        r.observer.read(&r.attempt, permit).await.unwrap_err(),
+        Error::Unavailable
+    );
+    assert!(r.journal().contains("\"settlement\":\"failed\""));
+    r.assert_not_submitted();
+}
+
+#[tokio::test]
+async fn remote_failure_backs_off_but_permission_and_contract_failures_do_not() {
+    for (diagnosis, reason) in [
+        (Diagnosis::RemoteError, Reason::Unavailable),
+        (Diagnosis::Unauthorized, Reason::Forbidden),
+        (Diagnosis::ProtocolError, Reason::InvalidSnapshot),
+    ] {
+        let mut r = Read::new().await;
+        assert_eq!(
+            r.reply(Err(WireFailure::Definitive { diagnosis }))
+                .await
+                .unwrap_err(),
+            Error::ReadFailed {
+                reason,
+                retry_at: None,
+                not_dispatched: false
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn official_tool_error_does_not_retry_based_on_untrusted_diagnostics() {
+    let mut r = Read::new().await;
+    let diagnostic = ToolDiagnostic::from_text(["transient remote error"], &[]);
+    assert_eq!(
+        r.reply(Err(WireFailure::ToolError { diagnostic }))
+            .await
+            .unwrap_err(),
+        Error::ReadFailed {
+            reason: Reason::InvalidSnapshot,
+            retry_at: None,
+            not_dispatched: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn nested_read_is_refused_before_opening_another_operation() {
+    use crate::tools::execution_journal::ExecutionJournal;
+    let r = Read::new().await;
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let sessions = Arc::new(InProcessActorSessionService::new(Arc::new(
+        SqliteEventStore::new(conn),
+    )));
+    let outer = ExecutionJournal::start_tracked_operation(
+        sessions,
+        "parent",
+        Some("alice".into()),
+        "outer".into(),
+    )
+    .await
+    .unwrap();
+    let result = ExecutionJournal::scope(
+        Some(outer.clone()),
+        r.observer.read(&r.attempt, r.permit().await),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err(), Error::ScopeMismatch);
+    outer.finish_operation(false).await.unwrap();
+    assert!(r.journal().is_empty());
+    r.assert_not_submitted();
 }

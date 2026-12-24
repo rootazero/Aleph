@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) struct Observer {
+    #[cfg(test)]
+    pub(super) reserved: tokio::sync::Notify,
     sessions: Arc<dyn SessionService>,
     scope: McpReadScope,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -39,6 +41,8 @@ impl Observer {
         clock: impl Fn() -> i64 + Send + Sync + 'static,
     ) -> Self {
         Self {
+            #[cfg(test)]
+            reserved: tokio::sync::Notify::new(),
             sessions,
             scope,
             clock: Arc::new(clock),
@@ -55,7 +59,7 @@ impl Observer {
         let entry = self
             .scope
             .capture(binding, revision, &remote, &name)
-            .ok_or(Error::ScopeMismatch)?;
+            .map_err(|error| permit.read_entry_error(error))?;
         let binding = binding.clone();
         let grant = grant.clone();
         let deadline = grant.draft().deadline;
@@ -105,7 +109,9 @@ impl Observer {
                 let slot = binding
                     .reserve_tool(revision)
                     .await
-                    .map_err(|_| Error::Unavailable)?;
+                    .map_err(|_| permit.read_unavailable())?;
+                #[cfg(test)]
+                self.reserved.notify_one();
                 let submission = permit
                     .with_read_entry(entry)
                     .dispatch(
@@ -136,11 +142,10 @@ impl Observer {
             |_| storage_error(),
             |result| match result {
                 Ok(_) => ToolExecutionSettlement::Succeeded,
-                Err(Error::ReadFailed {
-                    not_dispatched: false,
-                    ..
-                }) => ToolExecutionSettlement::Failed,
-                Err(_) => ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
+                Err(Error::ScopeMismatch) => {
+                    ToolExecutionSettlement::AuthorizationRefusedBeforeEntry
+                }
+                Err(_) => ToolExecutionSettlement::Failed,
             },
         )
         .await;
@@ -155,6 +160,7 @@ impl Observer {
 fn wire_error(error: WireFailure) -> Error {
     let not_dispatched = matches!(error, WireFailure::NotDispatched { .. });
     let reason = match error {
+        // An official isError result is non-retryable. Its diagnostic is untrusted.
         WireFailure::ToolError { .. } => Reason::InvalidSnapshot,
         WireFailure::NotDispatched { diagnosis }
         | WireFailure::Definitive { diagnosis }
@@ -162,9 +168,7 @@ fn wire_error(error: WireFailure) -> Error {
             Diagnosis::Unauthorized | Diagnosis::AuthExpired | Diagnosis::PreflightFailed => {
                 Reason::Forbidden
             }
-            Diagnosis::InvalidRequest | Diagnosis::ProtocolError | Diagnosis::RemoteError => {
-                Reason::InvalidSnapshot
-            }
+            Diagnosis::InvalidRequest | Diagnosis::ProtocolError => Reason::InvalidSnapshot,
             _ => Reason::Unavailable,
         },
     };

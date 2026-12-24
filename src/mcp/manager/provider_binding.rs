@@ -46,12 +46,12 @@ impl From<McpBinding> for McpToolCatalog {
 }
 
 impl McpToolCatalog {
-    pub(crate) fn matches_binding(&self, binding: &McpBinding, revision: u64) -> bool {
+    pub(crate) fn matches_connection(&self, binding: &McpBinding) -> bool {
         Arc::ptr_eq(&self.binding.catalog, &binding.catalog)
-            && self
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.revision == revision)
+    }
+
+    pub(crate) fn revision(&self) -> Option<u64> {
+        self.snapshot.as_ref().map(|snapshot| snapshot.revision)
     }
 
     pub(crate) fn tools(&self) -> &[McpTool] {
