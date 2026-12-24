@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 
 from desktop_light import SCENE
+from desktop_light_fixture import chat_label
 from desktop_light_linux import _scale, _window, native_session
 
 
@@ -119,7 +120,7 @@ class Pointer:
 
 def probe(qa, pid, shell, out, repeats, legacy_coordinates):
     import pyatspi
-    chat = qa.observe(pid, lambda n: n.name == 'Open chat ' + SCENE['title'], 'chat', timeout=35)
+    chat = qa.observe(pid, lambda n: n.name == chat_label(SCENE), 'chat', timeout=35)
     initial = _window(qa, pid, shell)
     wid = str(initial['id'])
     frame = qa.observe(pid, lambda n: n.name == 'Aleph' and n.getRoleName() == 'frame', 'window')

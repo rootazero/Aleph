@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 from motion_video import capture_gaps
-from desktop_light_fixture import save, seed_scene
+from desktop_light_fixture import chat_label, save, seed_scene
 from run import native_press, s2
 
 
@@ -113,7 +113,7 @@ def choose_frame(out, frames, scale, field):
 def sample(desktop, gateway, pid, scene, out):
     subprocess.check_output([desktop.session_ax, 'size', str(pid), *map(str, scene['window'])], timeout=10)
     time.sleep(0.6)
-    native_press(desktop, pid, 'Open chat ' + scene['title'])
+    native_press(desktop, pid, chat_label(scene))
     time.sleep(2)
     window = desktop.main_window(pid)
     if not window or not window['onscreen']:

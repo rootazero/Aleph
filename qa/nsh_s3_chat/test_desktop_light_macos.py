@@ -15,9 +15,15 @@ from PIL import Image
 from desktop_light import SCENE
 
 
+def validate_p16(out, states, cycles):
+    from p16_mac import validate
+    validate(out, states, cycles, close_label='Close alerts')
+
+
 class MacWindowReplay(unittest.TestCase):
     def test_closed_workspace_requires_its_toggle(self):
-        from p16_mac import check_cycles, validate
+        from p16_mac import check_cycles
+        validate = validate_p16
         out = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/light'
         states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
         for toggle in (None, [1140, 3, 28, 28]):
@@ -26,7 +32,8 @@ class MacWindowReplay(unittest.TestCase):
                     validate(out, states, check_cycles(states))
 
     def test_stable_state_after_reverse(self):
-        from p16_mac import check_cycles, validate
+        from p16_mac import check_cycles
+        validate = validate_p16
         root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac'
         for theme in ('light', 'dark'):
             out = root / theme

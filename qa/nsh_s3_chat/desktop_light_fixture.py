@@ -6,6 +6,10 @@ import time
 from run import s2
 
 
+def chat_label(scene):
+    return '打开聊天 ' + scene['title']
+
+
 def save(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 

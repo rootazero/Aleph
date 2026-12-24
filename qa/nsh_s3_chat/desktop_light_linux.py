@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 
+from desktop_light_fixture import chat_label
+
 
 def _scale(window, width, height):
     if width <= 0 or height <= 0 or window['width'] <= 0 or window['width'] * height != window['height'] * width:
@@ -62,7 +64,7 @@ def observations(snapshot, scene):
     field = ancestors('消息', 'text')
     if field:
         result['focused'] = rows[field[0]].get('focused', False)
-    for key, chain in [('rail', ancestors('Open chat ' + scene['title'], 'button')), ('main', field)]:
+    for key, chain in [('rail', ancestors(chat_label(scene), 'button')), ('main', field)]:
         for i in chain:
             if rows[i]['role'] == 'filler':
                 result['sources'][key] = i
@@ -201,7 +203,7 @@ def _sample(qa, process, gateway, shell, out, scene):
     import pyatspi
 
     pid = process.pid
-    chat = qa.observe(pid, lambda node: node.name == 'Open chat ' + scene['title'], 'chat', timeout=35)
+    chat = qa.observe(pid, lambda node: node.name == chat_label(scene), 'chat', timeout=35)
     win = _window(qa, pid, shell)
     frame = qa.observe(pid, lambda node: node.name == 'Aleph' and node.getRoleName() == 'frame', 'window')
     box = frame.queryComponent().getExtents(pyatspi.WINDOW_COORDS)

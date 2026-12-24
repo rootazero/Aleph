@@ -8,7 +8,7 @@ import tempfile
 import time
 
 from desktop_light import SCENE
-from desktop_light_fixture import save, seed_scene
+from desktop_light_fixture import chat_label, save, seed_scene
 from desktop_light_macos import observed_layout
 from run import s2
 
@@ -97,7 +97,7 @@ def exercise(desktop, pid, out):
     states = {}
     act('size', 1200, 815)
     time.sleep(0.7)
-    act('press', 'Open chat ' + SCENE['title'])
+    act('press', chat_label(SCENE))
     regular = snap('regular', 2)
     act('press', '展开工作区')
     snap('wide-open')
@@ -153,7 +153,7 @@ def exercise(desktop, pid, out):
     snap('typed')
     act('press', '通知')
     snap('notifications')
-    act('press', 'Close alerts')
+    act('press', '关闭提醒')
     snap('dismissed')
     act('size', 980, 815)
     snap('draft-resized')
@@ -162,7 +162,7 @@ def exercise(desktop, pid, out):
     validate(out, states, cycles)
 
 
-def validate(out, states, cycles):
+def validate(out, states, cycles, *, close_label='关闭提醒'):
     def require(ok, name):
         if not ok:
             raise RuntimeError(f'Failed macOS AX check: {name}')
@@ -183,7 +183,7 @@ def validate(out, states, cycles):
         require(states[name]['draft'], name)
     for name in ('notifications', 'dismissed'):
         rows = json.loads((out / f'{name}.json').read_text())['rows']
-        require(any('Close alerts' in row['labels'] for row in rows) == (name == 'notifications'), name)
+        require(any(close_label in row['labels'] for row in rows) == (name == 'notifications'), name)
     for side, end in [('left', 8), ('right', states['wide-open']['right'][0])]:
         stable = states[f'{side}-reversed']
         baseline = states['restored']

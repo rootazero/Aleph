@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 
-from desktop_light_fixture import save, seed_scene
+from desktop_light_fixture import chat_label, save, seed_scene
 from run import s2
 
 
@@ -92,7 +92,7 @@ def sample(gateway, child, server, shell, scene, out):
 
     def open_chat():
         return next((node for node in window.descendants()
-                     if node.element_info.name == 'Open chat ' + scene['title']), None)
+                     if node.element_info.name == chat_label(scene)), None)
 
     time.sleep(1)
     try:
