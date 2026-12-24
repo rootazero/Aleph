@@ -1101,7 +1101,11 @@ export function Chat(props: {
     runState(patch);
     renderPlan(patch);
     if (patch.error) notice.set(receiptMessage(patch) ?? { key: "chat.panel.the_reply_failed_error", args: { error: String(patch.error) } });
-    if (patch.reconcile) void load(patch.terminalRun, undefined, patch.planRequest);
+    if (patch.reconcile) {
+      // A stopped run can withdraw a pending card without an approval decision.
+      if (patch.terminalRun && approvals.pendingCount() && !approvals.writing()) void approvals.refresh();
+      void load(patch.terminalRun, undefined, patch.planRequest);
+    }
   };
 
   function revealCanvas(event: CanvasReveal) {

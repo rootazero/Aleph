@@ -24491,6 +24491,22 @@ test("Chat sends the Core model choice as a qualified override", async () => {
   });
 });
 
+test("stopping a run reconciles withdrawn approvals without a decision event", async () => {
+  const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
+    reason: "Fixture reason", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 }];
+  const { handlers } = chatGateway({ "exec.approvals.pending": () => ({ pending: [...pending] }) });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "long task");
+  await app.press("Send");
+  await app.waitFor("Fixture action");
+  await app.press("Stop");
+  await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+  pending.shift();
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitUntil(() => !app.texts().includes("Fixture action"));
+  expect(rpcCalls(app, "exec.approval.resolve")).toBe(0);
+});
+
 test("stop aborts the running reply", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);

@@ -5,6 +5,8 @@ if grep -En 'ladder_must_be_climbed_before_fail|render_persistence_hint|render_(
   echo 'Harness must not prescribe recovery or release pending effects on unrelated success.' >&2
   exit 1
 fi
+python3 -B qa/harness/admission.py
+cargo clippy --locked -p aleph-harness-runtime --all-targets -- -D warnings
 cargo test --locked -p aleph-harness-runtime
 cargo test --locked -p aleph-subagents-provider --test harness_ports
 bash qa/harness/package.sh
