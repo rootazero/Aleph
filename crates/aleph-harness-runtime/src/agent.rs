@@ -100,11 +100,16 @@ pub trait Tools: Send {
 pub struct Sequential<F> {
     catalog: Vec<Tool>,
     execute: F,
+    pending: HashSet<(String, String, String, Value)>,
 }
 
 impl<F> Sequential<F> {
     pub fn new(catalog: Vec<Tool>, execute: F) -> Self {
-        Self { catalog, execute }
+        Self {
+            catalog,
+            execute,
+            pending: HashSet::new(),
+        }
     }
 }
 
@@ -123,9 +128,29 @@ where
             if batch.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
+            // Reserve before awaiting so dropping this future cannot unlock a retry.
+            let key = (
+                batch.scope.to_owned(),
+                batch.session.to_owned(),
+                call.name.clone(),
+                call.arguments.clone(),
+            );
+            if !self.pending.insert(key.clone()) {
+                output.push(Observation {
+                    id: call.id.clone(),
+                    result: Err(Failure::OutcomeUnknown),
+                });
+                continue;
+            }
             let item = (self.execute)(call.clone()).await;
             if item.id != call.id {
                 return Err(Error::Protocol("unexpected observation"));
+            }
+            if !matches!(
+                item.result,
+                Err(Failure::OutcomeUnknown | Failure::OutputWithheld)
+            ) {
+                self.pending.remove(&key);
             }
             output.push(item);
         }
@@ -212,14 +237,19 @@ impl<M: Model, T: Tools> Memory<'_, M, T> {
         if !order.model(turn as u64) {
             return Err(Error::Protocol("unexpected model phase"));
         }
-        let reply = self
-            .model
-            .respond(Request {
-                messages: &self.messages,
-                tools: self.tools.catalog(),
-                delta: self.options.on_delta,
-            })
-            .await?;
+        let request = Request {
+            messages: &self.messages,
+            tools: self.tools.catalog(),
+            delta: self.options.on_delta,
+        };
+        let reply = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            reply = self.model.respond(request) => reply?,
+        };
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         self.tokens = self
             .tokens
             .zip(reply.tokens)
@@ -232,11 +262,11 @@ impl<M: Model, T: Tools> Memory<'_, M, T> {
         }
         let executed = reply.calls.len();
         if executed == 0 {
+            if reply.text.trim().is_empty() && reply.images.is_empty() {
+                return Err(Error::Protocol("empty model response"));
+            }
             self.messages.push(Message::Assistant(reply));
             return Ok(Turn::Done);
-        }
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
         }
         if !order.tools(turn as u64) {
             return Err(Error::Protocol("unexpected tools phase"));
@@ -289,11 +319,9 @@ impl<M: Model, T: Tools> TurnDriver for Memory<'_, M, T> {
             cancel,
             ..
         } = ctx;
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled()=>Err(TurnError::Failed(Error::Cancelled)),
-            result = self.step(session, iterations, cancel)=>result.map_err(TurnError::Failed),
-        }
+        self.step(session, iterations, cancel)
+            .await
+            .map_err(TurnError::Failed)
     }
     fn cancelled(&mut self) -> Error {
         Error::Cancelled

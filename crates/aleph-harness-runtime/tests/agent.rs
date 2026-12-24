@@ -151,6 +151,49 @@ async fn cancel_and_budget() {
     }
 }
 #[tokio::test]
+async fn empty_response_is_not_completion() {
+    let mut model = Fake {
+        replies: [Reply {
+            text: " \n".into(),
+            ..Reply::default()
+        }]
+        .into(),
+        ..Fake::default()
+    };
+    let result = HarnessLoop
+        .run_agent(&mut model, &mut Fake::default(), "go", Options::default())
+        .await;
+    assert!(matches!(
+        result,
+        Err(Error::Protocol("empty model response"))
+    ));
+}
+
+#[tokio::test]
+async fn sequential_refuses_unknown_and_withheld_replay() {
+    for failure in [Failure::OutcomeUnknown, Failure::OutputWithheld] {
+        let mut model = script(&["again"]);
+        model
+            .replies
+            .push_front(script(&["first"]).replies.pop_front().unwrap());
+        let mut failure = Some(failure);
+        let mut tools = Sequential::new(vec![], |call: Call| {
+            std::future::ready(Observation {
+                id: call.id,
+                result: Err(failure.take().expect("unexpected second entry")),
+            })
+        });
+        let result = HarnessLoop
+            .run_agent(&mut model, &mut tools, "go", Options::default())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&result.messages[4], Message::Tool(o) if matches!(o.result, Err(Failure::OutcomeUnknown)))
+        );
+    }
+}
+
+#[tokio::test]
 async fn revoked_retry() {
     let mut model = script(&["a"]);
     model
