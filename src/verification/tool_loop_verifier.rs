@@ -72,6 +72,7 @@ use crate::verification::turn_verifier::{
 const TIER2_SESSIONS_CAP: usize = 1024;
 
 pub struct ToolLoopVerifier {
+    steer: bool,
     /// Per-session count of consecutive Tier-2 vetoes. Tier-2 fires on
     /// every verify call while the model is wedged, so without an internal
     /// cap the veto stream is bounded only by the orchestrator's
@@ -83,12 +84,21 @@ pub struct ToolLoopVerifier {
 }
 
 impl ToolLoopVerifier {
+    /// Enforce the same hard limits without intervening at advisory thresholds.
+    pub fn limits_only() -> Self {
+        Self {
+            steer: false,
+            ..Self::new()
+        }
+    }
+
     /// Construct the verifier. Detection thresholds (`repeat_threshold`,
     /// `halt_threshold`, etc.) are read from `ctx.robustness_profile` at
     /// `verify` time — see `ModelRobustnessProfile` and `TurnVerifyContext`.
     #[must_use]
     pub fn new() -> Self {
         Self {
+            steer: true,
             tier2_consecutive: Mutex::new(HashMap::new()),
         }
     }
@@ -203,9 +213,12 @@ impl TurnVerifier for ToolLoopVerifier {
                 return VerifierVerdict::Halt {
                     reason: format!(
                         "tool '{tool}' invoked {run} consecutive times with identical arguments \
-                         despite repeated feedback — terminating an unproductive loop",
+                         (hard repetition limit reached)",
                     ),
                 };
+            }
+            if !self.steer {
+                return VerifierVerdict::Continue;
             }
             return VerifierVerdict::Veto {
                 reason: format!(
@@ -246,11 +259,14 @@ impl TurnVerifier for ToolLoopVerifier {
                 return VerifierVerdict::Halt {
                     reason: format!(
                         "tool '{tool}' stuck in a low-distinctness thrash for \
-                         {consecutive} consecutive Tier-2 vetoes (steer_max={}) — \
+                         {consecutive} consecutive low-diversity windows (steer_max={}) — \
                          terminating to break the loop",
                         profile.steer_max,
                     ),
                 };
+            }
+            if !self.steer {
+                return VerifierVerdict::Continue;
             }
             return VerifierVerdict::Veto {
                 reason: format!(

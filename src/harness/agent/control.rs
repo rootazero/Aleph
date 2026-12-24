@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use aleph_harness_runtime::{HarnessPorts, Limit, Turn, TurnError};
+use aleph_harness_runtime::{Limit, Turn, TurnDriver, TurnError};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
@@ -96,7 +96,7 @@ impl<'a> NativeControl<'a> {
 }
 
 #[async_trait]
-impl HarnessPorts for NativeControl<'_> {
+impl TurnDriver for NativeControl<'_> {
     type Session = SessionId;
     type Error = HarnessError;
 
@@ -133,13 +133,16 @@ impl HarnessPorts for NativeControl<'_> {
         HarnessError::Cancelled
     }
 
-    async fn turn(
+    async fn advance(
         &mut self,
-        session: &SessionId,
-        iterations: usize,
-        tool_calls: usize,
-        cancel: &CancellationToken,
-    ) -> Result<Turn<SessionId>, TurnError<HarnessError>> {
+        ctx: aleph_harness_runtime::TurnContext<'_, Self::Session>,
+    ) -> Result<Turn<Self::Session>, TurnError<Self::Error>> {
+        let aleph_harness_runtime::TurnContext {
+            session,
+            iterations,
+            tool_calls,
+            cancel,
+        } = ctx;
         let result = self
             .harness
             .run_turn_internal(

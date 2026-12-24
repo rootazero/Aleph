@@ -102,11 +102,11 @@ impl AiProvider for LoopingProvider {
     ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
         let calls = self.calls.clone();
         Box::pin(async move {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let sequence = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(ProviderResponse {
                 tool_calls: vec![NativeToolCall {
                     thought_signature: None,
-                    id: "loop".to_string(),
+                    id: format!("loop-{sequence}"),
                     name: "echo".to_string(),
                     arguments: json!({"text": "loop"}),
                 }],

@@ -5,22 +5,19 @@
 //! Driven through the real dispatch (`ScopedToolService::execute` running a
 //! real shell hook). The model-facing text is what
 //! `harness::agent::act::compose_tool_error_msg` renders for a non-`NotFound`
-//! error: the error's `Display` followed by `render_persistence_hint`.
+//! error: the error's `Display` followed by typed error facts.
 
 use super::*;
 use crate::extension::hooks::HookExecutor;
 use crate::extension::{HookAction, HookConfig, HookEvent, HookKind, HookPriority};
-use crate::session::events::{now_ms, SessionEvent, SessionEventRecord};
-use crate::tools::attempt_summary::render_run_summary;
+
+use crate::tools::error_kind::error_facts;
 use crate::tools::error_kind::{classify_error_str, ToolErrorKind};
-use crate::tools::fallback_registry::render_persistence_hint;
 use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolResult};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// A File-family tool, so the ladder has a rung to name: an `Execution`
-/// failure of `file_read` is answered with `switch=file_ops`. `Some(error)`
-/// makes it fail with that error; `None` returns the file's content.
+/// Return file content or the configured execution error.
 struct FileRead(Option<&'static str>);
 
 #[async_trait::async_trait]
@@ -128,7 +125,7 @@ async fn assert_observer_before_tool_veto() {
 
 /// What the model reads for this failed call (see the module doc).
 fn model_facing(err: &ToolError) -> String {
-    format!("{err}{}", render_persistence_hint(err, "file_read"))
+    format!("{err}{}", error_facts(err, "file_read"))
 }
 
 fn assert_policy_refusal(err: &ToolError, reason: &str, marker: &Path) {
@@ -203,10 +200,9 @@ async fn a_block_line_is_a_policy_refusal() {
     assert_blocked(&format!("echo 'block: {reason}'"), reason).await;
 }
 
-/// The control: a genuine execution failure (no hook) keeps the kind its
-/// error text says and the ladder hint that goes with it.
+/// Preserve the error classification without prescribing recovery.
 #[tokio::test]
-async fn a_genuine_execution_failure_keeps_its_kind_and_its_hint() {
+async fn a_genuine_execution_failure_keeps_its_kind() {
     let err = service(FileRead(Some("HTTP 404 page not found")), Vec::new())
         .execute("file_read", json!({ "path": "missing.txt" }))
         .await
@@ -214,82 +210,6 @@ async fn a_genuine_execution_failure_keeps_its_kind_and_its_hint() {
     let text = model_facing(&err);
     assert!(matches!(err, ToolError::Execution { .. }), "{err:?}");
     assert_eq!(err.kind(), ToolErrorKind::UpstreamNotFound, "{text}");
-    assert!(text.contains("switch=file_ops"), "{text}");
-    assert!(
-        text.contains("doctrine=ladder_must_be_climbed_before_fail"),
-        "{text}"
-    );
-}
-
-fn record(seq: u64, event: SessionEvent) -> SessionEventRecord {
-    SessionEventRecord {
-        seq,
-        event,
-        created_at_ms: now_ms(),
-    }
-}
-
-/// The failed calls as the transcript persists them: a request, then the
-/// model-facing error text.
-fn failures(errors: &[String]) -> Vec<SessionEventRecord> {
-    let mut events = Vec::new();
-    for (i, error) in errors.iter().enumerate() {
-        let call_id = format!("c{i}");
-        let seq = u64::try_from(i).unwrap() * 2;
-        events.push(record(
-            seq + 1,
-            SessionEvent::ToolCallRequested {
-                identity: None,
-                turn_id: uuid::Uuid::nil(),
-                call_id: call_id.clone(),
-                name: "file_read".to_string(),
-                input: json!({}),
-                at: now_ms(),
-            },
-        ));
-        events.push(record(
-            seq + 2,
-            SessionEvent::ToolError {
-                turn_id: uuid::Uuid::nil(),
-                call_id,
-                error: error.clone(),
-                delivery_unavailable: false,
-                at: now_ms(),
-            },
-        ));
-    }
-    events
-}
-
-/// The run-level face of the ladder: three blocks by a policy hook are not
-/// three failures to climb away from. Three genuine failures still are.
-///
-/// This pins how the summary reads three block RENDERINGS; it dispatches
-/// straight into the service, three times with the same input — a sequence
-/// the harness memo refuses after the first in production. That production
-/// path is `refusal_tests::repeating_a_hook_blocked_call_is_not_pointed_around_the_hook`.
-#[tokio::test]
-async fn repeated_hook_blocks_do_not_raise_the_run_level_ladder() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut blocks = Vec::new();
-    for reason in ["HTTP 404 not found", "timed out after 5ms", "cloudflare"] {
-        let marker = dir.path().join(format!("{}.json", blocks.len()));
-        let err = blocked_by(&format!("echo '{reason}' >&2; exit 2"), &marker).await;
-        blocks.push(model_facing(&err));
-    }
-    assert_eq!(render_run_summary(&failures(&blocks)), None);
-
-    let mut genuine = Vec::new();
-    for _ in 0..3 {
-        let err = service(FileRead(Some("HTTP 404 page not found")), Vec::new())
-            .execute("file_read", json!({}))
-            .await
-            .expect_err("the tool fails");
-        genuine.push(model_facing(&err));
-    }
-    let summary = render_run_summary(&failures(&genuine)).expect("three genuine failures");
-    assert!(
-        summary.contains("file_read × 3 (upstream_not_found)"),
-        "{summary}"
-    );
+    assert!(!text.contains("switch="), "{text}");
+    assert!(text.contains("kind=upstream_not_found"), "{text}");
 }

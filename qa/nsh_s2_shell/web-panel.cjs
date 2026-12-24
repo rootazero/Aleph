@@ -2645,16 +2645,25 @@ async function verifyChatApproval(page, chat, approvals, step, shot, root, file,
   if (await newConversation.isVisible()) await newConversation.click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Approve fixture write');
-  await composer.press('Enter');
-  await page.getByText('Execution approval', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  const approval = page.getByText('Execution approval', { exact: true });
+  const opener = page.getByRole('button', { name: 'Waiting for approval', exact: true });
+  try {
+    await approval.or(opener).first().waitFor();
+    if (!(await approval.isVisible())) await opener.first().click();
+    await approval.waitFor();
+  } catch (error) {
+    await page.screenshot({ path: shot('approval-missing') });
+    throw error;
+  }
   const send = chat.find(({ request }) => request.method === 'chat.send' && request.params.message === 'Approve fixture write');
   const sessionKey = send?.response?.result?.session_key;
   assert.ok(sessionKey);
   const record = approvals.filter(({ request }) => request.method === 'exec.approvals.pending')
     .flatMap(({ response }) => response?.result?.pending ?? [])
     .map(({ record }) => record).find(({ session_key }) => session_key === sessionKey);
-  assert.ok(record?.allowed_decisions?.includes(expected));
-  const action = { name: expected === 'deny' ? 'Deny' : 'Allow once', exact: true };
+  assert.ok(record && (expected === 'cancel' || record.allowed_decisions?.includes(expected)));
+  const action = { name: { deny: 'Deny', 'allow-session': 'Allow for this conversation', 'allow-once': 'Allow once' }[expected], exact: true };
   await page.screenshot({ path: shot(width === 390 ? 'chat-approval-narrow' : 'chat-approval-wide') });
   const assertPending = async () => {
     assert.equal(approvals.filter(({ request }) => request.method === 'exec.approval.resolve').length, 0);
@@ -2697,6 +2706,14 @@ async function verifyChatApproval(page, chat, approvals, step, shot, root, file,
     await page.getByText('More modules', { exact: true }).waitFor();
     assert.equal(await page.getByText('1 pending', { exact: true }).count(), 0);
     await page.getByLabel('Close more', { exact: true }).click();
+  } else if (expected === 'cancel') {
+    await assertPending();
+    await page.getByRole('button', { name: 'Stop', exact: true }).click();
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
+    await approval.waitFor({ state: 'hidden' });
+    await assertPending();
+    step('chat_execution_approval', { width, sessionKey, file, decision: expected, absentBeforeApproval: true });
+    return;
   } else {
     await decide(page);
   }
@@ -2709,11 +2726,19 @@ async function verifyChatApproval(page, chat, approvals, step, shot, root, file,
   assert.deepEqual(decision, { id: record.id, decision: expected, ...(expected === 'deny' ? { reason } : {}) });
   assert.equal(resolves[0].response.result.ok, true);
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
+  if (expected === 'allow-session') {
+    await page.goto(new URL('/v1/panel/#/settings/policies', page.url()).href);
+    await page.getByRole('button', { name: /^Revoke grant for / }).click();
+    await page.getByRole('button', { name: 'Confirm grant revocation', exact: true }).click();
+    await page.getByText('Standing grant revoked.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /^Revoke grant for / }).count(), 0);
+    await page.screenshot({ path: shot('grant-revoked') });
+  }
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
     width, ...(width === 390 ? { narrowWidth: width } : {}), sessionKey, file, decision: expected, absentBeforeApproval: true,
     ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
   });
-  await openPanelModule(page, 'Dashboard');
+  if (expected !== 'allow-session') await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 

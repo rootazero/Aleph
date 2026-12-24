@@ -10,6 +10,8 @@
 
 模型先查询 context_status，再向 session_compact 传入 revision 和 ranges。前序普通工具组结算后才提交。提交时复核版本与授权，摘要不会退休原文。后续模型请求沿用当前运行。遇到溢出时由 [rescue](../../src/context/compact/rescue.rs) 判断是否能继续，已执行的外部操作由执行日志约束。
 
+在 `BuiltinAllowed` 下，模型可用 `session_compact` 提交自己的 `summary`，同时提供一个候选范围和对应的 `revision`。正文非空且最多 200 行，与 `instructions` 互斥。摘要按历史助手内容呈现。范围过期、触及保护记录、折叠后没有节省或授权变化时，原记录保持不变。省略 `summary` 仍走既有摘要生成流程。`Off` 和 `PluginOnly` 均不接受直接写入。
+
 ## 分叉与完整重置
 
 `context=fork` 和 `/btw` 在[复制已选事件](../../src/agents/subagent_spawner/fork.rs)时重新核对父会话中的请求与结果。[来源校验](../../src/session/raw_view.rs)通过且展示文本等于完整主归档、没有关联正文时，子会话独立保存结果。其余情况只允许展示主归档内逐字匹配的非空连续片段，并标明预览。预览在原文视图中仍是缺口，无法用于恢复原文。无法验证的内容只保留执行回执。

@@ -468,9 +468,9 @@ fn history_tool_calls(
                 ToolExecutionState::Settled(ToolExecutionSettlement::Succeeded) => {
                     HistoryToolStatus::Succeeded
                 }
-                ToolExecutionState::Settled(ToolExecutionSettlement::Failed) => {
-                    HistoryToolStatus::Failed
-                }
+                ToolExecutionState::Settled(
+                    ToolExecutionSettlement::Failed | ToolExecutionSettlement::ReadOnlyFailed,
+                ) => HistoryToolStatus::Failed,
                 ToolExecutionState::Settled(
                     ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
                 ) => HistoryToolStatus::AuthorizationRefused,

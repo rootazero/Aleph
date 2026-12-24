@@ -794,13 +794,9 @@ fn g2_does_not_wrap_synthetic_user_message() {
 }
 
 /// P2: when ≥3 tool errors accumulate in the tail window,
-/// `build_prompt` MUST append a trailing user message carrying the
-/// run-level failure summary (wrapped in `<system-reminder>`). This
-/// is computed transient from session events — never persisted, so
-/// the session log stays a faithful record while the LLM still sees
-/// aggregate guidance ahead of its next Think.
+/// Repeated errors remain observations, not synthetic instructions.
 #[test]
-fn p2_appends_attempt_summary_when_threshold_crossed() {
+fn repeated_failures_do_not_add_instructions() {
     let turn = uuid::Uuid::new_v4();
     let mut events: Vec<SessionEventRecord> = vec![mk_record(SessionEvent::UserMessage {
         turn_id: turn,
@@ -836,35 +832,11 @@ fn p2_appends_attempt_summary_when_threshold_crossed() {
 
     let messages = build_prompt(&events, 0);
 
-    // Last message must be the synthetic summary user message.
-    let last = messages.last().expect("at least one message");
-    let last_text = match last {
-        crate::providers::message::UnifiedMessage::User { content } => {
-            content.first().and_then(|b| match b {
-                ContentBlock::Text { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-        }
-        _ => None,
-    }
-    .expect("trailing user text present");
-    assert!(
-        last_text.contains("<system-reminder>"),
-        "summary must be wrapped in system-reminder; got: {last_text}",
-    );
-    assert!(
-        last_text.contains("(3 failures)"),
-        "summary must report total count; got: {last_text}",
-    );
-    assert!(
-        last_text.contains("search × 3 (rate_limited)"),
-        "summary must group by (tool, kind); got: {last_text}",
-    );
+    assert!(!messages
+        .iter()
+        .any(|m| m.transcript_text().contains("Tool attempt summary")));
 }
 
-/// P2: below the threshold (2 failures), no summary is appended —
-/// each error's own persistence_hint is sufficient and the aggregate
-/// would be noise.
 #[test]
 fn p2_no_summary_below_threshold() {
     let turn = uuid::Uuid::new_v4();

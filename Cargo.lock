@@ -479,6 +479,7 @@ name = "aleph-harness-runtime"
 version = "26.9.1"
 dependencies = [
  "async-trait",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

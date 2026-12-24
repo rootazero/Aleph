@@ -7,7 +7,7 @@
 | 你要动的目录 | 先读 | 判据 | 真机 QA |
 |---|---|---|---|
 | `src/projects/worktrees/` · `src/capability/worktrees.rs` · `shared/protocol/src/worktrees.rs` · `src/gateway/handlers/worktrees.rs` · `interfaces/panel/modules/worktrees/` | FL §5.22、§3.12a、§6.11 · [开发任务与双端验证](DESKTOP_SHELL.md#开发任务与双端验证) | E.0 E.7 | `qa/worktrees/check.py` · `python3 qa/worktrees/check.py --both --samples 30` · `cargo test --locked -p alephcore --lib worktree` |
-| `src/harness/` | [HARNESS_PHILOSOPHY.md](HARNESS_PHILOSOPHY.md) · [`src/harness/CLAUDE.md`](../../src/harness/CLAUDE.md) · FL §3.1 | E.0 | [Harness CI](../../.github/workflows/repo-contracts.yml) · [预算测试 / Budget tests](../../src/harness/tests/budget.rs) |
+| `src/harness/` · `crates/aleph-harness-runtime/` · `crates/aleph-subagents-provider/` | [HARNESS_PHILOSOPHY.md](HARNESS_PHILOSOPHY.md) · [`src/harness/CLAUDE.md`](../../src/harness/CLAUDE.md) · FL §3.1 | E.0 | [Harness CI](../../.github/workflows/repo-contracts.yml) · `bash qa/harness/check.sh` · [预算测试 / Budget tests](../../src/harness/tests/budget.rs) |
 | `src/capability/` · scoped Tool discovery / Tool 作用域发现 | [Capability Plane](ARCHITECTURE.md#capability-plane) · [Capability module map / 能力模块](FEATURE_LOCATOR.md#capability-module-map--capability-模块现状) | E.0 E.4 | `python3 scripts/capability_wiring_audit.py` · `cargo test --locked -p alephcore --example zahir_projection_probe` · `cargo test --locked -p alephcore --lib capability::zahir_facade` |
 | `src/thinker/` `src/context/` | FL §2.1 §2.3 §2.18 §2.19 §2.20 | E.1 | — |
 | `src/tool_output/` | FL §2.7 §3.14 | E.2 | — |

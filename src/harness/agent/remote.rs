@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use aleph_harness_runtime::{Completion, HarnessOutcome, HarnessPorts, Limit, Turn, TurnError};
+use aleph_harness_runtime::{Completion, HarnessOutcome, Limit, Turn, TurnDriver, TurnError};
 use aleph_protocol::subagents_provider::{
     HarnessCompletion, HarnessLimit, HarnessOperation, HarnessReply, HostOperation, HostResult,
     ProviderFault, TurnPhase,
