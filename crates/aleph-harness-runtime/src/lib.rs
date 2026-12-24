@@ -1,10 +1,14 @@
 //! Shared control flow for the native and companion Harnesses.
 
+mod agent;
 mod ports;
+pub use agent::*;
+pub use async_trait::async_trait;
+pub use serde_json::Value;
 
 pub use ports::{HarnessPorts, Limit, Turn, TurnError};
 
-use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::CancellationToken;
 
 const MAX_FOLLOWUP_CONTINUATIONS: usize = 8;
 
@@ -46,6 +50,20 @@ impl HarnessLoop {
         let result = loop {
             if cancel.is_cancelled() {
                 break Err(ports.cancelled());
+            }
+            if request
+                .max_iterations
+                .is_some_and(|max| counts.iterations >= max)
+            {
+                ports
+                    .finish_limit(
+                        &session,
+                        counts.iterations,
+                        Limit::Iterations(counts.iterations),
+                        cancel,
+                    )
+                    .await;
+                break Ok(Completion::HitLimit);
             }
             if let Some(elapsed) = ports.stall_elapsed().await {
                 ports
@@ -128,16 +146,6 @@ impl HarnessLoop {
                     ports.record_activity().await;
                     counts.iterations = counts.iterations.saturating_add(1);
                 }
-            }
-            if request
-                .max_iterations
-                .is_some_and(|limit| counts.iterations >= limit)
-            {
-                let limit = Limit::Iterations(counts.iterations);
-                ports
-                    .finish_limit(&session, counts.iterations, limit, cancel)
-                    .await;
-                break Ok(Completion::HitLimit);
             }
         };
         Ok(HarnessOutcome {
