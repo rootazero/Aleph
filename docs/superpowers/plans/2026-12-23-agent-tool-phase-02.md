@@ -89,11 +89,11 @@
 
 **接口**　消费 `Row`、`Attempt`、`Permit` 和 `Snapshot::parse`。提供异步 `Observer::read(&self, attempt: &Attempt, permit: Permit) -> Result<Snapshot>`。私有执行边界只接收绑定当前尝试的许可，返回可分类的未派发、暂时故障、限流、契约错误或明确快照。通过尝试 ID 关联已有执行日志。
 
-- [ ] 写 `one_exact_read`、`revoked_at_handoff`、`no_sampling_or_fallback`。断言 `assert_eq!(calls, [("pr_checks", "example/app", 412)])`、`assert_eq!((sampling, messages, fallback_calls), (0, 0, 0))`。夹具在目录更新和最终工具派发间设置屏障，旧代次不得调用服务。
-- [ ] 跑 `"${C[@]}" tasks::pr_delegation::observe_tests`，先证实缺少受限通路。
-- [ ] 由当前授权构造最小作用域，沿用 `ScopedToolService`、入口授权和工具日志。限定唯一来源及 `repository`、整数 `pr`，在最终实际交付前核对未变参数、代次、权限、截止和尝试。拒绝嵌套、替代调用、扩大作用域、隐式重试和交互追问。在 Provider 回调处理前对专用登记连接禁用 Sampling，不能依赖调用方异步局部变量跨进程传播。明确超时与错误分类，业务 `failed` 为成功读取。
-- [ ] 重跑读取用例和 `"${C[@]}" mcp::manager`，验证普通手动直读、非委托来源和原有日志路径不受影响。缺字段、错账户、旧版本和工具替换均不得产生通知候选。
-- [ ] 提交 `feat: 通过现有作用域派发单次只读检查`。
+- [x] 写 `one_exact_read`、`revoked_at_handoff`、`no_sampling_or_fallback`。断言 `assert_eq!(calls, [("pr_checks", "example/app", 412)])`、`assert_eq!((sampling, messages, fallback_calls), (0, 0, 0))`。夹具在目录更新和最终工具派发间设置屏障，旧代次不得调用服务。
+- [x] 跑 `"${C[@]}" tasks::pr_delegation::observe_tests`，先证实缺少受限通路。
+- [x] 由当前授权构造最小作用域，沿用 `ScopedToolService`、入口授权和工具日志。限定唯一来源及 `repository`、整数 `pr`，在最终实际交付前核对未变参数、代次、权限、截止和尝试。拒绝嵌套、替代调用、扩大作用域、隐式重试和交互追问。在 Provider 回调处理前对专用登记连接禁用 Sampling，不能依赖调用方异步局部变量跨进程传播。明确超时与错误分类，业务 `failed` 为成功读取。
+- [x] 重跑读取用例和 `"${C[@]}" mcp::manager`，验证普通手动直读、非委托来源和原有日志路径不受影响。缺字段、错账户、旧版本和工具替换均不得产生通知候选。
+- [x] 提交 `feat: 通过现有作用域派发单次只读检查`。
 
 ### 任务 6　调度、停止竞争与单次送达
 
