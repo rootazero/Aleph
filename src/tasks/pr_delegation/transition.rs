@@ -266,6 +266,19 @@ impl Row {
         });
     }
 
+    pub(super) fn can_resume(&self, now: i64) -> Result<()> {
+        if now >= self.grant.draft().deadline {
+            return Err(DelegationError::InvalidDeadline);
+        }
+        if self.phase() != Phase::Paused || self.pending() {
+            return Err(DelegationError::Conflict);
+        }
+        if self.remaining_reads() == 0 || self.remaining_sends() == 0 {
+            return Err(DelegationError::InvalidBudget);
+        }
+        Ok(())
+    }
+
     pub(super) fn control(
         &mut self,
         principal: &str,
@@ -276,7 +289,13 @@ impl Row {
         if principal != self.binding.record().principal {
             return Err(DelegationError::ScopeMismatch);
         }
-        if version != self.control_version || self.progress.terminal_at.is_some() {
+        if version != self.control_version {
+            return Err(DelegationError::Conflict);
+        }
+        if self.progress.mode == Mode::Revoked && matches!(command, Command::Revoke) {
+            return Ok(());
+        }
+        if self.progress.terminal_at.is_some() {
             return Err(DelegationError::Conflict);
         }
         if now >= self.grant.draft().deadline && !matches!(command, Command::Revoke) {
@@ -284,19 +303,17 @@ impl Row {
         }
         self.progress.mode = match command {
             Command::Revoke => Mode::Revoked,
+            Command::Pause(_) if self.progress.mode == Mode::Paused(Reason::BudgetExhausted) => {
+                self.progress.mode
+            }
             Command::Pause(reason) => {
                 self.gap(now, reason);
                 Mode::Paused(reason)
             }
             Command::Resume(binding) => {
-                if self.phase() != Phase::Paused || self.pending() {
-                    return Err(DelegationError::Conflict);
-                }
+                self.can_resume(now)?;
                 if !self.binding.can_resume_with(&binding) {
                     return Err(DelegationError::ScopeMismatch);
-                }
-                if self.remaining_reads() == 0 || self.remaining_sends() == 0 {
-                    return Err(DelegationError::InvalidBudget);
                 }
                 if !self.progress.history_agents.is_empty() {
                     self.progress

@@ -97,6 +97,10 @@ impl Store {
         })
     }
 
+    pub(super) fn shares_connection(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.connection, &other.connection)
+    }
+
     pub(super) fn connect(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
         self.connection
             .lock()

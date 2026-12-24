@@ -32,22 +32,22 @@ async fn as_owner<T>(f: impl Future<Output = T>) -> T {
     .await
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     root: tempfile::TempDir,
-    store: Store,
-    chat: HandoffFixture,
-    grant: Grant,
-    config: McpPersistentConfig,
-    manifest: Manifest,
+    pub(super) store: Store,
+    pub(super) chat: HandoffFixture,
+    pub(super) grant: Grant,
+    pub(super) config: McpPersistentConfig,
+    pub(super) manifest: Manifest,
 }
 
-fn connect(mcp: &ManagerFixture) -> BindingFixture {
+pub(super) fn connect(mcp: &ManagerFixture) -> BindingFixture {
     let live = mcp.connect("checks", Duration::from_secs(5));
     publish(&live, 1, "pr_checks");
     live
 }
 
-fn publish(live: &BindingFixture, revision: u64, name: &str) {
+pub(super) fn publish(live: &BindingFixture, revision: u64, name: &str) {
     let mut catalog = live.empty_snapshot(revision);
     catalog.tools.push(crate::mcp::types::McpTool {
         name: format!("{}:{name}", live.binding.key().server_id),
@@ -61,7 +61,7 @@ fn publish(live: &BindingFixture, revision: u64, name: &str) {
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(&root.path().join("tasks.db")).unwrap();
         let (chat, _) = HandoffFixture::switched().await;
@@ -112,7 +112,7 @@ impl Fixture {
         }
     }
 
-    async fn authority(&self, mcp: &ManagerFixture) -> Result<Authority<'_>> {
+    pub(super) async fn authority(&self, mcp: &ManagerFixture) -> Result<Authority> {
         Authority::new(
             Registration::install(&self.store, &self.manifest)?,
             &mcp.handle,
@@ -121,7 +121,7 @@ impl Fixture {
         .await
     }
 
-    async fn confirm(&self, authority: &Authority<'_>) -> Row {
+    pub(super) async fn confirm(&self, authority: &Authority) -> Row {
         let binding = as_owner(authority.bind("alice", &self.grant))
             .await
             .unwrap();

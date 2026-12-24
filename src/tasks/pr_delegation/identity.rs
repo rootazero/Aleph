@@ -47,9 +47,10 @@ impl From<HandoffError> for DelegationError {
     }
 }
 
-pub(crate) struct Authority<'a> {
+#[derive(Clone)]
+pub(crate) struct Authority {
     source: Arc<Source>,
-    handoff: &'a HandoffService,
+    handoff: HandoffService,
 }
 
 struct Source {
@@ -166,11 +167,11 @@ impl Source {
     }
 }
 
-impl<'a> Authority<'a> {
+impl Authority {
     pub(crate) async fn new(
         registration: Registration,
         manager: &McpManagerHandle,
-        handoff: &'a HandoffService,
+        handoff: &HandoffService,
     ) -> Result<Self> {
         registration.attach(manager).await?;
         Ok(Self {
@@ -178,8 +179,16 @@ impl<'a> Authority<'a> {
                 registration,
                 manager: manager.clone(),
             }),
-            handoff,
+            handoff: handoff.clone(),
         })
+    }
+
+    pub(super) fn source_id(&self, store: &Store) -> Result<&str> {
+        let registration = &self.source.registration;
+        if !store.shares_connection(&registration.store) {
+            return Err(DelegationError::Conflict);
+        }
+        Ok(&registration.manifest.definition.id)
     }
 
     async fn lease(
@@ -216,6 +225,34 @@ impl<'a> Authority<'a> {
     pub(crate) async fn bind(&self, principal: &str, grant: &Grant) -> Result<Binding> {
         owner(principal)?;
         Ok(self.lease(principal, grant, None).await?.binding)
+    }
+
+    // Keep the handoff, definition, live catalog and registration current through commit.
+    pub(super) async fn confirm<T>(
+        &self,
+        grant: &Grant,
+        expected: &Binding,
+        commit: impl FnOnce(&mut Connection) -> Result<T>,
+    ) -> Result<T> {
+        let user = &expected.record().principal;
+        owner(user)?;
+        let lease = self.lease(user, grant, None).await?;
+        if &lease.binding != expected {
+            return Err(DelegationError::BindingChanged);
+        }
+        lease
+            .turn
+            .deliver(|| {
+                self.source.with_catalog(|_, catalog, _| {
+                    if !Arc::ptr_eq(&lease.catalog, catalog) {
+                        return Err(DelegationError::Unavailable);
+                    }
+                    let mut conn = self.source.registration.store.connect()?;
+                    self.source.registration.check(&conn)?;
+                    commit(&mut conn)
+                })
+            })
+            .await?
     }
 
     pub(crate) async fn authorize(&self, row: &Row, action: Action<'_>) -> Result<Permit> {

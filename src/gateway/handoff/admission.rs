@@ -48,6 +48,10 @@ tokio::task_local! {
 }
 
 impl AdmittedTurn {
+    pub(crate) fn is_active() -> bool {
+        TURN.try_with(|_| ()).is_ok()
+    }
+
     pub(crate) fn from_verified(
         key: &SessionKey,
         binding: AgentBinding,
@@ -219,14 +223,15 @@ impl From<SessionStoreError> for HandoffError {
     }
 }
 
+#[derive(Clone)]
 pub struct HandoffService {
     sessions: Arc<dyn SessionStore>,
     agents: Arc<AgentRegistry>,
     runs: Weak<AgentRunManager>,
     // Serializes RPC submissions through registration, including busy lanes.
     // The engine's idle guard additionally excludes non-RPC claims at switch.
-    submissions: crate::sync_primitives::KeyedAsyncLocks,
-    switches: crate::sync_primitives::KeyedAsyncLocks<watch::Sender<()>>,
+    submissions: Arc<crate::sync_primitives::KeyedAsyncLocks>,
+    switches: Arc<crate::sync_primitives::KeyedAsyncLocks<watch::Sender<()>>>,
 }
 
 pub struct ChatAdmission {
@@ -378,7 +383,7 @@ impl HandoffService {
     ) -> Result<DelegationAccess, HandoffError> {
         let user = caller()?;
         if !desktop_key(key)
-            || TURN.try_with(|_| ()).is_ok()
+            || AdmittedTurn::is_active()
             || user != proof.owner_user_id
             || !history_agents.contains(&proof.agent_id)
         {

@@ -108,6 +108,7 @@ pub mod pdf_generate;
 pub mod permission_tool;
 pub mod pim;
 pub mod plugin_manage;
+pub(crate) mod pr_delegation;
 pub mod process_completion;
 pub mod process_journal;
 pub mod process_registry;

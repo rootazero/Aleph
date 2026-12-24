@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DelegationError {
+    #[error("invalid PR delegation confirmation")]
+    InvalidConfirmation,
+    #[error("PR delegation binding changed")]
+    BindingChanged,
     #[error("invalid PR delegation target")]
     InvalidTarget,
     #[error("PR delegation requires a positive read budget")]
@@ -90,7 +94,7 @@ pub struct Grant {
     interval_ms: i64,
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(super) fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 1024
         && value.trim() == value

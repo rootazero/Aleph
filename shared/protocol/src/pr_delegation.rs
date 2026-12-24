@@ -104,6 +104,11 @@ pub enum Operation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Draft {
+        version: Version,
+        draft: Draft,
+        panel: String,
+    },
     Preview {
         version: Version,
         operation_id: OperationId,
@@ -313,12 +318,21 @@ mod tests {
         }
         for forged in [
             json!({"version": 1, "action": "list", "owner": "alice"}),
-            json!({"version": 1, "action": "confirm_create", "operation_id": "op", "confirmed": true}),
+            json!({"version": 1, "action": "confirm_create", "operation_id": "op", "handle": "ticket", "confirmed": true}),
+            json!({"version": 1, "action": "confirm_create", "operation_id": "op"}),
             json!({"version": 1, "action": "revoke", "delegation_id": "d", "operation_id": "op"}),
             json!({"action": "list"}),
         ] {
             assert!(serde_json::from_value::<Operation>(forged).is_err());
         }
+    }
+
+    #[test]
+    fn draft_navigation_has_no_confirmation_handle() {
+        let wire = json!({"version": 1, "result": "draft", "draft": preview()["draft"],
+            "panel": "Scheduled tasks / PR delegations"});
+        let reply: Reply = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), wire);
     }
 
     #[test]

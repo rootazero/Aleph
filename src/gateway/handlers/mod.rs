@@ -107,6 +107,7 @@ mod observation;
 pub mod pairing;
 pub mod panel_capabilities;
 pub mod plugins;
+pub(crate) mod pr_delegation;
 pub mod projects;
 pub mod projects_channel;
 pub mod providers;
