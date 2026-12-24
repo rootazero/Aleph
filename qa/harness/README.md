@@ -1,5 +1,7 @@
 # Harness 验证
 
+[2026 年 12 月 25 日的验证结果](RESULTS-2026-12-25.md) 包含对照数据、测试范围和已知限制。
+
 ## 迁移
 
 原 `HarnessPorts::turn(session, iterations, tool_calls, cancel)` 接入者改为 `TurnDriver::advance(TurnContext { session, iterations, tool_calls, cancel })`，实现取消错误和推进方法，按需覆盖生命周期钩子。这个 Rust API 变更不兼容旧源码。子代理线协议继续使用版本 1，工具阶段必须绑定刚收到的模型回合。普通接入者直接使用 [两个接口的可运行示例](../../crates/aleph-harness-runtime/examples/minimal.rs)。`bash qa/harness/package.sh` 会用独立工作区编译它。
@@ -7,6 +9,8 @@
 ## 测量
 
 在工作树根目录设置 `export TMPDIR="$PWD/graphify-out" CARGO_TARGET_DIR="$PWD/target"` 并创建这两个目录。在基线测量提交运行 `python3 qa/harness/benchmark.py --root . --label baseline`，在改动后提交使用 `--label after`。两次均用单线程 Tokio、release、每组预热 100 次再测 1000 次，原始值保存在 `graphify-out/{baseline,after}.json`。断言失败直接退出，不能把失败回合剔除后报告成功率。
+
+保留两次构建打印的 `control-<hash>` 测试程序，使用 `python3 -B qa/harness/benchmark.py --root . --paired <基线程序路径> <改后程序路径>` 交替运行 20 轮。脚本核对每个样本的调用次数，将两组原始样本写入 `graphify-out/paired.json`。
 
 脚本只测共享调度，模拟直接回答、一次成功、首次失败后新调用、连续 32 次调用和每次读取 128 KiB 历史的两轮。调用数含失败。无模型服务、持久化、审批或网络，无法推算端到端成本、token 或真实任务成功率。Rust 行数为跟踪及未忽略源文件物理行数，排除归档、独立测试、示例与基准目录，含内联测试。Harness 小计取 `src/harness`、共享库及子代理 provider 的 src。CI 的行数预算单独枚举生产文件，包含文件内的测试与注释。
 
@@ -29,4 +33,4 @@ python3 -B qa/harness/dual_channel.py \
   --node-modules node_modules --out graphify-out/dual --approvals
 ```
 
-脚本先同步启动两个不同配置的 Core，检查桌面进程没有 TCP 监听且 Gateway 在预期端口监听。审批阶段用独立实例并行驱动两个真实 Panel，验证取消、会话授权和撤销、单次批准、拒绝及文件结果。最后用同一个 Core 检查跨端聊天、历史和重启。测试由本地模型夹具驱动。macOS 上只有套接字使用系统认可的临时父目录，退出时自动清理。
+脚本先同步启动两个不同配置的 Core，检查桌面进程没有 TCP 监听且 Gateway 在预期端口监听。审批阶段用独立实例并行驱动两个真实 Panel，验证取消、会话授权和撤销、单次批准、拒绝及文件结果。桌面端还检查旧审批失效后，相同参数的新调用可重新申请审批。最后用同一个 Core 检查跨端聊天、历史和重启。测试由本地模型夹具驱动。macOS 上只有套接字使用系统认可的临时父目录，退出时自动清理。

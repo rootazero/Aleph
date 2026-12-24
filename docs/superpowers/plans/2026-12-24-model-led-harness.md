@@ -1,4 +1,6 @@
-# 模型主导的共享 Harness Implementation Plan
+# 模型主导的共享 Harness 实施计划
+
+执行结果见 [2026 年 12 月 25 日验证记录](../../../qa/harness/RESULTS-2026-12-25.md)。下面保留执行前的检查清单和拟议签名。实际接入以 [运行示例](../../../crates/aleph-harness-runtime/examples/minimal.rs) 为准。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
