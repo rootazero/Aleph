@@ -1,0 +1,78 @@
+diff --git a/vendor/nsh-platform-linux/src/input.rs b/vendor/nsh-platform-linux/src/input.rs
+index 71a4e4f05f..2f3b156cc5 100644
+--- a/vendor/nsh-platform-linux/src/input.rs
++++ b/vendor/nsh-platform-linux/src/input.rs
+@@ -773,6 +773,12 @@ fn dispatch(surface: &Rc<Surface>, event: &gdk::Event, hit: Option<Hit>) -> glib
+         return glib::Propagation::Proceed;
+     };
+     let time = event_time(surface, Some(event));
++    if matches!(ty, T::ButtonPress | T::ButtonRelease) {
++        let root = event_root(surface);
++        let hit = pick(&root, x, y).map(|h| h.view.state().id.to_string());
++        eprintln!("REV {} {:?} {} {} {:?}", glib::monotonic_time(), ty, x, y, hit);
++        trace_sidebar(&root, "bounds");
++    }
+     let button = || event.downcast_ref::<gdk::ButtonEvent>().map(|b| b.button());
+     match ty {
+         // Touchscreens report touches; pointer events emulated from them
+@@ -1857,6 +1863,32 @@ thread_local! {
+     static PICKS: Cell<usize> = const { Cell::new(0) };
+ }
+
++// Diagnostics only. Use the same monotonic microseconds as the XTest driver.
++pub(crate) fn trace_sidebar(root: &NshView, stage: &str) {
++    fn visit(root: &NshView, widget: &gtk::Widget, stage: &str) -> bool {
++        if let Some(view) = widget.downcast_ref::<NshView>() {
++            let state = view.state();
++            let label = state.props.accessibility.label.as_deref().unwrap_or_default();
++            if matches!(label, "隐藏侧栏" | "显示侧栏" | "Hide sidebar" | "Show sidebar") {
++                if let Some(b) = view.compute_bounds(root) {
++                    eprintln!("REV {} {} {} {} {} {} {} {}", glib::monotonic_time(), stage,
++                              state.id, b.x(), b.y(), b.width(), b.height(), label);
++                }
++                return true;
++            }
++        }
++        let mut node = widget.first_child();
++        while let Some(w) = node {
++            if visit(root, &w, stage) {
++                return true;
++            }
++            node = w.next_sibling();
++        }
++        false
++    }
++    visit(root, root.upcast_ref(), stage);
++}
++
+ /// The innermost view at `(x, y)` (root coordinates).
+ fn pick(root: &NshView, x: f32, y: f32) -> Option<Hit> {
+     #[cfg(test)]
+@@ -2320,6 +2352,7 @@ fn down(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64, modifiers: g
+         find_press(surface, &hit.view, pressable, x, y)
+             .map(|p| p.clicked(self::modifiers(modifiers), clicks))
+     };
++    eprintln!("REV {} target {:?}", glib::monotonic_time(), press.as_ref().map(|p| p.node.to_string()));
+     if let Some(area) = &area {
+         // Over a press target in the area a drag selects only once the
+         // press is over.
+@@ -2791,6 +2824,7 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+
+ /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
+ fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
++    eprintln!("REV {} {} {}", glib::monotonic_time(), kind.prop_name(), press.node);
+     log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
+     let (location_x, location_y) = local(surface, &press.view, x, y);
+     let event = nsh_core::PressEvent {
+diff --git a/vendor/nsh-platform-linux/src/view.rs b/vendor/nsh-platform-linux/src/view.rs
+index 161d84af9e..b7209c85d6 100644
+--- a/vendor/nsh-platform-linux/src/view.rs
++++ b/vendor/nsh-platform-linux/src/view.rs
+@@ -1000,6 +1000,7 @@ mod imp {
+             let root = self.resized.borrow().is_some();
+             if root {
+                 // Its window is laid out, and this frame not yet shown.
++                crate::input::trace_sidebar(&self.obj(), "frame");
+                 crate::window::root_drawing(&self.obj());
+             }
+             let started = (root && crate::fps::measuring()).then(nsh_core::time::Instant::now);

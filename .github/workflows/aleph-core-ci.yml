@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/**'
+      - 'qa/nsh_s3_chat/p16_mac.*'
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
@@ -69,10 +72,14 @@ on:
       - 'qa/test_workflow_*.py'
       - 'qa/nsh_s3_chat/motion_gateway.py'
       - 'docs/superpowers/specs/assets/2026-12-20-desktop-chat-a-*.png'
+      - 'qa/nsh_s3_chat/*sidebar_reverse_linux*'
       - 'qa/nsh_s3_chat/test_fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
+      - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/**'
+      - 'qa/nsh_s3_chat/p16_mac.*'
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
@@ -138,6 +145,7 @@ on:
       - 'qa/test_workflow_*.py'
       - 'qa/nsh_s3_chat/motion_gateway.py'
       - 'docs/superpowers/specs/assets/2026-12-20-desktop-chat-a-*.png'
+      - 'qa/nsh_s3_chat/*sidebar_reverse_linux*'
       - 'qa/nsh_s3_chat/test_fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
 
@@ -287,7 +295,7 @@ jobs:
               'test_handoff_live.OracleTests', 'test_handoff_lifecycle.LifecycleOracleTests',
               'test_fixture_provider', 'test_handoff_sampling.SyntheticSessionTests',
               'test_desktop_light', 'test_desktop_light_linux', 'test_desktop_light_macos', 'test_desktop_light_windows',
-              'test_desktop_light_handoff_linux',
+              'test_desktop_light_handoff_linux', 'test_sidebar_reverse_linux',
           ):
               suite = unittest.defaultTestLoader.loadTestsFromName(name)
               result = unittest.TextTestRunner(verbosity=2).run(suite)

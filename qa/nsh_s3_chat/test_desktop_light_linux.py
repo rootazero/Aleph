@@ -127,7 +127,7 @@ class LinuxCaptureTests(unittest.TestCase):
         gateway = qa.s2.Gateway.return_value
         gateway.stop.return_value = 0
         with tempfile.TemporaryDirectory() as tmp, patch.dict('sys.modules', run_linux=qa), \
-                patch('desktop_light_macos.seed_scene'), patch('subprocess.Popen'), \
+                patch('desktop_light_fixture.seed_scene'), patch('subprocess.Popen'), \
                 patch('subprocess.run', side_effect=TimeoutError):
             root = Path(tmp)
             server, shell = root / 'aleph-server', root / 'aleph-nsh-shell'

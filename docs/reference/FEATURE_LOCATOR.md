@@ -4583,6 +4583,8 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 ### 对话右栏工作台
 
+“上下文”是 [Workbench](../../interfaces/panel/modules/chat/Workbench.tsx) 的本地标签。完整对话可读且 `files` 可用时才显示，打开时沿用 `files` 的授权。核对 [Panel 渲染分支](../../qa/test_workbench_docs.py)时，单独检查 `context` 恰好出现一次。
+
 在已打开的会话中，选择“展开工作区”或“打开会话文件”。宽屏可边看对话边编辑，窄屏可返回对话。恢复时按原资源重新检查权限。用户正在操作其他视图时，新资源显示提示。同一轮手动关闭后不自动重开。
 
 | 要找的内容 | 入口与实现 |
@@ -5513,6 +5515,8 @@ The single `--execute` under the explicit 120-second authorization ran as `dd6f8
 本次明确授权下仅执行一次 `--execute`，run ID `dd6f874403829221f12f09f277fe008dd30984091f21dd9b990c777bdd48a0a5`，结果 `BLOCKED/panel_route_unavailable`。`helper_ready`、`protected_pairing`、`protected_reload`、`global_discovery` 通过；`project_a` 在有界 monitor inspect 处阻塞；cleanup 通过。accepted native traces：`panel_credential_save` seq 3（`ok:true`、`resultShape:"null"`）和 `panel_credential_load` seq 4（`ok:true`、`resultShape:"lease_object"`、`credentialPresent:true`）。接受六条脱敏 receipts，覆盖 Global connect/discovery 与 project A select/discovery；无 asset receipt。A route 固定 DOM snapshot 为 `{panelShell:false,panelTabA:false,panelTabB:false,panelContent:false}`；未到达 B。primary failure `{phase:"project_a",operation:"monitor_inspect",lastBoundary:"monitor_command",reason:"panel_route_unavailable",missingLayers:[]}`。六项 exact cleanup 全部通过。该结果将 asset gap 缩小为 authenticated A route 缺少预期 Panel surface，但未解释原因。project asset、B、late-A fence、lease/endpoint、revocation 均未证明；没有重试或再次 launch。
 
 ### 6.12 光学聊天、上下文水瓶与思考阅读 / Optical chat, context vial and thought reading
+
+桌面悬浮提问和跳回原文由 [TranscriptList](../../interfaces/panel/modules/chat/TranscriptList.tsx) 处理。[贴底状态](../../interfaces/panel/modules/chat/transcriptFollow.ts)区分换行后的二次测高与主动上滚，[回归](../../interfaces/panel/modules/chat/transcriptFollow.test.ts)覆盖末尾修正后的旧位置回调。左栏开关见 [Shell](../../interfaces/panel/shell/Shell.tsx) 的 `toggleBandSidebar` 和 [TitleBand](../../interfaces/panel/ui/TitleBand.tsx)。[三端实窗采集](../../qa/nsh_s3_chat/desktop_light.py)和 [Linux 反向点击](../../qa/nsh_s3_chat/sidebar_reverse_linux.py)分别验证稳定布局与移动按钮。macOS 无录屏授权时，可用 [AX 探针](../../qa/nsh_s3_chat/p16_mac.py)核对控件位置、草稿、折返终态与连续开合，覆盖边界见 [P16 实测](../superpowers/runs/2026-12-23-desktop-p16.md)。
 
 原生与 Gateway Web 共用 [NSH Chat](../../interfaces/panel/modules/Chat.tsx)。主题、字体与转录显示入口见[流式回显与工作区面板](#61-流式回显与工作区面板-streaming-echo--workspace-panel)。 / The native and Gateway Web surfaces share NSH Chat. See the streaming and workspace section for appearance and transcript settings.
 

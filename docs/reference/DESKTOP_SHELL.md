@@ -62,6 +62,8 @@ NSH 0.10.0 在 `.nsh/rust` 生成独立 Cargo 工作区。桌面宿主目录的 
 
 `just panel-tsx-stage` 构建 NSH Web 并放入 `target/nsh-web-panel`。Core 通过 `bundled-web-panel` 内嵌，桌面整包再带入该 Core。改动 Panel 后依次重建资源、Core 和整包。 / Stage the NSH Web package, rebuild Core with `bundled-web-panel`, then rebuild the desktop package.
 
+原生 `tsx-panel` 需要先运行 `just panel-tsx-bundle`，再运行 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。[宿主](../../desktop/nsh-shell/src/panel_surface.rs)通过 `include_str!` 嵌入 `interfaces/panel/out-bundle` 下的 `bundle.js` 和 `capabilities.json`。验收时记录这两个文件及实际启动的宿主和网关哈希。[桌面截图](../../qa/nsh_s3_chat/desktop_light.py)只覆盖稳定布局。Linux 的[移动按钮测试](../../qa/nsh_s3_chat/sidebar_reverse_linux.py)在独立 Xvfb 和 D-Bus 会话使用 XTest，分别记录中途折返、到达收起端附近才返回、未返回和未捕获触发区间。仅凭 AT-SPI 位置无法确定事件接收者。
+
 ## NSH Panel migration / Panel 迁移
 
 发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS、可信 TLS 反代及符合本机准入检查的独享明文回环上，将 `/` 和 Core 表内的精确书签分别重定向到 `/v1/panel/`。TLS 浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。原生 Local 面板通过 Unix socket 或 Windows 同账户命名管道连接 Core。`panel_web_dir` 可显式覆盖内嵌 NSH 资产。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the root and exact bookmarks to `/v1/panel/` over native TLS, trusted proxy TLS, or a dedicated plaintext listener that passes the local admission checks. TLS browsers pair and connect on the same origin. Native Local connects to Core over a Unix socket or a same-account Windows named pipe. An external asset directory can override the embedded NSH assets.
