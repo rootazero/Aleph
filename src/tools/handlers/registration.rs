@@ -123,7 +123,7 @@ pub(crate) async fn register_mcp_binding_tools(
         // here from the raw namespaced name would re-introduce the
         // `server__server:tool` double-prefix the LLM providers reject.
         let qualified = mcp_handler.qualified_name();
-        let handler: Arc<dyn ToolHandler> = Arc::new(mcp_handler);
+        let handler = Arc::new(mcp_handler);
         // The descriptor is projected from the handler's own `ToolDefinition`,
         // so the registry's `matches_definition` pairing check passes by
         // construction. Revision 0 is normalized to the registry-assigned
@@ -132,7 +132,7 @@ pub(crate) async fn register_mcp_binding_tools(
         let catalog_builder = tool_catalog
             .is_some()
             .then(|| descriptor.to_unified_tool(format!("mcp:{server_id}:{qualified}")));
-        match registry.register(descriptor, handler) {
+        match registry.register_mcp(descriptor, handler) {
             Ok(handle) => {
                 // `handle` is the generation-guarded disposer for this entry.
                 // Tracking it in the scope makes teardown generation-guarded:

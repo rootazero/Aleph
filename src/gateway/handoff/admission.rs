@@ -344,6 +344,7 @@ pub(crate) struct DelegationTurn {
     pub(crate) turn: AdmittedTurn,
     slot: Arc<tokio::sync::Mutex<()>>,
     pub(crate) access: DelegationAccess,
+    pub(crate) tool_permissions: crate::config::types::policies::ToolPermissionsConfig,
 }
 
 impl DelegationTurn {
@@ -398,9 +399,11 @@ impl HandoffService {
         }
         super::restore::check_owner_account(&meta)?;
         for id in history_agents {
+            self.require_registered_agent(id).await?;
             Self::target_for(&self.agents, id, Some(&user)).await?;
         }
         if !history_agents.contains(&current.agent_id) {
+            self.require_registered_agent(&current.agent_id).await?;
             Self::target_for(&self.agents, &current.agent_id, Some(&user)).await?;
         }
         Ok(access)
@@ -418,19 +421,33 @@ impl HandoffService {
         let access = self.delegation_access(key).await;
         let (turn, agent) = match proof {
             Some(saved) => {
+                self.require_registered_agent(&saved.agent_id).await?;
                 let (turn, agent) =
                     super::restore_turn(&self.sessions, &self.agents, key, Some(saved)).await?;
                 (turn.ok_or(HandoffError::Forbidden)?, agent)
             }
             None => {
                 let current = self.try_snapshot(key).await?;
+                self.require_registered_agent(&current.agent_id).await?;
                 let turn = self.admit_turn(key, Some(current.revision)).await?;
                 let agent = turn.current_agent().await?;
                 (turn, agent)
             }
         };
         turn.revalidate(Some(&agent)).await?;
-        Ok(DelegationTurn { turn, slot, access })
+        Ok(DelegationTurn {
+            turn,
+            slot,
+            access,
+            tool_permissions: agent.config().tool_permissions(),
+        })
+    }
+
+    async fn require_registered_agent(&self, id: &str) -> Result<(), HandoffError> {
+        if !self.agents.contains(id).await {
+            return Err(HandoffError::Forbidden);
+        }
+        Ok(())
     }
 
     pub(crate) fn new(

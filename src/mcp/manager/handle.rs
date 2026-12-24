@@ -128,6 +128,9 @@ impl McpManagerHandle {
         let Ok(mut guard) = self.provider.definition_guards.lock() else {
             return false;
         };
+        if !self.provider.definitions().restrict_callbacks(id) {
+            return false;
+        }
         guard.insert(id.clone(), retire);
         true
     }

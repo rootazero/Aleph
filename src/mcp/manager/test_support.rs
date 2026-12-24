@@ -113,11 +113,40 @@ impl ManagerFixture {
             .set(LiveBinding {
                 binding: binding.clone(),
                 oauth: None,
-                sampling: false,
+                sampling: self.handle.provider.sampling_enabled(&attempt),
             })
             .is_ok());
         attempt.complete(Ok(()));
         BindingFixture { binding, outgoing }
+    }
+
+    pub(crate) async fn callback(
+        &self,
+        live: &mut BindingFixture,
+        request: aleph_mcp_provider_ipc::CallbackRequest,
+    ) {
+        let callback = live
+            .session()
+            .callback_for_test(live.binding.key().clone(), request);
+        self.handle.provider.handle_callback(callback).await;
+        assert!(matches!(
+            live.outgoing.try_recv(),
+            Ok(CoreFrame::CallbackResponse { result: Err(_), .. })
+        ));
+    }
+
+    pub(crate) fn sampling_enabled(&self, id: &str) -> bool {
+        self.handle
+            .provider
+            .definitions()
+            .get(id)
+            .unwrap()
+            .attempt()
+            .unwrap()
+            .live
+            .get()
+            .unwrap()
+            .sampling
     }
 
     pub(crate) fn capable(ids: &[&str]) -> Self {
@@ -190,6 +219,10 @@ pub(crate) struct BindingFixture {
 }
 
 impl BindingFixture {
+    pub(crate) async fn hold_dispatch(&self) -> tokio::sync::RwLockWriteGuard<'_, bool> {
+        self.binding.catalog.dispatch_allowed.write().await
+    }
+
     pub(crate) fn empty_snapshot(&self, revision: u64) -> CatalogSnapshot {
         CatalogSnapshot {
             key: self.binding.key().clone(),

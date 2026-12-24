@@ -77,6 +77,7 @@ pub(crate) struct Permit {
     grant: Grant,
     original: Binding,
     access: Access,
+    read_entry: Option<crate::tools::scoped::McpReadEntry>,
 }
 
 impl Source {
@@ -320,6 +321,7 @@ impl Permit {
             due: row.due(),
             grant: row.grant.clone(),
             original: row.binding.clone(),
+            read_entry: None,
             access,
         };
         permit.validate()?;
@@ -340,6 +342,15 @@ impl Permit {
             }
             _ => Err(DelegationError::ScopeMismatch),
         }
+    }
+
+    pub(super) fn principal(&self) -> &str {
+        &self.original.record().principal
+    }
+
+    pub(super) fn with_read_entry(mut self, entry: crate::tools::scoped::McpReadEntry) -> Self {
+        self.read_entry = Some(entry);
+        self
     }
 
     fn current(&self, conn: &Connection) -> Result<()> {
@@ -405,22 +416,39 @@ impl Permit {
         lease
             .turn
             .deliver(|| {
-                self.with_lease(source, lease, |binding, conn, provider| {
-                    let outcome = self.store.apply_locked(
-                        conn,
-                        Change::Dispatched(attempt.clone()),
-                        clock(),
-                    )?;
-                    if !matches!(outcome, Outcome::Projection(_)) {
-                        return Err(DelegationError::Conflict);
-                    }
-                    // ProviderSession::fence holds client.state before writing status. Reads must
-                    // enter that exact session without pinning status. Sends retain it through enqueue.
-                    if attempt.kind == AttemptKind::Read {
-                        drop(provider);
-                    }
-                    Ok(enqueue(binding, &self.grant))
-                })
+                let submit = || {
+                    self.with_lease(source, lease, |binding, conn, provider| {
+                        let outcome = self.store.apply_locked(
+                            conn,
+                            Change::Dispatched(attempt.clone()),
+                            clock(),
+                        )?;
+                        if !matches!(outcome, Outcome::Projection(_)) {
+                            return Err(DelegationError::Conflict);
+                        }
+                        // ProviderSession::fence holds client.state before writing status. Reads must
+                        // enter that exact session without pinning status. Sends retain it through enqueue.
+                        if attempt.kind == AttemptKind::Read {
+                            drop(provider);
+                        }
+                        Ok(enqueue(binding, &self.grant))
+                    })
+                };
+                match &self.read_entry {
+                    Some(entry) => entry
+                        .commit(
+                            &lease.turn.tool_permissions,
+                            &self.grant.read_arguments(),
+                            submit,
+                        )
+                        .map_err(|error| match error {
+                            crate::tools::service::ToolError::Execution { .. } => {
+                                DelegationError::Unavailable
+                            }
+                            _ => DelegationError::ScopeMismatch,
+                        })?,
+                    None => submit(),
+                }
             })
             .await?
     }

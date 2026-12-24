@@ -40,6 +40,7 @@ pub(super) struct Definition {
     pub(super) config: McpManagerConfig,
     pub(super) owner: DefinitionOwner,
     stopped: bool,
+    dedicated: bool,
     attempt: Option<Arc<Attempt>>,
     scope_token: Uuid,
     owner_token: Uuid,
@@ -49,6 +50,7 @@ pub(super) struct Definition {
 /// this server, so a slow handshake cannot block unrelated definitions.
 pub(super) struct Attempt {
     generation: u64,
+    pub(super) dedicated: bool,
     pub(super) cancelled: CancellationToken,
     pub(super) transport: Mutex<()>,
     pub(super) live: OnceCell<LiveBinding>,
@@ -97,6 +99,21 @@ impl Definitions {
         self.servers.get(id)
     }
 
+    pub(super) fn restrict_callbacks(&mut self, id: &str) -> bool {
+        let Some(row) = self.servers.get_mut(id) else {
+            return false;
+        };
+        // A handshake already in flight may have advertised sampling. Only a
+        // completed connection known to have started without it can be adopted.
+        if row.attempt.as_ref().is_some_and(|attempt| {
+            !attempt.dedicated && attempt.live.get().is_none_or(|live| live.sampling)
+        }) {
+            return false;
+        }
+        row.dedicated = true;
+        true
+    }
+
     pub(super) fn active_persisted(&self, id: &str) -> Option<&Definition> {
         self.get(id).filter(|row| {
             row.owner == DefinitionOwner::Persisted
@@ -143,6 +160,7 @@ impl Definitions {
             config,
             owner,
             stopped: false,
+            dedicated: false,
             attempt: None,
             scope_token: Uuid::new_v4(),
             owner_token: Uuid::new_v4(),
@@ -187,6 +205,7 @@ impl Definitions {
         self.next_generation = self.next_generation.checked_add(1)?;
         let attempt = Arc::new(Attempt {
             generation: self.next_generation,
+            dedicated: row.dedicated,
             cancelled: CancellationToken::new(),
             transport: Mutex::new(()),
             live: OnceCell::new(),

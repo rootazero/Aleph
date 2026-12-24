@@ -205,6 +205,15 @@ impl ProviderManager {
         Some(attempt)
     }
 
+    pub(super) fn sampling_enabled(&self, attempt: &Attempt) -> bool {
+        !attempt.dedicated
+            && self
+                .sampling
+                .read()
+                .expect("MCP sampling lock poisoned")
+                .is_some()
+    }
+
     async fn connect(
         &self,
         attempt: &Arc<Attempt>,
@@ -222,11 +231,7 @@ impl ProviderManager {
             }
         };
         let key = attempt.key(session.generation(), &config.id);
-        let sampling = self
-            .sampling
-            .read()
-            .expect("MCP sampling lock poisoned")
-            .is_some();
+        let sampling = self.sampling_enabled(attempt);
         let secrets = self
             .secrets
             .read()
@@ -410,7 +415,7 @@ impl ProviderManager {
         .then_some(attempt)
     }
 
-    async fn handle_callback(&self, callback: ProviderCallback) {
+    pub(super) async fn handle_callback(&self, callback: ProviderCallback) {
         let deadline = Instant::now() + CALLBACK_TIMEOUT;
         let result = if let Some(attempt) = self.exact_attempt(callback.key()) {
             let live = attempt

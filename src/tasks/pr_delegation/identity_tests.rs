@@ -848,7 +848,7 @@ async fn replaced_receiver_and_valid_non_desktop_key_are_rejected() {
 }
 
 #[tokio::test]
-async fn publishing_catalog_and_missing_agent_are_temporarily_unavailable() {
+async fn missing_agent_loses_scope_but_lazy_load_failure_is_temporary() {
     let f = Fixture::new().await;
     let mcp = ManagerFixture::from_config(f.config.clone());
     let live = mcp.connect("checks", Duration::from_secs(5));
@@ -862,5 +862,20 @@ async fn publishing_catalog_and_missing_agent_are_temporarily_unavailable() {
     let row = f.confirm(&authority).await;
     f.chat.agents.remove("second").await;
     let error = authority.authorize(&row, Action::Read).await.err().unwrap();
+    assert_eq!(error, DelegationError::ScopeMismatch);
+    f.chat
+        .agents
+        .register_config(
+            crate::gateway::agent_instance::AgentInstanceConfig {
+                agent_id: "second".into(),
+                workspace: f.root.path().join("reader"),
+                agent_dir: f.root.path().join("lazy-agent"),
+                ..Default::default()
+            },
+            f.chat.sessions.clone(),
+        )
+        .await;
+    let error = authority.authorize(&row, Action::Read).await.err().unwrap();
     assert_eq!(error, DelegationError::Unavailable);
+    assert!(f.chat.agents.list().await.contains(&"second".to_string()));
 }

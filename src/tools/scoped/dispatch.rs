@@ -30,6 +30,119 @@ use super::gate_chain::GateRule;
 use super::ledger::ApprovalRecord;
 use super::ScopedToolService;
 
+#[derive(Clone)]
+pub(crate) struct McpReadScope {
+    pub(crate) registry: Arc<ToolHandlerRegistry>,
+    pub(crate) facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
+    pub(crate) config: Arc<tokio::sync::RwLock<crate::Config>>,
+}
+
+pub(crate) struct McpReadEntry {
+    scope: McpReadScope,
+    capture: CanonicalEntryLease,
+}
+
+impl McpReadScope {
+    pub(crate) fn capture(
+        &self,
+        binding: &crate::mcp::manager::McpBinding,
+        revision: u64,
+        remote_name: &str,
+        name: &str,
+    ) -> Option<McpReadEntry> {
+        let capture = self.registry.capture_entry(name)?;
+        let entry = capture.entry();
+        if !matches!(&entry.descriptor.source, crate::tools::service::ToolSource::Mcp {server_id} if server_id == &binding.key().server_id)
+            || !entry
+                .mcp
+                .as_ref()?
+                .matches_binding(binding, revision, remote_name)
+        {
+            return None;
+        }
+        Some(McpReadEntry {
+            scope: self.clone(),
+            capture,
+        })
+    }
+}
+
+impl McpReadEntry {
+    pub(crate) fn commit<T>(
+        &self,
+        agent: &crate::config::types::policies::ToolPermissionsConfig,
+        input: &Value,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T, ToolError> {
+        use crate::config::types::policies::{ExecTier, ToolPermissionsConfig};
+        use crate::tools::runtime::LoopToolRegistry;
+        let capture = &self.capture;
+        let descriptor = &capture.entry().descriptor;
+        let name = &descriptor.name;
+        let denied = || ToolError::PermissionDenied {
+            name: name.clone(),
+            reason: "unattended MCP read is not authorized".into(),
+        };
+        let crate::tools::service::ToolSource::Mcp { server_id } = &descriptor.source else {
+            return Err(denied());
+        };
+        let source = server_id.clone();
+        let mut inner = LoopToolRegistry::new();
+        inner.bind_canonical_registry(
+            self.scope.registry.clone(),
+            Arc::new(move |id| id == source),
+        );
+        if !inner.bind_canonical_facade(self.scope.facade.clone()) {
+            return Err(denied());
+        }
+        let config = self
+            .scope
+            .config
+            .try_read()
+            .map_err(|_| ToolError::Execution {
+                name: name.clone(),
+                cause: "tool policy update in progress".into(),
+            })?;
+        let permissions = ToolPermissionsConfig::merge(&config.policies.tool_permissions, agent);
+        let service = ScopedToolService::new(Arc::new(inner), [name.clone()].into())
+            .with_tool_permissions(permissions)
+            .with_exec_tier(ExecTier::most_restrictive(
+                ExecTier::Ask,
+                config.policies.exec_tier,
+            ))
+            .with_unattended(true);
+        if !service.is_allowed(name)
+            || crate::gateway::method_authz::tool_requires_operator(name)
+            || service
+                .deny_rule_for_descriptor(name, Some(descriptor))
+                .is_some()
+            || service
+                .confirmation_rule_for_descriptor(name, input, Some(descriptor))
+                .is_some()
+        {
+            return Err(denied());
+        }
+        let backend = service.resolve_canonical_tool(name, capture.clone())?;
+        // The background path cannot satisfy an interactive or custom policy.
+        if self
+            .scope
+            .facade
+            .policy()
+            .is_configured(&backend.descriptor.id)
+        {
+            return Err(denied());
+        }
+        self.scope
+            .facade
+            .validate_lease(&backend)
+            .map_err(|_| denied())?;
+        self.scope
+            .registry
+            .with_current_capture(capture, enqueue)
+            .map_err(|_| denied())
+    }
+}
+
 /// Result size (per [`crate::tool_output::ingress::size_hint`]) at which the
 /// ingress clean moves off the async executor onto a blocking worker. Below it
 /// the spawn/join handoff costs more than the cleaning itself.

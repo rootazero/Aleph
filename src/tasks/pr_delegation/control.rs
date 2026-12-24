@@ -542,6 +542,7 @@ pub(crate) fn failure(error: Error) -> Reply {
         Error::InvalidDeadline => Reason::Expired,
         Error::InvalidTarget => Reason::InvalidDraft,
         Error::InvalidSnapshot => Reason::InvalidSnapshot,
+        Error::ReadFailed { reason, .. } => reason,
         Error::Conflict => Reason::Conflict,
         Error::Storage(_) | Error::Unavailable | Error::UnsupportedVersion => Reason::Unavailable,
     };

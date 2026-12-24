@@ -605,6 +605,27 @@ impl ProviderSession {
         Self::new(1, status)
     }
 
+    pub(crate) fn callback_for_test(
+        &self,
+        key: ConnectionKey,
+        request: CallbackRequest,
+    ) -> ProviderCallback {
+        let (control, mut intake) = mpsc::channel(1);
+        self.handle_frame(
+            ProviderFrame::CallbackRequest {
+                id: 1,
+                key,
+                request,
+            },
+            &control,
+        )
+        .unwrap();
+        let ProviderControl::Callback(callback) = intake.try_recv().unwrap() else {
+            panic!()
+        };
+        callback
+    }
+
     pub(crate) fn reply_for_test(&self, id: u64, result: Result<Response, WireFailure>) {
         let (control, _intake) = mpsc::channel(1);
         self.handle_frame(ProviderFrame::Response { id, result }, &control)

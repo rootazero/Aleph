@@ -19,6 +19,13 @@ pub enum DelegationError {
     InvalidSnapshot,
     #[error("PR check snapshot is outside the granted scope")]
     ScopeMismatch,
+    /// The local dispatch record is durable. Even a wire refusal must settle that record.
+    #[error("PR read failed after dispatch admission: {reason:?}")]
+    ReadFailed {
+        reason: aleph_protocol::pr_delegation::Reason,
+        retry_at: Option<i64>,
+        not_dispatched: bool,
+    },
     #[error("PR delegation service temporarily unavailable")]
     Unavailable,
     #[error("PR delegation version or operation conflict")]
