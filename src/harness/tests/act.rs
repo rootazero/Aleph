@@ -1672,7 +1672,7 @@ async fn g1_last_step_injects_max_steps_hint() {
         })
         .expect("a user message in the request");
     assert!(
-        last_user_text.contains("MAXIMUM ITERATIONS REACHED"),
+        last_user_text.contains(crate::thinker::nudges::MAX_STEPS_HINT),
         "last-step hint must be present in the prompt; got: {last_user_text}",
     );
 }
@@ -1732,7 +1732,7 @@ async fn g1_does_not_inject_when_not_last_step() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        !any_user_text.contains("MAXIMUM ITERATIONS REACHED"),
+        !any_user_text.contains(crate::thinker::nudges::MAX_STEPS_HINT),
         "hint must NOT appear when iterations remain; got: {any_user_text}",
     );
 }

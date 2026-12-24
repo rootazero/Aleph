@@ -136,7 +136,7 @@ loop {
 The former attribute cutoff could hide production code below a test. Full-file counting removes that risk. The [shared scanner](../../src/utils/source_scan.rs) also rejects reintroducing a handwritten cutoff in the budget test.
 
 **下沉目的地（新增代码先看这里，而不是塞回 harness）**：
-- Nudge / 护栏文案 → [`src/thinker/nudges.rs`](../../src/thinker/nudges.rs)（6 个 `GRACE_NUDGE_*` + `SOFT_FAILURE_WARNING` + `MUTATION_EVIDENCE_NUDGE`）——R9「智慧在 prompt 中」的具体落地：面向模型的文案是 prompt 内容，不是调度逻辑。
+- [预算提醒和收尾提示](../../src/thinker/nudges.rs)由 Thinker 提供。`SOFT_FAILURE_WARNING` 只报告距连续失败上限还有一次。`MAX_STEPS_HINT` 在最后一个可用回合说明剩余预算，此时仍可请求获准的工具。达到硬上限后，[收尾请求](../../src/harness/agent/think.rs)禁用工具。默认验证链不插入 `MUTATION_EVIDENCE_NUDGE`。
 - 压缩指令派发 → [`src/context/compact/directive.rs`](../../src/context/compact/directive.rs)（`DirectiveOutcome` + `apply_budget_directive` + `compact_to_fit_and_note`）——`LoopDirective` 到具体压缩/session-split 动作的分发落在 Context 层，harness 只消费返回的 `DirectiveOutcome`。
 - 反应式压缩救援 → [`src/context/compact/rescue.rs`](../../src/context/compact/rescue.rs)（`RescueHost` / `RescueCx` + `drain_context_overflow` + `try_reactive_compact_and_retry` + `reactive_fit_and_retry`）——**机制不是认知**：压不压缩完全由 `llm_retry::classify` 的 `CompactAndRetry` 裁决决定，harness 仍不挑恢复策略（R10 第 5 不），模型仍看得见错误并自愈（A2）。
 - Trace → 线协议 DTO 转换 → [`src/gateway/trace_protocol.rs`](../../src/gateway/trace_protocol.rs)——为传输层序列化不是**循环的**脚手架，它属于 transport 自己。

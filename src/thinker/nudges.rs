@@ -77,35 +77,14 @@ pub const MUTATION_EVIDENCE_NUDGE: &str =
      targeted command) before finishing — or finish now if you are \
      confident verification is unnecessary.";
 
-/// Soft-landing reminder injected one turn before the consecutive-failure cap
-/// fires. Gives a weak model a final chance to change approach or wrap up
-/// before the hard stop. The model writes the user-facing text (R7).
+/// One more failure-dominated turn would reach the configured cap.
 pub const SOFT_FAILURE_WARNING: &str = "<system-reminder>\nRepeated tool failures \
-detected. You are one step from the safety cap stopping this run. Either change \
-your approach now (different tool, arguments, or strategy), or stop calling \
-tools and summarize for the user what you attempted and what is blocking you.\n\
-</system-reminder>";
+detected. The consecutive failure count is one below the configured safety limit.\n</system-reminder>";
 
-/// G1 (opencode-inspired): last-step soft warning. Injected as a synthetic
-/// trailing user message wrapped in `<system-reminder>` on the LAST allowed
-/// iteration so the model uses *this* turn to emit a final summary instead
-/// of triggering the post-hoc C1 grace turn (which costs an extra LLM
-/// round-trip). C1 remains as a fail-safe for the rare case where the
-/// model ignores this hint and still emits `tool_use`.
-///
-/// Text intentionally mirrors opencode's `max-steps.txt` shape so model
-/// behaviour transfers across harnesses.
-pub const MAX_STEPS_HINT: &str = "<system-reminder>\n\
-CRITICAL — MAXIMUM ITERATIONS REACHED\n\n\
-This is the LAST iteration allowed for this task. Tools are effectively \
-disabled — any tool_use you emit will be discarded after one more grace \
-turn. You MUST respond with TEXT ONLY now.\n\n\
-Your response should include:\n\
-- A short statement that the iteration cap was reached\n\
-- A summary of what was accomplished so far\n\
-- Any tasks that remain incomplete\n\
-- A recommendation for what should be done next\n\
-</system-reminder>";
+/// The cap is checked before the next iteration. This turn can still use tools.
+pub const MAX_STEPS_HINT: &str = "<system-reminder>\nThis is the last iteration \
+within the configured budget. No further tool-calling iterations remain after \
+this one.\n</system-reminder>";
 
 /// Meta user message appended on each `max_output_tokens` recovery
 /// retry. Text mirrors claude-code's wording (query.ts:1226) so model
@@ -482,11 +461,14 @@ mod tests {
     // strings: an intentional rewording changes both sides, in one commit.
 
     #[test]
-    fn max_steps_hint_matches_pre_move_text() {
-        assert_eq!(
-            MAX_STEPS_HINT,
-            "<system-reminder>\nCRITICAL — MAXIMUM ITERATIONS REACHED\n\nThis is the LAST iteration allowed for this task. Tools are effectively disabled — any tool_use you emit will be discarded after one more grace turn. You MUST respond with TEXT ONLY now.\n\nYour response should include:\n- A short statement that the iteration cap was reached\n- A summary of what was accomplished so far\n- Any tasks that remain incomplete\n- A recommendation for what should be done next\n</system-reminder>"
-        );
+    fn budget_notices_leave_the_next_action_to_the_model() {
+        assert!(MAX_STEPS_HINT.contains("after this one"));
+        assert!(SOFT_FAILURE_WARNING.contains("one below"));
+        for notice in [SOFT_FAILURE_WARNING, MAX_STEPS_HINT] {
+            assert!(!notice.contains("TEXT ONLY"));
+            assert!(!notice.contains("change your approach"));
+            assert!(!notice.contains("disabled"));
+        }
     }
 
     #[test]
