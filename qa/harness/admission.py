@@ -51,6 +51,10 @@ def measure(count, group, source, indexed=True):
         append(count, 2)
         assert not pending()
         db.execute("SAVEPOINT receipt")
+        # A result predating settlement is not an acknowledgement of that settlement.
+        db.execute("UPDATE session_events SET seq=? WHERE seq=?", (count * 3 + 3, count * 3 + 1))
+        assert len(pending()) == 1
+        db.execute("ROLLBACK TO receipt")
         for column, value in (("event_type", "tool_error"), ("turn_id", "other"),
                               ("payload_json", json.dumps({"call_id": "other"}))):
             db.execute(f"UPDATE session_events SET {column}=? WHERE seq=?", (value, count * 3 + 2))

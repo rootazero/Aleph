@@ -79,6 +79,15 @@ def verify(server, shell, out, helper, decision):
                         assert "Approval not found or already resolved" in str(error), error
                     else:
                         raise AssertionError("stale approval was accepted after cancellation")
+                    # An interrupted confirmation must not become a standing refusal.
+                    native(helper, "replace-text", pid, wait("again", "Message", "消息"), "Retry fixture write")
+                    press(wait("resend", "Send", "发送"))
+                    wait("fresh", *buttons, "Waiting for approval", "等待审批", "等待批准", "等待授权")
+                    fresh = rpc("exec.approvals.pending", {})["pending"]
+                    assert len(fresh) == 1 and fresh[0]["record"]["id"] != pending[0]["record"]["id"]
+                    press(wait("stop-again", "Stop", "停止"))
+                    wait("cancelled-again", "Send", "发送")
+                    assert not rpc("exec.approvals.pending", {})["pending"]
                 effects = [file.read_text() for file in root.rglob(APPROVAL_FILE)]
                 assert effects == ([APPROVAL_CONTENT] if allow else []), effects
                 if decision == "revoke":
