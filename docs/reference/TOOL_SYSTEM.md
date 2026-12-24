@@ -817,7 +817,7 @@ The sites, in the order a new tool needs them:
 | 7 | `src/executor/builtin_registry/groups.rs` | Panel display category |
 | 8 | `src/config/types/tools.rs` — `default_core_tools()` | schema-resident vs collapsed behind a `get_tool_schema` round-trip |
 | 9 | `src/tools/adapters/registry_adapter.rs` — `READ_ONLY_TOOLS` | read-only ⇒ idempotent ⇒ auto-retry ⇒ callable under the `Ask` / `Plan` tiers |
-| 10 | `src/tools/fallback_registry.rs` — `ToolFamily::from_name` | which alternatives are suggested when it fails |
+| 10 | [执行日志](../../src/tools/execution_journal.rs) 和 [错误分类](../../src/tools/error_kind.rs) | 新调用重新鉴权。未决操作须有可信的重放依据。失败后由模型选择下一步 |
 
 1–3 and 6 are enforced: `src/executor/builtin_registry/dispatchable.rs` recovers both the
 advertised set and the dispatchable set **from the source text** (not from a

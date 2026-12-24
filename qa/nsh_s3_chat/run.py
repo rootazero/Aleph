@@ -430,7 +430,7 @@ def receipt(args):
         'web_index_sha256': s2.sha256(args.web / 'index.html') if args.web else None,
         'input_source': input_source(),
     }
-    with tempfile.TemporaryDirectory(prefix='aleph-s3-', dir='/tmp') as directory:
+    with tempfile.TemporaryDirectory(prefix='aleph-s3-', dir=os.getenv('ALEPH_QA_TMPDIR', '/tmp')) as directory:
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir(mode=0o700)
@@ -462,6 +462,7 @@ def receipt(args):
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),
+            'TMPDIR': str(root),
             'ALEPH_HOME': str(aleph),
             'RUST_LOG': 'info',
             'NO_PROXY': '127.0.0.1,localhost',

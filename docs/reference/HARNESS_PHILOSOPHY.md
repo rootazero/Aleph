@@ -14,7 +14,7 @@ The harness leaves task decomposition and collaboration to the main LLM. Runtime
 
 `NativeControl` drives the local run and the companion advances the same staged turn. The tools layer owns protected-input classification and publication. CI checks the full Harness production inventory, line count and concrete backend dependencies. [Budget checks](../../src/harness/tests/budget.rs)
 
-`NativeControl` 驱动本地运行，companion 推进同一分阶段回合。工具层负责识别受保护输入并发布工具。CI 校验 Harness 的生产文件清单、行数与具体后端依赖。 [预算测试](../../src/harness/tests/budget.rs)
+[共享循环](../../crates/aleph-harness-runtime/src/lib.rs) 负责终态、取消、硬预算和插队。独立接入实现 `Model` 和 `Tools`，按批次校验调用与结果的身份，参见[示例](../../crates/aleph-harness-runtime/examples/minimal.rs)。Aleph 和 companion 用 `TurnDriver` 适配现有事件视图。宿主掌握授权，模型决定任务步骤和失败后的下一步。
 
 
 2026 年初，全球 AI 工程社区正式定义了 **Agent Harness**：包裹大语言模型的一整套操作系统级软件基础设施。它把一个只会输出文本、无状态、容易出错的裸 LLM，变成有目标、会用工具、能纠错、可持久运行的、靠谱的智能体。
@@ -129,9 +129,7 @@ loop {
 
 ### 4.1 生产目录与预算 / Production inventory and budget
 
-[预算测试](../../src/harness/tests/budget.rs)递归枚举 `src/harness/` 中测试目录之外的 Rust 文件，与 `BUDGETED` 逐项比较。每个文件全文计行，包含测试模块声明和文件中间或末尾的 `#[cfg(test)]`。总行数受 `CEILING` 约束。独立测试实现放在 `src/harness/tests/`。第三项检查限制对具体后端的依赖。
-
-The [budget suite](../../src/harness/tests/budget.rs) compares Rust sources outside the test tree against `BUDGETED`. It counts complete files against `CEILING`, including test module declarations and lines after test attributes. Test implementations live in `src/harness/tests/`. A separate check limits concrete backend dependencies.
+[预算测试](../../src/harness/tests/budget.rs) 递归枚举 `src/harness`（排除 `tests`）、`crates/aleph-harness-runtime/src` 和 `crates/aleph-subagents-provider/src`。三处共用一份清单和总行数上限。每个文件全文计行，含内联测试。只在三个目录之间迁移代码无法降低总数。
 
 历史上，按测试属性截断会漏计后续生产代码。当前检查没有截断步骤。[共享扫描器](../../src/utils/source_scan.rs)也会拒绝在预算测试中重新引入手写截断。
 
@@ -197,33 +195,17 @@ dissolution 过程中识别并删除了 **~5,200 行无消费者的死代码**�
 - 0 个，"为未来准备" → **撤回**，按 P1/P3/P4/P5/P6/P7 dissolution 同样的死代码处理原则删除
 
 ---
-### 实例：一次通过三问后仍然**不**加 harness 行的决策（2026-07-26）
+### 实例　工具失败后的选择
 
-执行清单（todo/plan）在长 run 里会因压缩而从模型视野消失。`src/harness/agent/prompt.rs`
-恰好有四个同形的 per-turn `<system-reminder>` 生产者（`attempt_summary` /
-`no_progress` / `gather_budget` / `redundant_calls`，签名统一为
-`fn(&[SessionEventRecord]) -> Option<String>`），加第五个兄弟只要约 5 行，
-且三问都能过：是脚手架（原样回灌模型自己的清单，零判断）、模型升级也仍需要
-（压缩是物理删除字节，跟模型多强无关）、有一个真实消费者（主循环）。
+[工具错误](../../src/tools/error_kind.rs) 提供类别、可重试性和可公开原因。原有失败摘要、重复读取、收集预算、重复调用四种逐轮提醒和替代工具阶梯已删除。默认验证器仍执行循环硬上限。显式启用的验证契约继续生效。
 
-**仍然不加。** 因为第三问的正确读法不是"有没有消费者"，而是**"这个消费者现在
-拿不到这个信息吗"**——工具每次 mutating 调用都已把整份清单回显进对话，唯一的
-缺口是压缩把那些回显 drain 掉的那一刻。于是修复落在
-`src/context/compact/plan_carry.rs`（压缩 drain 的唯一收口），harness 行数增量为
-**0**。同批把 `execution_plan.rs` 那句"**every turn**"的 doc 谎言改成实话，而不是
-去把机制补成谎言描述的样子。
-
-**可复用的判据**：当一个"信息丢了"的 bug 有两种修法——(a) 在 harness 里每轮重算，
-(b) 在信息实际被销毁的那一处补上携带——**永远选 (b)**。(a) 每轮都为一个只在
-罕见时刻才缺失的事实付费，(b) 只在缺失发生时付费，且不动棘轮。
-
----
+模型可以提交新调用。Core 根据实际执行证据、当前权限和工具的重放契约决定能否执行。结果未知、输出不可交付、审批拒绝分别处理。无关成功不能清除未决写操作。
 
 ## 6. 与 CLAUDE.md 红线的对应
 
 本哲学是 [CLAUDE.md](../../CLAUDE.md) 多条红线的具体落地：
 
-- **R3 (核心轻量化)** — 12 文件 / 5077 行的 harness（§4.1 详述 honest 缺口）是这条红线的活样本，也是"红线不代表零偏差、偏差要留痕"的活样本
+- **R3（核心轻量化）**　见 §4.1 的跨目录预算。
 - **R8 (LLM 主权)** — 笨循环不替 LLM 做推理判断
 - **R10 (智慧在 Prompt 中)** — 移除中间件后智能搬迁到 system prompt
 - **R11 (薄 Harness, 笨循环)** — 本文档对应的最高级红线
@@ -250,7 +232,7 @@ dissolution 过程中识别并删除了 **~5,200 行无消费者的死代码**�
 
 > *"模型越聪明，需要越少方向、越少约束、越少例子。"* — Anthropic / Thariq
 
-"薄 Harness"不止指 `src/harness/` 的 12 文件行数预算——**系统提示词本身也是 Harness**。同一条"模型越强，Harness 越薄"的规律，作用到 prompt 层就是 **prune-the-prompt**。
+系统提示词也影响模型的决策空间。保留能力事实、用户约束、安全说明和真实资源限制，删除默认任务策略。
 
 **反直觉的事实**：Anthropic 把 Claude Code 的 system prompt 砍掉了 **80%**。团队成员 Thariq 的解释是——模型越聪明，需要**越少方向、越少约束、越少例子**。那些示例正在**限制**它：模型会觉得你想要跟示例一样的东西；去掉示例它反而更自由。这意味着**每次新模型发布，你该做的第一件事是修剪上下文**——最新的模型需要更多空间去跑。一个直观对比：臃肿的 CLAUDE.md 从 12.8MB 塞满 95% 上下文窗口，瘦身到 2.1MB 只占 18% 后，模型专注度反而更好、结果更优。
 
@@ -284,7 +266,7 @@ prune-the-prompt 是 R7（LLM 主权）/ R9（智慧在 Prompt）/ R10（薄 Har
 
 - 测得 Aleph 曾向 Claude **无差别注入 ~4,500 token 手写手册**（如何思考/跑循环/验证/收尾/说话/自我配速），对齐到 hermes 的 lean-Claude 基线（~1,100 token）。
 - 删 5 份子代理 playbook + **VERDICT 输出模板笼子**、loop-mechanics 规则、持久化教条、few-shot 措辞；**保留**全部运行时事实、协议 token、安全铁律，以及用户明确要求的 D4 确认契约。
-- 把"持久化/回退梯/2-strike"从 prompt prose **迁成运行时 error-hint 信号**（`fallback_registry` / `attempt_summary`）——正是"把自我纠错建进**架构**而非 prompt"的具体落地。
+- 失败时提供宿主可证实的事实，不预设切换工具的顺序。
 - 熵减 **−533 行**、层数 **40→39**、alephcore lib **13905 测试绿**。
 
 **判定尺（加 prompt 字节前必答）**：这是模型**做不到的运行时事实**（时间/cwd/工具 schema/活跃目标/身份文件/安全上下文），还是我在**教强模型怎么思考**？前者=脚手架，保留；后者=枷锁，删或迁进架构。

@@ -242,7 +242,7 @@ def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=F
             attach_route_timings(home, timed_turns)
 
 
-def run(server, output, baseline, interrupts, *, timed_turns=None, web=False):
+def run(server, output, baseline, interrupts, *, timed_turns=None, web=False, on_ready=None):
     calls, chunks = [], {}
     receipts = timed_turns if timed_turns is not None else []
     started, unblock = Event(), Event()
@@ -261,7 +261,9 @@ def run(server, output, baseline, interrupts, *, timed_turns=None, web=False):
         if frame['method'] == 'stream.response_chunk' and data.get('delta'):
             chunks.setdefault(data['run_id'], time.monotonic())
 
-    with desktop_core(server, output, reply, observe, timed_turns=timed_turns, web=web) as (call, *_):
+    with desktop_core(server, output, reply, observe, timed_turns=timed_turns, web=web) as (call, home, process, port):
+        if on_ready:
+            on_ready(process.pid, home, port)
         for row in replay(call, chunks, calls, baseline):
             receipts.append(row)
             if timed_turns is None:
