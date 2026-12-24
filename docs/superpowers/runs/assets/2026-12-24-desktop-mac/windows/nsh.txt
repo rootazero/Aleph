@@ -1,0 +1,10 @@
+Get-Command nsh.exe -All: 1
+<USERPROFILE>\AppData\Local\nsh\bin\nsh.exe
+nsh 0.7.2 (0c29b5e)
+exit 0
+NSH executables under LOCALAPPDATA/nsh:
+<USERPROFILE>\AppData\Local\nsh\bin\nsh.exe
+Cargo cache:
+nsh-dev-0.10.1.crate
+nsh-platform-windows-0.10.0.crate
+Panel generated Cargo.lock in git archive: False

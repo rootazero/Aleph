@@ -1,0 +1,4 @@
+target/release/aleph-server 208183216 fa6d2e66e3abfb0a4c1ee092e3df8a0d012dea3b1d2f82f57722e730dedca2b6 None
+target/release/aleph-nsh-shell 45135856 bdf65332a9f14f98cc81cf11c06eee47c547e9a6d641ca1c565ddaceb20a32ee None
+interfaces/panel/out-bundle/bundle.js 4277528 327b9388a4bf33a074ca405bdbd6ea161f88b162dad0f100b8ce825fc5c072cc 30762616
+interfaces/panel/out-bundle/capabilities.json 1067 01fdb1bac578fc1a4517e8fd060a475a6e1a26cc5234ed6e18ea3ba1cd1a1126 35040144

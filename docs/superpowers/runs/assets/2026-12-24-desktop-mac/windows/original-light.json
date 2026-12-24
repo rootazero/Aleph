@@ -1,0 +1,34 @@
+{
+  "exit": 1,
+  "report": {
+    "mode": "capture",
+    "native_passed": false,
+    "passed": false,
+    "error": "Timed out waiting for open_chat"
+  },
+  "client": [
+    40,
+    1,
+    1200,
+    743
+  ],
+  "caption": [
+    1095,
+    0,
+    146,
+    30
+  ],
+  "matched": [
+    {
+      "role": "Button",
+      "name": "打开聊天 西湖清晨散步路线",
+      "automation_id": "",
+      "bounds": [
+        48,
+        265,
+        236,
+        30
+      ]
+    }
+  ]
+}

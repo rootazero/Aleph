@@ -1,0 +1,24 @@
+2026-12-24T13:00:38.0859829+08:00 nsh 0.10.0 (138a434) first stale thinking_picker stale read cannot overwrite
+first stale exit 1 1902.09s
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+2026-12-24T13:32:20.2485421+08:00 nsh 0.10.0 (138a434) first order first mode saved at completion
+first order exit -1 25.848s
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+2026-12-24T14:09:13.7498365+08:00 nsh 0.10.0 (138a434) second stale thinking_picker stale read cannot overwrite
+second stale exit 0 612.354s
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+2026-12-24T14:19:26.1394199+08:00 nsh 0.10.0 (138a434) second order first mode saved at completion
+second order exit 0 37.239s
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+2026-12-24T14:20:31.2284685+08:00 nsh 0.10.0 (138a434) warm stale thinking_picker stale read cannot overwrite
+warm stale exit 0 23.577s
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+2026-12-24T14:20:54.8377273+08:00 nsh 0.10.0 (138a434) warm order first mode saved at completion
+warm order exit 0 34.45s
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,944 @@
+{
+  "width": 1200,
+  "pid": 17367,
+  "id": 75964,
+  "name": "Aleph",
+  "onscreen": true,
+  "rows": [
+    {
+      "role": "AXWindow",
+      "labels": [
+        "Aleph"
+      ],
+      "bounds": [
+        0,
+        0,
+        1200,
+        815
+      ]
+    },
+    {
+      "role": "AXGroup",
+      "labels": [
+        "desktop-chat-sidebar"
+      ],
+      "bounds": [
+        0,
+        0,
+        252,
+        815
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "labels": [
+        "Aleph"
+      ],
+      "bounds": [
+        40,
+        49,
+        164,
+        18
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "Panel 主题"
+      ],
+      "bounds": [
+        212,
+        44,
+        28,
+        28
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        82,
+        236,
+        30
+      ],
+      "labels": [
+        "新建聊天"
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        8,
+        112,
+        236,
+        30
+      ],
+      "labels": [
+        "团队群聊"
+      ],
+      "role": "AXButton"
+    },
+    {
+      "labels": [
+        "项目管理"
+      ],
+      "bounds": [
+        8,
+        142,
+        236,
+        30
+      ],
+      "role": "AXButton"
+    },
+    {
+      "labels": [
+        "Aleph Hub"
+      ],
+      "bounds": [
+        8,
+        172,
+        236,
+        30
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        8,
+        202,
+        236,
+        30
+      ],
+      "role": "AXButton",
+      "labels": [
+        "更多"
+      ]
+    },
+    {
+      "role": "AXTextField",
+      "labels": [
+        "搜索对话",
+        "搜索对话"
+      ],
+      "bounds": [
+        16,
+        243.5,
+        220,
+        17
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        274,
+        236,
+        26
+      ],
+      "role": "AXStaticText",
+      "labels": [
+        "今天"
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        300,
+        236,
+        30
+      ],
+      "labels": [
+        "打开聊天 西湖清晨散步路线"
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        184,
+        301,
+        28,
+        28
+      ],
+      "role": "AXButton",
+      "labels": [
+        "重命名 西湖清晨散步路线"
+      ]
+    },
+    {
+      "bounds": [
+        212,
+        301,
+        28,
+        28
+      ],
+      "role": "AXButton",
+      "labels": [
+        "删除 西湖清晨散步路线"
+      ]
+    },
+    {
+      "labels": [
+        "2023-11-15"
+      ],
+      "bounds": [
+        8,
+        330,
+        236,
+        26
+      ],
+      "role": "AXStaticText"
+    },
+    {
+      "bounds": [
+        8,
+        356,
+        236,
+        30
+      ],
+      "labels": [
+        "打开聊天 未命名聊天 119"
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        8,
+        386,
+        236,
+        30
+      ],
+      "labels": [
+        "打开聊天 未命名聊天 118"
+      ],
+      "role": "AXButton"
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 117"
+      ],
+      "bounds": [
+        8,
+        416,
+        236,
+        30
+      ]
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 116"
+      ],
+      "bounds": [
+        8,
+        446,
+        236,
+        30
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        8,
+        476,
+        236,
+        30
+      ],
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 115"
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        506,
+        236,
+        30
+      ],
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 114"
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 113"
+      ],
+      "bounds": [
+        8,
+        536,
+        236,
+        30
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 112"
+      ],
+      "bounds": [
+        8,
+        566,
+        236,
+        30
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        596,
+        236,
+        30
+      ],
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 111"
+      ]
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 110"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        8,
+        626,
+        236,
+        30
+      ]
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 109"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        8,
+        656,
+        236,
+        30
+      ]
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 108"
+      ],
+      "bounds": [
+        8,
+        686,
+        236,
+        30
+      ],
+      "role": "AXButton"
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 107"
+      ],
+      "bounds": [
+        8,
+        716,
+        236,
+        30
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        8,
+        746,
+        236,
+        30
+      ],
+      "labels": [
+        "打开聊天 未命名聊天 106"
+      ],
+      "role": "AXButton"
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 105"
+      ],
+      "bounds": [
+        8,
+        776,
+        236,
+        30
+      ]
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 104"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        8,
+        806,
+        236,
+        30
+      ]
+    },
+    {
+      "labels": [
+        "打开聊天 未命名聊天 103"
+      ],
+      "bounds": [
+        8,
+        836,
+        236,
+        30
+      ],
+      "role": "AXButton"
+    },
+    {
+      "role": "AXButton",
+      "bounds": [
+        8,
+        866,
+        236,
+        30
+      ],
+      "labels": [
+        "打开聊天 未命名聊天 102"
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        896,
+        236,
+        30
+      ],
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 101"
+      ]
+    },
+    {
+      "bounds": [
+        8,
+        926,
+        236,
+        30
+      ],
+      "role": "AXButton",
+      "labels": [
+        "打开聊天 未命名聊天 100"
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "bounds": [
+        52,
+        779,
+        158,
+        16
+      ],
+      "labels": [
+        "Owner"
+      ]
+    },
+    {
+      "labels": [
+        "已连接 · 0 个会话运行中"
+      ],
+      "role": "AXGroup",
+      "bounds": [
+        36,
+        793,
+        10,
+        10
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "外观与设置"
+      ],
+      "bounds": [
+        216,
+        773,
+        28,
+        28
+      ]
+    },
+    {
+      "role": "AXGroup",
+      "labels": [
+        "panel-main-pane"
+      ],
+      "bounds": [
+        252,
+        0,
+        948,
+        815
+      ]
+    },
+    {
+      "role": "AXHeading",
+      "bounds": [
+        252,
+        0,
+        1,
+        1
+      ],
+      "labels": [
+        "西湖清晨散步路线"
+      ]
+    },
+    {
+      "role": "AXScrollArea",
+      "bounds": [
+        252,
+        0,
+        948,
+        815
+      ],
+      "labels": [
+        "chat-transcript"
+      ]
+    },
+    {
+      "labels": [
+        "没有更早的消息"
+      ],
+      "bounds": [
+        346.8000030517578,
+        -72,
+        83.5,
+        16
+      ],
+      "role": "AXStaticText"
+    },
+    {
+      "bounds": [
+        705.8000030517578,
+        -18.5,
+        28,
+        28
+      ],
+      "role": "AXButton",
+      "labels": [
+        "复制消息"
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "labels": [
+        "这周末想在杭州走走，最好早上出发，午饭前结束。"
+      ],
+      "bounds": [
+        753.8000030517578,
+        -18,
+        335.5,
+        27
+      ]
+    },
+    {
+      "labels": [
+        "Aleph"
+      ],
+      "role": "AXStaticText",
+      "bounds": [
+        378.8000030517578,
+        46,
+        36.5,
+        18
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "bounds": [
+        346.8000030517578,
+        75,
+        758.5,
+        26
+      ],
+      "labels": [
+        "你想沿湖散步，还是去茶园爬一段山路？"
+      ]
+    },
+    {
+      "labels": [
+        "复制消息"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        346.8000030517578,
+        109,
+        28,
+        28
+      ]
+    },
+    {
+      "labels": [
+        "复制消息"
+      ],
+      "bounds": [
+        660.8000030517578,
+        170.5,
+        28,
+        28
+      ],
+      "role": "AXButton"
+    },
+    {
+      "bounds": [
+        708.8000030517578,
+        171,
+        380.5,
+        27
+      ],
+      "labels": [
+        "沿湖吧。想拍几张清晨的西湖，也想找个安静的地方喝茶。"
+      ],
+      "role": "AXStaticText"
+    },
+    {
+      "bounds": [
+        378.8000030517578,
+        235,
+        36.5,
+        18
+      ],
+      "role": "AXStaticText",
+      "labels": [
+        "Aleph"
+      ]
+    },
+    {
+      "bounds": [
+        346.8000030517578,
+        264,
+        758.5,
+        26
+      ],
+      "role": "AXStaticText",
+      "labels": [
+        "建议从断桥出发，沿白堤向西走到曲院风荷。这条路线一路贴着湖岸，早上顺光，拍照和休息都不用赶时间。"
+      ]
+    },
+    {
+      "labels": [
+        "西湖北线 · 步行　约 4 公里　·　2 小时"
+      ],
+      "role": "AXStaticText",
+      "bounds": [
+        346.8000030517578,
+        301.5,
+        758.5,
+        26
+      ]
+    },
+    {
+      "labels": [
+        "断桥 → 平湖秋月 → 孤山 → 曲院风荷"
+      ],
+      "role": "AXStaticText",
+      "bounds": [
+        346.8000030517578,
+        338.5,
+        758.5,
+        26
+      ]
+    },
+    {
+      "role": "AXHeading",
+      "labels": [
+        "把最早的一小时留给白堤"
+      ],
+      "bounds": [
+        346.8000030517578,
+        396.5,
+        758.5,
+        27
+      ]
+    },
+    {
+      "labels": [
+        "07:00　断桥 → 平湖秋月"
+      ],
+      "role": "AXStaticText",
+      "bounds": [
+        346.8000030517578,
+        435,
+        758.5,
+        26
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "bounds": [
+        346.8000030517578,
+        472,
+        758.5,
+        26
+      ],
+      "labels": [
+        "沿白堤慢慢走，到锦带桥附近回头拍断桥。清晨湖面平静的时候，低一点的机位能把柳枝和倒影一起收进画面。"
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "bounds": [
+        346.8000030517578,
+        509.5,
+        758.5,
+        26
+      ],
+      "labels": [
+        "08:00　孤山 → 曲院风荷"
+      ]
+    },
+    {
+      "role": "AXStaticText",
+      "labels": [
+        "从孤山南麓穿过，找一处临湖的长椅歇脚。过西泠桥后沿北山街向西，最后在曲院风荷附近喝茶。"
+      ],
+      "bounds": [
+        346.8000030517578,
+        546.5,
+        758.5,
+        26
+      ]
+    },
+    {
+      "labels": [
+        "如果周末下小雨，可以多留一会儿在孤山，顺路看看西泠印社。"
+      ],
+      "bounds": [
+        346.8000030517578,
+        584,
+        758.5,
+        26
+      ],
+      "role": "AXStaticText"
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "复制消息"
+      ],
+      "bounds": [
+        346.8000030517578,
+        618,
+        28,
+        28
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "重试上一条提示"
+      ],
+      "bounds": [
+        376.8000030517578,
+        618,
+        28,
+        28
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "跳到原消息 · 这周末想在杭州走走，最好早上出发，午饭前结束。",
+        "chat-pinned-prompt"
+      ],
+      "bounds": [
+        810,
+        4,
+        295,
+        32
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "添加附件"
+      ],
+      "bounds": [
+        347,
+        694,
+        32,
+        32
+      ]
+    },
+    {
+      "role": "AXButton",
+      "bounds": [
+        415,
+        694,
+        82,
+        32
+      ],
+      "labels": [
+        "选择工作目录"
+      ]
+    },
+    {
+      "labels": [
+        "选择对话模型"
+      ],
+      "bounds": [
+        502,
+        694,
+        60,
+        32
+      ],
+      "role": "AXButton"
+    },
+    {
+      "role": "AXButton",
+      "bounds": [
+        567,
+        694,
+        93.5,
+        32
+      ],
+      "labels": [
+        "模式 · 自动"
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "执行权限 · 默认"
+      ],
+      "bounds": [
+        665.5,
+        694,
+        93.5,
+        32
+      ]
+    },
+    {
+      "labels": [
+        "会话操作"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        764,
+        696,
+        28,
+        28
+      ]
+    },
+    {
+      "role": "AXTextArea",
+      "bounds": [
+        368,
+        752,
+        554.5,
+        22
+      ],
+      "labels": [
+        "消息",
+        "12"
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "复制 Markdown"
+      ],
+      "bounds": [
+        930.5,
+        749,
+        28,
+        28
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "下载 Markdown"
+      ],
+      "bounds": [
+        962.5,
+        749,
+        28,
+        28
+      ]
+    },
+    {
+      "labels": [
+        "强制插入"
+      ],
+      "bounds": [
+        994.5,
+        749,
+        28,
+        28
+      ],
+      "role": "AXButton"
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "语音对话"
+      ],
+      "bounds": [
+        1026.5,
+        749,
+        28,
+        28
+      ]
+    },
+    {
+      "labels": [
+        "发送"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        1058.5,
+        745,
+        36,
+        36
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "隐藏侧栏"
+      ],
+      "bounds": [
+        216,
+        3,
+        28,
+        28
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "通知"
+      ],
+      "bounds": [
+        1136,
+        3,
+        28,
+        28
+      ]
+    },
+    {
+      "bounds": [
+        1164,
+        3,
+        28,
+        28
+      ],
+      "role": "AXButton",
+      "labels": [
+        "展开工作区",
+        "panel-workspace-toggle"
+      ]
+    }
+  ],
+  "origin": [
+    226,
+    45
+  ],
+  "height": 815,
+  "scale": 2,
+  "executable": "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-chat-1224/target/release/aleph-nsh-shell"
+}

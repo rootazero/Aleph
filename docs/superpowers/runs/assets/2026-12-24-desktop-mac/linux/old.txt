@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "/var/tmp/aleph-1224.619zaVte/probe.py", line 254, in <module>
+    main()
+    ~~~~^^
+  File "/var/tmp/aleph-1224.619zaVte/probe.py", line 248, in main
+    reverse.probe(guard, proc.pid, shell, out, args.repeats, False)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/var/tmp/aleph-1224.619zaVte/src/qa/nsh_s3_chat/sidebar_reverse_linux.py", line 122, in probe
+    chat = qa.observe(pid, lambda n: n.name == 'Open chat ' + SCENE['title'], 'chat', timeout=35)
+  File "/var/tmp/aleph-1224.619zaVte/probe.py", line 69, in observe
+    node = self.qa.observe(pid, predicate, label, **kwargs)
+  File "/var/tmp/aleph-1224.619zaVte/src/qa/nsh_s3_chat/run_linux.py", line 53, in observe
+    raise RuntimeError(f'{label} missing from {names[-70:]}')
+RuntimeError: chat missing from [('button', '打开聊天 未命名聊天 115'), ('label', '未命名聊天 115'), ('button', '打开聊天 未命名聊天 114'), ('label', '未命名聊天 114'), ('button', '打开聊天 未命名聊天 113'), ('label', '未命名聊天 113'), ('button', '打开聊天 未命名聊天 112'), ('label', '未命名聊天 112'), ('button', '打开聊天 未命名聊天 111'), ('label', '未命名聊天 111'), ('button', '打开聊天 未命名聊天 110'), ('label', '未命名聊天 110'), ('button', '打开聊天 未命名聊天 109'), ('label', '未命名聊天 109'), ('button', '打开聊天 未命名聊天 108'), ('label', '未命名聊天 108'), ('button', '打开聊天 未命名聊天 107'), ('label', '未命名聊天 107'), ('button', '打开聊天 未命名聊天 106'), ('label', '未命名聊天 106'), ('button', '打开聊天 未命名聊天 105'), ('label', '未命名聊天 105'), ('button', '打开聊天 未命名聊天 104'), ('label', '未命名聊天 104'), ('button', '打开聊天 未命名聊天 103'), ('label', '未命名聊天 103'), ('button', '打开聊天 未命名聊天 102'), ('label', '未命名聊天 102'), ('button', '打开聊天 未命名聊天 101'), ('label', '未命名聊天 101'), ('button', '打开聊天 未命名聊天 100'), ('label', '未命名聊天 100'), ('label', 'Owner'), ('grouping', '已连接 · 0 个会话运行中'), ('button', '外观与设置'), ('heading', '新会话'), ('heading', '我们从哪里开始？'), ('label', '直接输入消息，或输入 / 调用命令与技能。'), ('button', '搜索网络'), ('label', '搜索网络'), ('button', '起草文字'), ('label', '起草文字'), ('button', '解释代码'), ('label', '解释代码'), ('button', '回忆上下文'), ('label', '回忆上下文'), ('label', '@main 不可用。输入 @ 选择其他 Agent。'), ('button', '添加附件'), ('button', '选择工作目录'), ('label', '工作目录'), ('button', '选择对话模型'), ('label', '模型'), ('button', '模式 · 自动'), ('label', '模式 · 自动'), ('button', '执行权限 · 默认'), ('label', '权限 · 默认'), ('label', '发送消息…'), ('text', '消息'), ('button', '复制 Markdown'), ('button', '下载 Markdown'), ('button', '强制插入'), ('button', '语音对话'), ('button', '发送'), ('label', '↑'), ('button', '隐藏侧栏'), ('button', '通知'), ('button', '展开工作区'), ('button', 'Minimize'), ('button', 'Maximize'), ('button', 'Close')]
+X connection to :99 broken (explicit kill or server shutdown).

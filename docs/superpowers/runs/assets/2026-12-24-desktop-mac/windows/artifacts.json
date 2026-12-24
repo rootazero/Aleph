@@ -1,0 +1,32 @@
+{
+  "aleph-nsh-shell.exe": {
+    "size": 54380544,
+    "sha256": "68871fcc737f9668e4e83c0a789fbad8fa1a34860e88b8f19f6310181704c3e6"
+  },
+  "aleph-server.exe": {
+    "size": 292889088,
+    "sha256": "bd21ee62285ced498856300fb8ba8095d33630037166a8df758487b763dec563"
+  },
+  "bundle.js": {
+    "size": 4277528,
+    "sha256": "327b9388a4bf33a074ca405bdbd6ea161f88b162dad0f100b8ce825fc5c072cc",
+    "offset": 37079936
+  },
+  "capabilities.json": {
+    "size": 1067,
+    "sha256": "01fdb1bac578fc1a4517e8fd060a475a6e1a26cc5234ed6e18ea3ba1cd1a1126",
+    "offset": 41357464
+  },
+  "panel.tar.gz": {
+    "size": 4928517,
+    "sha256": "3446aea2028b30890bbecda6817ac757014dd7f8aaecb6c44b07f8d718fc703c"
+  },
+  "probes.tar.gz": {
+    "size": 13222,
+    "sha256": "4ca818566bae539525430d8639de95ece7db6bbaa9026f07b8cd44b37513ff71"
+  },
+  "src.tar.gz": {
+    "size": 98610247,
+    "sha256": "9b1586ba9c44deea8a68de04c4ae88fbc479366a304e5d967a390b791eed6925"
+  }
+}

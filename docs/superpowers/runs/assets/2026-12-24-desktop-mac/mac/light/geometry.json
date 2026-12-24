@@ -1,0 +1,207 @@
+{
+  "theme": "light",
+  "scale": 2,
+  "trace": {
+    "source": "nsh",
+    "platform": "macos",
+    "shell_pid": 11992,
+    "executable": "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-chat-1224/target/release/aleph-nsh-shell",
+    "window": {
+      "layer": 0,
+      "id": 75804,
+      "onscreen": true,
+      "name": "Aleph",
+      "width": 1200,
+      "height": 815
+    },
+    "frames": [
+      {
+        "frame": 0,
+        "file": "frame-0.png",
+        "start_ms": 3645598307.465875,
+        "end_ms": 3645598680.45525,
+        "video_ms": 0,
+        "sha256": "0a6c0d117b8f76b47e6f994b6a3dfd3c416d039ca24c7396f65138993bf88ea4"
+      },
+      {
+        "frame": 1,
+        "file": "frame-1.png",
+        "start_ms": 3645598744.548291,
+        "end_ms": 3645598886.28825,
+        "video_ms": 437.08241605758667,
+        "sha256": "328ca8e92dec43f4491230f894cbd87b4d77a2be9116483263f96e2a45432287"
+      },
+      {
+        "frame": 2,
+        "file": "frame-2.png",
+        "start_ms": 3645598907.134708,
+        "end_ms": 3645599041.728416,
+        "video_ms": 599.6688327789307,
+        "sha256": "9d51162381cd20d27648df2f379b1e957389f627fd9d1133be8dbdbb67509460"
+      },
+      {
+        "frame": 3,
+        "file": "frame-3.png",
+        "start_ms": 3645599075.583375,
+        "end_ms": 3645599319.615416,
+        "video_ms": 768.1174998283386,
+        "sha256": "6e918c2d3b8b151f21c1375919c5c7780f3b9094e6b0d33c49ca70e554bc4afa"
+      },
+      {
+        "frame": 4,
+        "file": "frame-4.png",
+        "start_ms": 3645599340.796208,
+        "end_ms": 3645599473.858875,
+        "video_ms": 1033.3303327560425,
+        "sha256": "3fd825c8b348dd19fb707a6f95b0f4e8205d05d6b6ba2550a7b8cf6851b3878e"
+      },
+      {
+        "frame": 5,
+        "file": "frame-5.png",
+        "start_ms": 3645599496.218791,
+        "end_ms": 3645599622.298458,
+        "video_ms": 1188.7529158592224,
+        "sha256": "73a36c3e0ea82ed0c1d734a17104b21e934e5a00679cb9eefeb4610040fd5bee"
+      },
+      {
+        "frame": 6,
+        "file": "frame-6.png",
+        "start_ms": 3645599644.607208,
+        "end_ms": 3645599819.867458,
+        "video_ms": 1337.1413326263428,
+        "sha256": "585ce580660a43324b99710c4b3cc6d4eb063c7edd626a4ad51cb314641e633d"
+      },
+      {
+        "frame": 7,
+        "file": "frame-7.png",
+        "start_ms": 3645599841.401291,
+        "end_ms": 3645600026.129291,
+        "video_ms": 1533.9354157447815,
+        "sha256": "4fe7116e806e85f8565e231f463737e99ecf346cdffc2b10bd1ecb484e94d981"
+      }
+    ],
+    "timestamps_ms": [
+      0.0,
+      437.0,
+      600.0,
+      768.0,
+      1033.0,
+      1189.0,
+      1337.0,
+      1534.0
+    ],
+    "frame": 0,
+    "caret": {
+      "frame": 0,
+      "hidden": true,
+      "contrast": [
+        0.0,
+        233.0,
+        233.0,
+        233.0,
+        58.0,
+        0.0,
+        117.0,
+        233.0
+      ],
+      "pixel_box": [
+        734,
+        1515,
+        738,
+        1537
+      ]
+    },
+    "sha256": "0a6c0d117b8f76b47e6f994b6a3dfd3c416d039ca24c7396f65138993bf88ea4",
+    "intervals_ms": [
+      437.0,
+      163.0,
+      168.0,
+      265.0,
+      156.0,
+      148.0,
+      197.0
+    ],
+    "video": "window.mov",
+    "video_sha256": "96441b248c201ded29e2deb5c3c60633eae9fb476d2df9ef862b3169076b1a0c"
+  },
+  "layout": {
+    "rail": [
+      0,
+      0,
+      252,
+      815
+    ],
+    "main": [
+      252,
+      0,
+      948,
+      815
+    ],
+    "viewport": [
+      252,
+      0,
+      948,
+      815
+    ],
+    "body": [
+      346.8000030517578,
+      264,
+      758.5,
+      26
+    ],
+    "field": [
+      368,
+      752,
+      554.5,
+      22
+    ],
+    "send": [
+      1058.5,
+      745,
+      36,
+      36
+    ],
+    "notification": [
+      1136,
+      3,
+      28,
+      28
+    ],
+    "toggle": [
+      1164,
+      3,
+      28,
+      28
+    ],
+    "last_action": [
+      346.8000030517578,
+      618,
+      58.0,
+      28
+    ],
+    "tools": [
+      347,
+      694,
+      445,
+      32
+    ],
+    "composer": [
+      347.0,
+      735.0,
+      758.5,
+      55.0
+    ]
+  },
+  "scene_checks": {
+    "stable": true,
+    "caret_hidden": true,
+    "transcript": true,
+    "appearance": true
+  },
+  "crop": [
+    0,
+    0,
+    2400,
+    1630
+  ]
+}

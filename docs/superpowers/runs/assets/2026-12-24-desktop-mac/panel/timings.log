@@ -1,0 +1,234 @@
+stale2 0 496
+✓ Interfaces/panel/App.test.tsx › thinking_picker stale read cannot overwrite a newer session (5.1s)
+✓ 1 test: 1 passed, 0 failed (8m 5s)
+order2 0 23
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: light first (5.1s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: terminal first (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: missing (3.5s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: stale work (3.4s)
+✓ 4 tests: 4 passed, 0 failed (19.0s)
+pinned2 0 18
+✓ Interfaces/panel/App.test.tsx › desktop light pinned prompt yields to restart notices and returns after dismissal (1.7s)
+✓ Interfaces/panel/App.test.tsx › desktop light pinned prompt follows the last user row above the viewport in both directions (8.4s)
+✓ 2 tests: 2 passed, 0 failed (14.1s)
+workspace2 0 10
+✓ Interfaces/panel/App.test.tsx › reopening the workspace at 980 keeps a wrapping transcript at its tail across window restore (2.6s)
+✓ 1 test: 1 passed, 0 failed (6.5s)
+manual2 0 20
+✓ Interfaces/panel/App.test.tsx › manual reading counts live arrivals, preserves the anchor and supports Ctrl+End (13.4s)
+✓ 1 test: 1 passed, 0 failed (17.4s)
+full2 0 1749
+✓ Interfaces/panel/App.test.tsx › reopening the workspace at 980 keeps a wrapping transcript at its tail across window restore (234ms)
+✓ Interfaces/panel/App.test.tsx › desktop light pinned prompt yields to restart notices and returns after dismissal (242ms)
+✓ Interfaces/panel/App.test.tsx › desktop light pinned prompt follows the last user row above the viewport in both directions (7.9s)
+✓ Interfaces/panel/App.test.tsx › manual reading counts live arrivals, preserves the anchor and supports Ctrl+End (11.4s)
+✓ Interfaces/panel/App.test.tsx › thinking_picker stale read cannot overwrite a newer session (2.8s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: light first (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: terminal first (3.5s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: missing (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: stale work (3.4s)
+✓ 1581 tests: 1581 passed, 0 failed (28m 55s)
+ℹ pass 61
+ℹ fail 0
+stale3 0 15
+✓ Interfaces/panel/App.test.tsx › thinking_picker stale read cannot overwrite a newer session (3.6s)
+✓ 1 test: 1 passed, 0 failed (9.9s)
+order3 0 20
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: light first (4.0s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: terminal first (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: missing (3.5s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: stale work (3.4s)
+✓ 4 tests: 4 passed, 0 failed (17.2s)
+stale4 0 12
+✓ Interfaces/panel/App.test.tsx › thinking_picker stale read cannot overwrite a newer session (3.6s)
+✓ 1 test: 1 passed, 0 failed (7.3s)
+order4 0 19
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: light first (4.0s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: terminal first (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: missing (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: stale work (3.4s)
+✓ 4 tests: 4 passed, 0 failed (17.0s)
+stale5 0 12
+✓ Interfaces/panel/App.test.tsx › thinking_picker stale read cannot overwrite a newer session (3.5s)
+✓ 1 test: 1 passed, 0 failed (7.9s)
+order5 0 18
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: light first (4.0s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: terminal first (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: missing (3.4s)
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: stale work (3.4s)
+✓ 4 tests: 4 passed, 0 failed (17.2s)
+staleTrace 0 15
+ info js QA_STEP 863.561999797821 await app.press("label:Choose chat model");
+ info js QA_STEP 920.0549998283386 returned
+ info js QA_STEP 920.0919995307922 const switching = app.press("label:Choose Old M").then(()
+ info js QA_STEP 920.1359996795654 await Promise.race([first.started, switching]);
+ info js QA_STEP 1327.1229996681213 thinking.get {"model_override":{"kind":"qualified","model":"m","provider":"old"},"session_key":"s-1"}
+ info js QA_STEP 1327.1659998893738 returned
+ info js QA_STEP 1327.1809997558594 await app.press("label:Start new conversation");
+ info js QA_STEP 1779.771999835968 thinking.get {}
+ info js QA_STEP 3375.638999938965 returned
+ info js QA_STEP 3375.659999847412 first.resolve({ ...fixture["thinking.get"](), effective: "
+ info js QA_STEP 3375.6889996528625 await switching;
+ info js QA_STEP 3375.6939997673035 old reply
+ info js QA_STEP 3375.820999622345 returned
+ info js QA_STEP 3375.8239998817444 await app.waitFor("Reasoning · Low");
+ info js QA_STEP 3376.051999568939 returned
+ info js QA_STEP 3376.0549998283386 await app.type("label:Message", "draft");
+ info js QA_STEP 3377.1269998550415 returned
+ info js QA_STEP 3377.1319999694824 expect(app.shows("Reasoning · High")).toBe(false);
+ info js QA_STEP 3377.2879996299744 expect(app.shows("Reasoning · Low")).toBe(true);
+✓ Interfaces/panel/App.test.tsx › thinking_picker stale read cannot overwrite a newer session (3.4s)
+✓ 1 test: 1 passed, 0 failed (8.3s)
+orderTrace 0 20
+ info js QA_STEP 913.6050000190735 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 923.7699999809265 await app.press("label:Start new conversation");
+ info js QA_STEP 953.231999874115 returned
+ info js QA_STEP 953.2609996795654 await app.type("label:Message", "/work");
+ info js QA_STEP 1555.3099999427795 returned
+ info js QA_STEP 1555.325999736786 await app.submit("label:Message");
+ info js QA_STEP 1556.9129996299744 returned
+ info js QA_STEP 1556.9319996833801 await app.waitFor("Mode · Work");
+ info js QA_STEP 1557.223000049591 returned
+ info js QA_STEP 1557.2309999465942 await app.type("label:Message", "First Work turn");
+ info js QA_STEP 1559.7430000305176 returned
+ info js QA_STEP 1559.7599997520447 await app.submit("label:Message");
+ info js QA_STEP 1632.9579997062683 returned
+ info js QA_STEP 1633.0909996032715 const updating = requestSessionOptions(app, "s-1", "r-1");
+ info js QA_STEP 1633.141999721527 await Promise.race([light.started, updating]);
+ info js QA_STEP 2042.2019996643066 history {"limit":1,"session_key":"s-1"}
+ info js QA_STEP 2042.2259998321533 await light.wait();
+ info js QA_STEP 2042.2339997291565 returned
+ info js QA_STEP 2042.2360000610352 completing = app.host.send("aleph.event", { topic: "stream
+ info js QA_STEP 2042.2519998550415 await terminal.started;
+ info js QA_STEP 2081.559000015259 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 2081.580999851227 await terminal.wait();
+ info js QA_STEP 2081.598000049591 returned
+ info js QA_STEP 2081.6009998321533 light.resolve();
+ info js QA_STEP 2081.602999687195 await app.waitFor("Execution permissions · Ask");
+ info js QA_STEP 2081.611999988556 returned
+ info js QA_STEP 4084.4140000343323 returned
+ info js QA_STEP 4084.432999610901 expect(app.shows(warning)).toBe(false);
+ info js QA_STEP 4084.5780000686646 light.resolve();
+ info js QA_STEP 4084.580999851227 terminal.resolve();
+ info js QA_STEP 4084.5829997062683 await Promise.all([updating, completing]);
+ info js QA_STEP 4084.596999645233 returned
+ info js QA_STEP 4084.6359996795654 returned
+ info js QA_STEP 4084.638999938965 await app.waitFor("Confirmed answer");
+ info js QA_STEP 4086.178999900818 returned
+ info js QA_STEP 4086.18199968338 expect(app.shows(missing ? "Mode · Chat" : "Mode · Work"))
+ info js QA_STEP 4086.3020000457764 expect(app.shows(warning)).toBe(missing);
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: light first (4.1s)
+ info js QA_STEP 4341.299999713898 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 4362.065999984741 await app.press("label:Start new conversation");
+ info js QA_STEP 4389.856999874115 returned
+ info js QA_STEP 4389.86699962616 await app.type("label:Message", "/work");
+ info js QA_STEP 4991.494999885559 returned
+ info js QA_STEP 4991.5239996910095 await app.submit("label:Message");
+ info js QA_STEP 4993.243000030518 returned
+ info js QA_STEP 4993.248999595642 await app.waitFor("Mode · Work");
+ info js QA_STEP 4993.423999786377 returned
+ info js QA_STEP 4993.432999610901 await app.type("label:Message", "First Work turn");
+ info js QA_STEP 4995.53200006485 returned
+ info js QA_STEP 4995.536999702454 await app.submit("label:Message");
+ info js QA_STEP 5062.718999862671 returned
+ info js QA_STEP 5062.881999969482 const updating = requestSessionOptions(app, "s-1", "r-1");
+ info js QA_STEP 5062.940999984741 await Promise.race([light.started, updating]);
+ info js QA_STEP 5473.177999973297 history {"limit":1,"session_key":"s-1"}
+ info js QA_STEP 5473.1939997673035 await light.wait();
+ info js QA_STEP 5473.205999851227 returned
+ info js QA_STEP 5473.207999706268 completing = app.host.send("aleph.event", { topic: "stream
+ info js QA_STEP 5473.219999790192 await terminal.started;
+ info js QA_STEP 5511.414999961853 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 5511.43199968338 await terminal.wait();
+ info js QA_STEP 5511.441999912262 returned
+ info js QA_STEP 5511.444999694824 terminal.resolve();
+ info js QA_STEP 5511.445999622345 await app.waitFor("Confirmed answer");
+ info js QA_STEP 5511.451999664307 returned
+ info js QA_STEP 7516.825999736786 returned
+ info js QA_STEP 7516.84299993515 light.resolve();
+ info js QA_STEP 7516.845999717712 terminal.resolve();
+ info js QA_STEP 7516.848000049591 await Promise.all([updating, completing]);
+ info js QA_STEP 7516.861000061035 returned
+ info js QA_STEP 7516.998999595642 returned
+ info js QA_STEP 7517.002999782562 await app.waitFor("Confirmed answer");
+ info js QA_STEP 7517.151999950409 returned
+ info js QA_STEP 7517.15399980545 expect(app.shows(missing ? "Mode · Chat" : "Mode · Work"))
+ info js QA_STEP 7517.28200006485 expect(app.shows(warning)).toBe(missing);
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: terminal first (3.4s)
+ info js QA_STEP 7737.949999809265 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 7745.978999614716 await app.press("label:Start new conversation");
+ info js QA_STEP 7774.2339997291565 returned
+ info js QA_STEP 7774.243999958038 await app.type("label:Message", "/work");
+ info js QA_STEP 8375.671000003815 returned
+ info js QA_STEP 8375.6829996109 await app.submit("label:Message");
+ info js QA_STEP 8376.535999774933 returned
+ info js QA_STEP 8376.542999744415 await app.waitFor("Mode · Work");
+ info js QA_STEP 8376.671999931335 returned
+ info js QA_STEP 8376.675999641418 await app.type("label:Message", "First Work turn");
+ info js QA_STEP 8378.309000015259 returned
+ info js QA_STEP 8378.312999725342 await app.submit("label:Message");
+ info js QA_STEP 8442.5609998703 returned
+ info js QA_STEP 8442.65399980545 const updating = requestSessionOptions(app, "s-1", "r-1");
+ info js QA_STEP 8442.695999622345 await Promise.race([light.started, updating]);
+ info js QA_STEP 8852.924999713898 history {"limit":1,"session_key":"s-1"}
+ info js QA_STEP 8852.940999984741 await light.wait();
+ info js QA_STEP 8852.947999954224 returned
+ info js QA_STEP 8852.949999809265 completing = app.host.send("aleph.event", { topic: "stream
+ info js QA_STEP 8852.961999893188 await terminal.started;
+ info js QA_STEP 8892.77799987793 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 8892.791999816895 await terminal.wait();
+ info js QA_STEP 8892.798999786377 returned
+ info js QA_STEP 8892.802000045776 light.resolve();
+ info js QA_STEP 8892.802999973297 await app.waitFor("Execution permissions · Ask");
+ info js QA_STEP 8892.809000015259 returned
+ info js QA_STEP 10899.787999629974 returned
+ info js QA_STEP 10899.803999900818 expect(app.shows(warning)).toBe(false);
+ info js QA_STEP 10899.928999900818 light.resolve();
+ info js QA_STEP 10899.93199968338 terminal.resolve();
+ info js QA_STEP 10899.934000015259 await Promise.all([updating, completing]);
+ info js QA_STEP 10899.944999694824 returned
+ info js QA_STEP 10900.086999893188 returned
+ info js QA_STEP 10900.090999603271 await app.waitFor("Confirmed answer");
+ info js QA_STEP 10902.448999881744 returned
+ info js QA_STEP 10902.453000068665 expect(app.shows(missing ? "Mode · Chat" : "Mode · Work"))
+ info js QA_STEP 10902.594999790192 expect(app.shows(warning)).toBe(missing);
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: missing (3.4s)
+ info js QA_STEP 11129.465999603271 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 11136.752999782562 await app.press("label:Start new conversation");
+ info js QA_STEP 11164.664000034332 returned
+ info js QA_STEP 11164.675999641418 await app.type("label:Message", "/work");
+ info js QA_STEP 11766.254999637604 returned
+ info js QA_STEP 11766.335999965668 await app.submit("label:Message");
+ info js QA_STEP 11767.554999828339 returned
+ info js QA_STEP 11767.55999994278 await app.waitFor("Mode · Work");
+ info js QA_STEP 11767.727999687195 returned
+ info js QA_STEP 11767.732999801636 await app.type("label:Message", "First Work turn");
+ info js QA_STEP 11769.86699962616 returned
+ info js QA_STEP 11769.8719997406 await app.submit("label:Message");
+ info js QA_STEP 11840.6859998703 returned
+ info js QA_STEP 11840.829999923706 const updating = requestSessionOptions(app, "s-1", "r-1");
+ info js QA_STEP 11840.878999710083 await Promise.race([light.started, updating]);
+ info js QA_STEP 12251.11699962616 history {"limit":1,"session_key":"s-1"}
+ info js QA_STEP 12251.131000041962 await light.wait();
+ info js QA_STEP 12251.138999938965 returned
+ info js QA_STEP 12251.140999794006 completing = app.host.send("aleph.event", { topic: "stream
+ info js QA_STEP 12251.15299987793 await terminal.started;
+ info js QA_STEP 12301.08799982071 history {"context_progress":true,"limit":200,"run_observation":{},"scrollback":{},"session_key":"s-1"}
+ info js QA_STEP 12301.11699962616 await terminal.wait();
+ info js QA_STEP 12301.128999710083 returned
+ info js QA_STEP 12301.131000041962 light.resolve();
+ info js QA_STEP 12301.132999897003 await app.waitFor("Execution permissions · Ask");
+ info js QA_STEP 12301.15399980545 returned
+ info js QA_STEP 14303.174999713898 returned
+ info js QA_STEP 14303.204999923706 expect(app.shows(warning)).toBe(false);
+ info js QA_STEP 14303.567999839783 light.resolve();
+ info js QA_STEP 14303.576999664307 terminal.resolve();
+ info js QA_STEP 14303.580999851227 await Promise.all([updating, completing]);
+ info js QA_STEP 14303.601999759674 returned
+ info js QA_STEP 14306.098999977112 returned
+ info js QA_STEP 14306.12099981308 await app.waitFor("Confirmed answer");
+ info js QA_STEP 14308.02799987793 returned
+ info js QA_STEP 14308.042999744415 expect(app.shows(missing ? "Mode · Chat" : "Mode · Work"))
+ info js QA_STEP 14308.392999649048 expect(app.shows(warning)).toBe(missing);
+✓ Interfaces/panel/App.test.tsx › desktop light delivery option order first mode saved at completion: stale work (3.4s)
+✓ 4 tests: 4 passed, 0 failed (17.9s)

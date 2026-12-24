@@ -1,0 +1,6 @@
+original-light 1
+light 1
+dark 1
+short-light 1
+short-dark 1
+scroll 0

@@ -1,0 +1,1102 @@
+{
+  "capture-light": {
+    "geometry": {
+      "theme": "light",
+      "scale": 1.0,
+      "trace": {
+        "source": "nsh",
+        "platform": "linux",
+        "shell_pid": 1632386,
+        "executable": "/var/tmp/aleph-1224.619zaVte/release/aleph-nsh-shell",
+        "window": {
+          "id": 6291460,
+          "x": 40,
+          "y": 40,
+          "width": 1200,
+          "height": 815,
+          "right_inset": 121
+        },
+        "frames": [
+          {
+            "frame": 0,
+            "file": "frame-0.png",
+            "start_ms": 537924912.1999,
+            "end_ms": 537925077.196716,
+            "video_ms": 0.0,
+            "sha256": "ffe032ba45b82a9054c398323882056b25df8ba0db9cfbbed34559fd0f0dc690"
+          },
+          {
+            "frame": 1,
+            "file": "frame-1.png",
+            "start_ms": 537925208.074883,
+            "end_ms": 537925372.372738,
+            "video_ms": 295.8749829530716,
+            "sha256": "69d4358c0ec390875549212594c29b73f80e295b480335942d759a7a40bb9a5f"
+          },
+          {
+            "frame": 2,
+            "file": "frame-2.png",
+            "start_ms": 537925500.217608,
+            "end_ms": 537925664.694087,
+            "video_ms": 588.0177079439163,
+            "sha256": "d043897f335c2f602d9a736d4937fc5803635833eef8528ccbbf61ea45daa399"
+          },
+          {
+            "frame": 3,
+            "file": "frame-3.png",
+            "start_ms": 537925794.866154,
+            "end_ms": 537925959.333142,
+            "video_ms": 882.6662539243698,
+            "sha256": "9cdfcf020b2df39da679370f12a58f5fc238764bfac5344be3ae136d88d1a738"
+          },
+          {
+            "frame": 4,
+            "file": "frame-4.png",
+            "start_ms": 537926090.666102,
+            "end_ms": 537926255.035193,
+            "video_ms": 1178.4662020206451,
+            "sha256": "6688e93795f89f97274492a7e5b6b22c08ee8bcb9f3f340a3fbc1816495e97c5"
+          },
+          {
+            "frame": 5,
+            "file": "frame-5.png",
+            "start_ms": 537926383.242791,
+            "end_ms": 537926547.598717,
+            "video_ms": 1471.0428910255432,
+            "sha256": "830f5a19e532527cce72f0a59e531ba87e765032b02a14976b7d8193d241bc3d"
+          },
+          {
+            "frame": 6,
+            "file": "frame-6.png",
+            "start_ms": 537926678.071771,
+            "end_ms": 537926842.45558,
+            "video_ms": 1765.8718709945679,
+            "sha256": "9ed4f48f562f385ed2fcf1f76f6f2a0ded64c085813fba5210f687c00df91b16"
+          },
+          {
+            "frame": 7,
+            "file": "frame-7.png",
+            "start_ms": 537926973.785361,
+            "end_ms": 537927138.175835,
+            "video_ms": 2061.5854610204697,
+            "sha256": "a6a3d420a272cad2b2d8afcd90439fbc17463529583ab37881603aef3c7dff0b"
+          }
+        ],
+        "timestamps_ms": [
+          0.0,
+          296.0,
+          588.0,
+          883.0,
+          1178.0,
+          1471.0,
+          1766.0,
+          2062.0
+        ],
+        "frame": 2,
+        "caret": {
+          "frame": 2,
+          "hidden": true,
+          "contrast": [
+            233.0,
+            233.0,
+            0.0,
+            233.0,
+            233.0,
+            233.0,
+            233.0,
+            233.0
+          ],
+          "pixel_box": [
+            368,
+            756,
+            370,
+            768
+          ]
+        },
+        "sha256": "d043897f335c2f602d9a736d4937fc5803635833eef8528ccbbf61ea45daa399",
+        "intervals_ms": [
+          296.0,
+          292.0,
+          295.0,
+          295.0,
+          293.0,
+          295.0,
+          296.0
+        ],
+        "video": "window.mov",
+        "video_sha256": "45c5a11064f786336589c2fd9c8488b6a5a31157a9c57d02ff0c6efc65130f76"
+      },
+      "layout": {
+        "body": [
+          348,
+          267,
+          757,
+          26
+        ],
+        "field": [
+          369,
+          751,
+          553,
+          22
+        ],
+        "send": [
+          1058,
+          744,
+          36,
+          36
+        ],
+        "notification": [
+          1002,
+          7,
+          28,
+          28
+        ],
+        "toggle": [
+          1030,
+          7,
+          28,
+          28
+        ],
+        "last_action": [
+          348,
+          617,
+          58,
+          28
+        ],
+        "tools": [
+          348,
+          693,
+          444,
+          32
+        ],
+        "rail": [
+          1,
+          1,
+          252,
+          813
+        ],
+        "main": [
+          253,
+          1,
+          946,
+          813
+        ],
+        "viewport": [
+          253,
+          1,
+          946,
+          813
+        ],
+        "composer": [
+          348.0,
+          734.0,
+          757.0,
+          55.0
+        ]
+      },
+      "scene_checks": {
+        "stable": true,
+        "caret_hidden": true,
+        "no_scene_errors": true,
+        "local_gateway": true,
+        "transcript": true,
+        "appearance": true
+      },
+      "missing": {},
+      "errors": [],
+      "container_rows": {
+        "rail": 11,
+        "main": 181,
+        "viewport": 195
+      },
+      "crop": [
+        0,
+        0,
+        1200,
+        815
+      ]
+    },
+    "result": {
+      "mode": "compare-only",
+      "native_passed": false,
+      "passed": true,
+      "checks": {
+        "image.divider": {
+          "actual": 253.0,
+          "expected": 252,
+          "delta": 1.0,
+          "passed": true
+        },
+        "image.top": {
+          "actual": 253.0,
+          "expected": 252,
+          "delta": 1.0,
+          "passed": true
+        },
+        "image.bottom": {
+          "actual": 253.0,
+          "expected": 252,
+          "delta": 1.0,
+          "passed": true
+        },
+        "image.control_clearance": {
+          "actual": 0,
+          "maximum": 8,
+          "passed": true
+        },
+        "image.theme": {
+          "actual": "light",
+          "expected": "light",
+          "passed": true
+        },
+        "image.composer.top": {
+          "actual": 734.0,
+          "expected": 735,
+          "delta": -1.0,
+          "passed": true
+        },
+        "image.composer.bottom": {
+          "actual": 789.0,
+          "expected": 791,
+          "delta": -2.0,
+          "passed": true
+        },
+        "image.composer.left": {
+          "actual": 348.0,
+          "expected": 346.805,
+          "delta": 1.195,
+          "passed": true
+        },
+        "image.composer.right": {
+          "actual": 1105.0,
+          "expected": 1105.195,
+          "delta": -0.195,
+          "passed": true
+        },
+        "image.composer.width": {
+          "actual": 757.0,
+          "expected": 758.39,
+          "delta": -1.39,
+          "passed": true
+        },
+        "image.composer.height": {
+          "actual": 55.0,
+          "expected": 56,
+          "delta": -1.0,
+          "passed": true
+        },
+        "trace": {
+          "passed": true,
+          "source": "nsh",
+          "platform": "linux",
+          "executable": "/var/tmp/aleph-1224.619zaVte/release/aleph-nsh-shell",
+          "shell_pid": 1632386,
+          "window": {
+            "id": 6291460,
+            "x": 40,
+            "y": 40,
+            "width": 1200,
+            "height": 815,
+            "right_inset": 121
+          },
+          "sha256": "d043897f335c2f602d9a736d4937fc5803635833eef8528ccbbf61ea45daa399",
+          "frame": 2,
+          "video_ms": 588.0,
+          "frames": 8
+        },
+        "scene.stable": {
+          "passed": true
+        },
+        "scene.caret_hidden": {
+          "passed": true
+        },
+        "scene.no_scene_errors": {
+          "passed": true
+        },
+        "scene.local_gateway": {
+          "passed": true
+        },
+        "scene.transcript": {
+          "passed": true
+        },
+        "scene.appearance": {
+          "passed": true
+        },
+        "rail.width": {
+          "actual": 252,
+          "expected": 252,
+          "delta": 0,
+          "passed": true
+        },
+        "main.width": {
+          "actual": 946,
+          "expected": 948,
+          "delta": -2,
+          "passed": true
+        },
+        "composer.height": {
+          "actual": 55.0,
+          "expected": 56,
+          "delta": -1.0,
+          "passed": true
+        },
+        "composer.top": {
+          "actual": 734.0,
+          "expected": 735,
+          "delta": -1.0,
+          "passed": true
+        },
+        "composer.margin": {
+          "actual": 26.0,
+          "expected": 24,
+          "delta": 2.0,
+          "passed": true
+        },
+        "column.alignment": {
+          "actual": 726.5,
+          "expected": 726.5,
+          "delta": 0.0,
+          "passed": true
+        },
+        "last_visible_gap": {
+          "actual": 48,
+          "expected": 48.17,
+          "delta": -0.17,
+          "passed": true
+        },
+        "unclipped": {
+          "passed": true
+        },
+        "button_order": {
+          "passed": true
+        },
+        "rail.left": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "rail.right": {
+          "actual": 253,
+          "expected": 252,
+          "delta": 1,
+          "passed": true
+        },
+        "rail.top": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "rail.bottom": {
+          "actual": 814,
+          "expected": 815,
+          "delta": -1,
+          "passed": true
+        },
+        "main.left": {
+          "actual": 253,
+          "expected": 252,
+          "delta": 1,
+          "passed": true
+        },
+        "main.right": {
+          "actual": 1199,
+          "expected": 1200,
+          "delta": -1,
+          "passed": true
+        },
+        "main.top": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "main.bottom": {
+          "actual": 814,
+          "expected": 815,
+          "delta": -1,
+          "passed": true
+        },
+        "viewport.left": {
+          "actual": 253,
+          "expected": 252,
+          "delta": 1,
+          "passed": true
+        },
+        "viewport.right": {
+          "actual": 1199,
+          "expected": 1200,
+          "delta": -1,
+          "passed": true
+        },
+        "viewport.top": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "viewport.bottom": {
+          "actual": 814,
+          "expected": 815,
+          "delta": -1,
+          "passed": true
+        },
+        "body.center": {
+          "actual": 726.5,
+          "expected": 726.0,
+          "delta": 0.5,
+          "passed": true
+        },
+        "body.width": {
+          "actual": 757,
+          "expected": 758.39,
+          "delta": -1.39,
+          "passed": true
+        },
+        "body.left": {
+          "actual": 348,
+          "expected": 346.805,
+          "delta": 1.195,
+          "passed": true
+        },
+        "body.right": {
+          "actual": 1105,
+          "expected": 1105.195,
+          "delta": -0.195,
+          "passed": true
+        },
+        "composer.center": {
+          "actual": 726.5,
+          "expected": 726.0,
+          "delta": 0.5,
+          "passed": true
+        },
+        "composer.width": {
+          "actual": 757.0,
+          "expected": 758.39,
+          "delta": -1.39,
+          "passed": true
+        },
+        "composer.left": {
+          "actual": 348.0,
+          "expected": 346.805,
+          "delta": 1.195,
+          "passed": true
+        },
+        "composer.right": {
+          "actual": 1105.0,
+          "expected": 1105.195,
+          "delta": -0.195,
+          "passed": true
+        },
+        "image.layout.composer.top": {
+          "actual": 734.0,
+          "expected": 734.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.bottom": {
+          "actual": 789.0,
+          "expected": 789.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.left": {
+          "actual": 348.0,
+          "expected": 348.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.right": {
+          "actual": 1105.0,
+          "expected": 1105.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.width": {
+          "actual": 757.0,
+          "expected": 757.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.height": {
+          "actual": 55.0,
+          "expected": 55.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.last_action": {
+          "passed": true,
+          "min_stroke_span": 12.0,
+          "end_gap": 7.0
+        },
+        "image.tools": {
+          "passed": true,
+          "min_stroke_span": 11.0,
+          "end_gap": 8.0
+        }
+      },
+      "theme": "light",
+      "scale": 1.0,
+      "crop": [
+        0,
+        0,
+        1200,
+        815
+      ],
+      "overlay": "capture-light/overlay.png",
+      "diff": "capture-light/diff.png"
+    }
+  },
+  "capture-dark": {
+    "geometry": {
+      "theme": "dark",
+      "scale": 1.0,
+      "trace": {
+        "source": "nsh",
+        "platform": "linux",
+        "shell_pid": 1632942,
+        "executable": "/var/tmp/aleph-1224.619zaVte/release/aleph-nsh-shell",
+        "window": {
+          "id": 6291460,
+          "x": 40,
+          "y": 40,
+          "width": 1200,
+          "height": 815,
+          "right_inset": 121
+        },
+        "frames": [
+          {
+            "frame": 0,
+            "file": "frame-0.png",
+            "start_ms": 537940285.997524,
+            "end_ms": 537940450.410218,
+            "video_ms": 0.0,
+            "sha256": "8a56a24c65090cd96d2c1a3183c8c5a8e0e55d0d39326e420351d83044978522"
+          },
+          {
+            "frame": 1,
+            "file": "frame-1.png",
+            "start_ms": 537940581.375076,
+            "end_ms": 537940745.785903,
+            "video_ms": 295.3775520324707,
+            "sha256": "48187eb4f253d4f630b86685731e47572e8c0b2bac44ce1b47d8041a28c038e7"
+          },
+          {
+            "frame": 2,
+            "file": "frame-2.png",
+            "start_ms": 537940877.316011,
+            "end_ms": 537941041.635686,
+            "video_ms": 591.3184869289398,
+            "sha256": "4508381da8cb252e9ed3885c06aac3b0eddcc7af62b9c2e2ab3ff5f82e808321"
+          },
+          {
+            "frame": 3,
+            "file": "frame-3.png",
+            "start_ms": 537941172.34901,
+            "end_ms": 537941336.801899,
+            "video_ms": 886.3514859676361,
+            "sha256": "07fc7996a20e62bba47c84b6ddaf57654acf0605824c7cc32a121ce7431b7684"
+          },
+          {
+            "frame": 4,
+            "file": "frame-4.png",
+            "start_ms": 537941465.721897,
+            "end_ms": 537941630.1069,
+            "video_ms": 1179.7243729829788,
+            "sha256": "7207b6ed8b5d0a0370fe8c352be05924bf4f3f59d1e707940926940bd0f6a341"
+          },
+          {
+            "frame": 5,
+            "file": "frame-5.png",
+            "start_ms": 537941761.026221,
+            "end_ms": 537941925.686756,
+            "video_ms": 1475.028697013855,
+            "sha256": "8fa324648a910b445d3f93e6c2be047f05d36a9212f1454f8edfe4bc97ad1b0a"
+          },
+          {
+            "frame": 6,
+            "file": "frame-6.png",
+            "start_ms": 537942053.899522,
+            "end_ms": 537942218.354281,
+            "video_ms": 1767.901997923851,
+            "sha256": "e83a00065fc16794821e39777dc949f77f6216485e6cc0b2ea732497290ecd24"
+          },
+          {
+            "frame": 7,
+            "file": "frame-7.png",
+            "start_ms": 537942347.951857,
+            "end_ms": 537942512.42267,
+            "video_ms": 2061.954332947731,
+            "sha256": "4c8a5e37f3851ecee4022f5b995b42963061dba900ac4baee44457b90e5088c3"
+          }
+        ],
+        "timestamps_ms": [
+          0.0,
+          295.0,
+          591.0,
+          886.0,
+          1180.0,
+          1475.0,
+          1768.0,
+          2062.0
+        ],
+        "frame": 2,
+        "caret": {
+          "frame": 2,
+          "hidden": true,
+          "contrast": [
+            205.0,
+            205.0,
+            0.0,
+            205.0,
+            205.0,
+            205.0,
+            205.0,
+            205.0
+          ],
+          "pixel_box": [
+            368,
+            756,
+            370,
+            768
+          ]
+        },
+        "sha256": "4508381da8cb252e9ed3885c06aac3b0eddcc7af62b9c2e2ab3ff5f82e808321",
+        "intervals_ms": [
+          295.0,
+          296.0,
+          295.0,
+          294.0,
+          295.0,
+          293.0,
+          294.0
+        ],
+        "video": "window.mov",
+        "video_sha256": "5203ccfffa603a0e2e2532fde43f0fdeaf5581908e2d335dbcb8546ec4f3e4e2"
+      },
+      "layout": {
+        "body": [
+          348,
+          267,
+          757,
+          26
+        ],
+        "field": [
+          369,
+          751,
+          553,
+          22
+        ],
+        "send": [
+          1058,
+          744,
+          36,
+          36
+        ],
+        "notification": [
+          1002,
+          7,
+          28,
+          28
+        ],
+        "toggle": [
+          1030,
+          7,
+          28,
+          28
+        ],
+        "last_action": [
+          348,
+          617,
+          58,
+          28
+        ],
+        "tools": [
+          348,
+          693,
+          444,
+          32
+        ],
+        "rail": [
+          1,
+          1,
+          252,
+          813
+        ],
+        "main": [
+          253,
+          1,
+          946,
+          813
+        ],
+        "viewport": [
+          253,
+          1,
+          946,
+          813
+        ],
+        "composer": [
+          348.0,
+          734.0,
+          757.0,
+          56.0
+        ]
+      },
+      "scene_checks": {
+        "stable": true,
+        "caret_hidden": true,
+        "no_scene_errors": true,
+        "local_gateway": true,
+        "transcript": true,
+        "appearance": true
+      },
+      "missing": {},
+      "errors": [],
+      "container_rows": {
+        "rail": 11,
+        "main": 181,
+        "viewport": 195
+      },
+      "crop": [
+        0,
+        0,
+        1200,
+        815
+      ]
+    },
+    "result": {
+      "mode": "compare-only",
+      "native_passed": false,
+      "passed": true,
+      "checks": {
+        "image.divider": {
+          "actual": 253.0,
+          "expected": 252,
+          "delta": 1.0,
+          "passed": true
+        },
+        "image.top": {
+          "actual": 253.0,
+          "expected": 252,
+          "delta": 1.0,
+          "passed": true
+        },
+        "image.bottom": {
+          "actual": 253.0,
+          "expected": 252,
+          "delta": 1.0,
+          "passed": true
+        },
+        "image.control_clearance": {
+          "actual": 0,
+          "maximum": 8,
+          "passed": true
+        },
+        "image.theme": {
+          "actual": "dark",
+          "expected": "dark",
+          "passed": true
+        },
+        "image.composer.top": {
+          "actual": 734.0,
+          "expected": 735,
+          "delta": -1.0,
+          "passed": true
+        },
+        "image.composer.bottom": {
+          "actual": 790.0,
+          "expected": 791,
+          "delta": -1.0,
+          "passed": true
+        },
+        "image.composer.left": {
+          "actual": 348.0,
+          "expected": 346.805,
+          "delta": 1.195,
+          "passed": true
+        },
+        "image.composer.right": {
+          "actual": 1105.0,
+          "expected": 1105.195,
+          "delta": -0.195,
+          "passed": true
+        },
+        "image.composer.width": {
+          "actual": 757.0,
+          "expected": 758.39,
+          "delta": -1.39,
+          "passed": true
+        },
+        "image.composer.height": {
+          "actual": 56.0,
+          "expected": 56,
+          "delta": 0.0,
+          "passed": true
+        },
+        "trace": {
+          "passed": true,
+          "source": "nsh",
+          "platform": "linux",
+          "executable": "/var/tmp/aleph-1224.619zaVte/release/aleph-nsh-shell",
+          "shell_pid": 1632942,
+          "window": {
+            "id": 6291460,
+            "x": 40,
+            "y": 40,
+            "width": 1200,
+            "height": 815,
+            "right_inset": 121
+          },
+          "sha256": "4508381da8cb252e9ed3885c06aac3b0eddcc7af62b9c2e2ab3ff5f82e808321",
+          "frame": 2,
+          "video_ms": 591.0,
+          "frames": 8
+        },
+        "scene.stable": {
+          "passed": true
+        },
+        "scene.caret_hidden": {
+          "passed": true
+        },
+        "scene.no_scene_errors": {
+          "passed": true
+        },
+        "scene.local_gateway": {
+          "passed": true
+        },
+        "scene.transcript": {
+          "passed": true
+        },
+        "scene.appearance": {
+          "passed": true
+        },
+        "rail.width": {
+          "actual": 252,
+          "expected": 252,
+          "delta": 0,
+          "passed": true
+        },
+        "main.width": {
+          "actual": 946,
+          "expected": 948,
+          "delta": -2,
+          "passed": true
+        },
+        "composer.height": {
+          "actual": 56.0,
+          "expected": 56,
+          "delta": 0.0,
+          "passed": true
+        },
+        "composer.top": {
+          "actual": 734.0,
+          "expected": 735,
+          "delta": -1.0,
+          "passed": true
+        },
+        "composer.margin": {
+          "actual": 25.0,
+          "expected": 24,
+          "delta": 1.0,
+          "passed": true
+        },
+        "column.alignment": {
+          "actual": 726.5,
+          "expected": 726.5,
+          "delta": 0.0,
+          "passed": true
+        },
+        "last_visible_gap": {
+          "actual": 48,
+          "expected": 48.17,
+          "delta": -0.17,
+          "passed": true
+        },
+        "unclipped": {
+          "passed": true
+        },
+        "button_order": {
+          "passed": true
+        },
+        "rail.left": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "rail.right": {
+          "actual": 253,
+          "expected": 252,
+          "delta": 1,
+          "passed": true
+        },
+        "rail.top": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "rail.bottom": {
+          "actual": 814,
+          "expected": 815,
+          "delta": -1,
+          "passed": true
+        },
+        "main.left": {
+          "actual": 253,
+          "expected": 252,
+          "delta": 1,
+          "passed": true
+        },
+        "main.right": {
+          "actual": 1199,
+          "expected": 1200,
+          "delta": -1,
+          "passed": true
+        },
+        "main.top": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "main.bottom": {
+          "actual": 814,
+          "expected": 815,
+          "delta": -1,
+          "passed": true
+        },
+        "viewport.left": {
+          "actual": 253,
+          "expected": 252,
+          "delta": 1,
+          "passed": true
+        },
+        "viewport.right": {
+          "actual": 1199,
+          "expected": 1200,
+          "delta": -1,
+          "passed": true
+        },
+        "viewport.top": {
+          "actual": 1,
+          "expected": 0,
+          "delta": 1,
+          "passed": true
+        },
+        "viewport.bottom": {
+          "actual": 814,
+          "expected": 815,
+          "delta": -1,
+          "passed": true
+        },
+        "body.center": {
+          "actual": 726.5,
+          "expected": 726.0,
+          "delta": 0.5,
+          "passed": true
+        },
+        "body.width": {
+          "actual": 757,
+          "expected": 758.39,
+          "delta": -1.39,
+          "passed": true
+        },
+        "body.left": {
+          "actual": 348,
+          "expected": 346.805,
+          "delta": 1.195,
+          "passed": true
+        },
+        "body.right": {
+          "actual": 1105,
+          "expected": 1105.195,
+          "delta": -0.195,
+          "passed": true
+        },
+        "composer.center": {
+          "actual": 726.5,
+          "expected": 726.0,
+          "delta": 0.5,
+          "passed": true
+        },
+        "composer.width": {
+          "actual": 757.0,
+          "expected": 758.39,
+          "delta": -1.39,
+          "passed": true
+        },
+        "composer.left": {
+          "actual": 348.0,
+          "expected": 346.805,
+          "delta": 1.195,
+          "passed": true
+        },
+        "composer.right": {
+          "actual": 1105.0,
+          "expected": 1105.195,
+          "delta": -0.195,
+          "passed": true
+        },
+        "image.layout.composer.top": {
+          "actual": 734.0,
+          "expected": 734.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.bottom": {
+          "actual": 790.0,
+          "expected": 790.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.left": {
+          "actual": 348.0,
+          "expected": 348.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.right": {
+          "actual": 1105.0,
+          "expected": 1105.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.width": {
+          "actual": 757.0,
+          "expected": 757.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.layout.composer.height": {
+          "actual": 56.0,
+          "expected": 56.0,
+          "delta": 0.0,
+          "passed": true
+        },
+        "image.last_action": {
+          "passed": true,
+          "min_stroke_span": 12.0,
+          "end_gap": 7.0
+        },
+        "image.tools": {
+          "passed": true,
+          "min_stroke_span": 11.0,
+          "end_gap": 8.0
+        }
+      },
+      "theme": "dark",
+      "scale": 1.0,
+      "crop": [
+        0,
+        0,
+        1200,
+        815
+      ],
+      "overlay": "capture-dark/overlay.png",
+      "diff": "capture-dark/diff.png"
+    }
+  }
+}

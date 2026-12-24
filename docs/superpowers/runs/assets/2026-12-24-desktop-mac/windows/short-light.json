@@ -1,0 +1,597 @@
+{
+  "exit": 1,
+  "window": {
+    "id": 853022,
+    "width": 1200.0,
+    "height": 560.0,
+    "outer": [
+      32,
+      91,
+      1216,
+      569
+    ],
+    "client": [
+      40,
+      92,
+      1200,
+      560
+    ],
+    "dpi": 96,
+    "right_inset": 145.0
+  },
+  "caption": [
+    1095,
+    91,
+    146,
+    30
+  ],
+  "prompt": [
+    {
+      "role": "Button",
+      "name": "跳到原消息 · 沿湖吧。想拍几张清晨的西湖，也想找个安静的地方喝茶。",
+      "automation_id": "chat-pinned-prompt",
+      "bounds": [
+        692,
+        96,
+        338,
+        32
+      ]
+    }
+  ],
+  "layout": {
+    "rail": [
+      0.0,
+      0.0,
+      252.0,
+      560.0
+    ],
+    "main": [
+      252.0,
+      0.0,
+      948.0,
+      560.0
+    ],
+    "viewport": [
+      252.0,
+      0.0,
+      948.0,
+      560.0
+    ],
+    "body": [
+      346.0,
+      13.0,
+      758.0,
+      26.0
+    ],
+    "field": [
+      368.0,
+      497.0,
+      554.0,
+      22.0
+    ],
+    "send": [
+      1058.0,
+      490.0,
+      36.0,
+      36.0
+    ],
+    "notification": [
+      998.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "toggle": [
+      1026.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "last_action": [
+      346.0,
+      363.0,
+      58.0,
+      28.0
+    ],
+    "tools": [
+      347.0,
+      439.0,
+      442.0,
+      32.0
+    ],
+    "composer": [
+      347.0,
+      480.0,
+      758.0,
+      55.0
+    ]
+  },
+  "frame": 3,
+  "caret": {
+    "frame": 3,
+    "hidden": true,
+    "contrast": [
+      233.0,
+      233.0,
+      233.0,
+      0.0,
+      0.0,
+      0.0,
+      233.0,
+      233.0
+    ],
+    "pixel_box": [
+      367,
+      502,
+      369,
+      514
+    ]
+  },
+  "scene_checks": {
+    "stable": true,
+    "caret_hidden": true,
+    "transcript": true,
+    "appearance": true
+  },
+  "report": {
+    "rail.width": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.width": {
+      "actual": 948.0,
+      "expected": 948,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.height": {
+      "actual": 55.0,
+      "expected": 56,
+      "delta": -1.0,
+      "passed": true
+    },
+    "composer.top": {
+      "actual": 480.0,
+      "expected": 480,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.margin": {
+      "actual": 25.0,
+      "expected": 24,
+      "delta": 1.0,
+      "passed": true
+    },
+    "column.alignment": {
+      "actual": 725.0,
+      "expected": 726.0,
+      "delta": -1.0,
+      "passed": true
+    },
+    "last_visible_gap": {
+      "actual": 48.0,
+      "expected": 48.17,
+      "delta": -0.17,
+      "passed": true
+    },
+    "unclipped": {
+      "passed": true
+    },
+    "button_order": {
+      "passed": true
+    },
+    "rail.left": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "rail.right": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "rail.top": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "rail.bottom": {
+      "actual": 560.0,
+      "expected": 560,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.left": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.right": {
+      "actual": 1200.0,
+      "expected": 1200,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.top": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "main.bottom": {
+      "actual": 560.0,
+      "expected": 560,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.left": {
+      "actual": 252.0,
+      "expected": 252,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.right": {
+      "actual": 1200.0,
+      "expected": 1200,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.top": {
+      "actual": 0.0,
+      "expected": 0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "viewport.bottom": {
+      "actual": 560.0,
+      "expected": 560,
+      "delta": 0.0,
+      "passed": true
+    },
+    "body.center": {
+      "actual": 725.0,
+      "expected": 726.0,
+      "delta": -1.0,
+      "passed": true
+    },
+    "body.width": {
+      "actual": 758.0,
+      "expected": 758.39,
+      "delta": -0.39,
+      "passed": true
+    },
+    "body.left": {
+      "actual": 346.0,
+      "expected": 346.805,
+      "delta": -0.805,
+      "passed": true
+    },
+    "body.right": {
+      "actual": 1104.0,
+      "expected": 1105.195,
+      "delta": -1.195,
+      "passed": true
+    },
+    "composer.center": {
+      "actual": 726.0,
+      "expected": 726.0,
+      "delta": 0.0,
+      "passed": true
+    },
+    "composer.width": {
+      "actual": 758.0,
+      "expected": 758.39,
+      "delta": -0.39,
+      "passed": true
+    },
+    "composer.left": {
+      "actual": 347.0,
+      "expected": 346.805,
+      "delta": 0.195,
+      "passed": true
+    },
+    "composer.right": {
+      "actual": 1105.0,
+      "expected": 1105.195,
+      "delta": -0.195,
+      "passed": true
+    },
+    "stable": {
+      "passed": true
+    },
+    "caret_hidden": {
+      "passed": true
+    },
+    "transcript": {
+      "passed": true
+    },
+    "appearance": {
+      "passed": true
+    },
+    "size": {
+      "passed": true
+    },
+    "34": {
+      "span": 28,
+      "passed": false
+    },
+    "35": {
+      "span": 28,
+      "passed": false
+    }
+  },
+  "bands": [
+    [
+      "frame-0.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-0.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-0.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-1.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-1.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-1.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-2.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-2.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-2.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-3.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-3.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-3.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-4.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-4.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-4.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-5.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-5.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-5.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-6.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-6.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-6.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-7.png",
+      34,
+      660,
+      981,
+      322,
+      28
+    ],
+    [
+      "frame-7.png",
+      35,
+      662,
+      979,
+      318,
+      28
+    ],
+    [
+      "frame-7.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ]
+  ],
+  "frames": [
+    {
+      "frame": 0,
+      "file": "frame-0.png",
+      "start_ms": 81867967.8473,
+      "end_ms": 81867992.9185,
+      "video_ms": 0.0,
+      "sha256": "66dc904bdd3a0ee5b68182c358e2b8800f6ae67923946cc05807c0c6b319a732",
+      "outer_sha256": "e929318549bf3642bb4d227a4d8200c77bd9dd77c86e1e0f7829a72dc4e2f92b"
+    },
+    {
+      "frame": 1,
+      "file": "frame-1.png",
+      "start_ms": 81868163.8308,
+      "end_ms": 81868191.8505,
+      "video_ms": 195.9835000038147,
+      "sha256": "66dc904bdd3a0ee5b68182c358e2b8800f6ae67923946cc05807c0c6b319a732",
+      "outer_sha256": "e929318549bf3642bb4d227a4d8200c77bd9dd77c86e1e0f7829a72dc4e2f92b"
+    },
+    {
+      "frame": 2,
+      "file": "frame-2.png",
+      "start_ms": 81868350.2763,
+      "end_ms": 81868378.1276,
+      "video_ms": 382.429000005126,
+      "sha256": "66dc904bdd3a0ee5b68182c358e2b8800f6ae67923946cc05807c0c6b319a732",
+      "outer_sha256": "e929318549bf3642bb4d227a4d8200c77bd9dd77c86e1e0f7829a72dc4e2f92b"
+    },
+    {
+      "frame": 3,
+      "file": "frame-3.png",
+      "start_ms": 81868548.0356,
+      "end_ms": 81868582.4328,
+      "video_ms": 580.1883000135422,
+      "sha256": "aab1975520fe9fbbdbc122d8f0d9075aba48f27dbf00109b6699cb28b0d68954",
+      "outer_sha256": "17c315fb97be37eb985ac6b9a7a15e6d0b560414ae9f6bdb1caf6530c4275ed7"
+    },
+    {
+      "frame": 4,
+      "file": "frame-4.png",
+      "start_ms": 81868751.5105,
+      "end_ms": 81868789.2096,
+      "video_ms": 783.6632000058889,
+      "sha256": "aab1975520fe9fbbdbc122d8f0d9075aba48f27dbf00109b6699cb28b0d68954",
+      "outer_sha256": "17c315fb97be37eb985ac6b9a7a15e6d0b560414ae9f6bdb1caf6530c4275ed7"
+    },
+    {
+      "frame": 5,
+      "file": "frame-5.png",
+      "start_ms": 81868958.9429,
+      "end_ms": 81868989.4703,
+      "video_ms": 991.0956000089645,
+      "sha256": "aab1975520fe9fbbdbc122d8f0d9075aba48f27dbf00109b6699cb28b0d68954",
+      "outer_sha256": "17c315fb97be37eb985ac6b9a7a15e6d0b560414ae9f6bdb1caf6530c4275ed7"
+    },
+    {
+      "frame": 6,
+      "file": "frame-6.png",
+      "start_ms": 81869148.1313,
+      "end_ms": 81869179.7038,
+      "video_ms": 1180.2840000092983,
+      "sha256": "66dc904bdd3a0ee5b68182c358e2b8800f6ae67923946cc05807c0c6b319a732",
+      "outer_sha256": "e929318549bf3642bb4d227a4d8200c77bd9dd77c86e1e0f7829a72dc4e2f92b"
+    },
+    {
+      "frame": 7,
+      "file": "frame-7.png",
+      "start_ms": 81869349.1893,
+      "end_ms": 81869397.3472,
+      "video_ms": 1381.3420000076294,
+      "sha256": "66dc904bdd3a0ee5b68182c358e2b8800f6ae67923946cc05807c0c6b319a732",
+      "outer_sha256": "e929318549bf3642bb4d227a4d8200c77bd9dd77c86e1e0f7829a72dc4e2f92b"
+    }
+  ]
+}

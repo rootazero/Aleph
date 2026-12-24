@@ -1,0 +1,420 @@
+{
+  "exit": 1,
+  "window": {
+    "id": 1377248,
+    "width": 1200.0,
+    "height": 743.0,
+    "outer": [
+      32,
+      0,
+      1216,
+      752
+    ],
+    "client": [
+      40,
+      1,
+      1200,
+      743
+    ],
+    "dpi": 96,
+    "right_inset": 145.0
+  },
+  "caption": [
+    1095,
+    0,
+    146,
+    30
+  ],
+  "prompt": [
+    {
+      "role": "Button",
+      "name": "跳到原消息 · 这周末想在杭州走走，最好早上出发，午饭前结束。",
+      "automation_id": "chat-pinned-prompt",
+      "bounds": [
+        728,
+        5,
+        302,
+        32
+      ]
+    }
+  ],
+  "layout": {
+    "rail": [
+      0.0,
+      0.0,
+      252.0,
+      743.0
+    ],
+    "main": [
+      252.0,
+      0.0,
+      948.0,
+      743.0
+    ],
+    "viewport": [
+      252.0,
+      0.0,
+      948.0,
+      743.0
+    ],
+    "body": [
+      346.0,
+      196.0,
+      758.0,
+      26.0
+    ],
+    "field": [
+      368.0,
+      680.0,
+      554.0,
+      22.0
+    ],
+    "send": [
+      1058.0,
+      673.0,
+      36.0,
+      36.0
+    ],
+    "notification": [
+      998.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "toggle": [
+      1026.0,
+      6.0,
+      28.0,
+      28.0
+    ],
+    "last_action": [
+      346.0,
+      546.0,
+      58.0,
+      28.0
+    ],
+    "tools": [
+      347.0,
+      622.0,
+      442.0,
+      32.0
+    ],
+    "composer": [
+      347.0,
+      663.0,
+      758.0,
+      56.0
+    ]
+  },
+  "frame": 3,
+  "caret": {
+    "frame": 3,
+    "hidden": true,
+    "contrast": [
+      205.0,
+      205.0,
+      205.0,
+      0.0,
+      0.0,
+      205.0,
+      205.0,
+      205.0
+    ],
+    "pixel_box": [
+      367,
+      686,
+      369,
+      696
+    ]
+  },
+  "scene_checks": {
+    "stable": true,
+    "caret_hidden": true,
+    "transcript": true,
+    "appearance": true
+  },
+  "report": {
+    "mode": "capture",
+    "native_passed": false,
+    "passed": false,
+    "checks": {},
+    "error": "Expected a full window at the declared scale",
+    "missing": [],
+    "scope": "steady-state geometry",
+    "unverified": [
+      "map artwork (route text only)",
+      "font rasterization and visual details",
+      "scroll offset",
+      "dynamic interactions",
+      "release build provenance"
+    ]
+  },
+  "bands": [
+    [
+      "frame-0.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-0.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-0.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-1.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-1.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-1.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-2.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-2.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-2.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-3.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-3.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-3.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-4.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-4.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-4.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-5.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-5.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-5.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-6.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-6.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-6.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ],
+    [
+      "frame-7.png",
+      34,
+      696,
+      981,
+      286,
+      26
+    ],
+    [
+      "frame-7.png",
+      35,
+      698,
+      979,
+      282,
+      27
+    ],
+    [
+      "frame-7.png",
+      36,
+      null,
+      null,
+      0,
+      0
+    ]
+  ],
+  "frames": [
+    {
+      "frame": 0,
+      "file": "frame-0.png",
+      "start_ms": 81857958.0836,
+      "end_ms": 81858004.2839,
+      "video_ms": 0.0,
+      "sha256": "f6cfa93eef5faa7173ffc92948dd9f78474e372ea2acb1e20f90a508c8f90e18",
+      "outer_sha256": "313e3717c12797b5b5d5f9a86cf283cd9f3726f5db7dd3a96f680f922d0fd308"
+    },
+    {
+      "frame": 1,
+      "file": "frame-1.png",
+      "start_ms": 81858190.037,
+      "end_ms": 81858232.4215,
+      "video_ms": 231.95340000092983,
+      "sha256": "f6cfa93eef5faa7173ffc92948dd9f78474e372ea2acb1e20f90a508c8f90e18",
+      "outer_sha256": "313e3717c12797b5b5d5f9a86cf283cd9f3726f5db7dd3a96f680f922d0fd308"
+    },
+    {
+      "frame": 2,
+      "file": "frame-2.png",
+      "start_ms": 81858413.4861,
+      "end_ms": 81858451.6922,
+      "video_ms": 455.4025000035763,
+      "sha256": "f6cfa93eef5faa7173ffc92948dd9f78474e372ea2acb1e20f90a508c8f90e18",
+      "outer_sha256": "313e3717c12797b5b5d5f9a86cf283cd9f3726f5db7dd3a96f680f922d0fd308"
+    },
+    {
+      "frame": 3,
+      "file": "frame-3.png",
+      "start_ms": 81858623.4731,
+      "end_ms": 81858640.4469,
+      "video_ms": 665.3895000070333,
+      "sha256": "5792d5d8a130b4f66b479e2d4e34d4ab3964444b7d2d4d7c74b014613d78ccb9",
+      "outer_sha256": "df07c9d64b1427b75c08c530f6decb847d6c7f628ee4539251b2e06fcfee7964"
+    },
+    {
+      "frame": 4,
+      "file": "frame-4.png",
+      "start_ms": 81858821.0362,
+      "end_ms": 81858862.2413,
+      "video_ms": 862.9526000022888,
+      "sha256": "5792d5d8a130b4f66b479e2d4e34d4ab3964444b7d2d4d7c74b014613d78ccb9",
+      "outer_sha256": "df07c9d64b1427b75c08c530f6decb847d6c7f628ee4539251b2e06fcfee7964"
+    },
+    {
+      "frame": 5,
+      "file": "frame-5.png",
+      "start_ms": 81859042.4752,
+      "end_ms": 81859064.9814,
+      "video_ms": 1084.391599997878,
+      "sha256": "f6cfa93eef5faa7173ffc92948dd9f78474e372ea2acb1e20f90a508c8f90e18",
+      "outer_sha256": "313e3717c12797b5b5d5f9a86cf283cd9f3726f5db7dd3a96f680f922d0fd308"
+    },
+    {
+      "frame": 6,
+      "file": "frame-6.png",
+      "start_ms": 81859245.3506,
+      "end_ms": 81859272.1296,
+      "video_ms": 1287.2670000046492,
+      "sha256": "f6cfa93eef5faa7173ffc92948dd9f78474e372ea2acb1e20f90a508c8f90e18",
+      "outer_sha256": "313e3717c12797b5b5d5f9a86cf283cd9f3726f5db7dd3a96f680f922d0fd308"
+    },
+    {
+      "frame": 7,
+      "file": "frame-7.png",
+      "start_ms": 81859457.8077,
+      "end_ms": 81859490.2298,
+      "video_ms": 1499.7240999937057,
+      "sha256": "f6cfa93eef5faa7173ffc92948dd9f78474e372ea2acb1e20f90a508c8f90e18",
+      "outer_sha256": "313e3717c12797b5b5d5f9a86cf283cd9f3726f5db7dd3a96f680f922d0fd308"
+    }
+  ]
+}

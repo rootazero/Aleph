@@ -1,0 +1,16 @@
+{
+  "hasForeground": true,
+  "displays": [
+    {
+      "primary": true,
+      "bounds": "{X=0,Y=0,Width=1280,Height=800}",
+      "work": "{X=0,Y=0,Width=1280,Height=752}"
+    }
+  ],
+  "oldLogs": false,
+  "os": "10.0.28000.0",
+  "dpi": 96,
+  "raw": false,
+  "session": 1,
+  "version": "7.6.11"
+}

@@ -1,0 +1,37 @@
+build.log.first (exit 101)
+interfaces/panel/out-bundle/bundle.js: OK
+interfaces/panel/out-bundle/capabilities.json: OK
+2026-12-24T03:46:27+00:00
+sccache: warning: The server looks like it shut down unexpectedly, compiling locally instead
+error: could not compile `alephcore` (lib); 55 warnings emitted
+real	49m46.032s
+
+build.log (exit 0)
+interfaces/panel/out-bundle/bundle.js: OK
+interfaces/panel/out-bundle/capabilities.json: OK
+2026-12-24T04:42:38+00:00
+    Finished `release` profile [optimized] target(s) in 64m 17s
+real	64m20.298s
+2026-12-24T05:46:58+00:00
+    Finished `release` profile [optimized] target(s) in 12m 38s
+real	12m39.130s
+005c9c82fe1b3f09a4801b45fcdff94063bca05c59d7d096c2003a32ac5edff8  ../release/aleph-nsh-shell
+3d99232d1ae1e5c6f3257d6a9e8a6191edf1c1c4e34112182ccb95df567d74a6  ../release/aleph-server
+2026-12-24T05:59:38+00:00
+
+diagnose.log (exit 0)
+Files ../src/vendor/nsh-platform-linux/src/input.rs and ./vendor/nsh-platform-linux/src/input.rs differ
+Files ../src/vendor/nsh-platform-linux/src/view.rs and ./vendor/nsh-platform-linux/src/view.rs differ
+Files ../src/vendor/nsh-platform-linux/src/input.rs and ./vendor/nsh-platform-linux/src/input.rs differ
+c6636c4fc1310d9b4ec771a20387a2a5720d4023e927d03eb2e5422fd722feb0  ../src/vendor/nsh-platform-linux/src/input.rs
+e75aeeb20ab3e1bf007a47d2925f19b45be660718c9f451bb6c3a71f720c7cc3  vendor/nsh-platform-linux/src/input.rs
+Files ../src/vendor/nsh-platform-linux/src/view.rs and ./vendor/nsh-platform-linux/src/view.rs differ
+a7523b759f53604c8ed78cdd600e096f6180aba3c65a25248851b46a1ae7d648  ../src/vendor/nsh-platform-linux/src/view.rs
+85af016c8231a4cd7b0da841d4578bed2a428aac610db5aad0c5c940cb50940a  vendor/nsh-platform-linux/src/view.rs
+interfaces/panel/out-bundle/bundle.js: OK
+interfaces/panel/out-bundle/capabilities.json: OK
+    Finished `release` profile [optimized] target(s) in 1m 21s
+real	1m21.225s
+release/aleph-nsh-shell: OK
+release/aleph-server: OK
+3756718a626375df699693f20b73f474b9e15d56af4311255f68579b2ec6c45e  diagnostic/aleph-nsh-shell

@@ -1,0 +1,33 @@
+{
+  "button": [
+    810,
+    4,
+    295,
+    32
+  ],
+  "scale": 2,
+  "rows": {
+    "34": {
+      "pure": false,
+      "outside": 0,
+      "changed": 0
+    },
+    "35": {
+      "pure": false,
+      "outside": 0,
+      "changed": 0
+    }
+  },
+  "through_button": {
+    "34": {
+      "pure": false,
+      "outside": 0,
+      "changed": 0
+    },
+    "35": {
+      "pure": false,
+      "outside": 0,
+      "changed": 0
+    }
+  }
+}
