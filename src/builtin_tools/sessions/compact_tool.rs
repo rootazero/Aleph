@@ -21,6 +21,9 @@ pub struct SessionCompactArgs {
     /// migration script, drop the debugging tangents". Free text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// Your historical summary. Requires one range and its revision, excludes instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// Output from `session_compact` tool
@@ -51,7 +54,7 @@ impl SessionCompactTool {
 impl AlephTool for SessionCompactTool {
     const NAME: &'static str = "session_compact";
     const DESCRIPTION: &'static str =
-        "Summarize older turns of this conversation without deleting originals. Optional instructions steer the summary. Use context_status for eligible ordered inclusive ranges and revision. Omitting ranges preserves the recent verbatim tail. Never changes context mode.";
+        "Fold history without deleting originals. Supply summary for one range and revision from context_status, or optional instructions for generated summaries. With no ranges the recent tail stays verbatim. Context mode is unchanged.";
 
     type Args = SessionCompactArgs;
     type Output = SessionCompactOutput;
@@ -148,6 +151,7 @@ async fn run(
         crate::context::compact::folds::FoldTrigger::ManualCommand,
         dispatch,
         rpc_store,
+        args.summary.as_deref(),
     )
     .await
     .map_err(failure)
@@ -272,10 +276,11 @@ mod view_tool_contract {
             serde_json::from_value(json!({"instructions":"focus"})).unwrap();
         assert_eq!(old_args.ranges, None);
         assert_eq!(old_args.revision, None);
+        assert_eq!(old_args.summary, None);
         for (schema, keys) in [
             (
                 AlephTool::definition(&SessionCompactTool),
-                &["revision", "ranges", "instructions"][..],
+                &["revision", "ranges", "instructions", "summary"][..],
             ),
             (AlephTool::definition(&ContextStatusTool), &["fold_id"][..]),
             (
