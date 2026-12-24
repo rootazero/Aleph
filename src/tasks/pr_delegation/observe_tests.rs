@@ -70,40 +70,7 @@ impl Read {
         else {
             panic!()
         };
-        let path = fixture.manifest.root.join("journal.db");
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        migrate_add_session_events(&conn).unwrap();
-        let sessions = Arc::new(InProcessActorSessionService::new(Arc::new(
-            SqliteEventStore::new(conn),
-        )));
-        let clock = Arc::new(AtomicI64::new(1));
-        let now = clock.clone();
-        let registry = Arc::new(ToolHandlerRegistry::new());
-        let mut mount = ToolRegistrationScope::new("mcp:server:checks");
-        let installed = register_mcp_binding_tools(
-            &registry,
-            None,
-            live.binding.clone(),
-            "checks",
-            &live.binding.list_tools(),
-            None,
-            &mut mount,
-        )
-        .await;
-        assert_eq!(installed, ["checks__pr_checks"]);
-        let facade = ZahirFacade::new(registry.as_ref().clone(), Arc::new(OwnershipTree::new()));
-        let mut config = crate::Config::default();
-        config.policies.tool_permissions.overrides.insert(
-            installed[0].clone(),
-            crate::extension::PermissionAction::Allow,
-        );
-        let scope = McpReadScope {
-            registry,
-            facade,
-            config: Arc::new(tokio::sync::RwLock::new(config)),
-        };
-        let observer = Observer::new(sessions, scope.clone(), move || now.load(Ordering::SeqCst));
-        let events = rusqlite::Connection::open(path).unwrap();
+        let (observer, scope, mount, clock, events) = mounted(&fixture, &live).await;
         Self {
             fixture,
             manager,
@@ -182,11 +149,58 @@ impl Read {
     }
 }
 
-fn report() -> Value {
+pub(super) async fn mounted(
+    fixture: &Fixture,
+    live: &BindingFixture,
+) -> (
+    Observer,
+    McpReadScope,
+    ToolRegistrationScope,
+    Arc<AtomicI64>,
+    rusqlite::Connection,
+) {
+    let path = fixture.manifest.root.join("journal.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let sessions = Arc::new(InProcessActorSessionService::new(Arc::new(
+        SqliteEventStore::new(conn),
+    )));
+    let clock = Arc::new(AtomicI64::new(1));
+    let now = clock.clone();
+    let registry = Arc::new(ToolHandlerRegistry::new());
+    let mut mount = ToolRegistrationScope::new("mcp:server:checks");
+    let installed = register_mcp_binding_tools(
+        &registry,
+        None,
+        live.binding.clone(),
+        "checks",
+        &live.binding.list_tools(),
+        None,
+        &mut mount,
+    )
+    .await;
+    assert_eq!(installed, ["checks__pr_checks"]);
+    let facade = ZahirFacade::new(registry.as_ref().clone(), Arc::new(OwnershipTree::new()));
+    let mut config = crate::Config::default();
+    config.policies.tool_permissions.overrides.insert(
+        installed[0].clone(),
+        crate::extension::PermissionAction::Allow,
+    );
+    let scope = McpReadScope {
+        registry,
+        facade,
+        config: Arc::new(tokio::sync::RwLock::new(config)),
+    };
+    let observer = Observer::new(sessions, scope.clone(), move || now.load(Ordering::SeqCst));
+    let events = rusqlite::Connection::open(path).unwrap();
+    (observer, scope, mount, clock, events)
+}
+
+pub(super) fn report() -> Value {
     json!({"account":"A", "repository":"example/app", "pr":412, "head":"h2", "run":"r2", "status":"failed", "failed_step":"unit-test"})
 }
 
-fn text(value: Value) -> Result<Response, WireFailure> {
+pub(super) fn text(value: Value) -> Result<Response, WireFailure> {
     Ok(Response::CallTool {
         content: json!({"content":[{"type":"text","text":value.to_string()}]}),
     })

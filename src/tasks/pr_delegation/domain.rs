@@ -51,6 +51,7 @@ pub(super) struct BindingRecord {
     pub(super) scope: ScopeId,
     pub(super) session: String,
     pub(super) handoff: RunHandoff,
+    pub(super) agent_stamp: uuid::Uuid,
     pub(super) source_instance: String,
     pub(super) source_version: u64,
     pub(super) recipient: String,
@@ -91,6 +92,7 @@ impl Binding {
         }
         let mut expected = self.0.clone();
         expected.handoff = other.0.handoff.clone();
+        expected.agent_stamp = other.0.agent_stamp;
         expected == other.0
     }
 }

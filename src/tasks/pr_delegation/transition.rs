@@ -37,6 +37,8 @@ pub enum Change {
     ClaimRead(Due),
     ClaimSend(Due),
     Dispatched(Attempt),
+    PipeDispatch(Attempt, Uuid),
+    Blocked(Due, Reason),
     Settle {
         id: DelegationId,
         attempt: AttemptId,
@@ -57,6 +59,11 @@ pub enum Outcome {
 #[derive(Debug)]
 pub enum Settlement {
     NotDispatched(Reason),
+    Failed {
+        reason: Reason,
+        retry_at: Option<i64>,
+    },
+    PipeRefused,
     Observed(Snapshot),
     Retry {
         reason: Reason,
@@ -95,6 +102,8 @@ pub struct Attempt {
     pub settled_at: Option<i64>,
     pub state: AttemptState,
     pub conflicting_receipt: bool,
+    #[serde(default)]
+    pub(super) pipe: Option<Uuid>,
 }
 
 impl Attempt {
@@ -303,7 +312,7 @@ impl Row {
         }
         self.progress.mode = match command {
             Command::Revoke => Mode::Revoked,
-            Command::Pause(_) if self.progress.mode == Mode::Paused(Reason::BudgetExhausted) => {
+            Command::Pause(_) if matches!(self.progress.mode, Mode::Paused(_)) => {
                 self.progress.mode
             }
             Command::Pause(reason) => {
@@ -329,6 +338,29 @@ impl Row {
             .checked_add(1)
             .ok_or(DelegationError::Conflict)?;
         Ok(())
+    }
+
+    pub(super) fn blocked(&mut self, reason: Reason, now: i64) -> Result<bool> {
+        if self.progress.terminal_at.is_some() || matches!(self.progress.mode, Mode::Paused(_)) {
+            return Ok(false);
+        }
+        self.gap(now, reason);
+        if matches!(
+            reason,
+            Reason::Unavailable | Reason::Disconnected | Reason::RateLimited | Reason::Backoff
+        ) {
+            self.progress.errors = self.progress.errors.saturating_add(1);
+            let previous = self.progress.next_read;
+            self.schedule(now, previous);
+            self.progress.mode = Mode::Waiting;
+        } else {
+            self.progress.mode = Mode::Paused(reason);
+            self.control_version = self
+                .control_version
+                .checked_add(1)
+                .ok_or(DelegationError::Conflict)?;
+        }
+        Ok(true)
     }
 
     pub(super) fn claim(&mut self, kind: AttemptKind, now: i64) -> Option<Attempt> {
@@ -363,6 +395,7 @@ impl Row {
             settled_at: None,
             state: AttemptState::Admitted,
             conflicting_receipt: false,
+            pipe: None,
         };
         self.latest = Some(attempt.clone());
         Some(attempt)
@@ -399,6 +432,46 @@ impl Row {
         let Some(mut attempt) = self.latest.clone().filter(|a| &a.id == id) else {
             return Ok(false);
         };
+        // A local dispatch is durable even if the provider subsequently reports NotDispatched.
+        if let Settlement::Failed { reason, retry_at } = result {
+            if !attempt.pending() {
+                return Ok(false);
+            }
+            let current = attempt.control_version == self.control_version
+                && self.progress.mode == Mode::Waiting;
+            let dispatched = attempt.dispatched_at.is_some();
+            let failure = match (attempt.kind, dispatched) {
+                (_, false) => Settlement::NotDispatched(match self.progress.mode {
+                    Mode::Paused(reason) => reason,
+                    Mode::Revoked => Reason::Revoked,
+                    Mode::Expired => Reason::Expired,
+                    _ if now >= self.grant.draft().deadline => Reason::Expired,
+                    _ if !current => Reason::Conflict,
+                    _ => reason,
+                }),
+                (AttemptKind::Read, true) => Settlement::Retry { reason, retry_at },
+                (AttemptKind::Send, true) => Settlement::Send(SendResult::Unknown),
+            };
+            self.settle(id, failure, now)?;
+            if current
+                && matches!(
+                    reason,
+                    Reason::Forbidden
+                        | Reason::InvalidSnapshot
+                        | Reason::ClockRollback
+                        | Reason::BindingChanged
+                )
+            {
+                self.blocked(reason, now)?;
+            } else if !dispatched
+                && attempt.kind == AttemptKind::Read
+                && (current || matches!(self.progress.mode, Mode::Paused(_)))
+            {
+                self.progress.errors = self.progress.errors.saturating_add(1);
+                self.schedule(attempt.admitted_at, retry_at);
+            }
+            return Ok(true);
+        }
         if attempt.dispatched_at.is_none() && !matches!(result, Settlement::NotDispatched(_)) {
             return Ok(false);
         }
@@ -437,8 +510,7 @@ impl Row {
                 if attempt.dispatched_at.is_some_and(|at| now < at) =>
             {
                 if current {
-                    self.progress.mode = Mode::Paused(Reason::ClockRollback);
-                    self.gap(now, Reason::ClockRollback);
+                    self.blocked(Reason::ClockRollback, now)?;
                 }
                 AttemptState::Failed(Reason::ClockRollback)
             }
@@ -469,6 +541,9 @@ impl Row {
                     self.gap(attempt.admitted_at, reason);
                 }
                 AttemptState::Failed(reason)
+            }
+            (AttemptKind::Send, Settlement::PipeRefused) if attempt.pipe.is_some() => {
+                AttemptState::NotDispatched(Reason::Unavailable)
             }
             (AttemptKind::Send, Settlement::Send(result)) => AttemptState::Send(result),
             _ => return Ok(false),

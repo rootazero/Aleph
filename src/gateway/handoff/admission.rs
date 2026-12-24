@@ -344,6 +344,7 @@ pub(crate) struct DelegationTurn {
     pub(crate) turn: AdmittedTurn,
     slot: Arc<tokio::sync::Mutex<()>>,
     pub(crate) access: DelegationAccess,
+    pub(crate) stamp: uuid::Uuid,
     pub(crate) tool_permissions: crate::config::types::policies::ToolPermissionsConfig,
 }
 
@@ -381,6 +382,7 @@ impl HandoffService {
         key: &SessionKey,
         proof: &crate::session::events::RunHandoff,
         history_agents: &std::collections::BTreeSet<String>,
+        stamp: uuid::Uuid,
     ) -> Result<DelegationAccess, HandoffError> {
         let user = caller()?;
         if !desktop_key(key)
@@ -391,6 +393,9 @@ impl HandoffService {
             return Err(HandoffError::Forbidden);
         }
         let access = self.delegation_access(key).await;
+        if stamp != self.agents.delegation_stamp(&proof.agent_id).await {
+            return Err(HandoffError::Forbidden);
+        }
         let (meta, current) = Self::owned_by(self.sessions.as_ref(), key, &user).await?;
         if current.revision < proof.revision
             || (current.revision == proof.revision && current.agent_id != proof.agent_id)
@@ -436,6 +441,7 @@ impl HandoffService {
         };
         turn.revalidate(Some(&agent)).await?;
         Ok(DelegationTurn {
+            stamp: self.agents.delegation_stamp(agent.id()).await,
             turn,
             slot,
             access,

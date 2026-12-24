@@ -111,14 +111,15 @@ impl Ticket {
 
 pub(crate) struct Control {
     store: Store,
-    sources: HashMap<String, Authority>,
+    pub(super) sources: HashMap<String, Authority>,
+    pub(super) owner: Option<std::sync::Weak<super::runtime::Exclusive>>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     operations: KeyedAsyncLocks,
     tickets: Mutex<HashMap<(String, OperationId), Ticket>>,
 }
 
 impl Control {
-    pub(crate) fn new(
+    pub(super) fn new(
         store: Store,
         authorities: impl IntoIterator<Item = Authority>,
         clock: impl Fn() -> i64 + Send + Sync + 'static,
@@ -133,19 +134,30 @@ impl Control {
         Ok(Self {
             store,
             sources,
+            owner: None,
             clock: Arc::new(clock),
             operations: Default::default(),
             tickets: Default::default(),
         })
     }
 
-    fn source(&self, grant: &Grant) -> Result<&Authority> {
+    pub(super) fn source(&self, grant: &Grant) -> Result<&Authority> {
         self.sources
             .get(&grant.draft().source)
             .ok_or(Error::ScopeMismatch)
     }
 
     pub(crate) async fn invoke(&self, caller: Caller, op: Operation) -> Result<Reply> {
+        let _owner = self
+            .owner
+            .as_ref()
+            .map(|owner| {
+                owner
+                    .upgrade()
+                    .filter(|owner| owner.enabled())
+                    .ok_or(Error::Unavailable)
+            })
+            .transpose()?;
         use Operation::*;
         let user = &caller.user;
         let id = match &op {

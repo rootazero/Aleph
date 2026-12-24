@@ -1,8 +1,10 @@
 pub(crate) mod control;
+mod delivery;
 pub mod domain;
 pub(crate) mod identity;
 pub(crate) mod observe;
 pub(crate) mod registration;
+pub(crate) mod runtime;
 pub mod schedule;
 pub mod store;
 pub mod transition;
@@ -18,3 +20,6 @@ mod control_tests;
 
 #[cfg(test)]
 mod observe_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod runtime_tests;

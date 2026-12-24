@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS pr_delegation_clock (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), utc INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS pr_delegations (
         id TEXT PRIMARY KEY NOT NULL,
         principal TEXT NOT NULL,
@@ -64,6 +67,7 @@ impl From<serde_json::Error> for DelegationError {
 pub struct Store {
     connection: std::sync::Arc<Mutex<Connection>>,
     retention_days: u32,
+    pub(super) wake: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl Store {
@@ -94,6 +98,7 @@ impl Store {
         Ok(Self {
             connection: std::sync::Arc::new(Mutex::new(connection)),
             retention_days: CronConfig::default().history_retention_days,
+            wake: Default::default(),
         })
     }
 
@@ -142,12 +147,27 @@ impl Store {
     }
 
     pub fn due(&self, now: i64, limit: usize) -> Result<Vec<Due>> {
+        self.page(None, Some(now), limit)
+    }
+
+    pub(super) fn page(
+        &self,
+        after: Option<&str>,
+        now: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Due>> {
         let conn = self.connect()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, control_version, observation_seq FROM pr_delegations
-            WHERE due_at <= ? ORDER BY due_at, id LIMIT ?",
-        )?;
-        let rows = stmt.query_map(params![now, limit], |r| {
+        let sql = match (after,now) {
+            (None,Some(_)) => "WHERE due_at <= ?2 ORDER BY due_at,id LIMIT ?3",
+            (Some(_),Some(_)) => "WHERE id > ?1 AND due_at <= ?2 ORDER BY id LIMIT ?3",
+            (_,None) => "WHERE id > ?1 AND (terminal_at IS NULL OR EXISTS (
+                SELECT 1 FROM pr_delegation_attempts WHERE delegation=pr_delegations.id AND pending=1
+            )) ORDER BY id LIMIT ?3",
+        };
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, control_version, observation_seq FROM pr_delegations {sql}"
+        ))?;
+        let rows = stmt.query_map(params![after.unwrap_or_default(), now, limit], |r| {
             Ok(Due {
                 id: DelegationId(r.get(0)?),
                 control_version: r.get(1)?,
@@ -155,6 +175,25 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn next_after(&self, now: i64) -> Result<Option<i64>> {
+        Ok(self.connect()?.query_row(
+            "SELECT min(due_at) FROM pr_delegations WHERE due_at > ?",
+            [now],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(super) fn rollback(&self, now: i64) -> Result<bool> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO pr_delegation_clock VALUES(1,?)",
+            [now],
+        )?;
+        let rollback = behind(&conn, now)?;
+        mark(&conn, now)?;
+        Ok(rollback)
     }
 
     pub fn apply(&self, change: Change, now: i64) -> Result<Outcome> {
@@ -170,6 +209,18 @@ impl Store {
         now: i64,
     ) -> Result<Outcome> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let notify = matches!(change, Change::Confirm { .. } | Change::Control { .. });
+        if matches!(
+            change,
+            Change::ClaimRead(_)
+                | Change::ClaimSend(_)
+                | Change::Dispatched(_)
+                | Change::PipeDispatch(..)
+        ) && behind(&tx, now)?
+        {
+            return Ok(Outcome::Noop);
+        }
+        mark(&tx, now)?;
         let outcome = match change {
             Change::Cleanup => {
                 if let Some(cutoff) = now.checked_sub(i64::from(self.retention_days) * 86_400_000) {
@@ -210,6 +261,23 @@ impl Store {
             }
             Change::ClaimRead(due) => claim(&tx, due, AttemptKind::Read, now)?,
             Change::ClaimSend(due) => claim(&tx, due, AttemptKind::Send, now)?,
+            Change::Blocked(due, reason) => update(&tx, &due.id, now, |row| {
+                if row.due() != due {
+                    return Ok(false);
+                }
+                row.blocked(reason, now)
+            })?,
+            Change::PipeDispatch(attempt, pipe) => {
+                update(&tx, &attempt.delegation_id, now, |row| {
+                    if attempt.kind != AttemptKind::Send || !row.dispatched(&attempt, now) {
+                        return Ok(false);
+                    }
+                    if let Some(latest) = &mut row.latest {
+                        latest.pipe = Some(pipe);
+                    }
+                    Ok(true)
+                })?
+            }
             Change::Dispatched(attempt) => update(&tx, &attempt.delegation_id, now, |row| {
                 Ok(row.dispatched(&attempt, now))
             })?,
@@ -228,8 +296,24 @@ impl Store {
             })?,
         };
         tx.commit()?;
+        if notify {
+            self.wake.notify_one();
+        }
         Ok(outcome)
     }
+}
+
+fn behind(conn: &Connection, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pr_delegation_clock WHERE utc>?)",
+        [now],
+        |r| r.get(0),
+    )?)
+}
+
+fn mark(conn: &Connection, now: i64) -> Result<()> {
+    conn.execute("UPDATE pr_delegation_clock SET utc=?1 WHERE utc<?1", [now])?;
+    Ok(())
 }
 
 fn decode(r: &rusqlite::Row<'_>) -> Result<Row> {

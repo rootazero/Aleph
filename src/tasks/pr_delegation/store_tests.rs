@@ -21,6 +21,7 @@ fn binding(principal: &str, revision: u64) -> Binding {
         principal: principal.into(),
         scope: ScopeId::Personal(principal.into()),
         session: "S".into(),
+        agent_stamp: uuid::Uuid::nil(),
         handoff: RunHandoff {
             input: HandoffInput::Human,
             agent_id: "alpha".into(),

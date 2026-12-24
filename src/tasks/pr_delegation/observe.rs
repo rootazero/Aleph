@@ -49,10 +49,7 @@ impl Observer {
         }
     }
 
-    pub(crate) async fn read(&self, attempt: &Attempt, permit: Permit) -> Result<Snapshot> {
-        if ExecutionJournal::current().is_some() || ExecutionJournal::in_handler().is_some() {
-            return Err(Error::ScopeMismatch);
-        }
+    pub(super) fn prepare(&self, permit: Permit) -> Result<Permit> {
         let (binding, revision, grant) = permit.read_target()?;
         let name = qualified_tool_name(&grant.draft().source, TOOL);
         let remote = format!("{}:{TOOL}", grant.draft().source);
@@ -60,6 +57,17 @@ impl Observer {
             .scope
             .capture(binding, revision, &remote, &name)
             .map_err(|error| permit.read_entry_error(error))?;
+        Ok(permit.with_read_entry(entry))
+    }
+
+    pub(crate) async fn read(&self, attempt: &Attempt, permit: Permit) -> Result<Snapshot> {
+        if ExecutionJournal::current().is_some() || ExecutionJournal::in_handler().is_some() {
+            return Err(Error::ScopeMismatch);
+        }
+        let permit = self.prepare(permit)?;
+        let (binding, revision, grant) = permit.read_target()?;
+        let name = qualified_tool_name(&grant.draft().source, TOOL);
+        let remote = format!("{}:{TOOL}", grant.draft().source);
         let binding = binding.clone();
         let grant = grant.clone();
         let deadline = grant.draft().deadline;
@@ -113,7 +121,6 @@ impl Observer {
                 #[cfg(test)]
                 self.reserved.notify_one();
                 let submission = permit
-                    .with_read_entry(entry)
                     .dispatch(
                         attempt,
                         || (self.clock)(),

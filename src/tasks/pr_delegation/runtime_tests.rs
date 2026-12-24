@@ -1,0 +1,793 @@
+use super::{
+    domain::{DelegationError as Error, Grant},
+    identity::{Action, Authority},
+    identity_tests::{connect, Fixture},
+    observe::Observer,
+    observe_tests::{mounted, report, text},
+    runtime::{Boundary, Exclusive, Runtime, Settings},
+    store::Store,
+    transition::{AttemptState, Change, Command, Outcome, Row},
+};
+use crate::{
+    mcp::manager::test_support::{BindingFixture, ManagerFixture},
+    tools::registration_scope::ToolRegistrationScope,
+};
+use aleph_mcp_provider_ipc::{CoreFrame, Diagnosis, Request, WireFailure};
+use aleph_protocol::pr_delegation::{DelegationId, Delivery, OperationId, Phase, Reason};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+const RECEIVER: &str = r#"#!/usr/bin/python3 -I
+import json, pathlib, sys, time
+root = pathlib.Path(__file__).parent
+for line in sys.stdin:
+    req = json.loads(line)
+    with (root/'received').open('a') as log:
+        log.write(line)
+    mode = (root/'mode').read_text()
+    ack = {k:req[k] for k in ('delegation_id','attempt_id','instance','location')}
+    if mode == 'lost': break
+    if mode == 'overflow':
+        print('x'*8192, flush=True)
+        continue
+    if mode == 'late':
+        while not (root/'release').exists(): time.sleep(.005)
+    if mode == 'wrong': ack['location']='other'
+    ack['result']='rejected' if mode == 'reject' else 'accepted'
+    print(json.dumps(ack), flush=True)
+    if mode == 'duplicate':
+        print(json.dumps(ack), flush=True)
+        ack['result']='rejected'
+        print(json.dumps(ack), flush=True)
+"#;
+
+struct Rig {
+    f: Fixture,
+    _manager: ManagerFixture,
+    _mount: ToolRegistrationScope,
+    authority: Authority,
+    observer: Arc<Observer>,
+    clock: Arc<AtomicI64>,
+    id: DelegationId,
+}
+
+impl Rig {
+    async fn new(mode: &str, reads: u32) -> (Self, BindingFixture) {
+        let mut f = Fixture::new().await;
+        let mut draft = f.grant.draft().clone();
+        draft.read_limit = reads;
+        f.grant = Grant::validate(draft, 0).unwrap();
+        fs::write(&f.manifest.receiver, RECEIVER).unwrap();
+        fs::set_permissions(&f.manifest.receiver, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(f.manifest.root.join("mode"), mode).unwrap();
+        let manager = ManagerFixture::from_config(f.config.clone());
+        let authority = f.authority(&manager).await.unwrap();
+        let live = connect(&manager);
+        let (observer, _, mount, clock, _) = mounted(&f, &live).await;
+        let id = f.confirm(&authority).await.id;
+        (
+            Self {
+                f,
+                _manager: manager,
+                _mount: mount,
+                authority,
+                observer: Arc::new(observer),
+                clock,
+                id,
+            },
+            live,
+        )
+    }
+
+    fn settings(&self) -> Settings {
+        let clock = self.clock.clone();
+        Settings::new(move || clock.load(Ordering::SeqCst))
+    }
+
+    fn build(&self, settings: Settings) -> Runtime {
+        Runtime::new(
+            Exclusive::acquire(&self.f.store).unwrap(),
+            [self.authority.clone()],
+            self.observer.clone(),
+            settings,
+        )
+        .unwrap()
+    }
+
+    async fn start(&self) -> Runtime {
+        let rt = self.build(self.settings());
+        rt.recover(self.now()).await.unwrap();
+        rt
+    }
+
+    fn now(&self) -> i64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+    fn at(&self, now: i64) {
+        self.clock.store(now, Ordering::SeqCst);
+    }
+    fn row(&self) -> Row {
+        self.f.store.get(&self.id).unwrap()
+    }
+    fn control(&self, command: Command) {
+        let row = self.row();
+        self.f
+            .store
+            .apply(
+                Change::Control {
+                    principal: "alice".into(),
+                    op: OperationId(format!("op{}", row.control_version)),
+                    id: self.id.clone(),
+                    version: row.control_version,
+                    command,
+                },
+                self.now(),
+            )
+            .unwrap();
+    }
+    fn calls(&self) -> Vec<Value> {
+        fs::read_to_string(self.f.manifest.root.join("received"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+    async fn tick(&self, rt: &Runtime, live: &mut BindingFixture, snapshot: Value) {
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(rt.tick(self.now()), reply(live, snapshot))
+        })
+        .await
+        .unwrap();
+        assert!(result.unwrap() > 0);
+        assert!(live.outgoing.try_recv().is_err());
+    }
+}
+
+async fn reply(live: &mut BindingFixture, snapshot: Value) {
+    let Some(CoreFrame::Request {
+        id,
+        request: Request::CallTool { .. },
+    }) = live.outgoing.recv().await
+    else {
+        panic!()
+    };
+    live.session().reply_for_test(id, text(snapshot));
+}
+
+#[tokio::test]
+async fn stop_at_each_boundary() {
+    use Boundary::*;
+    for boundary in [
+        BeforeRead,
+        ReadClaimed,
+        BeforeSend,
+        SendClaimed,
+        BeforeReceipt,
+    ] {
+        let (rig, mut live) = Rig::new("ok", 3).await;
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut settings = rig.settings();
+        let (hit, resume) = (reached.clone(), release.clone());
+        settings.barrier = Some(Arc::new(move |stage, _| {
+            let (hit, resume) = (hit.clone(), resume.clone());
+            Box::pin(async move {
+                if stage == boundary {
+                    hit.notify_one();
+                    resume.notified().await;
+                }
+            })
+        }));
+        let rt = rig.build(settings);
+        rt.recover(1).await.unwrap();
+        let stop = async {
+            if !matches!(boundary, BeforeRead | ReadClaimed) {
+                reply(&mut live, report()).await;
+            }
+            reached.notified().await;
+            rig.control(Command::Revoke);
+            let count = rig.f.store.attempts(&rig.id).unwrap().len();
+            release.notify_one();
+            count
+        };
+        let (result, count) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(rt.tick(1), stop)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        rt.tick(2).await.unwrap();
+        let new_admissions_after_stop = rig.f.store.attempts(&rig.id).unwrap().len() - count;
+        assert_eq!(new_admissions_after_stop, 0);
+        assert_eq!(rig.row().phase(), Phase::Revoked);
+        assert!(live.outgoing.try_recv().is_err());
+        assert_eq!(rig.calls().len(), usize::from(boundary == BeforeReceipt));
+        if matches!(boundary, ReadClaimed | SendClaimed) {
+            assert_eq!(
+                rig.row().latest.unwrap().state,
+                AttemptState::NotDispatched(Reason::Revoked)
+            );
+        }
+        match boundary {
+            SendClaimed => assert_eq!(rig.row().delivery(), Delivery::NotSent),
+            BeforeReceipt => assert_eq!(rig.row().delivery(), Delivery::Delivered),
+            _ => assert_eq!(rig.row().delivery(), Delivery::Unused),
+        }
+        rt.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn expired_last_read() {
+    for finish in [719_999, 720_000] {
+        let (rig, mut live) = Rig::new("ok", 1).await;
+        let rt = rig.start().await;
+        let (result, ()) = tokio::join!(rt.tick(1), async {
+            let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+                panic!()
+            };
+            rig.at(finish);
+            live.session().reply_for_test(id, text(report()));
+        });
+        result.unwrap();
+        assert_eq!(rig.row().remaining_reads(), 0);
+        if finish < 720_000 {
+            assert_eq!(rig.row().delivery(), Delivery::Delivered);
+            let calls = rig.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["facts"]["observed_at"], finish);
+            assert_eq!(calls[0]["facts"]["head"], "h2");
+            assert_eq!(calls[0]["location"], "inbox");
+        } else {
+            assert!(rig.calls().is_empty());
+            assert_eq!(rig.row().phase(), Phase::Expired);
+        }
+        rt.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn unknown_survives_two_restarts() {
+    for mode in ["lost", "wrong", "overflow"] {
+        let (rig, mut live) = Rig::new(mode, 3).await;
+        let mut settings = rig.settings();
+        settings.send_timeout = Duration::from_millis(500);
+        let rt = rig.build(settings);
+        rt.recover(1).await.unwrap();
+        rig.tick(&rt, &mut live, report()).await;
+        rt.shutdown().await.unwrap();
+        for _ in 0..2 {
+            rig.at(720_001);
+            let restarted = rig.start().await;
+            restarted.tick(rig.now()).await.unwrap();
+            let delivery = rig.row().delivery();
+            assert_eq!(delivery, Delivery::Unknown);
+            let sink_calls = rig.calls().len();
+            assert!(sink_calls <= 1);
+            assert_eq!(sink_calls, 1);
+            restarted.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn rollback_never_rearms() {
+    let (rig, mut live) = Rig::new("ok", 12).await;
+    let rt = rig.start().await;
+    rig.at(50_000);
+    rig.tick(
+        &rt,
+        &mut live,
+        json!({"status":"rate_limited","retry_at":400_000}),
+    )
+    .await;
+    assert_eq!(rig.row().progress.next_read, Some(400_000));
+    rt.shutdown().await.unwrap();
+    rig.at(49_999);
+    let restarted = rig.start().await;
+    assert_eq!(rig.row().reason(), Some(Reason::ClockRollback));
+    rig.control(Command::Pause(Reason::Paused));
+    assert_eq!(rig.row().reason(), Some(Reason::ClockRollback));
+    rig.at(401_000);
+    restarted.tick(rig.now()).await.unwrap();
+    assert!(live.outgoing.try_recv().is_err());
+    assert_eq!(rig.row().progress.reads_used, 1);
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_pages_past_future_paused_and_terminal_work() {
+    let (rig, _live) = Rig::new("ok", 3).await;
+    let binding = rig.row().binding;
+    let mut ids = Vec::new();
+    for i in 0..75 {
+        let Outcome::Projection(row) = rig
+            .f
+            .store
+            .apply(
+                Change::Confirm {
+                    op: OperationId(format!("confirm{i}")),
+                    grant: rig.f.grant.clone(),
+                    binding: binding.clone(),
+                },
+                0,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        rig.f.store.apply(Change::ClaimRead(row.due()), 1).unwrap();
+        if i % 3 != 0 {
+            rig.f
+                .store
+                .apply(
+                    Change::Control {
+                        principal: "alice".into(),
+                        op: OperationId(format!("stop{i}")),
+                        id: row.id.clone(),
+                        version: 1,
+                        command: if i % 3 == 1 {
+                            Command::Revoke
+                        } else {
+                            Command::Pause(Reason::Paused)
+                        },
+                    },
+                    1,
+                )
+                .unwrap();
+        }
+        ids.push(row.id.clone());
+    }
+    let rt = rig.start().await;
+    let other = Store::open(&rig.f.manifest.root.join("tasks.db")).unwrap();
+    assert!(Exclusive::acquire(&other).is_err());
+    for id in ids {
+        let row = other.get(&id).unwrap();
+        assert_eq!(row.progress.reads_used, 1);
+        assert_eq!(
+            row.latest.unwrap().state,
+            AttemptState::Failed(Reason::Restarted)
+        );
+    }
+    rt.shutdown().await.unwrap();
+    assert!(Exclusive::acquire(&other).is_ok());
+}
+
+#[tokio::test]
+async fn same_agent_id_recreated_between_rounds_loses_old_permit() {
+    let (rig, _live) = Rig::new("ok", 3).await;
+    let row = rig.row();
+    let agents = &rig.f.chat.agents;
+    let config = agents.get("second").await.unwrap().config().clone();
+    agents.remove("second").await.unwrap();
+    agents
+        .register_config(config, rig.f.chat.sessions.clone())
+        .await;
+    assert!(matches!(
+        rig.authority.authorize(&row, Action::Read).await,
+        Err(Error::ScopeMismatch)
+    ));
+    let rt = rig.start().await;
+    rt.tick(1).await.unwrap();
+    assert_eq!(rig.row().phase(), Phase::Paused);
+    assert_eq!(rig.row().progress.reads_used, 0);
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_run_stops_and_unlocks() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.build(rig.settings());
+    let cancel = CancellationToken::new();
+    let run = rt.run(cancel.clone());
+    fn require_send<T: Send>(_: &T) {}
+    require_send(&run);
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(run, async {
+            live.outgoing.recv().await.unwrap();
+            cancel.cancel();
+        })
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(Exclusive::acquire(&rig.f.store).is_ok());
+    assert!(rt.tick(2).await.is_err());
+    assert!(!rig.row().latest.unwrap().pending());
+}
+
+#[tokio::test]
+async fn matching_late_receipt_resolves_unknown_after_stop() {
+    let (rig, mut live) = Rig::new("late", 3).await;
+    let mut settings = rig.settings();
+    settings.send_timeout = Duration::from_millis(500);
+    let rt = rig.build(settings);
+    rt.recover(1).await.unwrap();
+    let ((), ()) = tokio::join!(rig.tick(&rt, &mut live, report()), async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while !rig.f.manifest.root.join("received").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        rig.control(Command::Revoke);
+    });
+    assert_eq!(rig.row().delivery(), Delivery::Unknown);
+    fs::write(rig.f.manifest.root.join("release"), []).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while rig.row().delivery() == Delivery::Unknown {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(rig.row().phase(), Phase::Revoked);
+    assert_eq!(rig.row().delivery(), Delivery::Delivered);
+    assert_eq!(rig.calls().len(), 1);
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejection_and_conflicting_duplicate_do_not_reopen() {
+    for mode in ["reject", "duplicate"] {
+        let (rig, mut live) = Rig::new(mode, 3).await;
+        let rt = rig.start().await;
+        rig.tick(&rt, &mut live, report()).await;
+        if mode == "reject" {
+            assert_eq!(rig.row().delivery(), Delivery::Rejected);
+        } else {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !rig.row().latest.unwrap().conflicting_receipt {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(rig.row().delivery(), Delivery::Delivered);
+        }
+        rig.at(400_000);
+        rt.tick(rig.now()).await.unwrap();
+        assert_eq!(rig.row().remaining_sends(), 0);
+        assert_eq!(rig.calls().len(), 1);
+        rt.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn actual_dispatched_status_outweighs_provider_not_dispatched() {
+    let (rig, mut live) = Rig::new("ok", 12).await;
+    let rt = rig.start().await;
+    tokio::time::pause();
+    for (at, next) in [(1, 120001), (120001, 360001)] {
+        rig.at(at);
+        let (result, ()) = tokio::join!(rt.tick(at), async {
+            let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+                panic!()
+            };
+            live.session().reply_for_test(
+                id,
+                Err(WireFailure::NotDispatched {
+                    diagnosis: Diagnosis::Capacity,
+                }),
+            );
+        });
+        result.unwrap();
+        let row = rig.row();
+        assert_eq!(row.progress.next_read, Some(next));
+        assert_eq!(
+            row.latest.unwrap().state,
+            AttemptState::Failed(Reason::Unavailable)
+        );
+        rig.at(next);
+        rt.tick(next).await.unwrap();
+        assert!(live.outgoing.try_recv().is_err());
+        tokio::time::advance(Duration::from_millis((next - at) as u64)).await;
+    }
+    let mut passed = report();
+    passed["status"] = json!("passed");
+    passed.as_object_mut().unwrap().remove("failed_step");
+    rig.tick(&rt, &mut live, passed).await;
+    assert_eq!(rig.row().progress.next_read, Some(420001));
+    assert_eq!(rig.row().progress.reads_used, 3);
+    assert!(rig.calls().is_empty());
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rate_limit_survives_pause_and_new_observation_after_restart() {
+    let (rig, mut live) = Rig::new("ok", 12).await;
+    let rt = rig.start().await;
+    let (result, ()) = tokio::join!(rt.tick(1), async {
+        let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+            panic!()
+        };
+        rig.control(Command::Pause(Reason::Paused));
+        live.session().reply_for_test(
+            id,
+            text(json!({"status":"rate_limited","retry_at":300_000})),
+        );
+    });
+    result.unwrap();
+    assert_eq!(rig.row().phase(), Phase::Paused);
+    assert_eq!(rig.row().progress.next_read, Some(300_000));
+    rig.at(220_000);
+    rt.tick(rig.now()).await.unwrap();
+    assert!(live.outgoing.try_recv().is_err());
+    rt.shutdown().await.unwrap();
+    let restarted = rig.start().await;
+    rig.control(Command::Resume(rig.row().binding));
+    rig.at(299_999);
+    restarted.tick(rig.now()).await.unwrap();
+    assert!(live.outgoing.try_recv().is_err());
+    rig.at(300_000);
+    let mut snapshot = report();
+    snapshot["head"] = json!("fresh");
+    rig.tick(&restarted, &mut live, snapshot).await;
+    assert_eq!(rig.calls()[0]["facts"]["head"], "fresh");
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn global_limit_and_foreign_source_cannot_grant_a_read() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let mut draft = rig.f.grant.draft().clone();
+    draft.source = "other-domain".into();
+    let Outcome::Projection(other) = rig
+        .f
+        .store
+        .apply(
+            Change::Confirm {
+                op: OperationId("other".into()),
+                grant: Grant::validate(draft, 0).unwrap(),
+                binding: rig.row().binding,
+            },
+            0,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut settings = rig.settings();
+    settings.read_ceiling = Some(0);
+    let rt = rig.build(settings);
+    rt.recover(1).await.unwrap();
+    rt.tick(1).await.unwrap();
+    assert_eq!(rig.row().reason(), Some(Reason::BudgetExhausted));
+    assert_eq!(rig.row().progress.reads_used, 0);
+    rt.shutdown().await.unwrap();
+    rig.f
+        .store
+        .apply(
+            Change::Control {
+                principal: "alice".into(),
+                op: OperationId("other-resume".into()),
+                id: other.id.clone(),
+                version: rig.f.store.get(&other.id).unwrap().control_version,
+                command: Command::Resume(other.binding),
+            },
+            1,
+        )
+        .unwrap();
+    let restarted = rig.start().await;
+    restarted.tick(1).await.unwrap();
+    let foreign = rig.f.store.get(&other.id).unwrap();
+    assert_eq!(foreign.reason(), Some(Reason::Forbidden));
+    assert_eq!(foreign.progress.reads_used, 0);
+    assert!(live.outgoing.try_recv().is_err());
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn read_contract_failure_pauses_instead_of_retrying() {
+    let (rig, mut live) = Rig::new("ok", 12).await;
+    let rt = rig.start().await;
+    rig.tick(&rt, &mut live, json!({"status":"unrecognized"}))
+        .await;
+    assert_eq!(rig.row().phase(), Phase::Paused);
+    assert_eq!(rig.row().reason(), Some(Reason::InvalidSnapshot));
+    rig.control(Command::Pause(Reason::Paused));
+    assert_eq!(rig.row().reason(), Some(Reason::InvalidSnapshot));
+    rig.at(720000);
+    rt.tick(720000).await.unwrap();
+    assert_eq!(rig.row().phase(), Phase::Expired);
+    assert_eq!(rig.row().progress.reads_used, 1);
+    assert!(rig.calls().is_empty());
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn second_process_cannot_recover_a_live_admission() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.start().await;
+    let try_lock = || {
+        std::process::Command::new("/usr/bin/python3")
+            .env_clear()
+            .args([
+                "-I",
+                "-c",
+                r#"
+import fcntl,sys
+with open(sys.argv[1],'r+') as f:
+    try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: sys.exit(42)
+"#,
+            ])
+            .arg(rig.f.manifest.root.join("tasks.db.pr-delegation.lock"))
+            .status()
+            .unwrap()
+            .code()
+    };
+    let (result, ()) = tokio::join!(rt.tick(1), async {
+        let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+            panic!()
+        };
+        assert_eq!(try_lock(), Some(42));
+        assert_eq!(rig.row().phase(), Phase::Reading);
+        rig.control(Command::Revoke);
+        live.session().reply_for_test(id, text(report()));
+    });
+    result.unwrap();
+    assert_eq!(rig.row().phase(), Phase::Revoked);
+    assert!(rig.row().progress.observation.is_none());
+    assert!(rig.calls().is_empty());
+    rt.shutdown().await.unwrap();
+    assert_eq!(try_lock(), Some(0));
+}
+
+#[tokio::test]
+async fn run_wakes_on_resume_and_skips_earlier_changes() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    rig.control(Command::Pause(Reason::Paused));
+    let rt = rig.build(rig.settings());
+    let cancel = CancellationToken::new();
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(rt.run(cancel.clone()), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(live.outgoing.try_recv().is_err());
+            rig.at(20_000);
+            rig.control(Command::Resume(rig.row().binding));
+            reply(&mut live, report()).await;
+            while rig.row().delivery() != Delivery::Delivered {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            cancel.cancel();
+        })
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert_eq!(rig.row().progress.reads_used, 1);
+    assert_eq!(rig.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_candidate_and_unacknowledged_send_are_recovered_before_deadline() {
+    use super::{domain::Snapshot, transition::Settlement};
+    for pending_send in [false, true] {
+        let (rig, mut live) = Rig::new("ok", 3).await;
+        let store = &rig.f.store;
+        let Outcome::Attempt(read) = store.apply(Change::ClaimRead(rig.row().due()), 0).unwrap()
+        else {
+            panic!()
+        };
+        let permit = rig
+            .authority
+            .authorize(&rig.row(), Action::Read)
+            .await
+            .unwrap();
+        let (snapshot, ()) =
+            tokio::join!(rig.observer.read(&read, permit), reply(&mut live, report()));
+        assert_eq!(
+            snapshot.unwrap(),
+            Snapshot::parse(&rig.f.grant, report()).unwrap()
+        );
+        store
+            .apply(
+                Change::Settle {
+                    id: rig.id.clone(),
+                    attempt: read.id,
+                    result: Settlement::Observed(Snapshot::parse(&rig.f.grant, report()).unwrap()),
+                },
+                1,
+            )
+            .unwrap();
+        if pending_send {
+            store.apply(Change::ClaimSend(rig.row().due()), 1).unwrap();
+            let cancelled = rig.build(rig.settings());
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            cancelled.run(cancel).await.unwrap();
+            assert_ne!(rig.row().delivery(), Delivery::NotSent);
+        }
+        let rt = rig.start().await;
+        rt.tick(1).await.unwrap();
+        if pending_send {
+            assert_eq!(rig.row().delivery(), Delivery::Unknown);
+        } else {
+            assert_eq!(rig.row().phase(), Phase::Waiting);
+            assert_eq!(rig.row().progress.next_read, Some(240_000));
+        }
+        assert!(rig.calls().is_empty());
+        rt.shutdown().await.unwrap();
+        rig.at(720000);
+        let restarted = rig.start().await;
+        if !pending_send {
+            assert_eq!(rig.row().phase(), Phase::Expired);
+        }
+        assert_eq!(rig.row().progress.reads_used, 1);
+        restarted.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn resume_behind_a_full_page_wakes_the_next_scan() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let store = rig.f.store.clone();
+    let mut first = rig.id.clone();
+    for i in 0..32 {
+        let Outcome::Projection(row) = store
+            .apply(
+                Change::Confirm {
+                    op: OperationId(format!("page{i}")),
+                    grant: rig.f.grant.clone(),
+                    binding: rig.row().binding,
+                },
+                0,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        if row.id.0 < first.0 {
+            first = row.id.clone()
+        }
+    }
+    let update = move |id: DelegationId, command| {
+        let version = store.get(&id).unwrap().control_version;
+        store
+            .apply(
+                Change::Control {
+                    principal: "alice".into(),
+                    op: OperationId(format!("{}-{version}", id.0)),
+                    id,
+                    version,
+                    command,
+                },
+                1,
+            )
+            .unwrap();
+    };
+    update(first.clone(), Command::Pause(Reason::Paused));
+    let mut settings = rig.settings();
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let resume = std::sync::Mutex::new(Some(rig.row().binding));
+    settings.barrier = Some(Arc::new(move |stage, id| {
+        assert_eq!(stage, Boundary::BeforeRead);
+        if first == id {
+            stop.cancel()
+        } else if let Some(binding) = resume.lock().unwrap().take() {
+            update(first.clone(), Command::Resume(binding))
+        }
+        update(id, Command::Revoke);
+        Box::pin(async {})
+    }));
+    let rt = rig.build(settings);
+    tokio::time::timeout(Duration::from_secs(4), rt.run(cancel))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(live.outgoing.try_recv().is_err());
+    assert!(rig.calls().is_empty());
+}

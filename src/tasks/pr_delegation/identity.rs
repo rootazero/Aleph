@@ -78,6 +78,7 @@ pub(crate) struct Permit {
     original: Binding,
     access: Access,
     read_entry: Option<crate::tools::scoped::McpReadEntry>,
+    pipe: Option<uuid::Uuid>,
 }
 
 impl Source {
@@ -96,13 +97,20 @@ impl Source {
             .ok_or(DelegationError::InvalidTarget)
     }
 
-    fn binding(&self, principal: &str, grant: &Grant, handoff: RunHandoff) -> Result<Binding> {
+    fn binding(
+        &self,
+        principal: &str,
+        grant: &Grant,
+        handoff: RunHandoff,
+        agent_stamp: uuid::Uuid,
+    ) -> Result<Binding> {
         let m = &self.registration.manifest;
         Binding::restore(BindingRecord {
             principal: principal.into(),
             scope: ScopeId::Personal(principal.into()),
             session: grant.draft().session.clone(),
             handoff,
+            agent_stamp,
             source_instance: m.source_instance.to_string(),
             source_version: m.source_version,
             recipient: m.recipient.clone(),
@@ -184,6 +192,10 @@ impl Authority {
         })
     }
 
+    pub(super) fn registration(&self) -> &Registration {
+        &self.source.registration
+    }
+
     pub(super) fn source_id(&self, store: &Store) -> Result<&str> {
         let registration = &self.source.registration;
         if !store.shares_connection(&registration.store) {
@@ -205,7 +217,7 @@ impl Authority {
             .await?;
         let binding = self
             .source
-            .binding(principal, grant, turn.turn.run_handoff())?;
+            .binding(principal, grant, turn.turn.run_handoff(), turn.stamp)?;
         if original.is_some_and(|b| b != &binding) {
             return Err(DelegationError::ScopeMismatch);
         }
@@ -265,13 +277,24 @@ impl Authority {
                 verify_owner(row, user)?;
                 let key = self.source.target(user, &row.grant)?;
                 let proof = &row.binding.record().handoff;
-                if self.source.binding(user, &row.grant, proof.clone())? != row.binding {
+                if self.source.binding(
+                    user,
+                    &row.grant,
+                    proof.clone(),
+                    row.binding.record().agent_stamp,
+                )? != row.binding
+                {
                     return Err(DelegationError::ScopeMismatch);
                 }
                 let saved = store.get(&row.id)?;
                 let access = self
                     .handoff
-                    .delegation_history(&key, proof, &saved.progress.history_agents)
+                    .delegation_history(
+                        &key,
+                        proof,
+                        &saved.progress.history_agents,
+                        saved.binding.record().agent_stamp,
+                    )
                     .await?;
                 Access::History(self.source.clone(), access)
             }
@@ -322,6 +345,7 @@ impl Permit {
             grant: row.grant.clone(),
             original: row.binding.clone(),
             read_entry: None,
+            pipe: None,
             access,
         };
         permit.validate()?;
@@ -418,6 +442,28 @@ impl Permit {
         }
     }
 
+    pub(super) fn for_pipe(mut self, pipe: uuid::Uuid) -> Self {
+        self.pipe = Some(pipe);
+        self
+    }
+
+    pub(super) async fn admit(self, clock: impl FnOnce() -> i64) -> Result<Attempt> {
+        self.commit(|kind, _, conn, _| {
+            let change = match kind {
+                AttemptKind::Read if self.read_entry.is_some() => {
+                    Change::ClaimRead(self.due.clone())
+                }
+                AttemptKind::Send => Change::ClaimSend(self.due.clone()),
+                _ => return Err(DelegationError::ScopeMismatch),
+            };
+            match self.store.apply_locked(conn, change, clock())? {
+                Outcome::Attempt(attempt) => Ok(attempt),
+                _ => Err(DelegationError::Conflict),
+            }
+        })
+        .await
+    }
+
     /// The callback must transfer to a reserved executor slot synchronously. Await I/O after return.
     pub(crate) async fn dispatch<T>(
         self,
@@ -425,31 +471,46 @@ impl Permit {
         clock: impl FnOnce() -> i64,
         enqueue: impl FnOnce(&McpBinding, &Grant) -> T,
     ) -> Result<T> {
+        self.commit(|kind, binding, conn, provider| {
+            if attempt.delegation_id != self.due.id || kind != attempt.kind {
+                return Err(DelegationError::ScopeMismatch);
+            }
+            let change = match self.pipe {
+                Some(pipe) => Change::PipeDispatch(attempt.clone(), pipe),
+                None => Change::Dispatched(attempt.clone()),
+            };
+            let outcome = self.store.apply_locked(conn, change, clock())?;
+            if !matches!(outcome, Outcome::Projection(_)) {
+                return Err(DelegationError::Conflict);
+            }
+            // ProviderSession::fence holds client.state before writing status. Reads must
+            // enter that exact session without pinning status. Sends retain it through enqueue.
+            if kind == AttemptKind::Read {
+                drop(provider);
+            }
+            Ok(enqueue(binding, &self.grant))
+        })
+        .await
+    }
+
+    async fn commit<T>(
+        &self,
+        f: impl FnOnce(
+            AttemptKind,
+            &McpBinding,
+            &mut Connection,
+            tokio::sync::watch::Ref<'_, ProviderSnapshot>,
+        ) -> Result<T>,
+    ) -> Result<T> {
         let Access::Live(source, lease, Some(kind)) = &self.access else {
             return Err(DelegationError::ScopeMismatch);
         };
-        if attempt.delegation_id != self.due.id || *kind != attempt.kind {
-            return Err(DelegationError::ScopeMismatch);
-        }
         lease
             .turn
             .deliver(|| {
                 let submit = || {
                     self.with_lease(source, lease, |binding, conn, provider| {
-                        let outcome = self.store.apply_locked(
-                            conn,
-                            Change::Dispatched(attempt.clone()),
-                            clock(),
-                        )?;
-                        if !matches!(outcome, Outcome::Projection(_)) {
-                            return Err(DelegationError::Conflict);
-                        }
-                        // ProviderSession::fence holds client.state before writing status. Reads must
-                        // enter that exact session without pinning status. Sends retain it through enqueue.
-                        if attempt.kind == AttemptKind::Read {
-                            drop(provider);
-                        }
-                        Ok(enqueue(binding, &self.grant))
+                        f(*kind, binding, conn, provider)
                     })
                 };
                 match &self.read_entry {
