@@ -40,7 +40,7 @@ pub(crate) fn build_prompt_with_transient_tail(
 /// from the same live revision, without replaying live message bodies.
 pub(crate) fn build_projected_prompt(
     events: &[SessionEventRecord],
-    tail_start: usize,
+    _tail_start: usize,
     live: &[SessionEventRecord],
     current_turn: Option<TurnId>,
 ) -> (Vec<UnifiedMessage>, usize) {
@@ -145,68 +145,7 @@ pub(crate) fn build_projected_prompt(
         }
     }
 
-    // Everything emitted from here down is transient: recomputed each Think from
-    // the visible window, never written back to the log. The boundary is taken
-    // before the first of them so the count cannot miss one that is added later.
-    let persisted_len = messages.len();
-
-    // P2: run-level tool-failure aggregator. Returns `Some(text)` only
-    // when ≥ SUMMARY_THRESHOLD failures have accumulated in the tail
-    // window — below that, each error's own persistence_hint is enough
-    // and the aggregate would be noise. Wrapped in `<system-reminder>`
-    // by the renderer, so this looks like a synthetic harness signal to
-    // the model rather than a fresh user turn.
-    //
-    // Computed from `events[tail_start..]` so it stays scoped to what
-    // the model already sees in this turn's context — never persisted,
-    // recomputed fresh every Think.
-    if let Some(summary) = crate::tools::attempt_summary::render_run_summary(&events[tail_start..])
-    {
-        messages.push(UnifiedMessage::user(&summary));
-    }
-
-    // P2 (sibling of the failure summary above): idempotent-tool no-progress
-    // loop detector. Fires only when a pure-read tool returned the identical
-    // result on the same args ≥ NO_PROGRESS_THRESHOLD times in the visible
-    // window — the success-loop blind spot the failure summary cannot see.
-    // Same `<system-reminder>` channel; a nudge, never a control-flow branch
-    // (R7/R10). Scoped to `events[tail_start..]`, recomputed fresh every Think.
-    if let Some(notice) =
-        crate::tools::no_progress::render_no_progress_notice(&events[tail_start..])
-    {
-        messages.push(UnifiedMessage::user(&notice));
-    }
-
-    // P2 (sibling of the two above): gather-volume budget. The failure summary
-    // sees only errors and no_progress sees only byte-identical idempotent
-    // repeats; neither catches a model making 150+ *successful* varied-query
-    // search/web_fetch calls that never converge on the deliverable (the runaway
-    // the interactive max_iterations cap force-summarises). Fires when gather
-    // calls in the visible window cross GATHER_BUDGET_THRESHOLD, surfacing the
-    // live count so the convergence nudge is harder to tune out than the static
-    // guideline #15. Same `<system-reminder>` channel; a soft nudge, never a
-    // control-flow branch (R7/R10). Scoped to the tail, recomputed every Think.
-    if let Some(notice) = crate::tools::gather_budget::render_gather_notice(&events[tail_start..]) {
-        messages.push(UnifiedMessage::user(&notice));
-    }
-
-    // P2 (4th sibling): redundant side-effecting call loop. no_progress catches
-    // identical-result loops only on *idempotent* reads; this is its complement,
-    // covering non-idempotent tools (bash/code_exec/writes/sends/MCP) when the
-    // exact same (tool, args) call keeps returning the byte-identical result.
-    // Order-independent, so it catches the interleaved code_exec↔bash alternation
-    // that defeats the consecutive-run tool_loop_verifier and slips past
-    // attempt_summary (those failures are Ok results, not ToolError). Same
-    // `<system-reminder>` channel; a soft nudge, never a control-flow branch
-    // (R7/R10). Scoped to the tail, recomputed every Think.
-    if let Some(notice) =
-        crate::tools::redundant_calls::render_redundant_call_notice(&events[tail_start..])
-    {
-        messages.push(UnifiedMessage::user(&notice));
-    }
-
-    let transient_tail = messages.len() - persisted_len;
-    (messages, transient_tail)
+    (messages, 0)
 }
 
 /// Downgrade an orphaned / duplicate tool result to a plain user text note

@@ -32,7 +32,6 @@
 //! ```
 
 pub mod adapters;
-pub mod attempt_summary;
 pub mod budget;
 pub mod concurrency;
 pub mod context;
@@ -40,16 +39,12 @@ pub mod descriptor;
 pub(crate) mod directory_transition;
 pub mod dispatch_verdict;
 pub mod error_kind;
-pub mod fallback_registry;
 pub mod fs_scope;
-pub mod gather_budget;
 pub mod in_flight;
 pub mod info;
 pub mod name_repair;
-pub mod no_progress;
 pub mod path_locks;
 pub mod plan_gate;
-pub mod redundant_calls;
 pub mod result_processing;
 pub mod result_store;
 pub mod retry;

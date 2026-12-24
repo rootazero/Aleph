@@ -371,36 +371,13 @@ pub const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
 /// (`deps_builder::context_budget` applies it when the TOML key is unset).
 pub const FOLD_NUDGE_GROWTH_TOKENS: u64 = 50_000;
 
-/// Growth-step nudge asking the model to fold the conversation itself
-/// (Context Fabric §1d). Fired by think.rs when the prompt has grown by at
-/// least `threshold` tokens since the last fold or the last fired nudge, and
-/// the compaction circuit breaker is not counting ineffective compactions.
-///
-/// The copy teaches the call, not just the timing: `instructions` is where
-/// the summary's quality is decided, so the nudge names the three things a
-/// good fold preserves — the user's goals, the open questions, and the file
-/// ledger. It also says *searchable, not gone*, because a model that believes
-/// compaction loses information hoards context instead.
-///
-/// Fenced and classified synthetic by [`is_synthetic_reminder`]'s default arm
-/// (the lead-in is not the interjection one), so the cache layer never places
-/// a breakpoint on it and the compaction focus anchor never mistakes it for
-/// the user's request. Transient by construction: think.rs appends it to the
-/// transient tail only — it is never emitted to the session log.
+/// Transient observation. The model chooses when and how to fold.
 #[must_use]
 pub fn compact_growth_nudge(grown_tokens: u64, threshold: u64) -> String {
     format!(
-        "{SYSTEM_REMINDER_OPEN}\n\
-         This conversation has grown by ~{grown_tokens} tokens since its last \
-         fold (nudge threshold: {threshold}). Consider calling `session_compact` \
-         yourself now, rather than waiting for context pressure to force an \
-         emergency compaction you do not control. In the `instructions` \
-         argument, tell the summarizer what to preserve: the user's goals, any \
-         unresolved questions and pending tasks, and the ledger of files read \
-         or modified. Summarized turns stay searchable and remain in the \
-         user's transcript — folding loses no information. Skip this if the \
-         recent turns are all still needed verbatim.\n\
-         </system-reminder>",
+        "{SYSTEM_REMINDER_OPEN}\nContext growth since the last fold or observation: \
+         ~{grown_tokens} tokens (threshold: {threshold}). Context tools: \
+         `context_status`, `session_compact`.\n</system-reminder>"
     )
 }
 

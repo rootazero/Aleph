@@ -234,6 +234,7 @@ impl SessionActor {
                 self.finish_emitted(seq, event, at);
                 Ok(ToolExecutionCommit::Reconciled)
             }
+            Ok(ToolExecutionAppend::ReplayBlocked) => Ok(ToolExecutionCommit::ReplayBlocked),
             Ok(ToolExecutionAppend::AlreadyRecorded) => Ok(ToolExecutionCommit::AlreadyRecorded),
             Err(error) => Err(error),
         };

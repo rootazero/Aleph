@@ -912,15 +912,9 @@ async fn act_tool_failure_returns_harness_tool_error() {
     assert!(has_tool_error, "a ToolError event must have been emitted");
 }
 
-/// The persisted `SessionEvent::ToolError.error` must carry the
-/// fallback-registry persistence hint so the LLM sees a structured
-/// routing signal in its next turn (same channel claude-code uses for
-/// `is_error: true` tool_results). The hint is single-line, names the
-/// classified error kind, recommends concrete alternative tools when
-/// available, and ends with the `doctrine=...` reminder anchoring the
-/// persistence doctrine in `thinker::layers::provider_guidance`.
+/// The error carries facts without prescribing a recovery strategy.
 #[tokio::test]
-async fn act_tool_error_event_carries_persistence_hint() {
+async fn no_forced_recovery_order() {
     let tool_calls = vec![NativeToolCall {
         thought_signature: None,
         id: "c1".into(),
@@ -1001,16 +995,9 @@ async fn act_tool_error_event_carries_persistence_hint() {
         recorded.contains("tool=web_fetch"),
         "tool name must appear in hint: {recorded}"
     );
-    // Registry-driven suggestion present for `web_fetch + Unauthorized`.
-    assert!(
-        recorded.contains("alternate source"),
-        "registry suggestion missing: {recorded}"
-    );
-    // Doctrine anchor — persistence-doctrine reminder.
-    assert!(
-        recorded.contains("doctrine=ladder_must_be_climbed_before_fail"),
-        "doctrine reminder must be present: {recorded}"
-    );
+    assert!(!recorded.contains("switch="));
+    assert!(!recorded.contains("ladder_must_be_climbed_before_fail"));
+    assert!(recorded.contains("retryable=false"));
 }
 
 /// Seed a session with a prior completed tool turn, then assert that the
@@ -2923,8 +2910,93 @@ impl crate::tools::runtime::LoopTool for FlakySlowTool {
     }
 }
 
-/// When a tracked waiter times out, the execution owner can still be running.
-/// An identical call in the next batch must respect the cross-batch refusal.
+async fn replay_after(error: ToolError, expected: usize, restart: bool) {
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("check")]);
+    let tools = ScriptedTools::new(vec![
+        Err(error),
+        Ok(ok_output(serde_json::json!(true))),
+        Ok(ok_output(serde_json::json!(true))),
+    ]);
+    let mut harness = AgentHarness::new(scoped_deps(session.clone(), tools.clone()));
+    for (i, name) in ["write", "unrelated", "write"].into_iter().enumerate() {
+        if restart && i == 2 {
+            harness = AgentHarness::new(scoped_deps(session.clone(), tools.clone()));
+        }
+        harness
+            .act(
+                &sample_session_id(),
+                uuid::Uuid::new_v4(),
+                one_call(&format!("c{i}"), name),
+                &mut NoopHarnessCallback,
+                i,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        tools
+            .calls()
+            .await
+            .iter()
+            .filter(|(n, _)| n == "write")
+            .count(),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn unknown_survives_unrelated_success() {
+    replay_after(
+        ToolError::OutcomeUnknown {
+            name: "write".into(),
+        },
+        1,
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn withheld_never_reexecutes() {
+    replay_after(
+        ToolError::OutputWithheld {
+            name: "write".into(),
+        },
+        1,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn confirmed_failure_allows_new_call() {
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("check")]);
+    let tools = ScriptedTools::new(vec![
+        Err(ToolError::ValidationFailed {
+            name: "write".into(),
+            cause: "invalid".into(),
+        }),
+        Ok(ok_output(serde_json::json!(true))),
+    ]);
+    let harness = AgentHarness::new(scoped_deps(session, tools.clone()));
+    for i in 0..2 {
+        harness
+            .act(
+                &sample_session_id(),
+                uuid::Uuid::new_v4(),
+                one_call(&format!("c{i}"), "write"),
+                &mut NoopHarnessCallback,
+                i,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(tools.calls().await.len(), 2);
+}
+
+/// The execution owner can still be running after a timeout.
 #[tokio::test(start_paused = true)]
 async fn an_unknown_outcome_cannot_be_immediately_retried_in_the_next_batch() {
     let mut registry = crate::tools::runtime::LoopToolRegistry::new();
@@ -2972,7 +3044,7 @@ async fn an_unknown_outcome_cannot_be_immediately_retried_in_the_next_batch() {
     let events = session.get_events(&sid, None, None).await.unwrap();
     assert!(events.iter().any(|r| matches!(
         &r.event,
-        SessionEvent::ToolError { error, .. } if error.contains("already failed earlier in the run")
+        SessionEvent::ToolError { call_id, delivery_unavailable: true, .. } if call_id == "c2"
     )));
     assert!(events.iter().any(|r| matches!(
         &r.event,
@@ -3407,7 +3479,7 @@ async fn check_workflow_spill(tools: Arc<dyn ToolService>, long: &str) {
                 assert!(
                     matches!(&content[..], [ContentBlock::Json { value }] if value == &output.value)
                 );
-                assert!(output.value.as_str().unwrap().len() < long.len() / 2);
+                assert!(output.value.to_string().len() < long.len() / 2);
                 let reference = output.metadata.workflow_result.as_deref().unwrap();
                 assert_eq!(reference.len(), 64);
                 Some((call_id.as_str(), output, reference))
@@ -3419,7 +3491,8 @@ async fn check_workflow_spill(tools: Arc<dyn ToolService>, long: &str) {
         panic!("expected both tool results, got {}", outputs.len())
     };
     assert_eq!((first_id, second_id), ("c1", "c2"));
-    assert_eq!(first.value, second.value);
+    assert_ne!(first.value, second.value);
+    assert_eq!(second.value, serde_json::json!({"duplicate_of": first_id}));
     assert_eq!(second.metadata.latency_ms, 0);
     assert_ne!(receipt, replay);
     let scoped =

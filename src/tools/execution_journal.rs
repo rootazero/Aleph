@@ -434,6 +434,11 @@ impl ExecutionJournal {
             .map_err(&storage_failure)?
         {
             ToolExecutionCommit::Committed | ToolExecutionCommit::Reconciled => {}
+            ToolExecutionCommit::ReplayBlocked => {
+                return Err(storage_failure(ToolError::OutcomeUnknown {
+                    name: target.name,
+                }));
+            }
             ToolExecutionCommit::AlreadyRecorded => {
                 return Err(storage_failure(journal.fail(
                     SessionError::Other("attempt already admitted".into()),
@@ -514,6 +519,69 @@ mod tests {
     use super::*;
     use crate::session::in_process::InProcessActorSessionService;
     use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+    #[tokio::test]
+    async fn revoke_before_retry() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let service = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(conn),
+        )));
+        let session = SessionId::main("retry-authorization");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        for allowed in [true, false] {
+            let key = ToolExecutionKey {
+                turn_id: Uuid::new_v4(),
+                call_id: "c".into(),
+            };
+            let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone())
+                .with_entry_authorization(move || {
+                    if allowed {
+                        Ok(())
+                    } else {
+                        Err(ToolError::PermissionDenied {
+                            name: "fixture".into(),
+                            reason: "revoked".into(),
+                        })
+                    }
+                });
+            journal
+                .open(SessionEvent::tool_call_requested(
+                    key.turn_id,
+                    key.call_id,
+                    "fixture".into(),
+                    serde_json::Value::Null,
+                    None,
+                ))
+                .await
+                .unwrap();
+            let outcome = ExecutionJournal::scope(
+                Some(journal.clone()),
+                ExecutionJournal::invoke(
+                    Some(journal),
+                    CapabilityId {
+                        namespace: TOOL_NAMESPACE.into(),
+                        name: "fixture".into(),
+                    },
+                    ToolExecutionInputEvidence::Withheld,
+                    None,
+                    || Ok(()),
+                    async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+            if allowed {
+                outcome.unwrap();
+            } else {
+                assert!(matches!(outcome, Err(ToolError::PermissionDenied { .. })));
+            }
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[tokio::test]
     async fn missing_admission_and_revoked_authorization_both_prevent_handler_entry() {

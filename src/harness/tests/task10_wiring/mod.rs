@@ -581,12 +581,12 @@ impl AiProvider for RepeatingToolCallProvider {
         _payload: RequestPayload<'a>,
     ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
         Box::pin(async move {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let sequence = self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(ProviderResponse {
                 text: None,
                 tool_calls: vec![crate::providers::adapter::NativeToolCall {
                     thought_signature: None,
-                    id: "loop-id".to_string(),
+                    id: format!("loop-id-{sequence}"),
                     name: "loop_tool".to_string(),
                     arguments: serde_json::json!({"x": 1}),
                 }],
@@ -711,7 +711,7 @@ impl AiProvider for LoopThenSalvageProvider {
             })
             .unwrap_or(false);
         Box::pin(async move {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let sequence = self.calls.fetch_add(1, Ordering::SeqCst);
             if salvage {
                 return Ok(ProviderResponse {
                     text: Some("Here is the report built from what I gathered.".to_string()),
@@ -722,7 +722,7 @@ impl AiProvider for LoopThenSalvageProvider {
                 text: None,
                 tool_calls: vec![crate::providers::adapter::NativeToolCall {
                     thought_signature: None,
-                    id: "loop-id".to_string(),
+                    id: format!("loop-id-{sequence}"),
                     name: "loop_tool".to_string(),
                     arguments: serde_json::json!({"x": 1}),
                 }],
@@ -812,7 +812,7 @@ async fn tool_loop_halt_fires_salvage_grace_turn_and_closes_orphan() {
     let closed_orphan = events.iter().any(|r| {
         matches!(&r.event,
             SessionEvent::ToolError { call_id, error, .. }
-            if call_id == "loop-id" && error.contains("not executed"))
+            if call_id.starts_with("loop-id-") && error.contains("not executed"))
     });
     assert!(
         closed_orphan,
@@ -1119,7 +1119,7 @@ impl AiProvider for RecordingHaltProvider {
             .unwrap_or(false);
         Box::pin(async move {
             self.recorded.lock().await.push(messages_clone);
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let sequence = self.calls.fetch_add(1, Ordering::SeqCst);
             if is_grace {
                 return Ok(ProviderResponse::text_only(
                     "salvage answer from recording provider".to_string(),
@@ -1131,7 +1131,7 @@ impl AiProvider for RecordingHaltProvider {
                 text: None,
                 tool_calls: vec![crate::providers::adapter::NativeToolCall {
                     thought_signature: None,
-                    id: "halt-id".to_string(),
+                    id: format!("halt-id-{sequence}"),
                     name: "halt_tool".to_string(),
                     arguments: serde_json::json!({"n": 1}),
                 }],

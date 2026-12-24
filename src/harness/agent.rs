@@ -97,15 +97,9 @@ pub struct AgentHarness {
     started_at: OnceLock<Instant>,
     /// Recorded on completion. Context pressure preserves the original session.
     final_session_id: Mutex<Option<SessionId>>,
-    /// Cross-batch dedup: `(tool_name, canonical_args)` signatures whose last
-    /// attempt in this run produced a `ToolError`. Consulted by `act()` /
-    /// `act_parallel()` at preflight — identical repeats are rejected with a
-    /// synthetic `ToolError::Execution` instead of re-running. Cleared
-    /// whenever any tool call in a turn succeeds (LLM has made progress).
-    /// Prevents the pathological loop where the model keeps re-issuing the
-    /// same deterministically-failing call (e.g. `web_fetch` against a
-    /// sandbox-blocked URL or a quota-exhausted API).
-    pub(crate) recent_failures: Mutex<std::collections::HashSet<(String, String)>>,
+    /// Fast path for missing deliveries. The durable journal also checks
+    /// resolved target and effective input atomically at handler admission.
+    pending_effects: Mutex<std::collections::HashSet<(SessionId, String, String)>>,
     /// Counter for reactive-compaction rescue attempts (claude-code parity,
     /// query.ts:1092). When a provider returns `prompt_too_long` / 413, the
     /// harness consults [`crate::providers::llm_retry::classify`]; on the
@@ -161,7 +155,7 @@ impl AgentHarness {
             last_turn_usage: Mutex::new(None),
             started_at: OnceLock::new(),
             final_session_id: Mutex::new(None),
-            recent_failures: Mutex::new(std::collections::HashSet::new()),
+            pending_effects: Mutex::new(std::collections::HashSet::new()),
             reactive_compact_attempts: AtomicU32::new(0),
             last_prompt_seq: AtomicU64::new(0),
             fold_nudge_tracker: Mutex::new(think::GrowthNudgeTracker::new()),
@@ -193,35 +187,11 @@ impl AgentHarness {
         self.reactive_compact_attempts.load(Ordering::Acquire)
     }
 
-    /// Cross-batch dedup probe. `true` when an identical `(tool_name,
-    /// canonical_args)` already failed earlier in this run AND no later
-    /// success has cleared the set.
-    pub(super) fn is_recent_failure(&self, name: &str, canonical_args: &str) -> bool {
-        self.recent_failures
+    pub(super) fn record_pending(&self, session: &SessionId, name: String, args: String) {
+        self.pending_effects
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|(n, a)| n == name && a == canonical_args)
-    }
-
-    /// Record a `(tool, args)` that just failed. Subsequent identical calls
-    /// in later turns will be preflight-rejected.
-    pub(super) fn record_failure(&self, name: String, canonical_args: String) {
-        self.recent_failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((name, canonical_args));
-    }
-
-    /// Clear the failure set. Called whenever any tool call in a turn
-    /// succeeds — successful progress is the LLM's signal that it has
-    /// pivoted, and we don't want to keep blocking historical failures
-    /// indefinitely.
-    pub(super) fn clear_failures(&self) {
-        self.recent_failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .insert((session.clone(), name, args));
     }
 
     /// Feed the stall watchdog, when one is configured.

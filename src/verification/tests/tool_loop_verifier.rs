@@ -47,6 +47,10 @@ async fn at_threshold_with_no_text_vetoes() {
         robustness_profile: crate::verification::ModelRobustnessProfile::conservative(),
     };
     let cancel = CancellationToken::new();
+    assert!(ToolLoopVerifier::limits_only()
+        .verify(&ctx, &cancel)
+        .await
+        .is_continue());
     match v.verify(&ctx, &cancel).await {
         VerifierVerdict::Veto { reason, .. } => {
             assert!(reason.contains("read"));
@@ -226,7 +230,7 @@ async fn at_halt_threshold_halts() {
     match v.verify(&ctx, &cancel).await {
         VerifierVerdict::Halt { reason, .. } => {
             assert!(reason.contains("read"));
-            assert!(reason.contains("unproductive loop"));
+            assert!(reason.contains("hard repetition limit reached"));
         }
         other => panic!("expected Halt, got {other:?}"),
     }

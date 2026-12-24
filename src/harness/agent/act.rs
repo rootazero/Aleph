@@ -1,7 +1,6 @@
 //! Act executes resource-disjoint groups in order. Within a parallel group,
 //! admission runs in input order, execution uses `buffer_unordered`, and live
-//! callbacks follow committed completions. Only the failure memo replays in
-//! input order. Sanitized arguments invalidate the original resource claims
+//! callbacks follow committed completions. Sanitized arguments invalidate the original resource claims
 //! and force serial execution. Private inputs and duplicates also run serially.
 //!
 //! Directory switches run alone. An interrupted batch still closes every
@@ -33,12 +32,10 @@ type JournaledOutcome =
 
 /// A missing delivery stays suppressed across controls. A successful memo hit
 /// needs the executing call's ID to verify its archive receipt.
-type BatchMemo = HashMap<(String, String), Option<(String, ToolOutput)>>;
+type BatchMemo = HashMap<(String, String), Option<(String, Option<String>)>>;
 
-/// A committed call's failure-memo transition (`true` clears the memo,
-/// `false` records the call) and, on success, the output the model reads.
 struct Committed {
-    memo: Option<bool>,
+    unavailable: bool,
     output: Option<ToolOutput>,
 }
 
@@ -89,7 +86,7 @@ use crate::session::events::{now_ms, SessionEvent, ToolOutput, ToolSourceGap, Tu
 use crate::session::service::SessionId;
 use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
-use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
+use crate::thinker::nudges::DEFERRED_TOOL_RESULT_REASON;
 use crate::tools::concurrency::with_scheduled_claim;
 use crate::tools::directory_transition;
 use crate::tools::execution_journal::ExecutionJournal;
@@ -113,12 +110,51 @@ impl AgentHarness {
         iteration: usize,
         run_cancel: &CancellationToken,
     ) -> Result<usize, HarnessError> {
-        // Layer 3 turn-budget boundary. `begin_turn` is idempotent — re-entering
-        // the same `TurnId` is a no-op, so this is safe even if the caller
-        // somehow loops on the same turn. `end_turn` is always called via the
-        // RAII `TurnBudgetGuard` so per-turn state is released on every exit
-        // (including a group's `?` early return). The guard spans ALL groups so
-        // per-turn spill state is never reset between them.
+        let mut ids = HashSet::new();
+        if tool_calls
+            .iter()
+            .any(|c| c.id.trim().is_empty() || !ids.insert(c.id.as_str()))
+        {
+            return Err(
+                crate::session::tool_execution::refused("empty or duplicate tool call ID").into(),
+            );
+        }
+        // Adapters without journal support can still recover unavailable deliveries.
+        if !self.deps.tools.journals_tool_execution() {
+            let rows = self.deps.session.get_events(session_id, None, None).await?;
+            let mut requests = HashMap::new();
+            for row in &rows {
+                let Some(key) = call_key(&row.event) else {
+                    continue;
+                };
+                match &row.event {
+                    SessionEvent::ToolCallRequested { name, input, .. } => {
+                        if key.0 == turn_id && ids.contains(key.1) {
+                            return Err(crate::session::tool_execution::refused(
+                                "duplicate delivery",
+                            )
+                            .into());
+                        }
+                        requests.insert(key, (name, input));
+                    }
+                    SessionEvent::ToolError {
+                        delivery_unavailable: true,
+                        ..
+                    } => {
+                        if let Some((name, input)) = requests.get(&key) {
+                            self.record_pending(
+                                session_id,
+                                name.to_string(),
+                                super::canonical_json_string(input),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // One guard spans every group and releases the turn budget on early exits.
         let budget_turn_id = crate::tools::turn_budget::TurnId::new(turn_id);
         let _budget_guard = self.deps.turn_budget.as_deref().map(|budget| {
             budget.begin_turn(budget_turn_id);
@@ -451,8 +487,7 @@ impl AgentHarness {
             let (execution, _in_flight_guard) =
                 self.execute_call(session_id, turn_id, &mut admitted, run_cancel.child_token());
             let (outcome, dur_ms) = execution.await;
-            let unavailable =
-                matches!(&outcome, Ok((Err(error), _)) if error.is_delivery_unavailable());
+
             let cache_key = admitted.cache_key;
             let committed = self
                 .commit_call(
@@ -467,21 +502,18 @@ impl AgentHarness {
                     budget_turn_id,
                 )
                 .await?;
-            executed_count += usize::from(committed.memo == Some(true));
-            // Only non-retryable failures enter the cross-batch refusal set.
-            match committed.memo {
-                Some(true) => self.clear_failures(),
-                Some(false) => {
-                    if let Some((name, args)) = cache_key.clone() {
-                        self.record_failure(name, args);
-                    }
+            executed_count += usize::from(committed.output.is_some());
+            if let Some(key) =
+                cache_key.filter(|_| committed.unavailable || committed.output.is_some())
+            {
+                if committed.unavailable {
+                    self.record_pending(session_id, key.0.clone(), key.1.clone());
                 }
-                None => {}
-            }
-            if let Some(key) = cache_key.filter(|_| unavailable || committed.output.is_some()) {
                 memo.insert(
                     key,
-                    committed.output.map(|output| (admitted.call.id, output)),
+                    committed
+                        .output
+                        .map(|output| (admitted.call.id, output.metadata.workflow_result)),
                 );
             }
 
@@ -584,15 +616,17 @@ impl AgentHarness {
             )
         });
 
-        // A later success clears recent failures, but an unavailable result
-        // still blocks duplicate execution for the rest of this batch.
         if cache_key.as_ref().is_some_and(|key| {
-            self.is_recent_failure(&key.0, &key.1) || matches!(memo.get(key), Some(None))
+            self.pending_effects
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&(session_id.clone(), key.0.clone(), key.1.clone()))
+                || matches!(memo.get(key), Some(None))
         }) {
             tracing::warn!(
                 tool = %call.name,
                 call_id = %call.id,
-                "cross-batch dedup: refusing identical repeat of a previously-failed call",
+                "previous outcome unavailable; refusing replay",
             );
             self.emit_cross_batch_refusal(session_id, turn_id, &call, started, iteration, callback)
                 .await?;
@@ -603,15 +637,17 @@ impl AgentHarness {
         }
 
         // Parallel groups exclude duplicates. A serial memo hit has no new source.
-        if let Some(Some((source, cached))) = cache_key.as_ref().and_then(|key| memo.get(key)) {
+        if let Some(Some((source, receipt))) = cache_key.as_ref().and_then(|key| memo.get(key)) {
             tracing::warn!(
                 tool = %call.name,
                 call_id = %call.id,
                 "duplicate tool call deduplicated within batch (no re-execution)",
             );
-            let mut output = cached.clone();
-            output.metadata.latency_ms = 0;
-            // A memo hit has no new invocation to authorize linked bodies.
+            // No new authorization covers delivery of the original payload.
+            let mut output = ToolOutput {
+                value: serde_json::json!({"duplicate_of": source}),
+                metadata: Default::default(),
+            };
             output.metadata.source_gap(ToolSourceGap::Duplicate);
             output.metadata.workflow_result = crate::workflow::archive::original::rebind(
                 self.deps.session.as_ref(),
@@ -619,7 +655,7 @@ impl AgentHarness {
                 turn_id,
                 source,
                 &call.id,
-                cached.metadata.workflow_result.as_deref(),
+                receipt.as_deref(),
             )
             .await;
             self.persist_tool_success(session_id, turn_id, &call, output.clone(), 0, iteration)
@@ -725,9 +761,7 @@ impl AgentHarness {
                 Some((idx, outcome, dur_ms))
             }));
         }
-        // Commit each completed call before publishing its result. Keep memo
-        // transitions in request order, independent of the storage order.
-        let mut memo_updates = vec![None; ready.len()];
+
         let mut completions = stream::iter(live_futs).buffer_unordered(parallelism);
         let mut aborted: Option<(HarnessError, tokio::time::Instant)> = None;
         loop {
@@ -756,8 +790,12 @@ impl AgentHarness {
                 .await;
             match committed {
                 Ok(committed) => {
-                    executed_count += usize::from(committed.memo == Some(true));
-                    memo_updates[idx] = committed.memo;
+                    executed_count += usize::from(committed.output.is_some());
+                    if committed.unavailable {
+                        if let Some((name, args)) = ready[idx].cache_key.clone() {
+                            self.record_pending(session_id, name, args);
+                        }
+                    }
                 }
                 Err(error) if aborted.is_none() => {
                     aborting.store(true, Ordering::SeqCst);
@@ -769,13 +807,6 @@ impl AgentHarness {
             self.record_activity().await;
         }
         drop(in_flight_guards);
-        for (admitted, update) in ready.into_iter().zip(memo_updates) {
-            match (update, admitted.cache_key) {
-                (Some(true), _) => self.clear_failures(),
-                (Some(false), Some((name, args))) => self.record_failure(name, args),
-                _ => {}
-            }
-        }
 
         aborted.map_or(Ok(executed_count), |(error, _)| Err(error))
     }
@@ -887,7 +918,7 @@ impl AgentHarness {
                 output.metadata.clear_sources();
                 callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
                 Ok(Committed {
-                    memo: Some(true),
+                    unavailable: false,
                     output: Some(output),
                 })
             }
@@ -907,7 +938,7 @@ impl AgentHarness {
                 .await?;
                 callback.on_tool_call_done(&call.id, None, Some(&message), dur_ms);
                 Ok(Committed {
-                    memo: (!retryable).then_some(false),
+                    unavailable: error.is_delivery_unavailable(),
                     output: None,
                 })
             }
@@ -1024,9 +1055,7 @@ impl AgentHarness {
         Ok(())
     }
 
-    /// Synthetic ToolError + emit + stall-tracker poke for a cross-batch
-    /// dedup refusal: `(tool, args)` already failed earlier in the run.
-    /// `started` is the admission clock.
+    /// No new entry while the previous outcome remains unavailable.
     async fn emit_cross_batch_refusal(
         &self,
         session_id: &SessionId,
@@ -1036,9 +1065,8 @@ impl AgentHarness {
         iteration: usize,
         callback: &mut dyn HarnessCallback,
     ) -> Result<(), HarnessError> {
-        let synthetic = crate::tools::service::ToolError::Execution {
+        let synthetic = crate::tools::service::ToolError::OutcomeUnknown {
             name: call.name.clone(),
-            cause: CROSS_BATCH_REFUSED_CAUSE.to_string(),
         };
         self.emit_tool_error(
             session_id, turn_id, call, synthetic, started, iteration, callback,
@@ -1048,13 +1076,7 @@ impl AgentHarness {
         Ok(())
     }
 
-    /// `to_string()` followed by a single-line persistence hint that names the
-    /// error kind, recommends concrete alternative tools, and reminds the
-    /// model the ladder must be climbed before giving up (the persistence
-    /// doctrine in `thinker::layers::provider_guidance`). The composed text
-    /// travels through `SessionEvent::ToolError.error` and is surfaced to the
-    /// model as `tool_result(is_error=true)` in the very next Think turn —
-    /// same channel claude-code uses, no new wiring required.
+    /// Only observations and catalogue matches are exposed to the model.
     fn compose_tool_error_msg(
         &self,
         call: &NativeToolCall,
@@ -1063,15 +1085,7 @@ impl AgentHarness {
         if e.is_delivery_unavailable() {
             return e.to_string();
         }
-        let hint = crate::tools::fallback_registry::render_persistence_hint(e, &call.name);
-        // `NotFound` carries zero routing signal on its own (the fallback
-        // registry deliberately stays silent for it — the call shape, not the
-        // tool choice, is wrong). Name repair already rewrote unambiguous
-        // drift before dispatch, so reaching here means the name was either
-        // unknown or ambiguous; surface the near-matches the repair tier had
-        // to abstain from, so the model self-corrects in one turn instead of
-        // groping via `list_tools`. Advisory text only — never auto-dispatch
-        // (R7: the model picks).
+        let hint = crate::tools::error_kind::error_facts(e, &call.name);
         let did_you_mean = if let crate::tools::service::ToolError::NotFound { name } = e {
             let defs = self.deps.tools.metadata_schema();
             let offered: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();

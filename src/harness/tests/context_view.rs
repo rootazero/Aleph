@@ -301,7 +301,12 @@ async fn view_continue_same_run_archive_failure_preserves_receipt_and_dedup() {
                 _ => None,
             })
             .expect("missing durable receipt");
-        assert_eq!(output.value, "first");
+        if id == "0" {
+            assert_eq!(output.value, "first");
+        } else {
+            assert_eq!(output.value, serde_json::json!({"duplicate_of": "0"}));
+            assert!(output.metadata.presentation.is_none());
+        }
         assert_eq!(output.metadata.source, Some(ToolResultSource::Gap(gap)));
     }
 }

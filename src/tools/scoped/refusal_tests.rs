@@ -21,9 +21,9 @@ use crate::session::events::{SessionEvent, SessionEventRecord};
 use crate::session::in_process::InProcessActorSessionService;
 use crate::session::service::{SessionId, SessionService};
 use crate::session::store::{migrate_add_session_events, SessionEventStore, SqliteEventStore};
-use crate::tools::attempt_summary::render_run_summary;
+
+use crate::tools::error_kind::error_facts;
 use crate::tools::error_kind::{classify_error_str, ToolErrorKind};
-use crate::tools::fallback_registry::render_persistence_hint;
 use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolResult};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ fn service(tool: FileTool, hooks: Vec<HookConfig>) -> ScopedToolService {
 /// `Display` + persistence hint (the harness fn is private; see
 /// `hook_block_tests`).
 fn model_facing(err: &ToolError, tool: &str) -> String {
-    format!("{err}{}", render_persistence_hint(err, tool))
+    format!("{err}{}", error_facts(err, tool))
 }
 
 fn assert_refusal(err: &ToolError, tool: &str, says: &[&str], marker: &Path) {
@@ -355,24 +355,17 @@ async fn repeating_a_hook_blocked_call_is_not_pointed_around_the_hook() {
     let events = identical_batches(service(tool, vec![block]), 4).await;
     let errors = tool_errors(&events);
     assert_eq!(errors.len(), 4, "{errors:#?}");
-    // Batches 2..4 never reach the hook: the harness refuses the repeat.
     for repeat in &errors[1..] {
-        assert!(
-            repeat.contains("already failed earlier in the run"),
-            "the memo refusal: {repeat}"
-        );
+        assert!(repeat.contains("404"), "{repeat}");
         assert!(!repeat.contains("switch="), "{repeat}");
         assert!(!repeat.contains("ladder"), "{repeat}");
         assert!(!repeat.contains("try a different tool"), "{repeat}");
     }
-    // One block and three refused repeats are not four failures to climb from.
-    assert_eq!(render_run_summary(&events), None);
 }
 
-/// The control: a genuine failure keeps its own hint on the first error, and
-/// its identical repeats are counted in the run summary as what they repeat.
+// A handler error alone cannot attest that entry had no side effects.
 #[tokio::test]
-async fn repeating_a_genuine_failure_still_counts_as_that_failure() {
+async fn unattested_handler_failure_does_not_authorize_replay() {
     let tool = FileTool {
         name: "file_read",
         fail: Some("HTTP 404 page not found"),
@@ -381,10 +374,29 @@ async fn repeating_a_genuine_failure_still_counts_as_that_failure() {
     let events = identical_batches(service(tool, Vec::new()), 3).await;
     let errors = tool_errors(&events);
     assert_eq!(errors.len(), 3, "{errors:#?}");
-    assert!(errors[0].contains("switch=file_ops"), "{}", errors[0]);
-    let summary = render_run_summary(&events).expect("three failures of one kind");
     assert!(
-        summary.contains("file_read × 3 (upstream_not_found)"),
-        "{summary}"
+        errors[0].contains("404") && !errors[0].contains("switch="),
+        "{errors:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| matches!(&r.event, SessionEvent::ToolExecutionAdmitted { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| matches!(
+                &r.event,
+                SessionEvent::ToolError {
+                    delivery_unavailable: true,
+                    ..
+                }
+            ))
+            .count(),
+        2,
+        "{errors:?}"
     );
 }
