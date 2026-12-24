@@ -48,7 +48,15 @@ def observations(snapshot, scene):
                 control['bounds'] = [left - 2 * x, top - 2 * y, w, h]
 
     def ancestors(name, role):
-        indices = [i for i, row in enumerate(rows) if row['name'] == name and row['role'] == role]
+        indices = []
+        for i, row in enumerate(rows):
+            if row['name'] != name or row['role'] != role:
+                continue
+            parent = row['parent']
+            if (role == 'label' and parent is not None and 0 <= parent < i
+                    and rows[parent]['role'] == 'button' and rows[parent]['name'] == '跳到原消息 · ' + name):
+                continue
+            indices.append(i)
         if len(indices) != 1:
             return []
         i = indices[0]
