@@ -21,6 +21,18 @@ def validate_p16(out, states, cycles):
 
 
 class MacWindowReplay(unittest.TestCase):
+    def test_round_trip_away_from_tail_preserves_reading_position(self):
+        from p16_mac import check_cycles, validate
+        root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/mac'
+        for theme in ('light', 'dark'):
+            out = root / theme / 'ax'
+            states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
+            cycles = check_cycles(states)
+            validate(out, states, cycles)
+            states['away-reopen']['second'][1] += 14
+            with self.assertRaisesRegex(RuntimeError, 'reading position'):
+                validate(out, states, cycles)
+
     def test_scrolled_view_exposes_localized_jump_action(self):
         from p16_mac import inspect
         button = dict(labels=['跳到底部 Ctrl+End'], role='AXButton', bounds=[400, 450, 100, 28])

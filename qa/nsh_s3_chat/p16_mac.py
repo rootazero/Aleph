@@ -50,6 +50,7 @@ def inspect(snapshot):
                 first=labels.get(SCENE['messages'][0]['text']), second=labels.get(SCENE['messages'][2]['text']),
                 tools=tools, last=last, last_edge=last_edge, visible_bottom=bottom, last_action=layout.get('last_action'),
                 jump=any(label.startswith('跳到底部') for label in labels), pinned=prompts,
+                prompt_bounds=[labels[label] for label in prompts],
                 show=labels.get('显示侧栏'), left=labels.get('隐藏侧栏'), right=labels.get('收起工作区'), expand=labels.get('展开工作区'),
                 draft=any('12' in row['labels'] for row in rows if row['role'] in ('AXTextField', 'AXTextArea')))
 
@@ -76,11 +77,11 @@ def check_cycles(states):
     return cycles
 
 
-def title_rows(before, after, button, scale):
+def title_rows(before, after, button, scale, *, right=1060):
     x, y, w, h = button
     result = {}
     for row in (34, 35):
-        box = tuple(round(v * scale) for v in (370, row, 1060, row + 1))
+        box = tuple(round(v * scale) for v in (370, row, right, row + 1))
         a, b = (np.asarray(img.crop(box).convert('RGB')) for img in (before, after))
         yy, xx = np.indices(a.shape[:2])
         px, py = (xx + box[0] + .5) / scale, (yy + box[1] + .5) / scale
@@ -115,20 +116,22 @@ def exercise(desktop, pid, out, pixels=False):
     def compare_scroll(name, state):
         def capture(key):
             data = json.loads((out / f'{key}.json').read_text())
-            button, = [r['bounds'] for r in data.pop('rows') if states[key]['pinned'][0] in r['labels']]
+            del data['rows']
+            button, = states[key]['prompt_bounds']
             path = out / f'{key}.png'
             screenshot(desktop, pid, data, data['scale'], path)
             return button, Image.open(path).convert('RGB'), data['scale']
 
         button, before, scale = capture(name)
-        scroll(state, 35)
+        scroll(state, 12 if name == 'regular' else 35)
         other = snap(name + '-scroll')
         bounds, after, second_scale = capture(name + '-scroll')
         if (button != bounds or scale != second_scale or state['pinned'] != other['pinned']
                 or state['second'][1] == other['second'][1] or before.size != after.size):
             raise RuntimeError('Expected same prompt geometry over different scroll positions')
         rows = title_rows(before, after, button, scale)
-        save(out / f'{name}-rows.json', dict(button=button, scale=scale, rows=rows))
+        extended = title_rows(before, after, button, scale, right=button[0] + button[2])
+        save(out / f'{name}-rows.json', dict(button=button, scale=scale, rows=rows, through_button=extended))
         scroll(other, -5000)
         snap(name + '-return')
 
@@ -157,6 +160,13 @@ def exercise(desktop, pid, out, pixels=False):
         snap(f'up-reflow-{index}')
         act('press', '展开工作区')
         reading = snap(f'up-reopen-{index}')
+    # Move beyond the closed layout's tail before testing the same round trip.
+    scroll(reading, 35)
+    snap('away')
+    act('press', '收起工作区')
+    snap('away-closed')
+    act('press', '展开工作区')
+    reading = snap('away-reopen')
     scroll(reading, 5000)
     top = snap('top')
     scroll(top, -145)
@@ -213,8 +223,9 @@ def exercise(desktop, pid, out, pixels=False):
     validate(out, states, cycles)
     if pixels:
         for name in ('regular', 'short'):
-            rows = json.loads((out / f'{name}-rows.json').read_text())['rows']
-            if any(row['outside'] or row['changed'] for row in rows.values()):
+            data = json.loads((out / f'{name}-rows.json').read_text())
+            if any(row['outside'] or row['changed'] for group in ('rows', 'through_button')
+                   for row in data[group].values()):
                 raise RuntimeError(f'Unexpected title pixels: {name}')
 
 
@@ -230,6 +241,17 @@ def validate(out, states, cycles, *, close_label='关闭提醒', historical_left
                 0 < s['last_edge'] <= sum(s['last_action'][1::2]) <= s['visible_bottom'], name)
     for name in ('up', 'up-reflow', 'up-reopen', 'top', 'prompt-click'):
         require(states[name]['jump'], name)
+    if historical_left_end is None:
+        for index in range(2, 5):
+            for key in (f'up-reflow-{index}', f'up-reopen-{index}'):
+                require(states[key]['jump'], key)
+        for key in ('away', 'away-closed', 'away-reopen'):
+            require(states[key]['jump'], key)
+        before, after = states['away'], states['away-reopen']
+        require(before['second'][1] > states['close-1']['second'][1] + 2
+                and before['size'] == after['size']
+                and before['viewport'] == after['viewport']
+                and abs(before['second'][1] - after['second'][1]) <= 2, 'reading position')
     require(states['up-reopen']['last_edge'] > states['up-reopen']['visible_bottom'], 'reading')
     for name, index in [('up', 0), ('down-partway', 0), ('bottom', 2), ('prompt-click', 0), ('prompt-return', 2)]:
         require(states[name]['pinned'] == ['跳到原消息 · ' + SCENE['messages'][index]['text']], name)
