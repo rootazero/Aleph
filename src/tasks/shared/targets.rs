@@ -13,7 +13,7 @@ use crate::sync_primitives::Arc;
 use async_trait::async_trait;
 use tracing::{info, warn};
 
-use crate::gateway::channel::{ChannelId, OutboundMessage};
+use crate::gateway::channel::ChannelId;
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
 use crate::tasks::shared::delivery::{
@@ -64,7 +64,11 @@ impl DeliveryTarget for GatewayDeliveryTarget {
             .ok_or_else(|| DeliveryError::Failed("ChannelRegistry not yet initialized".into()))?;
 
         let ch_id = ChannelId::new(channel.as_str());
-        let message = OutboundMessage::text(chat_id.clone(), payload.output.clone());
+        let message = super::delivery::outbound_message(
+            chat_id,
+            payload.output.clone(),
+            payload.locale.as_deref(),
+        );
 
         match registry.send(&ch_id, message).await {
             Ok(_) => {
@@ -86,6 +90,13 @@ impl DeliveryTarget for GatewayDeliveryTarget {
 }
 
 // ── MemoryDeliveryTarget ─────────────────────────────────────────────
+
+pub(crate) fn memory_content(payload: &DeliveryPayload) -> String {
+    format!(
+        "[{} task '{}'] {}",
+        payload.source_type, payload.task_name, payload.output
+    )
+}
 
 /// Records task results into raw memory.
 pub struct MemoryDeliveryTarget {
@@ -118,10 +129,7 @@ impl DeliveryTarget for MemoryDeliveryTarget {
         // The raw-memory layer carries no tags/importance — those are
         // assigned downstream by the compression pipeline. We fold the task
         // identity into the content so the result is self-describing.
-        let content = format!(
-            "[{} task '{}'] {}",
-            payload.source_type, payload.task_name, payload.output
-        );
+        let content = memory_content(payload);
         let raw = RawMemory::new(content, RawMemorySource::ToolOutput)
             .with_agent(payload.agent_id.clone());
 
@@ -147,6 +155,7 @@ mod tests {
 
     fn payload() -> DeliveryPayload {
         DeliveryPayload {
+            locale: None,
             source_type: "heartbeat".to_string(),
             task_name: "Gmail check".to_string(),
             agent_id: "main".to_string(),

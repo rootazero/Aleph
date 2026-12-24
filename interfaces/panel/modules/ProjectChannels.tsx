@@ -1,5 +1,5 @@
+import { type Translator, type MessageRef, messageSignal } from "../i18n";
 import { cleanup, Text, View, List, signal } from "nsh";
-import { PanelModel } from "aleph/panel";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { PanelAction, PanelDialog, PanelEmpty, PanelInput, PanelRow, PanelSection, PanelSegmented, PanelStatus } from "../ui";
 
@@ -21,21 +21,18 @@ export function ProjectChannels(props: {
   sdk: PanelSdk;
   projectId: string;
   canWrite: boolean;
-  chinese: () => boolean;
+  t: Translator;
   onUnavailable: () => void;
 }) {
-  const copy = (zh: string, en: string) => props.chinese() ? zh : en;
-  const unbindNotice = () => props.chinese()
-    ? "已有会话记录会留在项目房间。解绑后，新消息将停止进入该房间，旧记录也不会迁回。"
-    : PanelModel.projectChannelUnbindNotice();
-  const transcriptStatus: Record<BindResult["rescoped_session"], string> = {
-    moved: copy("已有会话记录已迁入项目。", "Existing conversation history moved to the project."),
-    nothing_to_move: copy("网关没有找到可迁移的会话记录。", "The Gateway found no conversation history to move."),
-    unknown: copy("网关无法确认已有会话记录的位置。", "The Gateway could not confirm the location of existing conversation history."),
+  const unbindNotice: MessageRef = { key: "projects.panel.the_conversations_existing_transcript_stays_with_the_room_unbinding_stops", args: undefined };
+  const transcriptStatus: Record<BindResult["rescoped_session"], MessageRef> = {
+    moved: { key: "projects.panel.existing_conversation_history_moved_to_the_project", args: undefined },
+    nothing_to_move: { key: "projects.panel.the_gateway_found_no_conversation_history_to_move", args: undefined },
+    unknown: { key: "projects.panel.the_gateway_could_not_confirm_the_location_of_existing_conversation", args: undefined },
   };
   const rows = signal<Binding[] | null>(null);
-  const error = signal<string | null>(null);
-  const notice = signal<string | null>(null);
+  const error = messageSignal(props.t);
+  const notice = messageSignal(props.t);
   const loading = signal(true);
   const writing = signal(false);
   const editing = signal(false);
@@ -48,15 +45,15 @@ export function ProjectChannels(props: {
   cleanup(() => { disposed = true; });
   const active = () => !disposed && props.sdk.active();
 
-  function report(cause: unknown, message: string) {
+  function report(cause: unknown, message: MessageRef) {
     if (cause instanceof RpcError && cause.code === -32009) props.onUnavailable();
-    else if (cause instanceof RpcError && cause.code === -32000) error.set(copy("变更渠道需要网关管理员权限。", "Channel changes require Gateway administrator access."));
+    else if (cause instanceof RpcError && cause.code === -32000) error.set({ key: "projects.panel.channel_changes_require_gateway_administrator_access", args: undefined });
     else error.set(message);
   }
 
   async function load(): Promise<Binding[] | null> {
     rows.set(null);
-    error.set(null);
+    error.set("");
     loading.set(true);
     try {
       const result = await props.sdk.invoke("projects.channel.list", { project_id: props.projectId }) as { bindings: Binding[] };
@@ -64,7 +61,7 @@ export function ProjectChannels(props: {
       rows.set(result.bindings);
       return result.bindings;
     } catch (cause) {
-      if (active()) report(cause, copy("无法加载项目渠道。", "Could not load project channels."));
+      if (active()) report(cause, { key: "projects.panel.could_not_load_project_channels", args: undefined });
       return null;
     } finally {
       if (active()) loading.set(false);
@@ -78,8 +75,8 @@ export function ProjectChannels(props: {
     if (!channelId || !peerId) return;
     const address = { channel_id: channelId, peer_id: peerId, peer_kind: row?.peer_kind ?? kind() };
     writing.set(true);
-    notice.set(null);
-    error.set(null);
+    notice.set("");
+    error.set("");
     try {
       if (row) {
         const result = await props.sdk.invoke("projects.channel.unbind", {
@@ -90,9 +87,9 @@ export function ProjectChannels(props: {
         const current = await load();
         if (!active() || !current) return;
         if (result.unbound && current.every((binding) => bindingKey(binding) !== bindingKey(row))) {
-          notice.set(unbindNotice());
+          notice.set(unbindNotice);
         } else {
-          error.set(copy("绑定已变更。请查看刷新后的渠道列表。", "The binding changed. Review the refreshed channel list."));
+          error.set({ key: "projects.panel.the_binding_changed_review_the_refreshed_channel_list", args: undefined });
         }
       } else {
         const result = await props.sdk.invoke("projects.channel.bind", {
@@ -103,7 +100,7 @@ export function ProjectChannels(props: {
         if (!active() || !current) return;
         if (result.binding?.project_id !== props.projectId ||
             !current.some((binding) => bindingKey(binding) === bindingKey(result.binding))) {
-          error.set(copy("网关未确认已保存的绑定。", "The Gateway did not confirm the saved binding."));
+          error.set({ key: "projects.panel.the_gateway_did_not_confirm_the_saved_binding", args: undefined });
           return;
         }
         editing.set(false);
@@ -113,7 +110,7 @@ export function ProjectChannels(props: {
         notice.set(transcriptStatus[result.rescoped_session] ?? transcriptStatus.unknown);
       }
     } catch (cause) {
-      if (active()) report(cause, copy("无法确认渠道变更。", "Could not confirm the channel change."));
+      if (active()) report(cause, { key: "projects.panel.could_not_confirm_the_channel_change", args: undefined });
     } finally {
       if (active()) writing.set(false);
     }
@@ -122,46 +119,46 @@ export function ProjectChannels(props: {
   void load();
   return <View class="flex-1 gap-2">
     <PanelRow>
-      <Text class="text-sm font-semibold text-foreground">{copy("项目渠道", "Project channels")}</Text>
-      <PanelAction tone="quiet" disabled={loading() || writing()} onPress={() => { notice.set(null); void load(); }}
-        label={copy("刷新项目渠道", "Refresh project channels")} />
+      <Text class="text-sm font-semibold text-foreground">{props.t("projects.panel.project_channels")}</Text>
+      <PanelAction tone="quiet" disabled={loading() || writing()} onPress={() => { notice.set(""); void load(); }}
+        label={props.t("projects.panel.refresh_project_channels")} />
       <If when={props.canWrite && !editing()}>
-        <PanelAction disabled={loading() || writing() || !!unbinding()} onPress={() => editing.set(true)} label={copy("绑定会话", "Bind conversation")} />
+        <PanelAction disabled={loading() || writing() || !!unbinding()} onPress={() => editing.set(true)} label={props.t("projects.panel.bind_conversation")} />
       </If>
     </PanelRow>
-    <If when={loading()}><PanelStatus message={copy("正在加载渠道…", "Loading channels…")} /></If>
+    <If when={loading()}><PanelStatus message={props.t("projects.panel.loading_channels")} /></If>
     <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
     <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
     <If when={editing()}>
       <PanelSection>
-        <PanelInput accessibilityLabel={copy("渠道 ID", "Channel ID")} placeholder={copy("渠道 ID", "Channel ID")} value={channel()} readonly={writing()} onChange={({ value }) => channel.set(value)} />
-        <PanelInput accessibilityLabel={copy("会话 ID", "Conversation ID")} placeholder={copy("会话 ID", "Conversation ID")} value={peer()} readonly={writing()} onChange={({ value }) => peer.set(value)} />
-        <PanelInput accessibilityLabel={copy("渠道名称", "Channel label")} placeholder={copy("渠道名称（可选）", "Channel label (optional)")} value={label()} readonly={writing()} onChange={({ value }) => label.set(value)} />
-        <PanelSegmented label="Conversation kind" chineseLabel="会话类型" chinese={props.chinese()} selected={kind()}
-          choices={[{ value: "group", label: "Group", chinese: "群组" }, { value: "thread", label: "Thread", chinese: "话题" }]}
+        <PanelInput accessibilityLabel={props.t("projects.panel.channel_id")} placeholder={props.t("projects.panel.channel_id")} value={channel()} readonly={writing()} onChange={({ value }) => channel.set(value)} />
+        <PanelInput accessibilityLabel={props.t("projects.panel.conversation_id")} placeholder={props.t("projects.panel.conversation_id")} value={peer()} readonly={writing()} onChange={({ value }) => peer.set(value)} />
+        <PanelInput accessibilityLabel={props.t("projects.panel.channel_label")} placeholder={props.t("projects.panel.channel_label_optional")} value={label()} readonly={writing()} onChange={({ value }) => label.set(value)} />
+        <PanelSegmented testIDPrefix="Conversation kind" label={props.t("projects.panel.conversation_kind")} selected={kind()}
+          choices={[{ value: "group", label: props.t("projects.panel.group") }, { value: "thread", label: props.t("projects.panel.thread") }]}
           change={(value: PeerKind) => { if (!writing()) kind.set(value); }} />
-        <Text class="text-sm text-muted-foreground">{copy("已有会话记录可能会迁入此项目。", "Existing conversation history may move to this project.")}</Text>
+        <Text class="text-sm text-muted-foreground">{props.t("projects.panel.existing_conversation_history_may_move_to_this_project")}</Text>
         <PanelRow>
           <PanelAction tone="primary" disabled={writing() || !channel().trim() || !peer().trim()} onPress={() => void change()}
-            label={copy("确认绑定", "Confirm binding")} />
-          <PanelAction disabled={writing()} onPress={() => editing.set(false)} label={copy("取消绑定", "Cancel binding")} />
+            label={props.t("projects.panel.confirm_binding")} />
+          <PanelAction disabled={writing()} onPress={() => editing.set(false)} label={props.t("projects.panel.cancel_binding")} />
         </PanelRow>
       </PanelSection>
     </If>
     <If when={unbinding()}>{(binding) => <PanelDialog
-      title={copy(`解绑 ${binding().label ?? binding().peer_id}？`, `Unbind ${binding().label ?? binding().peer_id}?`)}
-      cancel={{ label: copy("取消解绑", "Cancel unbinding"), run: () => unbinding.set(null) }}
-      confirm={{ label: copy("确认解绑", "Confirm unbinding"), tone: "danger", disabled: writing(), run: () => change(binding()) }}>
-      <Text class="text-sm text-muted-foreground">{unbindNotice()}</Text>
+      title={props.t("projects.panel.confirm_unbind_peer_id", { peer_id: String(binding().label ?? binding().peer_id) })}
+      cancel={{ label: props.t("projects.panel.cancel_unbinding"), run: () => unbinding.set(null) }}
+      confirm={{ label: props.t("projects.panel.confirm_unbinding"), tone: "danger", disabled: writing(), run: () => change(binding()) }}>
+      <Text class="text-sm text-muted-foreground">{props.t(unbindNotice)}</Text>
     </PanelDialog>}</If>
     <If when={rows()}>{(bindings) => <List each={bindings()} class="flex-1"
-      keyExtractor={bindingKey} empty={<PanelEmpty text={copy("没有已绑定的渠道。", "No channels bound.")} />}>
+      keyExtractor={bindingKey} empty={<PanelEmpty text={props.t("projects.panel.no_channels_bound")} />}>
       {(row) => <View class="gap-1 border-b border-border px-2 py-3">
         <Text class="text-sm text-foreground">{row().label ?? row().peer_id}</Text>
-        <Text class="text-xs text-muted-foreground">{row().channel_id} · {row().peer_kind === "group" ? copy("群组", "Group") : copy("话题", "Thread")} · {row().peer_id}</Text>
+        <Text class="text-xs text-muted-foreground">{row().channel_id} · {row().peer_kind === "group" ? props.t("projects.panel.group") : props.t("projects.panel.thread")} · {row().peer_id}</Text>
         <If when={props.canWrite && !editing() && !unbinding()}>
           <PanelAction tone="danger" class="self-start" disabled={writing()} onPress={() => unbinding.set(row())}
-            label={copy(`解绑 ${row().label ?? row().peer_id}`, `Unbind ${row().label ?? row().peer_id}`)} />
+            label={props.t("projects.panel.unbind_peer_id", { peer_id: String(row().label ?? row().peer_id) })} />
         </If>
       </View>}
     </List>}</If>

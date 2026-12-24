@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 // The shape `PanelModel.view` returns (`src/lib.rs`).
 
 import { PanelModel } from "aleph/panel";
@@ -62,20 +63,20 @@ export type PanelView = {
   projectionError: string | null;
 };
 
-export const CHINESE_TABS: Record<string, string> = {
-  "aleph:overview": "仪表盘",
-  "aleph:chat": "对话",
-  "aleph:projects": "项目",
-  "aleph:agents": "智能体",
-  "aleph:teams": "团队",
-  "aleph:memory-nebula": "记忆",
-  "aleph:terminal": "终端",
+const tabNames: Record<string, (t: Translator) => string> = {
+  "aleph:overview": t => t("shell.panel.tab_overview"),
+  "aleph:chat": t => t("shell.panel.tab_chat"),
+  "aleph:projects": t => t("shell.panel.tab_projects"),
+  "aleph:agents": t => t("shell.panel.tab_agents"),
+  "aleph:teams": t => t("shell.panel.tab_teams"),
+  "aleph:memory-nebula": t => t("shell.panel.tab_memory_nebula"),
+  "aleph:terminal": t => t("shell.panel.tab_terminal"),
 };
 
-export function localizedTabLabel(key: string, label: string, chinese: boolean): string {
-  return (chinese ? CHINESE_TABS[key] : undefined) ?? label;
+export function localizedTabLabel(key: string, label: string, t: Translator): string {
+  return tabNames[key]?.(t) ?? label;
 }
 
-export function tabLabel(view: PanelView | null, key: string, chinese: boolean): string {
-  return localizedTabLabel(key, view?.tabs.find((tab) => tab.key === key)?.label ?? key, chinese);
+export function tabLabel(view: PanelView | null, key: string, t: Translator): string {
+  return localizedTabLabel(key, view?.tabs.find((tab) => tab.key === key)?.label ?? key, t);
 }

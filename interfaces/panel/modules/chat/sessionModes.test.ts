@@ -1,6 +1,10 @@
+import { createTranslator } from "../../i18n";
 import { expect, test } from "nsh/test";
 import { modeLabel, modeRouteLabel } from "./modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue } from "./sessionModes";
+
+const en = createTranslator(() => "en");
+const zh = createTranslator(() => "zh-Hans");
 
 test("the mode command matches exactly", () => {
   expect(parseModeCommand("/mode")).toEqual({ kind: "help" });
@@ -36,8 +40,8 @@ test("Auto pins the preference and default clears it even when Auto is inherited
   expect(parseModeCommand("/mode auto")).toEqual({ kind: "select", value: "auto" });
   expect(resolveModeValue("auto", catalog)).toEqual({ ok: true, value: "auto" });
   expect(resolveModeValue("default", catalog)).toEqual({ ok: true, value: null });
-  expect(modeLabel("auto", false)).toBe("Auto");
-  expect(modeLabel("auto", true)).toBe("自动");
+  expect(modeLabel("auto", en)).toBe("Auto");
+  expect(modeLabel("auto", zh)).toBe("自动");
 });
 
 test("only Auto exposes the matching turn, including restored Design", () => {
@@ -48,28 +52,28 @@ test("only Auto exposes the matching turn, including restored Design", () => {
   expect(modeRouteForTurn("work", route, "first")).toBe(null);
   expect(modeRouteForTurn(null, route, "first")).toBe(null);
   expect(modeRouteForTurn("auto", null, "first")).toBe(null);
-  expect(modeRouteLabel(route, true, false)).toBe("This turn Design");
-  expect(modeRouteLabel(route, false, true)).toBe("上轮 设计");
+  expect(modeRouteLabel(route, true, en)).toBe("This turn Design");
+  expect(modeRouteLabel(route, false, zh)).toBe("上轮 设计");
 });
 
 test("a routing fallback is visible even if the reason is new", () => {
   const route = { run_id: "second", mode: "chat", reason: "timeout" };
-  expect(modeRouteLabel(route, false, false)).toBe("Last turn Chat · Routing timed out");
-  expect(modeRouteLabel({ ...route, reason: "unavailable" }, true, true)).toBe("本轮 聊天 · 路由服务不可用");
-  expect(modeRouteLabel({ ...route, reason: "invalid_output" }, true, false)).toContain("Invalid routing result");
-  expect(modeRouteLabel({ ...route, reason: "uncertain" }, true, false)).toContain("Fallback");
+  expect(modeRouteLabel(route, false, en)).toBe("Last turn Chat · Routing timed out");
+  expect(modeRouteLabel({ ...route, reason: "unavailable" }, true, zh)).toBe("本轮 聊天 · 路由服务不可用");
+  expect(modeRouteLabel({ ...route, reason: "invalid_output" }, true, en)).toContain("Invalid routing result");
+  expect(modeRouteLabel({ ...route, reason: "uncertain" }, true, en)).toContain("Fallback");
 });
 
 test("a mode label falls back to the id Core named", () => {
-  expect(modeLabel("code", false)).toBe("Code");
-  expect(modeLabel("code", true)).toBe("编程");
-  expect(modeLabel("design", false)).toBe("Design");
-  expect(modeLabel("future", false)).toBe("future");
+  expect(modeLabel("code", en)).toBe("Code");
+  expect(modeLabel("code", zh)).toBe("编程");
+  expect(modeLabel("design", en)).toBe("Design");
+  expect(modeLabel("future", en)).toBe("future");
 });
 
 test("Trade history stays labeled after Core removes the mode", () => {
   const route = { run_id: "earlier", mode: "trade", reason: "model" };
-  expect(modeRouteLabel(route, false, true)).toBe("上轮 模拟交易");
-  expect(modeLabel("trade", false)).toBe("Trade (simulation)");
+  expect(modeRouteLabel(route, false, zh)).toBe("上轮 模拟交易");
+  expect(modeLabel("trade", en)).toBe("Trade (simulation)");
   expect(resolveModeValue("trade", { ids: ["chat"], defaultId: "chat" }).ok).toBe(false);
 });

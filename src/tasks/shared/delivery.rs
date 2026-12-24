@@ -130,8 +130,10 @@ pub struct DeliveryOutcome {
 ///
 /// Callers (cron, heartbeat, etc.) construct this from their own domain
 /// types and pass it to `DeliveryEngine::deliver`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliveryPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
     /// The type of task that produced this result (e.g. "cron", "heartbeat")
     pub source_type: String,
     /// Human-readable task name
@@ -144,6 +146,20 @@ pub struct DeliveryPayload {
     pub channel_id: Option<String>,
     /// Additional task-type-specific metadata
     pub metadata: serde_json::Value,
+}
+
+pub(crate) fn outbound_message(
+    conversation_id: &str,
+    text: String,
+    locale: Option<&str>,
+) -> crate::gateway::channel::OutboundMessage {
+    let mut message = crate::gateway::channel::OutboundMessage::text(conversation_id, text);
+    if let Some(locale) = locale {
+        message
+            .metadata
+            .insert("locale".to_owned(), locale.to_owned());
+    }
+    message
 }
 
 // ── Error type ───────────────────────────────────────────────────────
@@ -285,6 +301,7 @@ mod tests {
 
     fn make_payload() -> DeliveryPayload {
         DeliveryPayload {
+            locale: None,
             source_type: "cron".to_string(),
             task_name: "Test".to_string(),
             agent_id: "main".to_string(),

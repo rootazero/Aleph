@@ -7,7 +7,6 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
-use crate::gateway::channel::OutboundMessage;
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::gateway::event_emitter::CollectingEventEmitter;
 use crate::gateway::event_emitter::StreamEvent;
@@ -70,8 +69,13 @@ pub fn build_cron_alert_dispatcher_fn(delivery_engine: Arc<DeliveryEngine>) -> A
         Box::pin(async move {
             for alert in alerts {
                 let target = alert.target;
-                let payload =
-                    failure_alert_payload("cron", &alert.job_name, &alert.job_id, &alert.message);
+                let payload = failure_alert_payload(
+                    "cron",
+                    &alert.job_name,
+                    &alert.job_id,
+                    &alert.message,
+                    alert.locale,
+                );
                 let config = DeliveryConfig {
                     mode: DeliveryMode::Primary,
                     targets: vec![target],
@@ -367,6 +371,7 @@ async fn execute_cron_job(
                             conv_id,
                             response_text,
                             &snapshot.id,
+                            snapshot.locale.as_deref(),
                         )
                         .await
                     }
@@ -528,6 +533,9 @@ async fn execute_cron_job(
 /// it owns the scope keys and the `caller_role` ceiling.
 fn build_cron_metadata(snapshot: &JobSnapshot, granted: &Granted) -> HashMap<String, String> {
     let mut metadata = HashMap::new();
+    if let Some(locale) = &snapshot.locale {
+        metadata.insert("locale".to_owned(), locale.clone());
+    }
     metadata.insert("cron_job_id".to_string(), snapshot.id.clone());
     metadata.insert(
         "trigger_source".to_string(),
@@ -668,6 +676,7 @@ async fn deliver_to_channel(
     conversation_id: &str,
     text: &str,
     job_id: &str,
+    locale: Option<&str>,
 ) -> DeliveryStatus {
     let registry = match cell.get() {
         Some(r) => r,
@@ -686,7 +695,11 @@ async fn deliver_to_channel(
     // carry provider error material. See that function's doc for the full
     // three-leg census and for what this does NOT close.
     let masker = crate::exec::masker::SecretMasker::new();
-    let message = OutboundMessage::text(conversation_id.to_string(), masker.mask(text));
+    let message = crate::tasks::shared::delivery::outbound_message(
+        conversation_id,
+        masker.mask(text),
+        locale,
+    );
 
     match registry.send(&ch_id, message).await {
         Ok(_) => {
@@ -705,13 +718,8 @@ async fn deliver_to_channel(
 
 /// Bilingual note prepended to a cron run's persisted output when the
 /// requested agent was missing and the run fell back to the default agent.
-/// Kept as a fixed bilingual string because the executor has no panel i18n
-/// context.
 fn fallback_note(requested: &str) -> String {
-    format!(
-        "原 agent '{requested}' 不存在，已回退到 main / \
-         Agent '{requested}' not found, fell back to main"
-    )
+    aleph_i18n::notifications::agent_fallback(crate::gateway::i18n::delivery_locale(), requested)
 }
 
 /// Prepend [`fallback_note`] to a run's output. When the run produced no text,
@@ -758,6 +766,7 @@ mod tests {
 
     fn make_test_snapshot() -> JobSnapshot {
         JobSnapshot {
+            locale: None,
             id: "test-job-1".to_string(),
             agent_id: Some("main".to_string()),
             source_channel_id: Some("discord:general".to_string()),

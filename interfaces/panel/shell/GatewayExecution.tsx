@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../i18n";
 import { cleanup, signal } from "nsh";
 import { PanelAction, PanelField, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
@@ -9,24 +10,24 @@ function wholeNumber(input: string, min: number, max: number): number | null {
   return /^\d+$/.test(input.trim()) && value >= min && value <= max ? value : null;
 }
 
-function duration(seconds: number, chinese: boolean): string {
-  const units = [[86400, "day", "天"], [3600, "hr", "小时"], [60, "min", "分钟"], [1, "sec", "秒"]] as const;
+function duration(seconds: number, t: Translator): string {
+  const units = [[86400, (count: number) => t("gateway.panel.duration_days", { count })], [3600, (count: number) => t("gateway.panel.count_hr", { count: String(count) })], [60, (count: number) => t("gateway.panel.count_min", { count: String(count) })], [1, (count: number) => t("gateway.panel.count_sec", { count: String(count) })]] as const;
   const parts: string[] = [];
-  for (const [size, english, localized] of units) {
+  for (const [size, label] of units) {
     const count = Math.floor(seconds / size);
-    if (count > 0) parts.push(chinese ? `${count} ${localized}` : `${count} ${english}${size === 86400 && count > 1 ? "s" : ""}`);
+    if (count > 0) parts.push(label(count));
     seconds %= size;
   }
   return parts.join(" ");
 }
 
-export function GatewayExecution(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function GatewayExecution(props: { sdk: PanelSdk; t: Translator }) {
   const sdk = props.sdk;
-  const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const { t } = props;
   const baseline = signal<Execution | null>(null);
   const timeout = signal("");
   const iterations = signal("");
-  const status = signal<string | null>(null);
+  const status = messageSignal(props.t);
   const busy = signal(false);
   const submitted = signal(false);
   const timeoutValue = () => wholeNumber(timeout(), 60, 604800);
@@ -39,7 +40,7 @@ export function GatewayExecution(props: { sdk: PanelSdk; chinese: () => boolean 
   async function apply(patch?: Partial<Execution>) {
     if (busy() || !active()) return;
     busy.set(true);
-    status.set(null);
+    status.set("");
     try {
       if (patch) {
         const result = await sdk.invoke("execution_config.update", patch) as {
@@ -63,22 +64,22 @@ export function GatewayExecution(props: { sdk: PanelSdk; chinese: () => boolean 
         acknowledgement = null;
         const matches = (expected.default_timeout_secs ?? confirmed.default_timeout_secs) === confirmed.default_timeout_secs
           && (expected.max_iterations ?? confirmed.max_iterations) === confirmed.max_iterations;
-        status.set(!matches ? t("The Gateway reports different execution limits.", "网关返回的执行限制与提交值不同。")
-          : restart ? t("Execution limits saved. The Gateway requires a restart.", "执行限制已保存。网关需要重启。")
-          : t("Execution limits saved.", "执行限制已保存。"));
+        status.set(!matches ? { key: "gateway.panel.the_gateway_reports_different_execution_limits", args: undefined }
+          : restart ? { key: "gateway.panel.execution_limits_saved_the_gateway_requires_a_restart", args: undefined }
+          : { key: "gateway.panel.execution_limits_saved", args: undefined });
       }
     } catch (error) {
       if (!active()) return;
       if (acknowledgement) {
         baseline.set(null);
-        status.set(t("The Gateway acknowledged the change. Reload to confirm the execution limits.", "网关已接受变更。请重新读取以确认执行限制。"));
+        status.set({ key: "gateway.panel.the_gateway_acknowledged_the_change_reload_to_confirm_the_execution", args: undefined });
       } else if (patch && error instanceof RpcError && error.code === -32602) {
-        status.set(t("The Gateway rejected these limits. Check the timeout and iteration ranges.", "网关拒绝了执行限制。请检查超时和迭代次数范围。"));
+        status.set({ key: "gateway.panel.the_gateway_rejected_these_limits_check_the_timeout_and_iteration", args: undefined });
       } else {
         baseline.set(null);
         status.set(error instanceof RpcError && error.code === -32000
-          ? t("Execution limits require administrator permission.", "执行限制需要管理员权限。")
-          : t("The Gateway did not confirm the execution limits.", "网关尚未确认执行限制。"));
+          ? { key: "gateway.panel.execution_limits_require_administrator_permission", args: undefined }
+          : { key: "gateway.panel.the_gateway_did_not_confirm_the_execution_limits", args: undefined });
       }
     } finally {
       if (active()) busy.set(false);
@@ -100,29 +101,29 @@ export function GatewayExecution(props: { sdk: PanelSdk; chinese: () => boolean 
 
   void apply();
   return (
-    <PanelSection title={t("Execution limits", "执行限制")}>
+    <PanelSection title={t("gateway.panel.execution_limits")}>
       <If when={baseline()}>
-        <PanelField label={t("Default timeout in seconds (60–604800)", "默认超时秒数（60–604800）")}
-          help={timeoutValue() !== null ? duration(timeoutValue() ?? 0, props.chinese()) : undefined}
+        <PanelField label={t("gateway.panel.default_timeout_in_seconds_60_604800")}
+          help={timeoutValue() !== null ? duration(timeoutValue() ?? 0, t) : undefined}
           error={submitted() && timeoutValue() === null
-            ? t("Enter a whole number from 60 to 604800 seconds.", "请输入 60 至 604800 之间的整数秒数。") : null}>
-          <PanelInput accessibilityLabel={t("Timeout in seconds", "超时秒数")} value={timeout()}
+            ? t("gateway.panel.enter_a_whole_number_from_60_to_604800_seconds") : null}>
+          <PanelInput accessibilityLabel={t("gateway.panel.timeout_in_seconds")} value={timeout()}
             onChange={({ value }) => timeout.set(value)} disabled={busy()} />
         </PanelField>
-        <PanelField label={t("Maximum iterations (5–10000)", "最大迭代次数（5–10000）")}
+        <PanelField label={t("gateway.panel.maximum_iterations_5_10000")}
           error={submitted() && iterationValue() === null
-            ? t("Enter a whole number from 5 to 10000.", "请输入 5 至 10000 之间的整数。") : null}>
-          <PanelInput accessibilityLabel={t("Maximum iterations", "最大迭代次数")} value={iterations()}
+            ? t("gateway.panel.enter_a_whole_number_from_5_to_10000") : null}>
+          <PanelInput accessibilityLabel={t("gateway.panel.maximum_iterations")} value={iterations()}
             onChange={({ value }) => iterations.set(value)} disabled={busy()} />
         </PanelField>
       </If>
-      <If when={busy() && !baseline()}><PanelStatus message={t("Loading execution limits…", "正在读取执行限制…")} /></If>
+      <If when={busy() && !baseline()}><PanelStatus message={t("gateway.panel.loading_execution_limits")} /></If>
       <If when={baseline() || !busy()}>
         <PanelRow>
           <If when={baseline()}>
-            <PanelAction label={t("Save execution limits", "保存执行限制")} tone="primary" onPress={save} disabled={busy()} />
+            <PanelAction label={t("gateway.panel.save_execution_limits")} tone="primary" onPress={save} disabled={busy()} />
           </If>
-          <PanelAction label={t("Reload execution limits", "重新读取执行限制")} onPress={() => void apply()} disabled={busy()} />
+          <PanelAction label={t("gateway.panel.reload_execution_limits")} onPress={() => void apply()} disabled={busy()} />
         </PanelRow>
       </If>
       <If when={status()}>{(message) => <PanelStatus message={message()} />}</If>

@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { Text, View, WebView } from "nsh";
 
 // Only allow Core's fixed, attribute-free tags and escaped text.
@@ -22,11 +23,11 @@ export function offlineTable(html: string): string {
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'"><style>body{font:16px system-ui;color:#222;background:white}p,li{white-space:pre-wrap}table{border-collapse:collapse}td{border:1px solid #aaa;min-width:6em;padding:8px;white-space:pre-wrap}</style>${html}`;
 }
 
-export function WorkbenchPreview(props: { html: string; revision: string }) {
+export function WorkbenchPreview(props: { t: Translator; html: string; revision: string }) {
   const safe = offlineTable(props.html);
   return <View class="flex-1 min-h-0">
-    <Text>{`HTML · v${props.revision}`}</Text>
-    <If when={safe} else={<Text>Invalid preview</Text>}>
+    <Text>{props.t("transcript.panel.html_v_revision", { revision: String(props.revision) })}</Text>
+    <If when={safe} else={<Text>{props.t("transcript.panel.invalid_preview")}</Text>}>
       <WebView class="flex-1" html={safe} allowNavigation={[]} />
     </If>
   </View>;

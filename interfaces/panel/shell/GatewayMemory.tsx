@@ -1,9 +1,10 @@
+import { messageSignal, MessageError, type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelAction, PanelCheck, PanelInput, PanelSection, PanelStatus } from "../ui";
 import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
 import { MemoryDiagnostics } from "./MemoryDiagnostics";
 import {
-  formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues,
+  MemoryValidationError, formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues,
   type MemoryDraft, type MemoryField, type MemoryValues,
 } from "./memorySettings";
 import { RpcError, type PanelSdk } from "./sdk";
@@ -15,7 +16,7 @@ const sections = memorySections.map((section) => ({
 
 export function GatewayMemory(props: {
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   fontFactor: () => number;
   capabilityModel: CapabilitySettingsModel | null;
 }) {
@@ -23,12 +24,11 @@ export function GatewayMemory(props: {
   const draft = signal<MemoryDraft>({});
   const busy = signal(false);
   const verifying = signal<MemoryValues | null>(null);
-  const message = signal("");
-  const failure = signal("");
+  const message = messageSignal(props.t);
+  const failure = messageSignal(props.t);
+  const validation = signal<MemoryValidationError | null>(null);
   const width = signal(0);
   const wide = () => width() >= 620 * Math.max(1, props.fontFactor());
-  const language = () => props.chinese() ? 1 : 0;
-  const text = (english: string, chinese: string) => props.chinese() ? chinese : english;
   const dirty = () => Object.keys(draft()).length > 0;
   let disposed = false;
   let refreshPending = false;
@@ -36,7 +36,7 @@ export function GatewayMemory(props: {
 
   async function readSettings() {
     const result = readMemoryValues(await props.sdk.invoke("memory_config.get"));
-    if (!result) throw new Error(text("The Gateway returned unreadable memory settings.", "网关返回的记忆设置无法读取。"));
+    if (!result) throw new MessageError(props.t, { key: "memory.panel.gateway_the_gateway_returned_unreadable_memory_settings", args: undefined });
     return result;
   }
 
@@ -44,17 +44,20 @@ export function GatewayMemory(props: {
     if (busy() || !active()) return;
     busy.set(true);
     failure.set("");
+    validation.set(null);
     if (!background) message.set("");
     try {
       await operation();
     } catch (error) {
       if (!active()) return;
-      if (verifying()) {
-        failure.set(text("The Gateway accepted the save, but its values could not be read back.", "网关已接受保存，但无法读回设置。"));
+      if (error instanceof MemoryValidationError) {
+        validation.set(error);
+      } else if (verifying()) {
+        failure.set({ key: "memory.panel.gateway_the_gateway_accepted_the_save_but_its", args: undefined });
       } else {
         failure.set(error instanceof RpcError && error.code === -32000
-          ? text("Memory settings require administrator permission.", "记忆设置需要管理员权限。")
-          : error instanceof Error ? error.message : String(error));
+          ? { key: "memory.panel.gateway_memory_settings_require_administrator_permission", args: undefined }
+          : error instanceof MessageError ? error.ref : error instanceof Error ? error.message : String(error));
       }
     } finally {
       if (active()) {
@@ -79,24 +82,24 @@ export function GatewayMemory(props: {
     saved.set(result);
     verifying.set(null);
     if (!matchesMemoryValues(result, changed)) {
-      failure.set(text("Saved values changed on the Gateway. Review your edits and save again.", "网关中的保存值已发生变化。请检查编辑内容后重新保存。"));
+      failure.set({ key: "memory.panel.gateway_saved_values_changed_on_the_gateway_review", args: undefined });
       return;
     }
     draft.set({});
-    message.set(text("Memory settings saved.", "记忆设置已保存。"));
+    message.set({ key: "memory.panel.gateway_memory_settings_saved", args: undefined });
   }
 
   async function save() {
     const current = saved();
     if (!current || verifying()) return;
-    const { changed, params } = memoryPatch(current, draft(), props.chinese());
+    const { changed, params } = memoryPatch(current, draft());
     if (!Object.keys(changed).length) {
       draft.set({});
       return;
     }
     const receipt = await props.sdk.invoke("memory_config.update", params) as { success?: boolean } | null;
     if (!active()) return;
-    if (receipt?.success !== true) throw new Error(text("The Gateway did not confirm the save.", "网关未确认保存。"));
+    if (receipt?.success !== true) throw new MessageError(props.t, { key: "memory.panel.gateway_the_gateway_did_not_confirm_the_save", args: undefined });
     verifying.set(changed);
     await verify(changed);
   }
@@ -129,11 +132,12 @@ export function GatewayMemory(props: {
     draft.set(next);
     message.set("");
     failure.set("");
+    validation.set(null);
     if (refreshPending && !dirty()) void refresh(true);
   }
 
   function control(field: MemoryField) {
-    const label = () => field.label[language()];
+    const label = () => field.label(props.t);
     const disabled = () => busy() || verifying() !== null;
     return (
       <View class="min-w-0 flex-1 gap-1">
@@ -153,28 +157,25 @@ export function GatewayMemory(props: {
 
   return (
     <View class="gap-4" onLayout={({ bounds }) => width.set(bounds.size.width)}>
-      <PanelSection title={text("Basic Settings", "基础设置")} gap="gap-3">
+      <PanelSection title={props.t("memory.panel.gateway_basic_settings")} gap="gap-3">
         <If when={props.capabilityModel}>
           {(model) => <>
-            <CapabilityActivation model={model()} kinds={["memory"]} chinese={props.chinese} />
-            <Text class="text-muted-foreground">{text(
-              "This is the default for conversations that follow Gateway settings. Saved conversation overrides still apply.",
-              "这是跟随网关设置的会话所用的默认值。已保存的会话设置仍然生效。",
-            )}</Text>
+            <CapabilityActivation model={model()} kinds={["memory"]} t={props.t} />
+            <Text class="text-muted-foreground">{props.t("memory.panel.gateway_this_is_the_default_for_conversations_that")}</Text>
           </>}
         </If>
         <View class="gap-1">
-          <Text class="text-muted-foreground">{text("Storage backend", "存储后端")}</Text>
-          <Text class="text-foreground">sqlite-vec</Text>
+          <Text class="text-muted-foreground">{props.t("memory.panel.gateway_storage_backend")}</Text>
+          <Text class="text-foreground">{props.t("memory.panel.backend")}</Text>
         </View>
       </PanelSection>
       <If when={saved() !== null} else={
-        <If when={busy()}><PanelStatus message={text("Loading memory settings…", "正在加载记忆设置…")} /></If>
+        <If when={busy()}><PanelStatus message={props.t("memory.panel.gateway_loading_memory_settings")} /></If>
       }>
-        <Each of={sections} key={(section) => section.title[0]}>
+        <Each of={sections} key={(section) => section.fields[0].path}>
           {(section) => (
-            <PanelSection title={section().title[language()]} gap="gap-3">
-              <Text class="text-muted-foreground">{section().description[language()]}</Text>
+            <PanelSection title={section().title(props.t)} gap="gap-3">
+              <Text class="text-muted-foreground">{section().description(props.t)}</Text>
               <Each of={section().rows} key={(row) => row[0].path}>
                 {(row) => (
                   <View class={wide() ? "flex-row gap-4" : "gap-3"}>
@@ -189,26 +190,27 @@ export function GatewayMemory(props: {
           )}
         </Each>
         <View class="gap-2">
-          <Text class="text-muted-foreground">{text("Restart the Gateway to apply saved settings that are read at startup.", "部分设置在启动时读取，保存后需重启网关才能生效。")}</Text>
+          <Text class="text-muted-foreground">{props.t("memory.panel.gateway_restart_the_gateway_to_apply_saved_settings")}</Text>
           <If when={verifying()} else={
-            <PanelAction tone="primary" class="self-start" label={text("Save memory settings", "保存记忆设置")}
+            <PanelAction tone="primary" class="self-start" label={props.t("memory.panel.gateway_save_memory_settings")}
               disabled={busy() || !dirty()} onPress={() => void run(save)} />
           }>
-            {(changed) => <PanelAction class="self-start" label={text("Retry saved settings readback", "重试读回已保存设置")}
+            {(changed) => <PanelAction class="self-start" label={props.t("memory.panel.gateway_retry_saved_settings_readback")}
               disabled={busy()} onPress={() => void run(() => verify(changed()))} />}
           </If>
         </View>
       </If>
+      <If when={validation()}>{issue => <PanelStatus error message={issue().describe(props.t)} />}</If>
       <If when={failure()}>
         <View class="gap-2">
           <PanelStatus error message={failure() ?? ""} />
           <If when={!saved()}>
-            <PanelAction class="self-start" label={text("Retry memory settings", "重试加载记忆设置")} disabled={busy()} onPress={() => void refresh()} />
+            <PanelAction class="self-start" label={props.t("memory.panel.gateway_retry_memory_settings")} disabled={busy()} onPress={() => void refresh()} />
           </If>
         </View>
       </If>
       <If when={message()}>{(shown) => <PanelStatus message={shown()} />}</If>
-      <MemoryDiagnostics sdk={props.sdk} chinese={props.chinese} />
+      <MemoryDiagnostics sdk={props.sdk} t={props.t} />
     </View>
   );
 }

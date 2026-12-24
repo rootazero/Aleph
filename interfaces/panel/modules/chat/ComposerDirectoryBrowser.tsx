@@ -1,3 +1,4 @@
+import { messageSignal, type MessageRef, type Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { type PanelSdk, RpcError } from "../../shell/sdk";
 import { PanelAction, PanelInput, PanelStatus } from "../../ui";
@@ -13,25 +14,24 @@ type Listing = {
 
 export function ComposerDirectoryBrowser(props: {
   sdk: PanelSdk;
-  chinese: boolean;
+  t: Translator;
   mode: "existing" | "new";
   disabled: boolean;
   back: () => void;
   draft: boolean;
   select: (choice: DirectoryChoice) => void;
 }) {
-  const label = (zh: string, en: string) => props.chinese ? zh : en;
   const roots = signal<Root[] | null>(null);
   const listing = signal<Listing | null>(null);
   const name = signal("");
   const busy = signal(false);
-  const error = signal("");
+  const error = messageSignal(props.t);
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
   const disabled = () => busy() || props.disabled;
 
-  async function run(task: () => Promise<void>, failure: string) {
+  async function run(task: () => Promise<void>, failure: MessageRef) {
     if (!active() || busy()) return;
     busy.set(true);
     error.set("");
@@ -41,9 +41,9 @@ export function ComposerDirectoryBrowser(props: {
       if (!active()) return;
       const code = cause instanceof RpcError ? cause.code : undefined;
       error.set(code === -32008
-        ? label("选择工作目录需要配置权限或本机连接。", "Choosing a working directory requires config access or a local connection.")
+        ? { key: "chat.panel.directory_choosing_a_working_directory_requires_config", args: undefined }
         : code === -32600
-          ? label("此目录超出允许访问的范围。", "This folder is outside the allowed locations.")
+          ? { key: "chat.panel.directory_this_folder_is_outside_the_allowed", args: undefined }
           : failure);
     } finally {
       if (active()) busy.set(false);
@@ -57,7 +57,7 @@ export function ComposerDirectoryBrowser(props: {
     listing.set(result);
   }
 
-  const readFailed = () => label("无法读取目录。", "Could not read folders.");
+  const readFailed = (): MessageRef => ({ key: "chat.panel.directory_could_not_read_folders", args: undefined });
   function loadRoots() {
     return run(async () => {
       const result = await props.sdk.invoke("fs.allowed_roots") as { roots: Root[] } | null;
@@ -80,7 +80,7 @@ export function ComposerDirectoryBrowser(props: {
     if (!props.draft) {
       if (!create) return props.select({ action: "switch", path });
       if (/[/\\\x00-\x1f\x7f-\x9f]/.test(folderName) || folderName === "." || folderName === "..") {
-        error.set(label("请输入单个目录名。", "Enter a single folder name."));
+        error.set({ key: "chat.panel.directory_enter_a_single_folder_name", args: undefined });
         return;
       }
       const separator = path.startsWith("/") || path.includes("/") ? "/" : "\\";
@@ -97,8 +97,8 @@ export function ComposerDirectoryBrowser(props: {
       if (!project?.id || !project.name || !project.workspace_path) throw new Error("Invalid registered project");
       props.select({ action: "switch", path: project.workspace_path });
     }, create
-      ? label("无法创建目录。请确认名称有效且未被使用。", "Could not create the folder. Check that the name is valid and unused.")
-      : label("无法登记目录。", "Could not register the folder."));
+      ? { key: "chat.panel.directory_could_not_create_the_folder_check", args: undefined }
+      : { key: "chat.panel.directory_could_not_register_the_folder", args: undefined });
   }
 
   void loadRoots();
@@ -106,55 +106,55 @@ export function ComposerDirectoryBrowser(props: {
   return <View class="gap-1">
     <View class="flex-row items-center gap-2">
       <PanelAction class="self-start" disabled={busy()} onPress={props.back}
-        accessibilityLabel={label("返回工作目录选项", "Back to working directory choices")}>
-        <Text class="text-sm text-foreground">{label("返回", "Back")}</Text>
+        accessibilityLabel={props.t("chat.panel.directory_back_to_working_directory_choices")}>
+        <Text class="text-sm text-foreground">{props.t("chat.panel.directory_back")}</Text>
       </PanelAction>
       <Text class="text-xs font-medium text-foreground">{props.mode === "new"
-        ? label("新建空目录", "New blank") : label("使用现有目录", "Use an existing folder")}</Text>
+        ? props.t("chat.panel.directory_new_blank") : props.t("chat.panel.directory_use_an_existing_folder")}</Text>
     </View>
     <If when={listing()} else={
       <View class="gap-1">
         <Scroll class="max-h-40" scrollbar>
           <Each of={roots() ?? []}>
             {(root) => <ComposerChoice title={root().label}
-              accessibilityLabel={`${label("打开位置 ", "Open location ")}${root().label}`}
+              accessibilityLabel={`${props.t("chat.panel.directory_open_location")}${root().label}`}
               description={root().label === root().path ? undefined : root().path}
               disabled={disabled()} onPress={() => openFolder(root().path)} />}
           </Each>
         </Scroll>
         <If when={roots()?.length === 0}>
-          <Text class="text-xs text-muted-foreground">{label("没有允许浏览的位置。", "No allowed locations.")}</Text>
+          <Text class="text-xs text-muted-foreground">{props.t("chat.panel.directory_no_allowed_locations")}</Text>
         </If>
         <If when={roots() === null && !!error()}>
-          <PanelAction class="self-start" disabled={disabled()} onPress={() => void loadRoots()} label={label("重试", "Retry")} />
+          <PanelAction class="self-start" disabled={disabled()} onPress={() => void loadRoots()} label={props.t("chat.panel.plan_retry")} />
         </If>
       </View>
     }>{(folder) => <View class="gap-1">
       <Text class="text-xs text-muted-foreground">{folder().path}</Text>
       <View class="flex-row gap-1">
         <PanelAction class="self-start" disabled={disabled()} onPress={() => { listing.set(null); error.set(""); }}
-          label={label("允许的位置", "Allowed locations")} />
+          label={props.t("chat.panel.directory_allowed_locations")} />
         <If when={folder().parent}>{(parent) =>
           <PanelAction class="self-start" disabled={disabled()} onPress={() => openFolder(parent())}
-            label={label("上一级", "Parent folder")} />
+            label={props.t("chat.panel.directory_parent_folder")} />
         }</If>
       </View>
       <Scroll class="max-h-40" scrollbar>
         <Each of={folder().entries.filter((entry) => entry.is_dir)} key={(entry) => entry.path}>
           {(entry) => <ComposerChoice title={entry().name} disabled={disabled()}
-            accessibilityLabel={`${label("打开目录 ", "Open folder ")}${entry().name}`}
+            accessibilityLabel={`${props.t("chat.panel.directory_open_folder")}${entry().name}`}
             onPress={() => openFolder(entry().path)} />}
         </Each>
       </Scroll>
       <If when={props.mode === "new"}>
-        <PanelInput accessibilityLabel={label("目录名称", "Folder name")} placeholder={label("目录名称", "Folder name")}
+        <PanelInput accessibilityLabel={props.t("chat.panel.directory_folder_name")} placeholder={props.t("chat.panel.directory_folder_name")}
           disabled={disabled()} value={name()} onChange={({ value }) => name.set(value)} />
       </If>
       <PanelAction tone="primary" class="self-start" disabled={disabled() || (props.mode === "new" && !name().trim())} onPress={confirm}
-        label={props.mode !== "new" ? label("使用此目录", "Use this folder")
-          : props.draft ? label("创建目录", "Create folder") : label("检查目录", "Check folder")} />
+        label={props.mode !== "new" ? props.t("chat.panel.directory_use_this_folder")
+          : props.draft ? props.t("chat.panel.directory_create_folder") : props.t("chat.panel.directory_check_folder")} />
     </View>}</If>
-    <If when={busy()}><PanelStatus message={label("处理中…", "Working…")} /></If>
+    <If when={busy()}><PanelStatus message={props.t("chat.panel.directory_working")} /></If>
     <If when={error()}><PanelStatus error message={error()} /></If>
   </View>;
 }

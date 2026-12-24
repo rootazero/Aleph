@@ -1,3 +1,4 @@
+import { type Translator } from "../../i18n";
 import { Canvas, cleanup, signal, Text, View } from "nsh";
 import { PanelAction } from "../../ui";
 
@@ -32,6 +33,7 @@ export function previewPrice(y: number, scale: Range, preview: (price: string) =
 }
 
 export function TradeChart(props: {
+  t: Translator;
   bars: Bar[]; viewport: Viewport; lines: Line[]; limit: string; readOnly: boolean; series?: boolean;
   onViewport(next: Viewport): void; onLines(lines: Line[]): void; onPricePreview(price: string): void;
 }) {
@@ -59,17 +61,17 @@ export function TradeChart(props: {
   const zoom = (factor: number) => props.onViewport({ ...props.viewport, count: clamp(Math.round(props.viewport.count * factor), 2, 240) });
   return <View class="gap-1">
     <View class="flex-row flex-wrap gap-1">
-      <PanelAction label="历史" onPress={() => props.onViewport(pan(props.bars.length, props.viewport, -1))} />
-      <PanelAction label="最新" onPress={() => props.onViewport({ ...props.viewport, end: null })} />
-      <PanelAction label="放大" disabled={props.viewport.count <= 2} onPress={() => zoom(0.5)} /><PanelAction label="缩小" onPress={() => zoom(2)} />
-      <PanelAction label="平移" onPress={() => tool.set("pan")} />
-      <PanelAction label="十字光标" onPress={() => tool.set("inspect")} />
-      <If when={!props.series}><PanelAction label="画线" onPress={() => tool.set("line")} />
-      <PanelAction label="清线" disabled={!props.lines.length} onPress={() => props.onLines([])} />
-      <PanelAction label="拖限价" disabled={props.readOnly} onPress={() => tool.set("limit")} /></If>
+      <PanelAction label={props.t("chat.panel.trade_history")} onPress={() => props.onViewport(pan(props.bars.length, props.viewport, -1))} />
+      <PanelAction label={props.t("chat.panel.trade_latest")} onPress={() => props.onViewport({ ...props.viewport, end: null })} />
+      <PanelAction label={props.t("chat.panel.trade_zoom_in")} disabled={props.viewport.count <= 2} onPress={() => zoom(0.5)} /><PanelAction label={props.t("chat.panel.trade_zoom_out")} onPress={() => zoom(2)} />
+      <PanelAction label={props.t("chat.panel.trade_pan")} onPress={() => tool.set("pan")} />
+      <PanelAction label={props.t("chat.panel.trade_crosshair")} onPress={() => tool.set("inspect")} />
+      <If when={!props.series}><PanelAction label={props.t("chat.panel.trade_draw")} onPress={() => tool.set("line")} />
+      <PanelAction label={props.t("chat.panel.trade_clear")} disabled={!props.lines.length} onPress={() => props.onLines([])} />
+      <PanelAction label={props.t("chat.panel.trade_drag")} disabled={props.readOnly} onPress={() => tool.set("limit")} /></If>
     </View>
-    <Text class="text-xs text-muted-foreground">{props.viewport.end === null ? "跟随进度" : "历史视口"} · {{ pan: "平移", inspect: "十字光标", line: "画线", limit: "拖限价" }[tool()]}</Text>
-    <Canvas accessibilityLabel={props.series ? "数值图" : "模拟行情图"} style={{ height, width: "100%" }}
+    <Text class="text-xs text-muted-foreground">{props.viewport.end === null ? props.t("chat.panel.trade_follow") : props.t("chat.panel.trade_historical")} · {{ pan: props.t("chat.panel.trade_pan"), inspect: props.t("chat.panel.trade_crosshair"), line: props.t("chat.panel.trade_draw"), limit: props.t("chat.panel.trade_drag") }[tool()]}</Text>
+    <Canvas accessibilityLabel={props.series ? props.t("chat.panel.trade_series") : props.t("chat.panel.trade_chart")} style={{ height, width: "100%" }}
       onLayout={({ bounds }) => width.set(Math.max(1, bounds.size.width))}
       onStartShouldSetResponder={() => true} onResponderGrant={({ locationX: x, locationY: y }) => {
         const bars = visible();
@@ -121,7 +123,7 @@ export function TradeChart(props: {
         const limit = Number(props.limit);
         if (limit > 0 && Number.isFinite(limit)) { cx.fillStyle = "#ff00ff"; cx.fillRect(0, Math.round(y(limit)) - 3, w, 6); }
       }} />
-    <If when={cursor()}>{p => <Text class="text-xs text-muted-foreground">{props.series ? "光标数值" : "光标参考价"} ≈ {p().price.toFixed(8)}</Text>}</If>
-    <If when={focused()}>{bar => <Text class="text-xs text-foreground">{bar().timestamp} · {props.series ? bar().close : `开 ${bar().open} 高 ${bar().high} 低 ${bar().low} 收 ${bar().close} 量 ${bar().volume}`}</Text>}</If>
+    <If when={cursor()}>{p => <Text class="text-xs text-muted-foreground">{props.series ? props.t("chat.panel.trade_cursor_value") : props.t("chat.panel.trade_cursor_price")} ≈ {p().price.toFixed(8)}</Text>}</If>
+    <If when={focused()}>{bar => <Text class="text-xs text-foreground">{bar().timestamp} · {props.series ? bar().close : props.t("chat.panel.trade_bar", { open: String(bar().open), high: String(bar().high), low: String(bar().low), close: String(bar().close), volume: String(bar().volume) })}</Text>}</If>
   </View>;
 }

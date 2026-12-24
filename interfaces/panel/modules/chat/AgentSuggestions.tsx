@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { computed, effect, keymap, linkedSignal, List, Text, type ListRef } from "nsh";
 import { PanelAction } from "../../ui";
 
@@ -8,7 +9,7 @@ export function AgentSuggestions(props: {
   agents: () => AgentSuggestion[] | null;
   query: () => string;
   focused: () => boolean;
-  chinese: () => boolean;
+  t: Translator;
   dismiss(): void;
   select(agent: AgentSuggestion): void;
 }) {
@@ -43,9 +44,7 @@ export function AgentSuggestions(props: {
     return () => { cancel(); previous(); next(); accept(); };
   });
   const team = props.kind === "team";
-  const action = () => team ? (props.chinese() ? "点名" : "Mention") : (props.chinese() ? "切换到" : "Switch to");
-  const empty = () => team ? (props.chinese() ? "没有匹配的团队成员" : "No matching team members")
-    : (props.chinese() ? "没有匹配的 Agent" : "No matching agents");
+  const empty = () => team ? props.t("chat.panel.team_members_empty") : props.t("chat_controls.no_matching_agents");
   return <If when={props.agents()}>
     <List each={matches()} keyExtractor={(agent) => agent.id} ref={(ref) => { list = ref; }}
       style={{ height: Math.max(1, Math.min(4, matches().length)) * 30 }}
@@ -54,7 +53,9 @@ export function AgentSuggestions(props: {
         const display = () => member().name ? `${member().name} (@${member().id})` : `@${member().id}`;
         const active = () => activeMember()?.id === member().id;
         return <PanelAction tone="quiet" class="h-[30px] items-start justify-center px-2 selected:bg-sidebar-accent"
-          selected={active()} accessibilityState={{ selected: active() }} accessibilityLabel={`${action()} ${display()}`}
+          selected={active()} accessibilityState={{ selected: active() }}
+          accessibilityLabel={team ? props.t("chat.panel.team_mention", { member: display() })
+            : props.t("chat_controls.switch_to", { member: display() })}
           onPress={() => props.select(member())}><Text class="text-sm text-foreground">{display()}</Text></PanelAction>;
       }}
     </List>

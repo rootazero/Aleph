@@ -140,7 +140,10 @@ fn menu(options: &[ClarificationOption]) -> String {
         }
     }
     if options.len() > MAX_MENU_OPTIONS {
-        out.push_str(&format!("…and {} more\n", options.len() - MAX_MENU_OPTIONS));
+        out.push_str(&aleph_i18n::notifications::more_options(
+            crate::gateway::i18n::ui_locale().0,
+            &(options.len() - MAX_MENU_OPTIONS).to_string(),
+        ));
     }
     out
 }

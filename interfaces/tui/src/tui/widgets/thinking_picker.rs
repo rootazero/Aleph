@@ -14,7 +14,6 @@ use ratatui::{
     Frame,
 };
 use serde_json::{json, Value};
-use shared_ui_logic::transcript::Locale;
 
 #[derive(Debug, Default)]
 pub(crate) struct Picker {
@@ -387,21 +386,17 @@ pub(crate) fn mouse(p: &mut Picker, m: MouseEvent) -> bool {
     true
 }
 
-pub(crate) fn summary(v: &ThinkingView, locale: Locale) -> String {
+pub(crate) fn summary(v: &ThinkingView) -> String {
     let level = v.effective.as_deref().unwrap_or("—");
-    let reason = match (locale, v.reason.as_deref()) {
-        (_, None) => return level.into(),
-        (Locale::Zh, Some("output_limit")) => "输出限制",
-        (Locale::Zh, _) => "档位不可用",
-        (_, Some("output_limit")) => "output limit",
+    let reason = match v.reason.as_deref() {
+        None => return level.into(),
+        Some("output_limit") => "output limit",
         _ => "unavailable",
     };
     format!("{}→{level} ({reason})", v.requested)
 }
 
 pub(crate) fn render(frame: &mut Frame, s: &mut AppState, input: Rect) {
-    let locale = s.locale();
-    let zh = locale == Locale::Zh;
     let p = &mut s.thinking;
     if !p.open {
         return;
@@ -418,10 +413,10 @@ pub(crate) fn render(frame: &mut Frame, s: &mut AppState, input: Rect) {
     }
     let area = Rect::new(input.x, input.y - height, input.width.min(78), height);
     super::clear_overlay(frame, area);
-    let title = if zh { "推理" } else { "Reasoning" };
+    let title = "Reasoning";
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!(" {title} · {} ", summary(v, locale)));
+        .title(format!(" {title} · {} ", summary(v)));
     p.rows = block.inner(area);
     p.rows.height -= 1;
     p.first = (p.cursor + 1).saturating_sub(p.rows.height.into());
@@ -435,21 +430,15 @@ pub(crate) fn render(frame: &mut Frame, s: &mut AppState, input: Rect) {
         };
         let check = if current { "✓" } else { " " };
         let text = if i == 0 {
-            let follow = if zh { "跟随默认" } else { "Follow default" };
+            let follow = "Follow default";
             format!(
                 "{follow} · {}",
-                v.default_level
-                    .as_deref()
-                    .unwrap_or(if zh { "内置" } else { "builtin" })
+                v.default_level.as_deref().unwrap_or("builtin")
             )
         } else {
             let level = &v.choices[i - 1];
             let default = if Some(level) == v.default_level.as_ref() {
-                if zh {
-                    " 默认"
-                } else {
-                    " default"
-                }
+                " default"
             } else {
                 ""
             };
@@ -458,29 +447,22 @@ pub(crate) fn render(frame: &mut Frame, s: &mut AppState, input: Rect) {
                 .get(level)
                 .map(|v| format!(" · {v} tokens"))
                 .unwrap_or_default();
-            let (cn, en) = match level.as_str() {
-                "off" => ("关闭推理", "No extended reasoning"),
-                "minimal" => ("简短推理", "Brief"),
-                "low" => ("轻量推理", "Light"),
-                "medium" => ("均衡推理", "Balanced"),
-                "high" => ("深度推理", "Deep"),
-                "xhigh" => ("超高强度", "Extra high"),
-                "max" => ("最高强度", "Maximum"),
-                _ => ("", ""),
+            let description = match level.as_str() {
+                "off" => "No extended reasoning",
+                "minimal" => "Brief",
+                "low" => "Light",
+                "medium" => "Balanced",
+                "high" => "Deep",
+                "xhigh" => "Extra high",
+                "max" => "Maximum",
+                _ => "",
             };
             let effective = if Some(level) == v.effective.as_ref() && level != &v.requested {
-                if zh {
-                    " 生效"
-                } else {
-                    " effective"
-                }
+                " effective"
             } else {
                 ""
             };
-            format!(
-                "{level}{effective}{default}{budget} · {}",
-                if zh { cn } else { en }
-            )
+            format!("{level}{effective}{default}{budget} · {description}")
         };
         let mut line = Line::from(format!("{cursor} {check} {text}"));
         if i == p.cursor {
@@ -488,21 +470,9 @@ pub(crate) fn render(frame: &mut Frame, s: &mut AppState, input: Rect) {
         }
         lines.push(line);
     }
-    let enter = if zh {
-        "Enter 会话 · "
-    } else {
-        "Enter session · "
-    };
-    let save = if zh {
-        "Ctrl+S 设为默认"
-    } else {
-        "Ctrl+S set default"
-    };
-    let cancel = if zh {
-        "Esc/Ctrl+C 取消"
-    } else {
-        "Esc/Ctrl+C cancel"
-    };
+    let enter = "Enter session · ";
+    let save = "Ctrl+S set default";
+    let cancel = "Esc/Ctrl+C cancel";
     let footer = if let Some(message) = &p.error {
         message.clone()
     } else if v.can_save {
@@ -758,7 +728,7 @@ mod tests {
         v.reason = Some("level_unavailable".into());
         v.choices.pop();
         s.thinking.accept(v.clone());
-        assert!(summary(s.thinking.available().unwrap(), Locale::En).contains("high→low"));
+        assert!(summary(s.thinking.available().unwrap()).contains("high→low"));
         v.choices.clear();
         s.thinking.accept(v);
         assert!(s.thinking.available().is_none() && !s.thinking.open);
@@ -855,15 +825,8 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        if s.locale() == Locale::Zh {
-            // TestBackend pads the second cell of each wide glyph.
-            let text = contents.replace(' ', "");
-            assert!(text.contains("跟随默认"));
-            assert!(text.contains("high生效"));
-        } else {
-            assert!(contents.contains("Follow default"));
-            assert!(contents.contains("high effective"));
-        }
+        assert!(contents.contains("Follow default"));
+        assert!(contents.contains("high effective"));
         assert!(!contents.contains('✓'));
     }
 
@@ -884,10 +847,7 @@ mod tests {
                 .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let follows_default = match s.locale() {
-                Locale::Zh => lines.replace(' ', "").contains("跟随默认"),
-                Locale::En => lines.contains("Follow default"),
-            };
+            let follows_default = lines.contains("Follow default");
             assert!(
                 follows_default
                     && lines.contains("high")

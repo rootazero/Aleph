@@ -1471,15 +1471,15 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     await app.press("label:Open workspace");
     await app.waitFor("survey");
     await app.press("survey");
-    await app.waitFor("核对 · Go");
-    await app.press("核对 · Go");
-    await app.waitFor("确认发送");
-    await app.press("确认发送");
+    await app.waitFor("Review · Go");
+    await app.press("Review · Go");
+    await app.waitFor("Confirm send");
+    await app.press("Confirm send");
     await app.waitFor("Survey completed");
-    await app.waitFor("查询原请求结果");
+    await app.waitFor("Check original request");
     expect(app.count(message)).toBe(1);
     expect(app.shows("label:Stop")).toBe(scenario === "active");
-    const lookup = app.press("查询原请求结果");
+    const lookup = app.press("Check original request");
     try {
       // A driver wait can block on the same RPC that this test must release.
       if (scenario === "switched") await started;
@@ -1495,8 +1495,8 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     } finally { release(); }
     await lookup;
     if (scenario === "lookup failed") {
-      await app.waitFor("未查到原请求结果，请核对会话记录后再决定是否新提交");
-      expect(app.shows("查询原请求结果")).toBe(true);
+      await app.waitFor("Original result unavailable. Check the conversation before submitting again.");
+      expect(app.shows("Check original request")).toBe(true);
     } else if (scenario === "switched") {
       expect(app.value("label:Message")).toBe("other draft");
       expect(app.count(message)).toBe(0);
@@ -1504,7 +1504,7 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
       await app.press("label:Open chat Survey room");
       await app.waitFor("Survey completed");
     } else {
-      await app.waitFor("已发送到当前对话");
+      await app.waitFor("Sent to this conversation");
     }
     expect(app.count(message)).toBe(1);
     expect(app.shows("label:Stop")).toBe(scenario === "active");
@@ -1518,7 +1518,7 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
       expect(aborted).toBe("newer");
     }
     if (scenario === "refresh failed") {
-      expect(app.shows("查询原请求结果")).toBe(false);
+      expect(app.shows("Check original request")).toBe(false);
       expect(app.shows("History unavailable")).toBe(true);
     }
     if (scenario === "completed") {

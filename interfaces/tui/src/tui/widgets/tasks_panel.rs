@@ -1,5 +1,4 @@
 use aleph_protocol::plan::{PlanItemStatus, PlanSnapshot};
-use aleph_protocol::terminate::UiLocale;
 use ratatui::{
     layout::{Position, Rect},
     style::{Modifier, Style},
@@ -105,11 +104,7 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
         title,
     ));
     let button = if panel.expanded {
-        let label = match UiLocale::from_env() {
-            UiLocale::Zh => "收起",
-            UiLocale::En => "Collapse",
-        };
-        Some(Span::styled(label, title))
+        Some(Span::styled("Collapse", title))
     } else {
         if let Some(&active) = indices.first() {
             header.push_span("  ");

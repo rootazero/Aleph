@@ -256,6 +256,7 @@ impl NativeEnrollmentSelection {
 
     fn item(
         &self,
+        locale: aleph_i18n::Locale,
         window: Owner,
         refresh: impl Fn() + Clone + 'static,
         visible: impl Fn() -> bool + Clone + 'static,
@@ -273,7 +274,7 @@ impl NativeEnrollmentSelection {
         let selection = self.clone();
         let (review, _) = self.choice.as_ref()?;
         let action = review.action;
-        Some(review.item(move || {
+        Some(review.item(locale, move || {
             let Some(permit) = selection.take(visible()) else {
                 refresh();
                 return;
@@ -291,21 +292,21 @@ impl NativeEnrollmentSelection {
                     let message = match outcome {
                         Ok(Ok(generation)) => match action {
                             BindingAction::Enroll => {
-                                format!("Enrolled binding generation {generation}.")
+                                aleph_i18n::native::enrolled(locale, &generation.to_string())
                             }
                             BindingAction::Inspect => {
-                                format!("Current binding generation is {generation}.")
+                                aleph_i18n::native::current(locale, &generation.to_string())
                             }
                             BindingAction::Revoke { .. } => {
-                                format!("Revoked binding generation {generation}.")
+                                aleph_i18n::native::revoked(locale, &generation.to_string())
                             }
                         },
-                        _ => "Aleph could not confirm the binding result.".into(),
+                        _ => aleph_i18n::native::unconfirmed(locale),
                     };
                     let _ = nsh_base::alert_dialog()
-                        .title("Shell Authority")
+                        .title(aleph_i18n::native::authority(locale))
                         .description(message)
-                        .action("close", "OK")
+                        .action("close", aleph_i18n::native::ok(locale))
                         .show()
                         .await;
                 });
@@ -390,6 +391,7 @@ pub(crate) fn active_menu(
 }
 
 pub(crate) fn menu(
+    locale: aleph_i18n::Locale,
     window: Owner,
     selections: &[NativeEnrollmentSelection],
     publish: impl Fn(Vec<NativeEnrollmentSelection>) + Clone + 'static,
@@ -398,50 +400,50 @@ pub(crate) fn menu(
 ) -> Option<MenuItem> {
     let mut items: Vec<_> = selections
         .iter()
-        .filter_map(|selection| selection.item(window, refresh.clone(), visible.clone()))
+        .filter_map(|selection| selection.item(locale, window, refresh.clone(), visible.clone()))
         .collect();
     if let Some(old) = selections
         .first()
         .filter(|old| items.is_empty() && old.can_reopen())
         .cloned()
     {
-        items.push(MenuItem::new("Reopen local bindings").on_select(move || {
-            if !visible() {
-                return;
-            }
-            let Some(exchange) = old.take_reopen() else {
-                return;
-            };
-            refresh();
-            let visible = visible.clone();
-            let old = old.clone();
-            let publish = publish.clone();
-            let refresh = refresh.clone();
-            in_window(window, move || {
-                let result = blocking(exchange);
-                spawn(async move {
-                    let result = result.await;
-                    refresh();
-                    if !old.can_report(visible()) {
-                        return;
-                    }
-                    if let Ok(Ok(fresh)) = result {
-                        publish(fresh);
-                    } else {
-                        let _ = nsh_base::alert_dialog()
-                        .title("Shell Authority")
-                        .description(
-                            "Could not verify a fresh local connection. No action was replayed.",
-                        )
-                        .action("close", "OK")
-                        .show()
-                        .await;
-                    }
+        items.push(
+            MenuItem::new(aleph_i18n::native::reopen(locale)).on_select(move || {
+                if !visible() {
+                    return;
+                }
+                let Some(exchange) = old.take_reopen() else {
+                    return;
+                };
+                refresh();
+                let visible = visible.clone();
+                let old = old.clone();
+                let publish = publish.clone();
+                let refresh = refresh.clone();
+                in_window(window, move || {
+                    let result = blocking(exchange);
+                    spawn(async move {
+                        let result = result.await;
+                        refresh();
+                        if !old.can_report(visible()) {
+                            return;
+                        }
+                        if let Ok(Ok(fresh)) = result {
+                            publish(fresh);
+                        } else {
+                            let _ = nsh_base::alert_dialog()
+                                .title(aleph_i18n::native::authority(locale))
+                                .description(aleph_i18n::native::verify_failed(locale))
+                                .action("close", aleph_i18n::native::ok(locale))
+                                .show()
+                                .await;
+                        }
+                    });
                 });
-            });
-        }));
+            }),
+        );
     }
-    (!items.is_empty()).then(|| MenuItem::submenu("Shell Authority", items))
+    (!items.is_empty()).then(|| MenuItem::submenu(aleph_i18n::native::authority(locale), items))
 }
 
 fn in_window(owner: Owner, task: impl FnOnce()) {
@@ -507,53 +509,66 @@ impl Review {
         }
     }
 
-    fn item(&self, select: impl Fn() + 'static) -> MenuItem {
-        let verb = match self.action {
-            BindingAction::Enroll => "Enroll",
-            BindingAction::Inspect => "Inspect",
-            BindingAction::Revoke { .. } => "Revoke",
+    fn item(&self, locale: aleph_i18n::Locale, select: impl Fn() + 'static) -> MenuItem {
+        use aleph_i18n::native;
+        let (verb, binding) = match self.action {
+            BindingAction::Enroll => (native::enroll(locale), native::enroll_binding(locale)),
+            BindingAction::Inspect => (native::inspect(locale), native::inspect_binding(locale)),
+            BindingAction::Revoke { .. } => {
+                (native::revoke(locale), native::revoke_binding(locale))
+            }
         };
         let detail = |label: String| MenuItem::new(label).disabled(true);
         let mut items = vec![
-            detail(format!("Operator: {}", self.operator)),
-            detail(format!("Requester: {}", self.requester)),
-            detail(format!("Local OS account: {}", self.os_account)),
-            detail(format!("Local release SHA-256: {}", self.archive)),
+            detail(native::operator(locale, &self.operator)),
+            detail(native::requester(locale, &self.requester)),
+            detail(native::os_account(locale, &self.os_account)),
+            detail(native::archive(locale, &self.archive)),
         ];
         let purpose = match &self.purpose {
             EnrollmentPurpose::Install => {
-                items.push(detail("Purpose: Software installation".into()));
-                items.push(detail("Target: This desktop installation".into()));
-                "Software installation"
+                items.push(detail(native::install_purpose(locale)));
+                items.push(detail(native::install_target(locale)));
+                native::install(locale)
             }
             EnrollmentPurpose::Unlock { purpose } => {
-                items.push(detail("Purpose: Unlock protected credentials".into()));
-                items.push(detail(format!("Credential purpose: {purpose}")));
-                "Credential unlock"
+                items.push(detail(native::unlock_purpose(locale)));
+                items.push(detail(native::credential(locale, purpose)));
+                native::unlock(locale)
             }
             EnrollmentPurpose::Login {
                 host,
                 account,
                 scopes,
             } => {
-                items.push(detail("Purpose: Sign in to GitHub".into()));
-                items.push(detail(format!("Target: {account} at {host}")));
-                items.extend(scopes.iter().map(|scope| detail(format!("Scope: {scope}"))));
-                "GitHub sign-in"
+                items.push(detail(native::login_purpose(locale)));
+                items.push(detail(native::target(locale, account, host)));
+                items.extend(
+                    scopes
+                        .iter()
+                        .map(|scope| detail(native::scope(locale, scope))),
+                );
+                native::login(locale)
             }
         };
-        items.push(detail(format!(
-            "Provider generation: {}",
-            self.provider_generation
+        items.push(detail(native::provider_generation(
+            locale,
+            &self.provider_generation.to_string(),
         )));
         if let BindingAction::Revoke { binding_generation } = self.action {
-            items.push(detail(format!("Binding generation: {binding_generation}")));
+            items.push(detail(native::binding_generation(
+                locale,
+                &binding_generation.to_string(),
+            )));
         }
         items.extend([
             MenuItem::separator(),
-            MenuItem::new(format!("{verb} binding")).on_select(select),
+            MenuItem::new(binding).on_select(select),
         ]);
-        MenuItem::submenu(format!("{verb} · {} · {purpose}", self.requester), items)
+        MenuItem::submenu(
+            native::review(locale, &purpose, &self.requester, &verb),
+            items,
+        )
     }
 }
 

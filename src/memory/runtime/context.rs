@@ -32,6 +32,7 @@ where
         .try_with(|value| *value)
         .ok();
     let originator = turn_context::current_originator();
+    let delivery_locale = crate::gateway::i18n::current_delivery_locale();
     let fs = crate::tools::fs_scope::current();
     let role = caller_identity::current_caller_role();
     let user = caller_identity::current_caller_user();
@@ -56,6 +57,7 @@ where
         let future = optional_scope(&turn_context::TURN_SESSION_MODE, mode, future);
         let future = optional_scope(&turn_context::TURN_INLINE_SHELL, inline_shell, future);
         let future = turn_context::with_originator(originator, future);
+        let future = crate::gateway::i18n::with_delivery_locale(delivery_locale, future);
         let future = crate::tools::fs_scope::with_fs_scope(fs, future);
         let future = optional_scope(&context::SESSION_ID, session, future);
         let future = optional_scope(&context::EXEC_JUSTIFICATION, justification, future);

@@ -56,6 +56,23 @@ fn minimal_request(metadata: std::collections::HashMap<String, String>) -> RunRe
 }
 
 #[tokio::test]
+async fn run_loop_scopes_approval_language_to_the_stamped_request() {
+    use crate::gateway::i18n::{current_delivery_locale, Locale};
+    let request = minimal_request([("locale".into(), "en".into())].into());
+    let unstamped = minimal_request(Default::default());
+    with_request_scope(&request, async {
+        assert_eq!(current_delivery_locale(), Some(Locale::En));
+        with_request_scope(&unstamped, async {
+            assert_eq!(current_delivery_locale(), None);
+        })
+        .await;
+        assert_eq!(current_delivery_locale(), Some(Locale::En));
+    })
+    .await;
+    assert_eq!(current_delivery_locale(), None);
+}
+
+#[tokio::test]
 async fn run_loop_seeds_scope_from_request_metadata() {
     let mut metadata = std::collections::HashMap::new();
     crate::scope::stamp_metadata(

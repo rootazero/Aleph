@@ -4,7 +4,7 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, locale, pixelRatio, platform, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, pixelRatio, platform, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -34,6 +34,7 @@ import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
+import { MessageError, messageSignal, type MessageRef, type createPanelI18n } from "../i18n";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { desktopRail, railEdge } from "../ui/titleBandModel";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -112,7 +113,7 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
   envelope.voice_binding !== undefined && envelope.method === "voice.turn.capture"
     ? { timeout: VOICE_CAPTURE_HOST_TIMEOUT_MS } : undefined));
 
-export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "tools" }) {
+export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initialConnection?: unknown; welcome?: "chat" | "tools" }) {
   const welcome = signal(props.welcome);
   type FilterLocation = "module" | "settings" | "navigation";
   const mountedFilters = new Map<FilterLocation, () => boolean>();
@@ -167,11 +168,10 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   const traceWarnings = signal<string[]>([]);
   const publishAlerts = () => alerts.set(alertModel.visible() as SystemAlert[]);
   const view = signal<PanelView | null>(null);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.i18n.t);
   const settingsSection = signal<SettingsSection | null>(null);
-  const gatewayLanguage = signal<string | null>(null);
-  const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
-  const general = createGatewayGeneral(chinese, (language) => gatewayLanguage.set(language));
+  const i18n = props.i18n;
+  const general = createGatewayGeneral(i18n);
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
@@ -317,7 +317,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
     }
     const community = "community" in route ? PanelModel.communityKey(route.community) : undefined;
     if ("community" in route && !view()?.tabs.some((tab) => tab.key === community && tab.renderer === "dom" && tab.status === "enabled")) {
-      notice.set("The community module is unavailable.");
+      notice.set({ key: "shell.panel.the_community_module_is_unavailable", args: undefined });
       return false;
     }
     const target = "section" in route ? OVERVIEW
@@ -359,11 +359,11 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
     workspacePending.set(true);
     const current = () => loading === generation() && request === snapshotRequest && (!room || room.current());
     let next: unknown = null;
-    let failure: string | null = null;
+    let failure: MessageRef | null = null;
     try {
       next = await rpc("panel.capabilities.snapshot", {});
     } catch (error) {
-      failure = `Capabilities unavailable: ${(error as Error).message}`;
+      failure = { key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } };
     }
     if (!current()) return;
     const state = connection();
@@ -399,7 +399,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
       batch(() => {
         view.set(made);
         workspacePending.set(false);
-        notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
+        notice.set(failure ?? (made.projectionError ? { key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } } : ""));
         const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
         if (!navigated && (welcome() || (NATIVE_DESKTOP && stored == null)) && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
           access.navigate(CHAT);
@@ -460,7 +460,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
         storageKey = null;
         webRoute.set(null);
         view.set(null);
-        notice.set(null);
+        notice.set("");
         const section = settingsSection();
         const availableOffline = section === "all" || section === "appearance" || section === "shortcuts"
           || section === "network" || section === "workspaces";
@@ -495,17 +495,17 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
     void host.call("aleph.navigate", replace ? { ...route, replace: true } : route).then((response) => {
       if (generationAtNavigation !== generation()) return;
       const error = (response as { error?: { message?: string } } | null)?.error;
-      if (error) notice.set(error.message ?? "Web navigation failed");
+      if (error) notice.set(error.message ?? { key: "shell.panel.web_navigation_failed", args: undefined });
       else applyWebRoute(route);
     }, (error) => {
-      if (generationAtNavigation === generation()) notice.set(`Web navigation failed: ${(error as Error).message}`);
+      if (generationAtNavigation === generation()) notice.set({ key: "shell.panel.web_navigation_failed_reason", args: { reason: String((error as Error).message) } });
     });
   }
 
   const access: ShellAccess = {
     quitClient: async () => {
       if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
-        throw new Error(chinese() ? "请先保存或清空草稿。" : "Save or clear drafts before disconnecting.");
+        throw new MessageError(i18n.t, { key: "shell.panel.save_or_clear_drafts_before_disconnecting", args: undefined });
       }
       await disconnect(true);
     },
@@ -793,14 +793,14 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   };
 
   const appearance = appearanceController(NATIVE_DESKTOP, prefs, (next) => prefs.set(next),
-    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation, chinese);
+    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation);
   const keepPrefs = appearance.keep;
   const changeAppearance = appearance.change;
   const resetAppearance = () => changeAppearance();
 
   const themePicker = {
     scheme: () => prefs()?.appearance.scheme ?? "system" as const,
-    chinese,
+    t: i18n.t,
     select: (scheme: Prefs["appearance"]["scheme"]) => changeAppearance("scheme", scheme),
   };
 
@@ -992,8 +992,9 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
       if (answer?.error) throw new Error(answer.error.message);
     } catch (error) {
       if (current === generation()) {
-        const message = chinese() ? "无法断开 Gateway 连接" : "Could not disconnect from Gateway";
-        notice.set(error instanceof Error && error.message ? `${message} · ${error.message}` : message);
+        notice.set(error instanceof Error && error.message
+          ? { key: "shell.panel.could_not_disconnect_from_gateway_reason", args: { reason: String(error.message) } }
+          : { key: "shell.panel.could_not_disconnect_from_gateway", args: undefined });
       }
       if (propagate === true) throw error;
     }
@@ -1012,9 +1013,9 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
         },
       },
       platform.os === "web",
-      chinese(),
+      i18n.t,
     ),
-    ...menuCommands(view(), openModule),
+    ...menuCommands(i18n.t, view(), openModule),
     ...moduleCommands(),
   ]);
   // Keys resolve over the live commands and the module commands seen
@@ -1091,7 +1092,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
             JSON.stringify(made.workspace) !== JSON.stringify(current.workspace)) {
           snapshot = next;
           view.set(made);
-          if (made.projectionError) notice.set(`Capabilities rejected: ${made.projectionError}`);
+          if (made.projectionError) notice.set({ key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } });
         }
       } catch (error) {
         if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
@@ -1099,7 +1100,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
         if (!current || current.layout.active !== selected.slot.key) return;
         snapshot = null;
         view.set(project(null, current.stored));
-        notice.set(`Capabilities unavailable: ${(error as Error).message}`);
+        notice.set({ key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } });
       }
       if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
     };
@@ -1182,7 +1183,6 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   const belowHeader = () => localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice());
   const desktopChatControls = {
     belowHeader,
-    chinese,
     showSidebar: sidebarOpen,
     cancelSidebarAutoFocus,
     toggleSidebar: () => sidebarOpen.update((open) => !open),
@@ -1195,14 +1195,14 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   };
   const toggleBandSidebar = () => (chatSidebarToggle ?? desktopChatControls.toggleSidebar)();
   const currentSidebarLabel = () => {
-    if (settingsOpen()) return chinese() ? "设置" : "Settings";
+    if (settingsOpen()) return i18n.t("shell.panel.settings");
     const active = view()?.layout.active;
-    return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
+    return active && active !== CHAT ? tabLabel(view(), active, i18n.t) : undefined;
   };
   watchWindowChrome();
   reportWindowScheme(colorScheme);
   const sidebarToggleLabel = () => sidebarOpen()
-    ? (chinese() ? "隐藏侧栏" : "Hide sidebar") : (chinese() ? "显示侧栏" : "Show sidebar");
+    ? (i18n.t("shell.panel.hide_sidebar")) : (i18n.t("shell.panel.show_sidebar"));
   return (
     <If when={prefs()} else={<View class="flex-1 bg-background" />}>
       {(current) => (
@@ -1226,25 +1226,25 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
             </If>}
             right={<>
               <If when={!touchLayout() && !readerMode()}>
-                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
+                <WorkbenchAlertsButton t={i18n.t} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
                   buttonRef={(ref) => { bandAlertsTrigger = ref; }} pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
               </If>
               {/* Key the button by its claim so a new owner receives the focus ref. */}
               <Each of={[bandWorkspace()].filter((workspace) => workspace !== null)}>
-                {(workspace) => <WorkspaceToggle icon open={workspace().open()} chinese={chinese()}
+                {(workspace) => <WorkspaceToggle icon open={workspace().open()} t={i18n.t}
                   onPress={workspace().toggle} buttonRef={workspace().buttonRef} unread={workspace().unread()}
                   openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
               </Each>
             </>}
           />
           <If when={showWorkbenchSidebar() || edge() > 0}>
-            <ChatSidebar rail={rail()} edge={edge()} view={view} chinese={chinese} density={() => current().density}
+            <ChatSidebar rail={rail()} edge={edge()} view={view} t={i18n.t} density={() => current().density}
               update={desktopUpdate} navigate={openModule}
               identity={() => <Each of={connection().state === "connected" ? [generation()] : []} key={epoch => epoch}>
                 {epoch => {
                   const sdk = createSdk("shell:identity", epoch(), access);
                   cleanup(() => sdk.dispose());
-                  return <SidebarIdentity sdk={sdk} chinese={chinese} />;
+                  return <SidebarIdentity sdk={sdk} t={i18n.t} />;
                 }}
               </Each>}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
@@ -1256,14 +1256,14 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
                 <If when={terminalSelected() ? null : activeModuleSidebar()} else={
                   <If when={!dashboardSelected()}>
                     <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                      density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter}
+                      density={() => current().density} t={i18n.t} onOpen={openModule} registerFilterFocus={navigationFilter}
                       activeChildren={terminalSidebar} />
                   </If>
                 }>
                   {(content) => content().render()}
                 </If>
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
+                <SettingsSidebar section={() => settingsSection() ?? "all"} t={i18n.t} select={selectSettingsSection}
                   density={() => current().density} registerFilterFocus={settingsFilter} />
               </If>
             </ChatSidebar>
@@ -1279,7 +1279,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
               compactActions={chatSelected() && !touchLayout() ? chatSidebarContent()?.compactActions : undefined}
               activeChildren={terminalSidebar}
               density={() => current().density}
-              chinese={chinese}
+              t={i18n.t}
               onOpen={openModule}
               registerFilterFocus={navigationFilter}
               onSettings={toggleSettings}
@@ -1292,14 +1292,14 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
           </If>
           <PaneFrame role="main" column flush={DESKTOP_WORKBENCH && !touchLayout()} testID="panel-main-pane"
             onLayout={({ bounds }) => mainLeft.set(bounds.origin.x)}>
-            <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
+            <LocalRestartNotice restart={localRestart} t={i18n.t} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
             <If
               when={settingsOpen()}
               else={
-                <If when={connection().state === "connected"} else={<Offline connection={connection} chinese={chinese} />}>
+                <If when={connection().state === "connected"} else={<Offline connection={connection} t={i18n.t} />}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
@@ -1314,10 +1314,10 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
                           else workbenchSidebarContent.update((current) => current === previous ? null : current);
                         };
                         cleanup(() => { setSidebarContent(null); sdk.dispose(); });
-                        return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
+                        return <ModuleSlot t={i18n.t} slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           voiceAvailable={() => view()?.voiceAvailable === true}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
+                          density={() => current().density} traceAlertCount={() => traceWarnings().length}
                           clearTraceAlerts={() => traceWarnings.set([])}
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
@@ -1355,10 +1355,9 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
             >
               <Each of={[{ section: settingsSection() ?? "all", generation: generation(), connected: connection().state === "connected" }]}
                 key={(item) => `${item.section}:${item.generation}:${item.connected}`}>
-                {(item) => <Settings
+                {(item) => <Settings t={i18n.t}
                 section={() => item().section}
                 belowHeader={belowHeader()}
-                chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
                 registerFilterFocus={settingsFilter}
                 openSection={selectSettingsSection}
@@ -1414,7 +1413,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
             </If>
           </PaneFrame>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} chinese={chinese} density={() => current().density} navigate={openModule}
+            <MoreDrawer view={view} t={i18n.t} density={() => current().density} navigate={openModule}
               settingsOpen={settingsOpen} openSettings={() => { if (settingsOpen()) closeMore(); else setSettingsOpen(true); }}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount}
               alertCount={alertCount} close={closeMore} />
@@ -1422,7 +1421,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
               <Each of={[state()]} key={(item) => item.generation}>
-                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
+                {(item) => <PhoneAlerts t={i18n.t} approvals={item().approvals} sdk={item().sdk} alerts={alerts}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
                   back={wideWorkbench() ? undefined : backFromAlerts}
@@ -1439,10 +1438,10 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
 // Only live slots mount (`PanelModel` never makes an unavailable tab active);
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
+  t: import("../i18n").Translator;
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   voiceAvailable: () => boolean;
   revision: number; projectGeneration: number;
-  chinese: () => boolean;
   density: () => Prefs["density"];
   traceAlertCount: () => number;
   clearTraceAlerts: () => void;
@@ -1472,28 +1471,28 @@ function ModuleSlot(props: {
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
-    if (!tab?.integrity) return <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
+    if (!tab?.integrity) return <Unavailable title={props.t("startup.module_unavailable", { title: tab?.label ?? slot.key })} detail={props.t("startup.missing_source")} />;
     if (platform.os === "web") {
-      return <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration}
+      return <CommunityModule t={props.t} tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration}
         appearance={props.appearance} fontFactor={props.fontFactor} />;
     }
     const path = `/panel/${tab.key.replace(":", "/")}`;
     return <View class="gap-3 p-4">
       <Text class="text-lg font-semibold">{tab.label}</Text>
-      <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
+      <BrowserPanelButton t={props.t} sdk={sdk} path={path} label={props.t("startup.open_community")} />
     </View>;
   }
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
-    ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
+    ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.t)}>{content}</PanelWorkspace>
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
+      return workspace(<Overview t={props.t} sdk={sdk} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:chat":
-      return <Chat sdk={sdk} chinese={props.chinese} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
+      return <Chat t={props.t} sdk={sdk} welcome={props.welcome} dismissWelcome={props.dismissWelcome} openProviderSettings={props.openProviderSettings} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         voiceAvailable={props.voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
@@ -1501,55 +1500,56 @@ function ModuleSlot(props: {
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return workspace(<Agents sdk={sdk} density={props.density} chinese={props.chinese} navigate={props.navigateAgent}
+      return workspace(<Agents sdk={sdk} density={props.density} t={props.t} navigate={props.navigateAgent}
         setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
           const route = props.route();
           return route && "module" in route && route.module === "aleph:agents" ? route : null;
         } : undefined} />);
     case "aleph:teams":
-      return workspace(<Teams sdk={sdk} density={props.density} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
+      return workspace(<Teams sdk={sdk} density={props.density} t={props.t} setSidebarContent={props.setSidebarContent} />);
     case "aleph:projects":
-      return workspace(<Projects sdk={sdk} density={props.density} chinese={props.chinese} chatAvailable={props.chatAvailable}
+      return workspace(<Projects sdk={sdk} density={props.density} t={props.t} chatAvailable={props.chatAvailable}
         setSidebarContent={props.setSidebarContent}
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
-          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
+          return <Chat t={props.t} sdk={roomSdk} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
         }} />);
     case TERMINAL:
-      return workspace(<Terminal sdk={sdk} density={props.density} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
+      return workspace(<Terminal sdk={sdk} density={props.density} t={props.t} setSidebarContent={props.setSidebarContent} />);
     case "aleph:memory-nebula":
-      return <MemoryNebula sdk={sdk} density={props.density} route={props.route} chinese={props.chinese}
+      return <MemoryNebula sdk={sdk} density={props.density} route={props.route} t={props.t}
         registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setSidebarContent}
         openMemorySettings={props.openMemorySettings} batchScope={props.memoryBatchScopes}
         canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}
         canDeleteRaw={() => props.tab?.permissions.includes("memory.delete") === true} />;
     default:
-      return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
+      return <Unavailable title={props.t("startup.module_unavailable", { title: slot.key })} detail={props.t("startup.missing_renderer")} />;
   }
 }
 
 function Unavailable(props: { title: string; detail: string }) {
   return (
     <View class="flex-1 items-center justify-center gap-2 p-6">
-      <Text class="text-foreground">{props.title} is unavailable</Text>
+      <Text class="text-foreground">{props.title}</Text>
       <Text class="text-muted-foreground">{props.detail}</Text>
     </View>
   );
 }
 
-const OFFLINE_LABELS: Record<ConnectionState["state"], readonly [string, string]> = {
-  connecting: ["Connecting to Aleph…", "正在连接 Aleph…"],
-  connected: ["Connected", "已连接"],
-  disconnected: ["Disconnected from Aleph", "已断开 Aleph 连接"],
-  unavailable: ["Aleph is not reachable from here", "无法连接 Aleph"],
-};
-
-function Offline(props: { connection: () => ConnectionState; chinese: () => boolean }) {
-  const { connection } = props;
+function Offline(props: { connection: () => ConnectionState; t: import("../i18n").Translator }) {
+  const { connection, t } = props;
+  const status = () => {
+    switch (connection().state) {
+      case "connecting": return t("startup.connecting");
+      case "connected": return t("startup.connected");
+      case "disconnected": return t("startup.disconnected");
+      case "unavailable": return t("startup.unavailable");
+    }
+  };
   const pairManually = signal(false);
   const reconnecting = signal(false);
   const reconnect = async () => {
@@ -1569,12 +1569,12 @@ function Offline(props: { connection: () => ConnectionState; chinese: () => bool
     }
   };
   return (
-    <If when={!connection().pairing && !pairManually()} else={<PairingForm remote={connection().token_authorization === true} skipStored={pairManually} />}>
+    <If when={!connection().pairing && !pairManually()} else={<PairingForm t={t} remote={connection().token_authorization === true} skipStored={pairManually} />}>
       <View class="flex-1 items-center justify-center gap-3 p-6">
-        <Text class="text-foreground">{OFFLINE_LABELS[connection().state][props.chinese() ? 1 : 0]}</Text>
+        <Text class="text-foreground">{status()}</Text>
         <If when={connection().state === "disconnected" && host.available()}>
-          <Button onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
-            <Text class="text-primary-foreground">{props.chinese() ? "重新连接" : "Reconnect"}</Text>
+          <Button accessibilityLabel={t("common.reconnect")} onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
+            <Text class="text-primary-foreground">{t("common.reconnect")}</Text>
           </Button>
         </If>
       </View>

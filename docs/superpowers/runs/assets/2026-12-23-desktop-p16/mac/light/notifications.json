@@ -1,0 +1,52 @@
+{
+  "onscreen": true,
+  "rows": [
+    {
+      "bounds": [
+        368,
+        752,
+        554.5,
+        22
+      ],
+      "labels": [
+        "消息",
+        "12"
+      ],
+      "role": "AXTextArea"
+    },
+    {
+      "labels": [
+        "通知"
+      ],
+      "role": "AXButton",
+      "bounds": [
+        1136,
+        3,
+        28,
+        28
+      ]
+    },
+    {
+      "bounds": [
+        747,
+        321.5,
+        28,
+        28
+      ],
+      "role": "AXButton",
+      "labels": [
+        "Close alerts"
+      ]
+    }
+  ],
+  "height": 815,
+  "executable": "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-p16/target/release/aleph-nsh-shell",
+  "pid": 4549,
+  "name": "Aleph",
+  "origin": [
+    226,
+    45
+  ],
+  "id": 75260,
+  "width": 1200
+}

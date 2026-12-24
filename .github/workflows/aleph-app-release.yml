@@ -29,6 +29,13 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: extractions/setup-just@v3
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check generated translations and language contracts
+        run: just i18n-check
       - name: Verify the NSH Web package transform
         run: python3 -m unittest discover -s scripts/tests -p test_patch_nsh_web_nonce.py
       - name: Verify development companion staging
@@ -79,6 +86,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 

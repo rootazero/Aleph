@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelStatus } from "../../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
@@ -15,6 +16,7 @@ type CanvasRow = {
 export type CanvasTitleDraft = { row: CanvasRow | null; title: string };
 
 export function CanvasLibrary(props: {
+  t: Translator;
   draft(): CanvasTitleDraft | null;
   setDraft(value: CanvasTitleDraft | null): void;
   sdk: PanelSdk;
@@ -40,7 +42,7 @@ export function CanvasLibrary(props: {
   const editor = signal<CanvasTitleDraft | null>(null);
   const busy = signal(false);
   const loaded = signal(false);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.t);
   let mounted = true;
   const active = () => mounted && props.sdk.active();
   cleanup(() => { mounted = false; });
@@ -89,14 +91,14 @@ export function CanvasLibrary(props: {
         rows.set([]);
         setEditor(null);
       }
-      notice.set(saved ? "The change was saved. Refresh to load the updated library." : "Could not load the Canvas library.");
+      notice.set(saved ? { key: "chat.panel.canvas_saved", args: undefined } : { key: "chat.panel.canvas_load_failed", args: undefined });
     }
   }
 
   async function reload() {
     if (!active() || busy()) return;
     busy.set(true);
-    notice.set(null);
+    notice.set("");
     try {
       await refresh();
     } finally {
@@ -106,7 +108,7 @@ export function CanvasLibrary(props: {
 
   function edit(row: CanvasRow | null, title = row?.title ?? "") {
     setEditor({ row, title });
-    if (loaded()) notice.set(null);
+    if (loaded()) notice.set("");
   }
 
   async function select(id: string) {
@@ -119,7 +121,7 @@ export function CanvasLibrary(props: {
     } catch {
       if (active()) {
         loaded.set(false);
-        notice.set("Could not confirm the link. Refresh the library before retrying.");
+        notice.set({ key: "chat.panel.canvas_link_unconfirmed", args: undefined });
       }
     } finally {
       if (active()) busy.set(false);
@@ -131,7 +133,7 @@ export function CanvasLibrary(props: {
     const value = draft?.title.trim();
     if (!active() || busy() || !writable() || !loaded() || conflict() || !draft || !value) return;
     busy.set(true);
-    notice.set(null);
+    notice.set("");
     // A pending create has no revision guard and must not be offered again on remount.
     if (!draft.row) props.setDraft(null);
     const current = () => active() && props.draft() === (draft.row ? draft : null);
@@ -163,7 +165,7 @@ export function CanvasLibrary(props: {
         loaded.set(false);
         if (denied(failure)) rows.set([]);
         if (!draft.row || denied(failure)) setEditor(null);
-        notice.set("The change could not be confirmed. Refresh the library before retrying.");
+        notice.set({ key: "chat.panel.canvas_unconfirmed", args: undefined });
       }
     } finally {
       if (active()) busy.set(false);
@@ -178,27 +180,27 @@ export function CanvasLibrary(props: {
       <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={session && writable()}><PanelAction disabled={busy() || !!editor()} onPress={() => importing.set(!importing())}
-          label={importing() ? "Session designs" : "Link existing canvas"} /></If>
-        <PanelAction disabled={busy() || (loaded() && !!editor())} onPress={() => void reload()} label="Refresh canvases" />
-        <PanelAction disabled={busy() || !loaded() || !writable() || !!editor()} onPress={() => edit(null)} label={session ? "New design draft" : "New canvas"} />
+          label={importing() ? props.t("chat.panel.canvas_session_designs") : props.t("chat.panel.canvas_link")} /></If>
+        <PanelAction disabled={busy() || (loaded() && !!editor())} onPress={() => void reload()} label={props.t("chat.panel.canvas_refresh")} />
+        <PanelAction disabled={busy() || !loaded() || !writable() || !!editor()} onPress={() => edit(null)} label={session ? props.t("chat.panel.canvas_new_design") : props.t("chat.panel.canvas_new_canvas")} />
       </View>
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={editor()}>
         <PanelSection>
           <If when={conflict()}>{current => <View class="gap-2">
             <PanelStatus message={`Current title: ${current().title}`} />
-            <Text>This canvas changed. Review its current title before saving your draft.</Text>
-            <PanelAction disabled={busy()} onPress={() => edit(current(), editor()!.title)} label="Use current revision" />
+            <Text>{props.t("chat.panel.canvas_changed")}</Text>
+            <PanelAction disabled={busy()} onPress={() => edit(current(), editor()!.title)} label={props.t("chat.panel.canvas_use_current")} />
           </View>}</If>
-          <PanelInput accessibilityLabel="Canvas title" value={editor()?.title ?? ""} disabled={busy()}
+          <PanelInput accessibilityLabel={props.t("chat.panel.canvas_title")} value={editor()?.title ?? ""} disabled={busy()}
             onChange={({ value }) => edit(editor()?.row ?? null, value)} />
           <View class="flex-row gap-2">
-            <PanelAction disabled={busy() || !loaded() || !writable() || !!conflict() || !editor()?.title.trim()} onPress={() => void save()} label="Save canvas title" />
-            <PanelAction disabled={busy()} onPress={() => setEditor(null)} label="Cancel" />
+            <PanelAction disabled={busy() || !loaded() || !writable() || !!conflict() || !editor()?.title.trim()} onPress={() => void save()} label={props.t("chat.panel.canvas_save_title")} />
+            <PanelAction disabled={busy()} onPress={() => setEditor(null)} label={props.t("common.cancel")} />
           </View>
         </PanelSection>
       </If>
-      <If when={loaded() && visibleRows().length === 0}><PanelEmpty text="No canvases" /></If>
+      <If when={loaded() && visibleRows().length === 0}><PanelEmpty text={props.t("chat.panel.canvas_empty")} /></If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
           <Each of={visibleRows()} key={(row) => row.id}>
@@ -207,10 +209,10 @@ export function CanvasLibrary(props: {
                 <View class="flex-row flex-wrap items-center gap-2">
                 <Text class="text-sm text-foreground">{row().title}</Text>
                 <PanelMeta numeric>{`${row().shape_count} shapes`}</PanelMeta>
-                <PanelAction accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
-                  onPress={() => void select(row().id)} label={session && !linked().has(row().id) ? "Link to this session" : "Open"} />
-                <If when={!session}><PanelAction accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
-                  onPress={() => edit(row())} label="Rename" /></If>
+                <PanelAction accessibilityLabel={props.t("chat.panel.canvas_open_title", { title: String(row().title) })} disabled={busy() || !loaded() || !!editor()}
+                  onPress={() => void select(row().id)} label={session && !linked().has(row().id) ? props.t("chat.panel.canvas_link_session") : props.t("chat.panel.canvas_open")} />
+                <If when={!session}><PanelAction accessibilityLabel={props.t("chat.panel.canvas_rename_title", { title: String(row().title) })} disabled={busy() || !loaded() || !!editor()}
+                  onPress={() => edit(row())} label={props.t("chat.panel.canvas_rename")} /></If>
                 </View>
               </PanelSection>
             )}
@@ -221,7 +223,7 @@ export function CanvasLibrary(props: {
       <Each of={[opened()].filter((id): id is string => id !== null)}>
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
-            <CanvasEditor intent={session ? "design" : "canvas"} designInstance={props.designInstance}
+            <CanvasEditor t={props.t} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
               readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
           </View>

@@ -362,7 +362,10 @@ pub(in crate::commands::start) async fn initialize_channels(
         match get_data_dir() {
             Ok(dir) => {
                 let db_path = dir.join("delivery.db");
-                match DeliveryStore::open(&db_path, delivery_cfg) {
+                match DeliveryStore::open(&db_path, delivery_cfg).and_then(|store| {
+                    store.restore_locales(app_config.general.language.as_deref())?;
+                    Ok(store)
+                }) {
                     Ok(store) => Some(std::sync::Arc::new(store)),
                     Err(e) => {
                         tracing::warn!(

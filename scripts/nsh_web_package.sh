@@ -7,6 +7,7 @@ if (( $# > 1 )) || [[ ${1:-} != "" && $1 != --stage-core ]]; then
 fi
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+node tools/i18n/generate.mjs --check
 panel=interfaces/panel
 host=$(rustc -vV | awk '/^host: / {print $2}')
 python_cmd=python3

@@ -83,3 +83,16 @@ test("appearance_config keeps font controls within a narrow column", async () =>
     expect(box.x + box.width).toBeLessThan(281);
   }
 });
+
+test("i18n_appearance_switch keeps a font draft and the selected size", async () => {
+  const app = await fixture();
+  await app.type("label:Font family", "Example Font");
+  await app.press("中文");
+  await app.waitFor("label:界面字体");
+  expect(app.value("label:界面字体")).toBe("Example Font");
+  await app.press("id:Text size large");
+  await app.waitFor("大 ✓");
+  await app.press("English");
+  await app.waitFor("Large ✓");
+  expect(app.value("label:Font family")).toBe("Example Font");
+});

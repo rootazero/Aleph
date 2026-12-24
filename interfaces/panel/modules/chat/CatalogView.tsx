@@ -1,3 +1,4 @@
+import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
 import { cleanup, Clipboard, effect, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelInput } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
@@ -58,7 +59,7 @@ export function catalogDraft(initial: Surface, changed?: (ops: CatalogOp[]) => v
       busy.set(true);
       try {
         const current = await check();
-        if (seen !== preview() || JSON.stringify(current) !== JSON.stringify(seen)) throw new Error("确认已失效，请重新核对");
+        if (seen !== preview() || JSON.stringify(current) !== JSON.stringify(seen)) throw new Error("stale catalog confirmation");
         invalidate();
         await dispatch(current);
       } finally { invalidate(); busy.set(false); }
@@ -67,7 +68,7 @@ export function catalogDraft(initial: Surface, changed?: (ops: CatalogOp[]) => v
 }
 
 type Draft = ReturnType<typeof catalogDraft>;
-function SourceView(props: { component: Extract<Component, { reference: string }>; surface: Surface; sources: Read["sources"]; readOnly: boolean; refresh(id: string, revision: string): void }) {
+function SourceView(props: { t: Translator; component: Extract<Component, { reference: string }>; surface: Surface; sources: Read["sources"]; readOnly: boolean; refresh(id: string, revision: string): void }) {
   const ref = () => props.surface.references.find(r => r.id === props.component.reference)!;
   const rows = () => visibleRows(ref(), props.sources.find(s => s.id === ref().id));
   const next = signal("");
@@ -82,25 +83,25 @@ function SourceView(props: { component: Extract<Component, { reference: string }
   const symbol = () => symbols().includes(selected()) ? selected() : symbols()[0];
   function Chart() {
     const viewport = signal<Viewport>({ end: null, count: 30 });
-    return <TradeChart series={true} bars={series().filter(bar => bar.symbol === symbol())} viewport={viewport()} lines={[]} limit="" readOnly={true}
+    return <TradeChart t={props.t} series={true} bars={series().filter(bar => bar.symbol === symbol())} viewport={viewport()} lines={[]} limit="" readOnly={true}
       onViewport={v => viewport.set(v)} onLines={() => {}} onPricePreview={() => {}} />;
   }
   return <View class="gap-1">
-    <Text class="text-xs text-muted-foreground">{ref().key.id} · v{ref().revision}</Text>
+    <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_version", { id: String(ref().key.id), revision: String(ref().revision) })}</Text>
     <If when={!ref().available}>
-      <Text class="text-foreground">来源权限或版本已变化，数据已隐藏</Text>
+      <Text class="text-foreground">{props.t("chat.panel.catalog_hidden")}</Text>
       <If when={!props.readOnly}>
-        <PanelInput accessibilityLabel="来源新版本" placeholder="输入要采用的版本号" value={next()} onChange={({value}) => next.set(value)} />
-        <PanelAction label="采用指定版本" disabled={!/^[1-9]\d*$/.test(next())} onPress={() => props.refresh(ref().id, next())} />
+        <PanelInput accessibilityLabel={props.t("chat.panel.catalog_revision")} placeholder={props.t("chat.panel.catalog_enter_version")} value={next()} onChange={({value}) => next.set(value)} />
+        <PanelAction label={props.t("chat.panel.catalog_use_version")} disabled={!/^[1-9]\d*$/.test(next())} onPress={() => props.refresh(ref().id, next())} />
       </If>
     </If>
-    <If when={ref().available && !rows().length}><Text class="text-muted-foreground">暂无可见数据</Text></If>
+    <If when={ref().available && !rows().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_no_data")}</Text></If>
     <If when={rows().length > 0}>
-      <Text class="text-xs text-muted-foreground">预览最多 50 行、8 列，每格 128 字</Text>
+      <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_limit")}</Text>
       <If when={props.component.type === "chart"}>
-        <Text class="text-xs text-muted-foreground">{series().length ? "末列数值" : "末列没有可绘制的数值"}</Text>
+        <Text class="text-xs text-muted-foreground">{series().length ? props.t("chat.panel.catalog_last") : props.t("chat.panel.catalog_empty_chart")}</Text>
         <If when={ref().key.kind === "simulation" && series().length > 0}>
-          <Text class="text-foreground">当前标的 {symbol()}</Text>
+          <Text class="text-foreground">{props.t("chat.panel.catalog_symbol", { symbol: String(symbol()) })}</Text>
           <View class="flex-row flex-wrap gap-1">
             <Each of={symbols()} key={s => s}>{s => <PanelAction label={s()} onPress={() => selected.set(s())} />}</Each>
           </View>
@@ -118,7 +119,7 @@ function SourceView(props: { component: Extract<Component, { reference: string }
   </View>;
 }
 
-export function CatalogView(props: { surface: Surface; draft: Draft; readOnly: boolean; onReview(id: string): void;
+export function CatalogView(props: { t: Translator; surface: Surface; draft: Draft; readOnly: boolean; onReview(id: string): void;
   sources: Read["sources"]; refresh(id: string, revision: string): void }) {
   const draft = props.draft;
   const locked = () => props.readOnly || !props.surface.complete || draft.busy();
@@ -133,31 +134,31 @@ export function CatalogView(props: { surface: Surface; draft: Draft; readOnly: b
       case "design_selection": return <View class="flex-row flex-wrap gap-1">
         <Each of={c.options}>{option => <PanelAction label={(draft.inputs()[c.id] === option() ? "✓ " : "") + option()}
           disabled={locked()} onPress={() => draft.input(c.id, option())} />}</Each></View>;
-      case "table": case "chart": return <SourceView component={c} surface={props.surface} sources={props.sources} readOnly={locked()} refresh={props.refresh} />;
-      case "button": return <PanelAction label={"核对 · " + c.label} disabled={locked() || draft.dirty() || props.surface.references.some(r => !r.available)} onPress={() => props.onReview(c.id)} />;
+      case "table": case "chart": return <SourceView t={props.t} component={c} surface={props.surface} sources={props.sources} readOnly={locked()} refresh={props.refresh} />;
+      case "button": return <PanelAction label={props.t("chat.panel.catalog_review", { label: String(c.label) })} disabled={locked() || draft.dirty() || props.surface.references.some(r => !r.available)} onPress={() => props.onReview(c.id)} />;
     }
   }
   return <View class="gap-3">
-    <Text class="font-bold text-foreground">{props.surface.surface_kind === "form" ? "表单" : "仪表盘"}{props.surface.complete ? "" : " · 生成中，暂不可操作"}</Text>
-    <If when={!draft.layout().length}><Text class="text-muted-foreground">暂无内容</Text></If>
+    <Text class="font-bold text-foreground">{props.surface.surface_kind === "form" ? props.t("chat.panel.catalog_form") : props.t("chat.panel.catalog_dashboard")}{props.surface.complete ? "" : props.t("chat.panel.catalog_generating")}</Text>
+    <If when={!draft.layout().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_empty")}</Text></If>
     <Each of={draft.layout()} key={x => x.id}>{(item, index) => <View class="gap-1">
       <View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground">{item().parent ? item().parent + " / " : ""}{item().id}</Text>
-        <If when={!locked()}><PanelAction label="上移" disabled={index() === 0} onPress={() => draft.stage({ op: "move_component", ...item(), index: index() - 1 })} />
-          <PanelAction label="下移" disabled={index() === draft.layout().length - 1} onPress={() => draft.stage({ op: "move_component", ...item(), index: index() + 1 })} /></If>
+        <If when={!locked()}><PanelAction label={props.t("chat.panel.catalog_up")} disabled={index() === 0} onPress={() => draft.stage({ op: "move_component", ...item(), index: index() - 1 })} />
+          <PanelAction label={props.t("chat.panel.catalog_down")} disabled={index() === draft.layout().length - 1} onPress={() => draft.stage({ op: "move_component", ...item(), index: index() + 1 })} /></If>
       </View>
       <Item id={item().id} />
     </View>}</Each>
   </View>;
 }
 
-type PanelProps = { sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+type PanelProps = { t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
 export function CatalogPanel(props: PanelProps) {
   const { sdk, session } = props;
   const keys = signal<Key[]>([]);
-  const message = signal("读取中…");
+  const message = signal<MessageRef | string>({ key: "chat.panel.catalog_loading", args: undefined });
   let closed = false;
   cleanup(() => { closed = true; });
   async function list() {
@@ -165,13 +166,13 @@ export function CatalogPanel(props: PanelProps) {
       const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { keys: Key[] };
       if (closed) return;
       keys.set(result.keys.filter(k => k.kind === "surface" && k.session === session));
-      message.set(keys().length ? "打开已保存的表单或仪表盘" : "暂无内容，可在对话中请助手创建表单或仪表盘。");
-    } catch { keys.set([]); message.set("目录不可用，请检查连接和权限"); }
+      message.set(keys().length ? { key: "chat.panel.catalog_open", args: undefined } : { key: "chat.panel.catalog_start", args: undefined });
+    } catch { keys.set([]); message.set({ key: "chat.panel.catalog_unavailable", args: undefined }); }
   }
   effect(() => { if (!props.id) void list(); });
   return <Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2 p-2">
-    <If when={!props.id}><Text class="text-foreground">{message()}</Text>
-      <PanelAction label="刷新目录" onPress={() => void list()} />
+    <If when={!props.id}><Text class="text-foreground">{resolveMessage(props.t, message())}</Text>
+      <PanelAction label={props.t("chat.panel.catalog_refresh")} onPress={() => void list()} />
       <Each of={keys()} key={key => key.id}>{key => <PanelAction label={key().id} onPress={() => props.open(key())} />}</Each>
     </If>
     <Each of={props.id ? [props.id] : []} key={id => id}>{id => <CatalogEditor panel={props} id={id()} />}</Each>
@@ -185,7 +186,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const { subject, endpoint } = sdk.connection();
   const state = signal<Read | null>(null);
   const draft = signal<Draft | null>(null);
-  const message = signal("读取中…");
+  const message = signal<MessageRef | string>({ key: "chat.panel.catalog_loading", args: undefined });
   const conflict = signal(false);
   const pending = signal(false);
   const attempt = signal<CatalogSend | undefined>(undefined);
@@ -231,19 +232,19 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       conflict.set(local.revision !== revision);
       state.set(read);
       if (body.kind !== "surface" || body.catalog_version !== 1) {
-        message.set(`目录版本 ${body.catalog_version} 不受支持，原稿已保留。`);
+        message.set({ key: "chat.panel.catalog_unsupported", args: { version: String(body.catalog_version) } });
         return;
       }
       const editor = catalogDraft(body, ops => { local.ops = ops; });
       if (!conflict()) editor.restore(body, local.ops);
       draft.set(editor);
-      message.set(conflict() ? "版本冲突，当前显示最新内容。请先复制未保存的修改。" : pending() ? "保存结果未知，可按原请求号重试" : "");
+      message.set(conflict() ? { key: "chat.panel.catalog_conflict", args: undefined } : pending() ? { key: "chat.panel.catalog_save_unknown", args: undefined } : "");
     } catch (error) {
       if (token !== sequence) return;
       if (memory?.owner === owner && error instanceof RpcError && [-32008, -32009, -32601].includes(error.code)) {
         memory.catalog = undefined;
       }
-      clear(); message.set("无法读取，请检查权限或重新连接");
+      clear(); message.set({ key: "chat.panel.catalog_access", args: undefined });
     }
   }
   void load();
@@ -256,7 +257,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   });
   cleanup(unsubscribe);
   effect(() => {
-    if (!current()) { clear(); message.set("连接或权限已变化，请重新打开"); }
+    if (!current()) { clear(); message.set({ key: "chat.panel.catalog_changed", args: undefined }); }
     else if (!writable()) draft()?.invalidate();
   });
   async function save() {
@@ -277,8 +278,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         local.pending = undefined;
         local.ops = local.ops.filter(op => op.op !== "refresh_reference");
         await load();
-        if (!conflict()) message.set("保存被拒绝，请检查版本、字段和权限");
-      } else message.set("保存结果未知，请查询回执或按原请求重试");
+        if (!conflict()) message.set({ key: "chat.panel.catalog_denied", args: undefined });
+      } else message.set({ key: "chat.panel.catalog_receipt", args: undefined });
     } finally { editor.busy.set(false); }
   }
   async function check(button_id: string): Promise<Preview> {
@@ -297,7 +298,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     if (editor.busy() || editor.dirty()) return;
     editor.invalidate(); editor.busy.set(true);
     try { const result = await check(id); editor.busy.set(false); editor.review(result); }
-    catch { await load(); message.set("核对失败，请检查权限和来源版本"); }
+    catch { await load(); message.set({ key: "chat.panel.catalog_check_failed", args: undefined }); }
     finally { editor.busy.set(false); }
   }
   async function dispatch(request: CatalogSend, recovery: boolean) {
@@ -310,11 +311,11 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       const result = await props.panel.send(request, recovery);
       if (!current() || local.unknownSend !== request) return;
       if (sdk.chatSendUnknown(session, request.idempotency_key)) {
-        if (recovery) message.set("未查到原请求结果，请核对会话记录后再决定是否新提交");
+        if (recovery) message.set({ key: "chat.panel.catalog_missing", args: undefined });
         return;
       }
       local.unknownSend = undefined; attempt.set(undefined);
-      message.set(result === "sent" ? "已发送到当前对话" : "未发送，请重新核对");
+      message.set(result === "sent" ? { key: "chat.panel.catalog_sent", args: undefined } : { key: "chat.panel.catalog_not_sent", args: undefined });
     } finally { sending.set(false); }
   }
   function allowNew() {
@@ -331,7 +332,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       await editor.confirm(() => check(p.button_id), async checked => {
         if (!writable() || editor !== draft() || !memory?.catalog) throw new Error();
         if (checked.action === "save_inputs") {
-          if (!Object.keys(checked.fields).length) { message.set("没有已选择的字段，无需保存"); return; }
+          if (!Object.keys(checked.fields).length) { message.set({ key: "chat.panel.catalog_no_fields", args: undefined }); return; }
           for (const [id, value] of Object.entries(checked.fields)) editor.input(id, value);
           editor.busy.set(false); await save(); return;
         }
@@ -343,36 +344,36 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
           catalog_submission: { key, review: checked.review } };
         await dispatch(request, false);
       });
-    } catch { await load(); message.set("确认已失效，请重新核对"); }
+    } catch { await load(); message.set({ key: "chat.panel.catalog_expired", args: undefined }); }
   }
   return <View class="gap-2">
-    <PanelAction label="返回目录" onPress={() => props.panel.directory()} />
-    <Text class="text-foreground">{key.id} · v{state()?.document.revision ?? "…"}</Text>
-    <If when={message()}>{m => <Text class="text-foreground">{m()}</Text>}</If>
-    <PanelAction label="重新读取" onPress={() => void load()} />
+    <PanelAction label={props.panel.t("chat.panel.catalog_back")} onPress={() => props.panel.directory()} />
+    <Text class="text-foreground">{props.panel.t("chat.panel.catalog_version", { id: String(key.id), revision: String(state()?.document.revision ?? "…") })}</Text>
+    <If when={message()}>{m => <Text class="text-foreground">{resolveMessage(props.panel.t, m())}</Text>}</If>
+    <PanelAction label={props.panel.t("chat.panel.catalog_reload")} onPress={() => void load()} />
     <If when={state()?.document.body.kind === "unsupported_surface"}>
-      <PanelAction label="复制原稿" onPress={() => void Clipboard.writeText((state()!.document.body as Unsupported).original_document)} />
+      <PanelAction label={props.panel.t("chat.panel.catalog_copy")} onPress={() => void Clipboard.writeText((state()!.document.body as Unsupported).original_document)} />
     </If>
     <If when={conflict()}>
-      <PanelAction label="复制未保存的修改" onPress={() => void Clipboard.writeText(JSON.stringify(memory?.catalog?.ops))} />
-      <PanelAction label="放弃本地修改" onPress={() => { if (memory?.catalog) { memory.catalog.ops = []; memory.catalog.pending = undefined; void load(); } }} />
+      <PanelAction label={props.panel.t("chat.panel.catalog_copy_changes")} onPress={() => void Clipboard.writeText(JSON.stringify(memory?.catalog?.ops))} />
+      <PanelAction label={props.panel.t("chat.panel.catalog_discard")} onPress={() => { if (memory?.catalog) { memory.catalog.ops = []; memory.catalog.pending = undefined; void load(); } }} />
     </If>
-    <If when={sending()}><Text class="text-foreground">正在发送…</Text></If>
-    <If when={unknown() && !sending()}><Text class="text-foreground">发送结果未知，请核对会话记录，不会自动重发。</Text>
+    <If when={sending()}><Text class="text-foreground">{props.panel.t("chat.panel.catalog_sending")}</Text></If>
+    <If when={unknown() && !sending()}><Text class="text-foreground">{props.panel.t("chat.panel.catalog_send_unknown")}</Text>
       <Text class="text-foreground">{attempt()?.session_key} · {attempt()?.message}</Text>
-      <PanelAction label="查询原请求结果" disabled={!writable() || sdk.chatSendPending(session)} onPress={() => { const send = attempt(); if (send && unknown()) void dispatch(send, true); }} />
-      <PanelAction label="已核对记录，允许新提交" disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
+      <PanelAction label={props.panel.t("chat.panel.catalog_query")} disabled={!writable() || sdk.chatSendPending(session)} onPress={() => { const send = attempt(); if (send && unknown()) void dispatch(send, true); }} />
+      <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
-      <If when={!writable()}><Text class="text-muted-foreground">只读</Text></If>
-      <CatalogView surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
+      <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
+      <CatalogView t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
         readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
-      <If when={d().dirty()}><PanelAction label={pending() ? "按原请求重试保存" : "保存输入和布局"} disabled={!writable() || d().busy()} onPress={() => void save()} /></If>
+      <If when={d().dirty()}><PanelAction label={pending() ? props.panel.t("chat.panel.catalog_retry") : props.panel.t("chat.panel.catalog_save")} disabled={!writable() || d().busy()} onPress={() => void save()} /></If>
       <If when={d().preview()}>{p => <View class="gap-2">
-        <Text class="font-bold text-foreground">{p().action === "save_inputs" ? "保存至原稿" : "发送至会话"} · {p().recipient}</Text>
+        <Text class="font-bold text-foreground">{p().action === "save_inputs" ? props.panel.t("chat.panel.catalog_save_to") : props.panel.t("chat.panel.catalog_send_to")} · {p().recipient}</Text>
         <Text class="text-foreground">{JSON.stringify(p().fields, null, 2)}</Text>
-        <PanelAction label="取消" onPress={() => d().invalidate()} />
-        <PanelAction label={p().action === "save_inputs" ? "确认保存" : "确认发送"} disabled={!d().canConfirm() || !writable()} onPress={() => void confirm(d(), p())} />
+        <PanelAction label={props.panel.t("common.cancel")} onPress={() => d().invalidate()} />
+        <PanelAction label={p().action === "save_inputs" ? props.panel.t("chat.panel.catalog_confirm_save") : props.panel.t("chat.panel.catalog_confirm_send")} disabled={!d().canConfirm() || !writable()} onPress={() => void confirm(d(), p())} />
       </View>}</If>
     </View>}</If>
   </View>;

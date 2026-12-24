@@ -21,14 +21,17 @@ class WorkbenchDocs(unittest.TestCase):
         self.assertEqual(len(projected), len(projected_ids))
         branches = chat.split('render={{', 1)[1].split('\n      }} />', 1)[0]
         rendered_ids = re.findall(r'^\s*(\w+): \(\) =>', branches, re.M)
-        self.assertEqual(projected_ids, set(rendered_ids))
-        self.assertEqual(len(rendered_ids), len(projected_ids))
+        # Workbench maps the local context tab to Core's files view.
+        self.assertNotIn('context', projected_ids)
+        self.assertCountEqual(rendered_ids, [*projected, 'context'])
 
     def test_renderers(self):
         self.check_renderers(CHAT)
-        for replacement in ('', 'research: () => null,\n        research: () =>'):
-            with self.assertRaises(AssertionError):
-                self.check_renderers(CHAT.replace('research: () =>', replacement))
+        for name in ('research', 'context'):
+            branch = f'{name}: () =>'
+            for replacement in ('', f'{branch} null,\n        {branch}'):
+                with self.subTest(name=name, replacement=replacement), self.assertRaises(AssertionError):
+                    self.check_renderers(CHAT.replace(branch, replacement))
 
     def test_workbench_entry(self):
         locator = (REFERENCE / 'FEATURE_LOCATOR.md').read_text()

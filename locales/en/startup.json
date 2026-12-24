@@ -1,0 +1,19 @@
+{
+  "connecting": "Connecting to Aleph…",
+  "connected": "Connected",
+  "disconnected": "Disconnected from Aleph",
+  "unavailable": "Aleph is not reachable from here",
+  "module_unavailable": "{title} is unavailable",
+  "missing_source": "The module source is unavailable.",
+  "missing_renderer": "This renderer has no module for this tab.",
+  "open_community": "Open community module in browser",
+  "instruction": "Enter a pairing code or Gateway token to connect to this Aleph core. Get a pairing code from the core's Settings → Security, or run `aleph-server pair` on the core machine. Once authorized, this device has the same access as the local app.",
+  "rejected": "This device's credential was revoked, rotated, or has expired. Enter a new pairing code or Gateway token to reconnect.",
+  "authorize_device": "Authorize this device",
+  "credential": "aleph-bt-… or aleph-…",
+  "authorize": "Authorize",
+  "pair_browser": "Pair this browser with Aleph",
+  "ticket": "Pairing ticket or device token",
+  "pair": "Pair with ticket",
+  "token": "Use device token"
+}

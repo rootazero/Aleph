@@ -1,0 +1,40 @@
+{
+  "pid": 4549,
+  "name": "Aleph",
+  "executable": "/Volumes/TBU4/Workspace/Aleph/.worktrees/mac-p16/target/release/aleph-nsh-shell",
+  "id": 75260,
+  "width": 1200,
+  "height": 815,
+  "rows": [
+    {
+      "role": "AXTextArea",
+      "labels": [
+        "消息",
+        "12"
+      ],
+      "bounds": [
+        368,
+        752,
+        554.5,
+        22
+      ]
+    },
+    {
+      "role": "AXButton",
+      "labels": [
+        "通知"
+      ],
+      "bounds": [
+        1136,
+        3,
+        28,
+        28
+      ]
+    }
+  ],
+  "onscreen": true,
+  "origin": [
+    226,
+    45
+  ]
+}

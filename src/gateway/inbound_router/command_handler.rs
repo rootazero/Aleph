@@ -74,11 +74,9 @@ pub(super) enum SpecialSlash {
 ///
 /// List project-specific commands here rather than duplicating `/help`,
 /// `/stop`, and `/abort`.
-const ROUTER_OWNED_HELP_LINES: &str = concat!(
-    "\n/btw <question> — ask a read-only side question without disturbing this conversation",
-    "\n/question — show the current question again",
-    "\n/cancel-question — cancel the current questionnaire",
-);
+fn router_owned_help_lines(locale: aleph_i18n::Locale) -> String {
+    aleph_i18n::notifications::router_help(locale)
+}
 
 /// Classify a raw inbound text as a `SpecialSlash` variant.
 ///
@@ -226,7 +224,7 @@ impl InboundMessageRouter {
             let cfg = cfg.read().await;
             crate::gateway::i18n::Locale::from_config(cfg.general.language.as_deref())
         } else {
-            crate::gateway::i18n::Locale::Zh
+            crate::gateway::i18n::Locale::from_config(None)
         }
     }
 
@@ -270,10 +268,10 @@ impl InboundMessageRouter {
             return false;
         }
 
-        let text = format!(
-            "Unknown command `/{}`. Did you mean: {}?",
-            unknown_cmd,
-            suggestions.join(", ")
+        let text = aleph_i18n::notifications::unknown_command(
+            self.resolve_locale().await.0,
+            &unknown_cmd,
+            &suggestions.join(", "),
         );
         let reply = OutboundMessage::text(msg.conversation_id.as_str(), &text);
         if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
@@ -389,7 +387,7 @@ impl InboundMessageRouter {
             if let (Some(sm), Some(llm), Some(cfg)) = (session_store, llm_provider, app_config) {
                 let locale = {
                     let cfg = cfg.read().await;
-                    crate::gateway::i18n::Locale::from_config(cfg.general.language.as_deref())
+                    cfg.general.effective_response_language().map(str::to_owned)
                 };
                 if let Some(topic) =
                     generate_topic_background(sm.as_ref(), &llm, &old_key_resolved, locale).await
@@ -540,13 +538,15 @@ impl InboundMessageRouter {
         // The same owner predicate `commands.list` and the slash fast path
         // use; no installed manager = unknown owner = not listed.
         let owner_visible = crate::extension::visibility::manager_backed_owner_visible();
+        let locale = self.resolve_locale().await.0;
         let mut text = crate::gateway::handlers::commands::render_command_help(
+            locale,
             parser.tool_registry(),
             None,
             &owner_visible,
         )
         .await;
-        text.push_str(ROUTER_OWNED_HELP_LINES);
+        text.push_str(&router_owned_help_lines(locale));
 
         let reply = OutboundMessage::text(msg.conversation_id.as_str(), &text);
         if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
@@ -562,7 +562,7 @@ async fn generate_topic_background(
     sm: &dyn crate::gateway::session_store::SessionStore,
     llm: &std::sync::Arc<dyn crate::providers::AiProvider>,
     session_key: &SessionKey,
-    locale: crate::gateway::i18n::Locale,
+    locale: Option<String>,
 ) -> Option<String> {
     let history = sm.get_history(session_key, Some(20)).await.ok()?;
     if history.len() < 2 {
@@ -578,12 +578,9 @@ async fn generate_topic_background(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let prompt = crate::gateway::i18n::t(
-        crate::gateway::i18n::Msg::TopicGenerationPrompt {
-            conversation: &conversation,
-        },
-        locale,
-    );
+    // A model instruction follows the response preference, independent of delivery.
+    let language = locale.as_deref().unwrap_or("the conversation's language");
+    let prompt = format!("Summarize the topic of the following conversation in a short phrase in {language} (under 10 words, no punctuation):\n\n{conversation}");
     let __msgs = [UnifiedMessage::user(&prompt)];
     let payload = RequestPayload::new(&__msgs).with_system(Some(
         "You are a title generator. Output ONLY the title, nothing else.",
@@ -607,8 +604,8 @@ async fn generate_topic_background(
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_clarification_command, classify_special_slash, ClarificationCommand, SpecialSlash,
-        ROUTER_OWNED_HELP_LINES,
+        classify_clarification_command, classify_special_slash, router_owned_help_lines,
+        ClarificationCommand, SpecialSlash,
     };
 
     mod topic_generation_regression {
@@ -621,7 +618,7 @@ mod tests {
                 "generate_topic_background(sm.as_ref(), &llm, &old_key_resolved, locale).await"
             ));
             assert!(production.contains("async fn generate_topic_background("));
-            assert_eq!(production.matches("Msg::TopicGenerationPrompt").count(), 1);
+            assert!(production.contains("effective_response_language()"));
             assert_eq!(production.matches("llm.process(payload)").count(), 1);
         }
 
@@ -717,16 +714,17 @@ mod tests {
     /// still yields a side question, not a tool".
     #[test]
     fn the_router_owned_help_line_advertises_btw() {
+        let lines = router_owned_help_lines(aleph_i18n::Locale::En);
         assert!(
-            ROUTER_OWNED_HELP_LINES.contains("/btw"),
+            lines.contains("/btw"),
             "the only place a channel user can learn `/btw` exists stopped \
-             naming it: {ROUTER_OWNED_HELP_LINES:?}"
+             naming it: {lines:?}"
         );
         assert!(
-            ROUTER_OWNED_HELP_LINES.starts_with('\n'),
+            lines.starts_with('\n'),
             "the line must start its own line — it is appended to a rendered \
              listing, and without the break it lands on the end of the last \
-             catalog entry: {ROUTER_OWNED_HELP_LINES:?}"
+             catalog entry: {lines:?}"
         );
         assert!(
             crate::gateway::btw::BtwTurn::resolve("/btw why is this slow?").is_some(),
@@ -747,13 +745,14 @@ mod tests {
     /// so a fourth router-owned command joins the rule automatically.
     #[test]
     fn every_word_in_the_router_owned_help_line_is_router_owned() {
-        let advertised: Vec<&str> = ROUTER_OWNED_HELP_LINES
+        let lines = router_owned_help_lines(aleph_i18n::Locale::En);
+        let advertised: Vec<&str> = lines
             .split_whitespace()
             .filter(|w| w.starts_with('/') && w.len() > 1)
             .collect();
         assert!(
             !advertised.is_empty(),
-            "no command word found in {ROUTER_OWNED_HELP_LINES:?} — this guard \
+            "no command word found in {lines:?} — this guard \
              would pass vacuously"
         );
 

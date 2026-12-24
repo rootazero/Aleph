@@ -187,6 +187,12 @@ mod tests {
         }
     }
     #[test]
+    fn verb_uses_the_callers_locale_for_the_same_seed() {
+        assert_eq!(verb(Locale::En, 0), "Thinking");
+        assert_eq!(verb(Locale::Zh, 0), "思考中");
+        assert_eq!(verb(Locale::En, 0), "Thinking");
+    }
+    #[test]
     fn spinner_is_periodic_in_time_and_verbs_are_stable_for_a_seed() {
         assert_eq!(spinner_frame(0), spinner_frame(800));
         assert_ne!(spinner_frame(0), spinner_frame(80));

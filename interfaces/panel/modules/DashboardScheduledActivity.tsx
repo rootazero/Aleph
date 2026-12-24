@@ -1,3 +1,4 @@
+import { type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PANEL_DIVIDER, PanelAction, PanelEmpty, PanelMeta, PanelSection, PanelStatus } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
@@ -9,11 +10,10 @@ const CELLS = Array.from({ length: RUN_LIMIT }, (_, index) => index);
 type History = { kind: "loading" } | { kind: "ready"; runs: ScheduledRun[] } | { kind: "failed"; error: unknown };
 type Trend = { job: Job; history: History };
 
-export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function DashboardScheduledActivity(props: { sdk: PanelSdk; t: Translator }) {
   const { sdk } = props;
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
-  const statusLabel = (run: ScheduledRun) => props.chinese() ? runMarker(run.status).chinese : run.status;
-  const failureLabel = (error: unknown, en: string, zh: string) => scheduledJobError(error, t(en, zh), props.chinese());
+  const { t } = props;
+  const statusLabel = (run: ScheduledRun) => runMarker(run.status).label(t);
   const rows = signal<Trend[] | null>(null);
   const failure = signal<{ error: unknown } | null>(null);
   const expanded = signal<string | null>(null);
@@ -43,19 +43,19 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
 
   void load();
   return <PanelSection>
-    <Text class="text-sm font-semibold text-foreground">{t("Scheduled activity", "定时任务活动")}</Text>
+    <Text class="text-sm font-semibold text-foreground">{t("tasks.panel.scheduled_activity")}</Text>
     <If when={failure()}>{(problem) => <PanelStatus error
-      message={failureLabel(problem().error, "Could not load scheduled activity.", "无法加载定时任务活动。")} />}</If>
+      message={t(scheduledJobError(problem().error, { key: "tasks.panel.could_not_load_scheduled_activity", args: undefined }))} />}</If>
     <If when={!failure() && rows() === null}>
-      <PanelStatus message={t("Loading scheduled activity…", "正在加载定时任务活动…")} />
+      <PanelStatus message={t("tasks.panel.loading_scheduled_activity")} />
     </If>
-    <If when={rows()?.length === 0}><PanelEmpty text={t("No scheduled jobs.", "没有定时任务。")} /></If>
+    <If when={rows()?.length === 0}><PanelEmpty text={t("tasks.panel.no_scheduled_jobs")} /></If>
     <Each of={rows() ?? []} key={(row) => row.job.id}>{(row) => {
       const title = () => {
         const { name, enabled, parked } = row().job;
-        if (parked) return `${name} · ${t("Parked", "已挂起")}`;
-        if (enabled === true) return `${name} · ${t("Enabled", "已启用")}`;
-        if (enabled === false) return `${name} · ${t("Disabled", "已停用")}`;
+        if (parked) return `${name} · ${t("tasks.panel.parked")}`;
+        if (enabled === true) return `${name} · ${t("tasks.panel.enabled")}`;
+        if (enabled === false) return `${name} · ${t("tasks.panel.disabled")}`;
         return name;
       };
       const failures = () => row().job.consecutive_errors ?? 0;
@@ -63,14 +63,12 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
         const history = row().history;
         return history.kind === "ready" ? history.runs : [];
       };
-      const trendLabel = () => props.chinese()
-        ? `${row().job.name}，从旧到新：${runs().map(statusLabel).join("、")}`
-        : `${row().job.name}, oldest to newest: ${runs().map(statusLabel).join(", ")}`;
+      const trendLabel = () => t("tasks.panel.name_oldest_to_newest_runs", { name: String(row().job.name), runs: String(runs().map(statusLabel).join(t("tasks.panel.separator"))) });
       const historyNotice = () => {
         const history = row().history;
-        if (history.kind === "loading") return t("Loading run history…", "正在加载运行历史…");
-        if (history.kind === "failed") return failureLabel(history.error, "History unavailable", "运行历史不可用");
-        if (!history.runs.length) return t("No recent runs", "近期没有运行记录");
+        if (history.kind === "loading") return t("tasks.panel.loading_run_history");
+        if (history.kind === "failed") return t(scheduledJobError(history.error, { key: "tasks.panel.history_unavailable", args: undefined }));
+        if (!history.runs.length) return t("tasks.panel.no_recent_runs");
         return null;
       };
       return <View class={`gap-2 border-t ${PANEL_DIVIDER} py-2`}>
@@ -78,7 +76,7 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
           <View class="min-w-0 gap-0.5">
             <Text class="text-sm font-medium text-foreground">{title()}</Text>
             <If when={failures() > 0}>
-              <Text class="text-xs text-destructive">{t(`${failures()} consecutive ${failures() === 1 ? "failure" : "failures"}`, `连续失败 ${failures()} 次`)}</Text>
+              <Text class="text-xs text-destructive">{t("tasks.panel.consecutive_failure_count", { count: failures() })}</Text>
             </If>
           </View>
           <If when={historyNotice()} else={<PanelAction tone="quiet" accessibilityLabel={trendLabel()}
@@ -98,8 +96,8 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
         <If when={expanded() === row().job.id}>
           <Each of={runs()} key={(run) => run.id}>{(run) => <View class="flex-row flex-wrap items-baseline gap-2 px-1">
             <Text class={`text-sm ${runMarker(run().status).color}`}>{statusLabel(run())}</Text>
-            <PanelMeta numeric>{new Date(run().started_at).toLocaleString(props.chinese() ? "zh-CN" : "en-US")}</PanelMeta>
-            <If when={run().duration_ms != null}><Text class="text-sm tabular-nums text-muted-foreground">{run().duration_ms} ms</Text></If>
+            <PanelMeta numeric>{new Date(run().started_at).toLocaleString(t.locale())}</PanelMeta>
+            <If when={run().duration_ms != null}><Text class="text-sm tabular-nums text-muted-foreground">{t("tasks.panel.duration_ms", { duration: String(run().duration_ms) })}</Text></If>
             <If when={run().error}><Text class="text-sm text-destructive">{run().error}</Text></If>
           </View>}</Each>
         </If>

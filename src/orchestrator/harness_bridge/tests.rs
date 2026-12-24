@@ -1446,6 +1446,52 @@ fn runner_with_default_provider(
     }
 }
 
+#[tokio::test]
+async fn i18n_ui_switch_preserves_model_input_bytes() {
+    use crate::config::types::GeneralConfig;
+    use crate::providers::MockProvider;
+
+    async fn render(
+        runner: &mut AgentHarnessRunner,
+        general: &GeneralConfig,
+        session: &SessionId,
+        provider: &MockProvider,
+    ) -> String {
+        runner.response_language = general.effective_response_language().map(str::to_owned);
+        runner
+            .build_system_prompt(
+                "i18n-agent",
+                session,
+                "Explain tides",
+                provider,
+                2,
+                None,
+                &crate::sandbox::factory::NoopSandbox,
+                None,
+                false,
+                None,
+                None,
+                &crate::thinker::TurnEnvelope::none(),
+            )
+            .await
+            .expect("registered agent produces a system prompt")
+            .0
+    }
+
+    let mut runner = runner_with_failing_provider(fresh_service(), "i18n-agent");
+    let session = SessionKey::ephemeral("i18n-agent");
+    let provider = MockProvider::new("unused");
+    let mut general: GeneralConfig = toml::from_str("language = 'zh-Hans'").unwrap();
+    let before = render(&mut runner, &general, &session, &provider).await;
+    assert!(before.contains("Chinese (Simplified)"));
+    general.language = Some("en".into());
+    let after = render(&mut runner, &general, &session, &provider).await;
+    assert_eq!(before.as_bytes(), after.as_bytes());
+    general.response_language = Some("auto".into());
+    let automatic = render(&mut runner, &general, &session, &provider).await;
+    assert!(!automatic.contains("## Response Language"));
+}
+
 fn probe_spec(agent_id: &str) -> std::sync::Arc<FlowSpec> {
     std::sync::Arc::new(FlowSpec {
         id: format!("{agent_id}-flow"),

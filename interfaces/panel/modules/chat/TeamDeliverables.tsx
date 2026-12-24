@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { TeamTask } from "../teamTasks";
@@ -5,7 +6,7 @@ import type { PanelSdk } from "../../shell/sdk";
 
 type Deliverable = { artifact_id?: string; task_id?: string; run_id?: string; title: string; agent_id: string; content: string };
 
-export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; onOpenTask(runId: string, taskId: string): void; chinese: () => boolean }) {
+export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; onOpenTask(runId: string, taskId: string): void; t: Translator }) {
   const rows = signal<Deliverable[] | null>(null);
   const failed = signal(false);
   let request = 0;
@@ -56,12 +57,12 @@ export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; onOpenT
   cleanup(() => { request++; stopTeamUpdates(); stopRunUpdates(); });
   return <Scroll class="min-h-0 flex-1 p-3">
     <PanelAction class="self-start" onPress={() => void refresh()}
-      label={props.chinese() ? "刷新交付物" : "Refresh deliverables"} />
+      label={props.t("teams.panel.deliverables_refresh_deliverables")} />
     <If when={failed()}>
-      <PanelStatus error message={props.chinese() ? "无法读取团队交付物。" : "Could not load team deliverables."} />
+      <PanelStatus error message={props.t("teams.panel.deliverables_could_not_load_team_deliverables")} />
     </If>
     <If when={!failed() && rows()?.length === 0}>
-      <PanelEmpty text={props.chinese() ? "暂无团队交付物。" : "No team deliverables."} />
+      <PanelEmpty text={props.t("teams.panel.deliverables_no_team_deliverables")} />
     </If>
     <Each of={rows() ?? []} key={(row) => row.artifact_id ? `artifact:${row.artifact_id}` : `task:${row.task_id}`}>{(row) => (
       <View class="gap-1 border-b border-border py-2">
@@ -69,7 +70,7 @@ export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; onOpenT
         <Text class="text-xs text-muted-foreground">{row().agent_id}</Text>
         <Text class="text-base text-foreground">{row().content}</Text>
         <If when={row().task_id && row().run_id}>
-          <PanelAction class="self-start" label={props.chinese() ? "查看任务" : "View task"}
+          <PanelAction class="self-start" label={props.t("teams.panel.deliverables_view_task")}
             onPress={() => props.onOpenTask(row().run_id!, row().task_id!)} />
         </If>
       </View>

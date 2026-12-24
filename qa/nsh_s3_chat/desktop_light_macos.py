@@ -14,34 +14,11 @@ import numpy as np
 from PIL import Image
 
 from motion_video import capture_gaps
+from desktop_light_fixture import save, seed_scene
 from run import native_press, s2
 
 
 HERE = Path(__file__).resolve().parent
-
-
-def save(path, data):
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-
-
-def seed_scene(aleph, scene):
-    s2.seed_session_history(aleph, index=False)
-    folder = aleph / 'data/sessions/agent:main:main:s120'
-    meta = json.loads((folder / 'metadata.json').read_text())
-    now = int(time.time())
-    meta.update(topic=scene['title'], last_active_at=now, message_count=len(scene['messages']))
-    save(folder / 'metadata.json', meta)
-    with (folder / 'transcript.jsonl').open('w', encoding='utf-8') as transcript:
-        for index, row in enumerate(scene['messages']):
-            text = row['text']
-            if 'map' in row:
-                route = row['map']
-                text += (f"\n\n**{route['title']}**　{route['summary']}\n\n" +
-                         ' → '.join(route['stops']) + '\n\n' + row['after_map'])
-            message = dict(id=f'west-lake-{index}', role=row['role'], content=text,
-                           timestamp=now - len(scene['messages']) + index, metadata=None,
-                           input_tokens=0, output_tokens=0, tool_call_id=None, tool_name=None)
-            print(json.dumps(message, ensure_ascii=False), file=transcript)
 
 
 def verify_owner(snapshot, pid, shell, window):

@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { cleanup, effect, Scroll, signal, Text, untracked, View, type Signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
@@ -6,12 +7,12 @@ import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay
 import { modeLabel } from "./modeCommands";
 import type { ModeCatalog } from "./sessionModes";
 
-const TIER_LABELS: Record<string, [string, string]> = {
-  plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
+const TIER_LABELS: Record<string, (t: Translator) => string> = {
+  plan: (t: Translator) => t("chat.panel.tier_labels_plan"), ask: (t: Translator) => t("chat.panel.tier_labels_ask"), auto: (t: Translator) => t("chat.panel.modelabels_auto"), full: (t: Translator) => t("chat.panel.tier_labels_full"),
 };
 
-function executionTierLabel(id: string, chinese: boolean) {
-  return Object.hasOwn(TIER_LABELS, id) ? TIER_LABELS[id][chinese ? 0 : 1] : id;
+function executionTierLabel(id: string, t: Translator) {
+  return Object.hasOwn(TIER_LABELS, id) ? TIER_LABELS[id](t) : id;
 }
 
 export async function readExecutionTierCatalog(sdk: PanelSdk) {
@@ -22,28 +23,28 @@ export async function readExecutionTierCatalog(sdk: PanelSdk) {
   return { choices: catalog.session_tiers, inherited: catalog.exec_tier ?? null };
 }
 
-const TITLES = { mode: ["模式", "Mode"], exec_tier: ["执行权限", "Execution permissions"] } as const;
+const TITLES = { mode: (t: Translator) => t("chat.panel.titles_mode"), exec_tier: (t: Translator) => t("chat.panel.titles_exec_tier") } as const;
 type SessionOption = keyof typeof TITLES;
 
-const DESCRIPTIONS: Record<SessionOption, Record<string, [string, string]>> = {
+const DESCRIPTIONS: Record<SessionOption, Record<string, (t: Translator) => string>> = {
   mode: {
-    auto: ["根据每轮任务自动选择模式。", "Choose a mode for each turn based on the task."],
-    chat: ["轻量对话。按需发现桌面、浏览器和其他工具。", "Lightweight conversation with additional tools available on demand."],
-    work: ["使用标准工具集完成多步骤工作。", "Multi-step work with the standard tool set."],
-    code: ["优先提供开发工具，按需发现其他工具。", "Prioritize development tools and discover others as needed."],
-    design: ["优先提供设计与原型工具。", "Prioritize design and prototyping tools."],
+    auto: (t: Translator) => t("chat.panel.descriptions_mode_auto"),
+    chat: (t: Translator) => t("chat.panel.descriptions_mode_chat"),
+    work: (t: Translator) => t("chat.panel.descriptions_mode_work"),
+    code: (t: Translator) => t("chat.panel.descriptions_mode_code"),
+    design: (t: Translator) => t("chat.panel.descriptions_mode_design"),
   },
   exec_tier: {
-    plan: ["先调查并制定计划，等待批准后再执行。", "Investigate and plan, then wait for approval to execute."],
-    ask: ["更改前请求批准，允许只读操作。", "Ask before making changes and allow read-only actions."],
-    auto: ["自动执行常规操作，不可逆操作仍需批准。", "Run routine actions automatically and ask before irreversible actions."],
-    full: ["跳过此档审批，沙箱的命令限制仍适用。", "Skip tier approvals while sandbox command restrictions still apply."],
+    plan: (t: Translator) => t("chat.panel.descriptions_exec_tier_plan"),
+    ask: (t: Translator) => t("chat.panel.descriptions_exec_tier_ask"),
+    auto: (t: Translator) => t("chat.panel.descriptions_exec_tier_auto"),
+    full: (t: Translator) => t("chat.panel.descriptions_exec_tier_full"),
   },
 };
 
-const NOTES: Record<SessionOption, [string, string]> = {
-  mode: ["执行权限决定审批。模式从下一轮生效。", "Execution permissions govern approvals. Mode changes apply from the next turn."],
-  exec_tier: ["所有档位都受沙箱命令限制。", "Sandbox command restrictions apply at every tier."],
+const NOTES: Record<SessionOption, (t: Translator) => string> = {
+  mode: (t: Translator) => t("chat.panel.notes_mode"),
+  exec_tier: (t: Translator) => t("chat.panel.notes_exec_tier"),
 };
 
 export function ChatSessionOptions(props: {
@@ -56,7 +57,7 @@ export function ChatSessionOptions(props: {
   loadModes?: () => Promise<ModeCatalog | null>;
   disabled: boolean;
   fixed?: boolean;
-  chinese: boolean;
+  t: Translator;
   open?: Signal<boolean>;
 }) {
   const opened = props.open ?? signal(false);
@@ -65,20 +66,19 @@ export function ChatSessionOptions(props: {
   let generation = 0;
   cleanup(() => { generation += 1; });
 
-  const language = () => props.chinese ? 0 : 1;
-  const title = () => TITLES[props.kind][language()];
+  const title = () => TITLES[props.kind](props.t);
   const describe = (value: string) => {
     const copy = DESCRIPTIONS[props.kind];
-    return Object.hasOwn(copy, value) ? copy[value][language()] : undefined;
+    return Object.hasOwn(copy, value) ? copy[value](props.t) : undefined;
   };
   const name = (value: string | null) => {
-    if (!value) return props.chinese ? "默认" : "Default";
-    if (props.kind === "mode") return modeLabel(value, props.chinese);
-    return executionTierLabel(value, props.chinese);
+    if (!value) return props.t("chat.panel.default");
+    if (props.kind === "mode") return modeLabel(value, props.t);
+    return executionTierLabel(value, props.t);
   };
 
   const triggerName = () => name(props.value ?? (props.inheritedMode?.() === "auto" ? "auto" : null));
-  const optionLabel = (prefix: string = title()) => `${prefix} · ${triggerName()}${props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}`;
+  const optionLabel = (prefix: string = title()) => `${prefix} · ${triggerName()}${props.fixed ? (props.t("chat.panel.chat_session_options_fixed")) : ""}`;
   const shortPermissions = () => props.kind === "exec_tier" && props.toolDisplay === "label";
 
   async function loadOptions(request: number) {
@@ -114,7 +114,7 @@ export function ChatSessionOptions(props: {
     <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
         <ComposerTool display={props.toolDisplay} icon={props.kind === "mode" ? "galaxy" : "check"}
-          label={optionLabel()} value={shortPermissions() ? optionLabel(props.chinese ? "权限" : "Permissions") : undefined}
+          label={optionLabel()} value={shortPermissions() ? optionLabel(props.t("chat_controls.permissions")) : undefined}
           description={shortPermissions() ? "" : undefined} disabled={props.disabled || props.fixed}>
           <PanelAction class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
             <Text class="min-w-0 shrink text-xs text-foreground">{optionLabel()}</Text>
@@ -127,7 +127,7 @@ export function ChatSessionOptions(props: {
           <Scroll class="max-h-72" scrollbar>
             <If when={options()}>
               <ComposerChoice disabled={props.disabled} onPress={() => void pick(null)} selected={props.value === null}
-                title={`${props.chinese ? "跟随默认" : "Use default"} · ${name(options()?.inherited ?? null)}`} />
+                title={`${props.t("chat.panel.chat_session_options_use_default")} · ${name(options()?.inherited ?? null)}`} />
               <Each of={options()?.choices ?? []} key={(choice) => choice.id}>
                 {(choice) => <ComposerChoice accessibilityLabel={`${title()} ${name(choice().id)}`} disabled={props.disabled}
                   selected={choice().id === props.value} title={name(choice().id)} description={describe(choice().id)}
@@ -135,15 +135,15 @@ export function ChatSessionOptions(props: {
               </Each>
             </If>
             <If when={failed()}>
-              <ComposerChoice title={props.chinese ? "选项读取失败，重试" : "Could not load options. Retry"} onPress={() => void loadOptions(++generation)} />
+              <ComposerChoice title={props.t("chat.panel.chat_session_options_could_not_load_options_retry")} onPress={() => void loadOptions(++generation)} />
             </If>
             <If when={!failed() && options() === null}>
-              <Text class="px-2 py-1 text-xs text-muted-foreground">{props.chinese ? "正在读取选项…" : "Loading options…"}</Text>
+              <Text class="px-2 py-1 text-xs text-muted-foreground">{props.t("chat.panel.chat_session_options_loading_options")}</Text>
             </If>
           </Scroll>
-          <Text class="border-t border-border px-2 pt-2 text-xs text-muted-foreground">{NOTES[props.kind][language()]}</Text>
+          <Text class="border-t border-border px-2 pt-2 text-xs text-muted-foreground">{NOTES[props.kind](props.t)}</Text>
           <PanelAction tone="quiet" class="self-end" onPress={() => opened.set(false)}>
-            <Text class="text-xs text-foreground">{props.chinese ? "关闭" : "Close"}</Text>
+            <Text class="text-xs text-foreground">{props.t("chat.panel.close")}</Text>
           </PanelAction>
         </View>
     </ComposerPopover>

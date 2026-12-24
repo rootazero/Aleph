@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { Canvas, Text, View, horizontalSizeClass, cleanup, effect, Path2D, reduceMotion, signal, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
 import { contextLabel, type ContextProgress } from "./contextProgress";
 import { vialState, type VialState } from "./vialLevel";
@@ -21,7 +22,7 @@ export function ContextVial(props: {
   level: () => number | null;
   progress: () => ContextProgress | null;
   omitted: () => boolean;
-  chinese: () => boolean;
+  t: Translator;
 }) {
   const moving = signal<VialFrame | null>(null);
   const motion = createVialMotion((frame) => moving.set(frame), {
@@ -47,14 +48,14 @@ export function ContextVial(props: {
           paint(cx, size, vialState(props.level()), frame?.level ?? props.level(), frame?.offsets ?? null, colors());
         }} />
       <If when={(!props.progress() && !props.omitted()) || horizontalSizeClass() !== "compact"}>
-        <Text class="text-sm font-medium text-foreground">{props.chinese() ? "上下文" : "Context"}</Text>
+        <Text class="text-sm font-medium text-foreground">{props.t("chat.panel.context")}</Text>
       </If>
       <If when={props.omitted()}>
-        <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{props.chinese() ? "有省略" : "Omitted"}</Text>
+        <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{props.t("chat.panel.omitted")}</Text>
       </If>
       <If when={props.progress() && (!props.omitted() || horizontalSizeClass() !== "compact")}>
         <Text class={props.progress()?.phase === "failed" ? "text-xs text-destructive" : "text-xs text-foreground"}
-          accessibilityLiveRegion="polite">{contextLabel(props.progress(), props.chinese())}</Text>
+          accessibilityLiveRegion="polite">{contextLabel(props.progress(), props.t)}</Text>
       </If>
       <If when={vialState(props.level()) === "overflow"}>
         <Text class="text-xs font-semibold text-destructive" style={{ fontVariant: ["tabular-nums"] }}>{">100%"}</Text>

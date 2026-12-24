@@ -2997,6 +2997,7 @@ async fn start_server_body(
                     cron_delivery_engine,
                 );
 
+            cron_state.app_config.get_or_init(|| app_config.clone());
             let cron_config = cron_state.config.clone();
             let cron_svc_handle = cron_svc.clone();
             cron_timer_handle = Some(tokio::spawn(async move {
@@ -3763,10 +3764,10 @@ async fn start_server_body(
             channel_registry.clone(),
             event_bus.clone(),
         ));
-        let channel_adapter = Arc::new(ChannelApprovalBridgeAdapter::new(
-            bridge,
-            exec_approval_manager.clone(),
-        ));
+        let channel_adapter = Arc::new(
+            ChannelApprovalBridgeAdapter::new(bridge, exec_approval_manager.clone())
+                .with_config(app_config_for_channels.clone()),
+        );
         // Operator/event-bus transport: the approval card an operator-tier
         // connection (the Panel) receives and resolves via `exec.approval.resolve`.
         let operator_requester = Arc::new(OperatorApprovalRequester::new(

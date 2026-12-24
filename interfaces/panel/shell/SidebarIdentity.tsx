@@ -1,9 +1,10 @@
+import type { Translator } from "../i18n";
 import { signal, Text, View, type JSX } from "nsh";
 import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { PanelAction } from "../ui";
 import type { PanelSdk } from "./sdk";
 
-export function SidebarIdentity(props: { sdk: PanelSdk; chinese: () => boolean }): JSX.Element {
+export function SidebarIdentity(props: { sdk: PanelSdk; t: Translator }): JSX.Element {
   const identity = signal<{ name: string | null } | "loading" | "failed">("loading");
   async function load() {
     const sdk = props.sdk;
@@ -17,7 +18,7 @@ export function SidebarIdentity(props: { sdk: PanelSdk; chinese: () => boolean }
   void load();
   const name = () => {
     const current = identity();
-    return typeof current === "string" ? "" : current.name ?? (props.chinese() ? "本地用户" : "Local user");
+    return typeof current === "string" ? "" : current.name ?? props.t("shell_navigation.panel.local_user");
   };
   const initial = () => {
     const text = name();
@@ -31,7 +32,7 @@ export function SidebarIdentity(props: { sdk: PanelSdk; chinese: () => boolean }
     <If when={identity() === "failed"} else={
       <Text class="flex-1 truncate text-sm font-medium text-sidebar-foreground" tooltip={name()}>{name()}</Text>
     }>
-      <PanelAction tone="quiet" label={props.chinese() ? "重试加载账号" : "Retry account"} onPress={() => { identity.set("loading"); void load(); }} />
+      <PanelAction tone="quiet" label={props.t("shell_navigation.panel.retry_account")} onPress={() => { identity.set("loading"); void load(); }} />
     </If>
   </View>;
 }

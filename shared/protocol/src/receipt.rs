@@ -85,6 +85,76 @@ impl ReceiptCode {
     }
 }
 
+/// Only ambiguous buckets need a display identifier alongside the legacy error.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptDisplay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "read_optional_args",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub message_args: Option<ReceiptArgs>,
+}
+
+// Unsupported display metadata must not discard the terminal event or its text.
+fn read_optional_args<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ReceiptArgs>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// Spend receipts never carry the source error, tool arguments, or identities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptArgs {
+    pub reset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+}
+
+impl ReceiptDisplay {
+    /// Unknown or incomplete metadata leaves the original diagnostic intact.
+    pub fn render(&self, code: Option<&str>, locale: aleph_i18n::Locale) -> Option<String> {
+        use aleph_i18n::errors;
+        use ReceiptCode as C;
+        Some(match (C::from_wire(code?)?, self.message_id.as_deref()) {
+            (C::Timeout, None) => errors::receipt_timeout(locale),
+            (C::Cancelled, None) => errors::receipt_cancelled(locale),
+            (C::AgentBusy, None) => errors::receipt_agent_busy(locale),
+            (C::RateLimited, None) => errors::receipt_rate_limited(locale),
+            (C::Auth, None) => errors::receipt_auth(locale),
+            (C::ProvidersUnreachable, None) => errors::receipt_unreachable(locale),
+            (C::Failed, Some("errors.receipt_resume_refused")) => {
+                errors::receipt_resume_refused(locale)
+            }
+            (C::Failed, Some("errors.receipt_resume_pending")) => {
+                errors::receipt_resume_pending(locale)
+            }
+            (C::Failed, Some("errors.receipt_failed")) => errors::receipt_failed(locale),
+            (C::Failed, Some("errors.receipt_delivery_unconfirmed")) => {
+                errors::receipt_delivery_unconfirmed(locale)
+            }
+            (C::SpendExhausted, Some("errors.receipt_total")) => {
+                errors::receipt_total(locale, &self.message_args.as_ref()?.reset)
+            }
+            (C::SpendExhausted, Some("errors.receipt_per_user")) => {
+                let args = self.message_args.as_ref()?;
+                errors::receipt_per_user(
+                    locale,
+                    args.limit.as_deref()?,
+                    &args.reset,
+                    args.spent.as_deref()?,
+                )
+            }
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +194,124 @@ mod tests {
             );
         }
         assert_eq!(ReceiptCode::from_wire("NOT_A_CODE"), None);
+    }
+}
+
+#[cfg(test)]
+mod i18n_delivery {
+    use super::*;
+    use crate::events::StreamEvent;
+    use aleph_i18n::Locale;
+
+    #[test]
+    fn resume_receipts_distinguish_denial_from_a_pending_check() {
+        for (id, english, chinese) in [
+            (
+                "errors.receipt_resume_refused",
+                "You do not have permission to resume this message.",
+                "没有权限恢复这条消息。",
+            ),
+            (
+                "errors.receipt_resume_pending",
+                "Could not verify access. The message is still queued.",
+                "暂时无法确认权限，消息仍在队列中。",
+            ),
+        ] {
+            let receipt = ReceiptDisplay {
+                message_id: Some(id.into()),
+                message_args: None,
+            };
+            assert_eq!(
+                receipt.render(Some("FAILED"), Locale::En).as_deref(),
+                Some(english)
+            );
+            assert_eq!(
+                receipt.render(Some("FAILED"), Locale::ZhHans).as_deref(),
+                Some(chinese)
+            );
+            assert!(receipt.render(Some("AUTH"), Locale::En).is_none());
+        }
+    }
+
+    #[test]
+    fn ambiguous_legacy_and_unknown_errors_keep_original_text() {
+        for code in [
+            None,
+            Some("FAILED"),
+            Some("SPEND_EXHAUSTED"),
+            Some("upstream"),
+        ] {
+            assert_eq!(ReceiptDisplay::default().render(code, Locale::En), None);
+        }
+        let future = ReceiptDisplay {
+            message_id: Some("future".into()),
+            message_args: None,
+        };
+        assert_eq!(future.render(Some("TIMEOUT"), Locale::En), None);
+    }
+
+    #[test]
+    fn unsupported_display_arguments_leave_the_run_error_readable() {
+        for (id, args) in [
+            ("future.detail", serde_json::json!({"detail": "future"})),
+            ("errors.receipt_total", serde_json::json!({})),
+            ("errors.receipt_total", serde_json::json!({"reset": 42})),
+            (
+                "errors.receipt_per_user",
+                serde_json::json!({"reset":"now", "limit":false}),
+            ),
+            ("errors.receipt_total", serde_json::json!([1])),
+        ] {
+            let wire = serde_json::json!({"type":"run_error", "run_id":"r", "seq":7,
+                "error":"legacy {raw}", "error_code":"SPEND_EXHAUSTED", "message_id":id, "message_args":args});
+            let StreamEvent::RunError {
+                run_id,
+                seq,
+                error,
+                error_code,
+                receipt,
+            } = serde_json::from_value(wire).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (run_id.as_str(), seq, error_code.as_deref()),
+                ("r", 7, Some("SPEND_EXHAUSTED"))
+            );
+            assert_eq!(
+                receipt
+                    .render(error_code.as_deref(), Locale::En)
+                    .unwrap_or(error),
+                "legacy {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn tagged_receipts_round_trip_with_legacy_text_and_stable_code() {
+        let wire = serde_json::json!({"type":"run_error", "run_id":"r", "seq":1, "error":"原始文本", "error_code":"FAILED", "message_id":"errors.receipt_delivery_unconfirmed"});
+        let event: StreamEvent = serde_json::from_value(wire.clone()).unwrap();
+        let encoded = serde_json::to_value(&event).unwrap();
+        assert_eq!(encoded, wire);
+        #[derive(Deserialize)]
+        struct LegacyError {
+            error: String,
+            error_code: String,
+        }
+        let legacy: LegacyError = serde_json::from_value(encoded).unwrap();
+        assert_eq!(legacy.error, "原始文本");
+        assert_eq!(legacy.error_code, "FAILED");
+        let StreamEvent::RunError {
+            receipt,
+            error_code,
+            ..
+        } = event
+        else {
+            panic!()
+        };
+        let render = |locale| receipt.render(error_code.as_deref(), locale).unwrap();
+        assert!(render(Locale::En).contains("delivery"));
+        assert!(render(Locale::ZhHans).contains("送达"));
+        assert!(receipt.render(Some("AUTH"), Locale::En).is_none());
     }
 }

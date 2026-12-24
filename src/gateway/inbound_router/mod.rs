@@ -818,11 +818,9 @@ impl InboundMessageRouter {
                             // but a route-binding or default-agent ghost is
                             // config the router must not rewrite — so promise
                             // nothing, just say what broke and how to fix it.
-                            let text = format!(
-                                "⚠️ This conversation is routed to agent '{agent}', which no \
-                                 longer exists. Try sending your message again; if this \
-                                 persists, rebind the conversation (agent_switch) or fix the \
-                                 route bindings / default agent in the config."
+                            let text = aleph_i18n::notifications::missing_agent(
+                                router.resolve_locale().await.0,
+                                &agent.to_string(),
                             );
                             let out = crate::gateway::channel::OutboundMessage::text(
                                 reply_conversation.as_str(),
@@ -971,9 +969,12 @@ impl InboundMessageRouter {
         // "cb_", so producers and the router stay in lockstep.
         if msg.id.as_str().starts_with(CB_MESSAGE_ID_PREFIX) {
             if let Some(ref sink) = self.approval_callback_sink {
-                if let Some(result) = sink
-                    .handle_callback(&msg.text, msg.sender_id.as_str())
-                    .await
+                let callback = sink.handle_callback(&msg.text, msg.sender_id.as_str());
+                if let Some(result) = crate::gateway::i18n::with_delivery_locale(
+                    Some(self.resolve_locale().await),
+                    callback,
+                )
+                .await
                 {
                     let reply =
                         OutboundMessage::text(msg.conversation_id.as_str(), result.response_text);
@@ -1101,15 +1102,14 @@ impl InboundMessageRouter {
                 let args = stripped.strip_prefix("/voice").unwrap_or("").trim();
                 // Strip leading underscore (Telegram may send /voice_on from button callback)
                 let args = args.trim_start_matches('_');
+                let locale = self.resolve_locale().await.0;
                 let (enabled, reply) = match args {
-                    "on" | "open" | "开" | "开启" => (
-                        true,
-                        "Voice mode enabled. I'll reply with voice from now on.",
-                    ),
-                    "off" | "close" | "关" | "关闭" => (
-                        false,
-                        "Voice mode disabled. Switching back to text replies.",
-                    ),
+                    "on" | "open" | "开" | "开启" => {
+                        (true, aleph_i18n::notifications::voice_enable(locale))
+                    }
+                    "off" | "close" | "关" | "关闭" => {
+                        (false, aleph_i18n::notifications::voice_disable(locale))
+                    }
                     "" => {
                         // No args: show inline keyboard with voice sub-commands
                         use super::channel::{InlineButton, InlineKeyboard};
@@ -1119,27 +1119,31 @@ impl InboundMessageRouter {
                             .get_voice_state(ctx.reply_route.channel_id.as_str())
                             .await;
                         let is_on = state.is_active() || ch_state.is_active();
-                        let status = if is_on { "🔊 ON" } else { "🔇 OFF" };
+                        let status = if is_on {
+                            aleph_i18n::notifications::voice_on(locale)
+                        } else {
+                            aleph_i18n::notifications::voice_off(locale)
+                        };
 
                         let mut keyboard = InlineKeyboard::new();
                         keyboard.rows.push(vec![
                             InlineButton {
-                                text: "🔊 On".to_string(),
+                                text: aleph_i18n::notifications::voice_on(locale),
                                 callback_data: "/voice on".to_string(),
                             },
                             InlineButton {
-                                text: "🔇 Off".to_string(),
+                                text: aleph_i18n::notifications::voice_off(locale),
                                 callback_data: "/voice off".to_string(),
                             },
                             InlineButton {
-                                text: "📊 Status".to_string(),
+                                text: aleph_i18n::notifications::voice_status(locale),
                                 callback_data: "/voice status".to_string(),
                             },
                         ]);
 
                         let reply_msg = super::channel::OutboundMessage {
                             conversation_id: ctx.reply_route.conversation_id.clone(),
-                            text: format!("🎙 Voice Mode: {status}"),
+                            text: aleph_i18n::notifications::voice_mode(locale, &status),
                             attachments: vec![],
                             reply_to: ctx.reply_route.reply_to.clone(),
                             inline_keyboard: Some(keyboard),
@@ -1168,12 +1172,16 @@ impl InboundMessageRouter {
                             .as_deref()
                             .or(ch_state.voice.as_deref())
                             .unwrap_or("default");
-                        let status_text = format!(
-                            "🎙 Voice Mode: {}\nProvider: {}\nVoice: {}\nFailures: {}",
-                            if is_on { "ON" } else { "OFF" },
+                        let status_text = aleph_i18n::notifications::voice_details(
+                            locale,
+                            &ch_state.consecutive_failures.to_string(),
                             provider,
+                            &if is_on {
+                                aleph_i18n::notifications::voice_on(locale)
+                            } else {
+                                aleph_i18n::notifications::voice_off(locale)
+                            },
                             voice,
-                            ch_state.consecutive_failures
                         );
                         let reply_msg = super::channel::OutboundMessage {
                             conversation_id: ctx.reply_route.conversation_id.clone(),
@@ -1188,7 +1196,7 @@ impl InboundMessageRouter {
                             .await;
                         return Ok(());
                     }
-                    _ => (true, "Voice mode enabled."),
+                    _ => (true, aleph_i18n::notifications::voice_enabled(locale)),
                 };
                 self.channel_registry
                     .update_voice_state("default", |s| {
@@ -1213,7 +1221,7 @@ impl InboundMessageRouter {
                         let cfg = gen_cfg.read().await.generation.clone();
                         let gen_reg = super::handlers::voice::snapshot_generation_registry(gen_reg);
                         if let Some(attachment) = super::voice::outbound::generate_tts(
-                            reply,
+                            &reply,
                             &voice_state,
                             &gen_reg,
                             &cfg,
@@ -1354,7 +1362,10 @@ impl InboundMessageRouter {
                     if matches!(parsed.context, crate::command::CommandContext::Disabled) {
                         let reply = OutboundMessage::text(
                             msg.conversation_id.as_str(),
-                            format!("/{} is disabled.", parsed.command_name),
+                            aleph_i18n::notifications::command_disabled(
+                                self.resolve_locale().await.0,
+                                &parsed.command_name,
+                            ),
                         );
                         let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
                         return Ok(());
@@ -1414,7 +1425,10 @@ impl InboundMessageRouter {
                                 let keyboard = self.build_namespace_keyboard(namespace, &children);
                                 let reply = OutboundMessage {
                                     conversation_id: msg.conversation_id.clone(),
-                                    text: format!("/{namespace} — choose a sub-command:"),
+                                    text: aleph_i18n::notifications::namespace(
+                                        self.resolve_locale().await.0,
+                                        &namespace,
+                                    ),
                                     attachments: Vec::new(),
                                     reply_to: Some(msg.id.clone()),
                                     inline_keyboard: Some(keyboard),
@@ -1495,7 +1509,10 @@ impl InboundMessageRouter {
                     Err(e) => {
                         let error_msg = OutboundMessage::text(
                             msg.conversation_id.as_str(),
-                            format!("Group chat error: {e}"),
+                            aleph_i18n::notifications::group_error(
+                                self.resolve_locale().await.0,
+                                &e.to_string(),
+                            ),
                         );
                         let _ = self.send_inbound_reply(&msg.channel_id, error_msg).await;
                         return Ok(());
@@ -1587,34 +1604,34 @@ impl InboundMessageRouter {
                 // persistent tier, so the echo is the only place the user
                 // learns which one they actually got — and echo WHAT was
                 // resolved, closing the read-what-you-approve loop.
-                let reply = match mgr.resolve_for_session(
+                let fallback = self.resolve_locale().await;
+                let (outcome, snapshot) = mgr.resolve_for_session_with_locale(
                     &session_key,
                     index,
                     decision,
                     Some(ctx.message.sender_id.as_str().to_string()),
                     deny_reason,
-                ) {
+                );
+                let locale = snapshot.unwrap_or(fallback).0;
+                let reply = match outcome {
                     SessionResolveOutcome::Resolved {
                         decision: ApprovalDecisionType::AllowOnce,
                         summary,
-                    } => format!("✅ Approved (once): {summary}"),
+                    } => aleph_i18n::notifications::approval_once(locale, &summary),
                     SessionResolveOutcome::Resolved {
                         decision:
                             ApprovalDecisionType::AllowSession | ApprovalDecisionType::AllowAlways,
                         summary,
-                    } => format!("✅ Approved for this session: {summary}"),
+                    } => aleph_i18n::notifications::approval_session(locale, &summary),
                     SessionResolveOutcome::Resolved {
                         decision: ApprovalDecisionType::Deny,
                         summary,
-                    } => format!("❌ Denied: {summary}"),
+                    } => aleph_i18n::notifications::approval_denied(locale, &summary),
                     SessionResolveOutcome::NothingPending => {
-                        "Nothing is awaiting your approval right now.".to_string()
+                        aleph_i18n::notifications::approval_none(locale)
                     }
                     SessionResolveOutcome::Ambiguous(cards) => {
-                        let mut msg = String::from(
-                            "⚠️ Several actions are awaiting approval — reply \
-                             `/approve <n>` or `/deny <n>`:",
-                        );
+                        let mut msg = aleph_i18n::notifications::approval_many(locale);
                         for (n, line) in cards {
                             use std::fmt::Write as _;
                             let _ = write!(msg, "\n{n}. {line}");
@@ -4265,7 +4282,7 @@ mod tests {
             .expect("reply collector stays open");
         assert_eq!(
             probe.text,
-            crate::gateway::telecom::public_admission::PUBLIC_BUSY_NOTICE
+            crate::gateway::telecom::public_admission::public_busy_notice()
         );
         assert!(!cancel.is_cancelled());
         assert!(router.pair_loop_check(&sms("prime", "hello")));

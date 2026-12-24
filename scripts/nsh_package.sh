@@ -187,6 +187,7 @@ cleanup() {
 }
 trap cleanup EXIT
 if $native_panel; then
+    node "$root/tools/i18n/generate.mjs" --root "$root" --check
     panel="$root/interfaces/panel"
     nsh build "$panel" -o "$panel/out-bundle"
     mkdir -p "$app_dir/.nsh"

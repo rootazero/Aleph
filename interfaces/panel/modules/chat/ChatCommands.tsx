@@ -1,3 +1,4 @@
+import type { Translator } from "../../i18n";
 import { cleanup, effect, Scroll, signal, Text } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
@@ -28,7 +29,7 @@ export function ChatCommands(props: {
   sdk: PanelSdk;
   draft: () => string;
   load: () => Promise<CommandGroup[]>;
-  chinese: () => boolean;
+  t: Translator;
   select: (text: string, choice: Choice) => void;
   /** The mode ids Core's catalogue offers, for the local `/mode` command. */
   thinking?: () => string[];
@@ -37,9 +38,8 @@ export function ChatCommands(props: {
   ensureCatalog?: () => void;
 }) {
   const thinkingNames = signal<string[]>([]);
-  const choices = signal<Choice[] | null>(null);
+  const catalog = signal<CommandGroup[] | null>(null);
   const error = signal<string | null>(null);
-  const copy = (zh: string, en: string) => props.chinese() ? zh : en;
   let mounted = true;
   cleanup(() => { mounted = false; });
 
@@ -48,25 +48,30 @@ export function ChatCommands(props: {
     try {
       const commands = await props.load();
       if (!mounted || !props.sdk.active()) return;
-      const local: Choice[] = [];
-      const configure = commands.find(({ mode_action }) => mode_action?.kind === "configure");
-      if (configure) {
-        local.push({ syntax: `/${configure.name}`, hint: configure.hint });
-        for (const entry of commands) {
-          if (entry.mode_action?.kind === "set") {
-            local.push({ syntax: `/${configure.name} ${entry.mode_action.id}`, hint: entry.hint });
-          }
-        }
-        local.push({ syntax: `/${configure.name} default`, hint: "Use the default conversation mode" });
-      }
       thinkingNames.set(commands.filter(c => c.internal_id === "thinking.select" && c.source_type === "builtin").map(c => c.name));
-      const gateway = commands.filter((entry) => entry !== configure && !["thinking", "think"].includes(entry.name)).flatMap((group) => gatewayChoices(group, props.chinese()));
-      const localSyntax = new Set(local.map(({ syntax }) => syntax));
-      choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
+      catalog.set(commands);
     } catch (failure) {
       if (mounted && props.sdk.active()) error.set((failure as Error).message);
     }
   }
+  const choices = (): Choice[] | null => {
+    const commands = catalog();
+    if (!commands) return null;
+    const local: Choice[] = [];
+    const configure = commands.find(({ mode_action }) => mode_action?.kind === "configure");
+    if (configure) {
+      local.push({ syntax: `/${configure.name}`, hint: configure.hint });
+      for (const entry of commands) {
+        if (entry.mode_action?.kind === "set") {
+          local.push({ syntax: `/${configure.name} ${entry.mode_action.id}`, hint: entry.hint });
+        }
+      }
+      local.push({ syntax: `/${configure.name} default`, hint: props.t("chat.panel.use_default_mode") });
+    }
+    const gateway = commands.filter((entry) => entry !== configure && !["thinking", "think"].includes(entry.name)).flatMap((group) => gatewayChoices(group, props.t));
+    const localSyntax = new Set(local.map(({ syntax }) => syntax));
+    return [...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))];
+  };
   const local = () => isAppearanceCompletion(props.draft());
   let requested = false;
   effect(() => {
@@ -79,12 +84,12 @@ export function ChatCommands(props: {
   // The local `/mode` command sits next to Core's commands, never in place
   // of them: Core's own entry wins the same syntax.
   const modeChoices = (): Choice[] => [
-    { syntax: "/mode", hint: copy("设置会话模式", "Set the conversation mode") },
+    { syntax: "/mode", hint: props.t("chat.panel.chat_commands_set_the_conversation_mode") },
     ...(props.modeIds?.() ?? []).map((id) => ({
       syntax: `/mode ${id}`,
-      hint: copy(`使用${modeLabel(id, props.chinese())}模式`, `Use the ${modeLabel(id, props.chinese())} mode`),
+      hint: props.t("chat.panel.chat_commands_use_the_mode_mode", { mode: String(modeLabel(id, props.t)) }),
     })),
-    { syntax: "/mode default", hint: copy("跟随默认模式", "Follow the default mode") },
+    { syntax: "/mode default", hint: props.t("chat.panel.chat_commands_follow_the_default_mode") },
   ];
 
   const matches = () => {
@@ -96,16 +101,16 @@ export function ChatCommands(props: {
     const merged: Choice[] = [];
     const seen = new Set<string>();
     const appearance = [
-      { syntax: "/config", hint: copy("设置字体和主题", "Configure font or theme") },
-      { syntax: "/theme", hint: copy("选择桌面主题", "Choose a Desktop theme") },
+      { syntax: "/config", hint: props.t("chat.panel.chat_commands_configure_font_or_theme") },
+      { syntax: "/theme", hint: props.t("chat.panel.chat_commands_choose_a_desktop_theme") },
     ];
     const thinking: Choice[] = [];
     const levels = props.thinking?.() ?? [];
     for (const name of ["thinking", "think"]) {
       if (!thinkingNames().includes(name) || !levels.length) continue;
-      thinking.push({ syntax: `/${name}`, hint: copy("推理档位 · Shift+Tab 切换", "Reasoning · Shift+Tab to cycle"), param_hint: "[level]" });
+      thinking.push({ syntax: `/${name}`, hint: props.t("chat.panel.chat_commands_reasoning_shift_tab_to_cycle"), param_hint: "[level]" });
       if (query.startsWith(`/${name} `)) {
-        for (const level of levels) thinking.push({ syntax: `/${name} ${level}`, hint: copy("仅当前会话", "This session only") });
+        for (const level of levels) thinking.push({ syntax: `/${name} ${level}`, hint: props.t("chat.panel.chat_commands_this_session_only") });
       }
     }
     for (const choice of [...appearance, ...thinking, ...(choices() ?? []), ...modeChoices()]) {
@@ -119,7 +124,7 @@ export function ChatCommands(props: {
     <If when={(!local() && !choices()) || matches().length > 0}>
       <PanelFloat inset class="max-h-40 gap-1 p-1">
         <If when={!local() && error()} else={
-          <If when={local() || choices()} else={<PanelStatus message={copy("正在加载命令…", "Loading commands…")} />}>
+          <If when={local() || choices()} else={<PanelStatus message={props.t("chat.panel.chat_commands_loading_commands")} />}>
             <Scroll>
               <Each of={matches()} key={(choice) => choice.syntax}>{(choice) => (
                 <PanelAction tone="quiet" accessibilityLabel={choice().syntax} onPress={() => {
@@ -135,7 +140,7 @@ export function ChatCommands(props: {
           </If>
         }>{(message) => (
           <PanelAction tone="quiet" class="justify-start" onPress={() => void load()}>
-            <Text class="text-xs text-destructive">{copy("命令加载失败。重试", "Couldn't load commands. Retry") + ` · ${message()}`}</Text>
+            <Text class="text-xs text-destructive">{props.t("chat.panel.chat_commands_couldn_t_load_commands_retry") + ` · ${message()}`}</Text>
           </PanelAction>
         )}</If>
       </PanelFloat>

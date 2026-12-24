@@ -1,0 +1,1350 @@
+{
+ "day": {
+  "image.divider": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.top": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.bottom": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.control_clearance": {
+   "actual": 0,
+   "maximum": 8,
+   "passed": true
+  },
+  "image.theme": {
+   "actual": "light",
+   "expected": "light",
+   "passed": true
+  },
+  "image.composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "image.composer.bottom": {
+   "actual": 789.0,
+   "expected": 791,
+   "delta": -2.0,
+   "passed": true
+  },
+  "image.composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "image.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "image.composer.height": {
+   "actual": 55.0,
+   "expected": 56,
+   "delta": -1.0,
+   "passed": true
+  },
+  "trace": {
+   "passed": true,
+   "source": "nsh",
+   "platform": "linux",
+   "executable": "/var/tmp/aleph-p16.z8br4OMxwG/release/aleph-nsh-shell",
+   "shell_pid": 1096388,
+   "window": {
+    "id": 4194308,
+    "x": 40,
+    "y": 40,
+    "width": 1200,
+    "height": 815,
+    "right_inset": 121
+   },
+   "sha256": "2e900cb57a4d317ec383cebb9949bfbe1b5eddb639c57bd84ed0d267e894eac7",
+   "frame": 7,
+   "video_ms": 2108.0,
+   "frames": 8
+  },
+  "scene.stable": {
+   "passed": true
+  },
+  "scene.caret_hidden": {
+   "passed": false
+  },
+  "scene.no_scene_errors": {
+   "passed": true
+  },
+  "scene.local_gateway": {
+   "passed": true
+  },
+  "scene.transcript": {
+   "passed": true
+  },
+  "scene.appearance": {
+   "passed": true
+  },
+  "rail.width": {
+   "actual": 252,
+   "expected": 252,
+   "delta": 0,
+   "passed": true
+  },
+  "main.width": {
+   "actual": 946,
+   "expected": 948,
+   "delta": -2,
+   "passed": true
+  },
+  "composer.height": {
+   "actual": 55.0,
+   "expected": 56,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.margin": {
+   "actual": 26.0,
+   "expected": 24,
+   "delta": 2.0,
+   "passed": true
+  },
+  "column.alignment": {
+   "actual": 726.5,
+   "expected": 726.5,
+   "delta": 0.0,
+   "passed": true
+  },
+  "last_visible_gap": {
+   "actual": 48,
+   "expected": 48.17,
+   "delta": -0.17,
+   "passed": true
+  },
+  "unclipped": {
+   "passed": true
+  },
+  "button_order": {
+   "passed": true
+  },
+  "rail.left": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.right": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "main.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "main.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "main.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "main.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "body.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "body.width": {
+   "actual": 757,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "body.left": {
+   "actual": 348,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "body.right": {
+   "actual": 1105,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "composer.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.layout.composer.top": {
+   "actual": 734.0,
+   "expected": 734.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.bottom": {
+   "actual": 789.0,
+   "expected": 789.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.left": {
+   "actual": 348.0,
+   "expected": 348.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.width": {
+   "actual": 757.0,
+   "expected": 757.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.height": {
+   "actual": 55.0,
+   "expected": 55.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.last_action": {
+   "passed": true,
+   "min_stroke_span": 12.0,
+   "end_gap": 7.0
+  },
+  "image.tools": {
+   "passed": true,
+   "min_stroke_span": 11.0,
+   "end_gap": 8.0
+  },
+  "caret": {
+   "frame": 7,
+   "hidden": false,
+   "contrast": [
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0
+   ],
+   "pixel_box": [
+    368,
+    756,
+    370,
+    768
+   ]
+  }
+ },
+ "day2": {
+  "image.divider": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.top": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.bottom": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.control_clearance": {
+   "actual": 0,
+   "maximum": 8,
+   "passed": true
+  },
+  "image.theme": {
+   "actual": "light",
+   "expected": "light",
+   "passed": true
+  },
+  "image.composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "image.composer.bottom": {
+   "actual": 789.0,
+   "expected": 791,
+   "delta": -2.0,
+   "passed": true
+  },
+  "image.composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "image.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "image.composer.height": {
+   "actual": 55.0,
+   "expected": 56,
+   "delta": -1.0,
+   "passed": true
+  },
+  "trace": {
+   "passed": true,
+   "source": "nsh",
+   "platform": "linux",
+   "executable": "/var/tmp/aleph-p16.z8br4OMxwG/release/aleph-nsh-shell",
+   "shell_pid": 1097375,
+   "window": {
+    "id": 6291460,
+    "x": 40,
+    "y": 40,
+    "width": 1200,
+    "height": 815,
+    "right_inset": 121
+   },
+   "sha256": "dd0181e34c93231249045eda4881a8b98c20ccba4e33d05032183d0f7784ab90",
+   "frame": 7,
+   "video_ms": 2063.0,
+   "frames": 8
+  },
+  "scene.stable": {
+   "passed": true
+  },
+  "scene.caret_hidden": {
+   "passed": false
+  },
+  "scene.no_scene_errors": {
+   "passed": true
+  },
+  "scene.local_gateway": {
+   "passed": true
+  },
+  "scene.transcript": {
+   "passed": true
+  },
+  "scene.appearance": {
+   "passed": true
+  },
+  "rail.width": {
+   "actual": 252,
+   "expected": 252,
+   "delta": 0,
+   "passed": true
+  },
+  "main.width": {
+   "actual": 946,
+   "expected": 948,
+   "delta": -2,
+   "passed": true
+  },
+  "composer.height": {
+   "actual": 55.0,
+   "expected": 56,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.margin": {
+   "actual": 26.0,
+   "expected": 24,
+   "delta": 2.0,
+   "passed": true
+  },
+  "column.alignment": {
+   "actual": 726.5,
+   "expected": 726.5,
+   "delta": 0.0,
+   "passed": true
+  },
+  "last_visible_gap": {
+   "actual": 48,
+   "expected": 48.17,
+   "delta": -0.17,
+   "passed": true
+  },
+  "unclipped": {
+   "passed": true
+  },
+  "button_order": {
+   "passed": true
+  },
+  "rail.left": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.right": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "main.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "main.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "main.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "main.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "body.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "body.width": {
+   "actual": 757,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "body.left": {
+   "actual": 348,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "body.right": {
+   "actual": 1105,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "composer.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.layout.composer.top": {
+   "actual": 734.0,
+   "expected": 734.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.bottom": {
+   "actual": 789.0,
+   "expected": 789.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.left": {
+   "actual": 348.0,
+   "expected": 348.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.width": {
+   "actual": 757.0,
+   "expected": 757.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.height": {
+   "actual": 55.0,
+   "expected": 55.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.last_action": {
+   "passed": true,
+   "min_stroke_span": 12.0,
+   "end_gap": 7.0
+  },
+  "image.tools": {
+   "passed": true,
+   "min_stroke_span": 11.0,
+   "end_gap": 8.0
+  },
+  "caret": {
+   "frame": 7,
+   "hidden": false,
+   "contrast": [
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0
+   ],
+   "pixel_box": [
+    368,
+    756,
+    370,
+    768
+   ]
+  }
+ },
+ "day3": {
+  "image.divider": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.top": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.bottom": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.control_clearance": {
+   "actual": 0,
+   "maximum": 8,
+   "passed": true
+  },
+  "image.theme": {
+   "actual": "light",
+   "expected": "light",
+   "passed": true
+  },
+  "image.composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "image.composer.bottom": {
+   "actual": 789.0,
+   "expected": 791,
+   "delta": -2.0,
+   "passed": true
+  },
+  "image.composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "image.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "image.composer.height": {
+   "actual": 55.0,
+   "expected": 56,
+   "delta": -1.0,
+   "passed": true
+  },
+  "trace": {
+   "passed": true,
+   "source": "nsh",
+   "platform": "linux",
+   "executable": "/var/tmp/aleph-p16.z8br4OMxwG/release/aleph-nsh-shell",
+   "shell_pid": 1098155,
+   "window": {
+    "id": 6291460,
+    "x": 40,
+    "y": 40,
+    "width": 1200,
+    "height": 815,
+    "right_inset": 121
+   },
+   "sha256": "f45803e42cf0ed9f4a2299b57e0e3c3af2828034fd4aa9cf22df80c39ffd4fb8",
+   "frame": 0,
+   "video_ms": 0.0,
+   "frames": 8
+  },
+  "scene.stable": {
+   "passed": true
+  },
+  "scene.caret_hidden": {
+   "passed": true
+  },
+  "scene.no_scene_errors": {
+   "passed": true
+  },
+  "scene.local_gateway": {
+   "passed": true
+  },
+  "scene.transcript": {
+   "passed": true
+  },
+  "scene.appearance": {
+   "passed": true
+  },
+  "rail.width": {
+   "actual": 252,
+   "expected": 252,
+   "delta": 0,
+   "passed": true
+  },
+  "main.width": {
+   "actual": 946,
+   "expected": 948,
+   "delta": -2,
+   "passed": true
+  },
+  "composer.height": {
+   "actual": 55.0,
+   "expected": 56,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.margin": {
+   "actual": 26.0,
+   "expected": 24,
+   "delta": 2.0,
+   "passed": true
+  },
+  "column.alignment": {
+   "actual": 726.5,
+   "expected": 726.5,
+   "delta": 0.0,
+   "passed": true
+  },
+  "last_visible_gap": {
+   "actual": 48,
+   "expected": 48.17,
+   "delta": -0.17,
+   "passed": true
+  },
+  "unclipped": {
+   "passed": true
+  },
+  "button_order": {
+   "passed": true
+  },
+  "rail.left": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.right": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "main.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "main.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "main.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "main.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "body.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "body.width": {
+   "actual": 757,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "body.left": {
+   "actual": 348,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "body.right": {
+   "actual": 1105,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "composer.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.layout.composer.top": {
+   "actual": 734.0,
+   "expected": 734.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.bottom": {
+   "actual": 789.0,
+   "expected": 789.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.left": {
+   "actual": 348.0,
+   "expected": 348.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.width": {
+   "actual": 757.0,
+   "expected": 757.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.height": {
+   "actual": 55.0,
+   "expected": 55.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.last_action": {
+   "passed": true,
+   "min_stroke_span": 12.0,
+   "end_gap": 7.0
+  },
+  "image.tools": {
+   "passed": true,
+   "min_stroke_span": 11.0,
+   "end_gap": 8.0
+  },
+  "caret": {
+   "frame": 0,
+   "hidden": true,
+   "contrast": [
+    0.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0,
+    233.0
+   ],
+   "pixel_box": [
+    368,
+    756,
+    370,
+    768
+   ]
+  }
+ },
+ "night": {
+  "image.divider": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.top": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.bottom": {
+   "actual": 253.0,
+   "expected": 252,
+   "delta": 1.0,
+   "passed": true
+  },
+  "image.control_clearance": {
+   "actual": 0,
+   "maximum": 8,
+   "passed": true
+  },
+  "image.theme": {
+   "actual": "dark",
+   "expected": "dark",
+   "passed": true
+  },
+  "image.composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "image.composer.bottom": {
+   "actual": 790.0,
+   "expected": 791,
+   "delta": -1.0,
+   "passed": true
+  },
+  "image.composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "image.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "image.composer.height": {
+   "actual": 56.0,
+   "expected": 56,
+   "delta": 0.0,
+   "passed": true
+  },
+  "trace": {
+   "passed": true,
+   "source": "nsh",
+   "platform": "linux",
+   "executable": "/var/tmp/aleph-p16.z8br4OMxwG/release/aleph-nsh-shell",
+   "shell_pid": 1096662,
+   "window": {
+    "id": 6291460,
+    "x": 40,
+    "y": 40,
+    "width": 1200,
+    "height": 815,
+    "right_inset": 121
+   },
+   "sha256": "c0b10cb21da0c2ea3a4ff4a92fd2ff5df1c145409b75cf3d103defb084e74795",
+   "frame": 0,
+   "video_ms": 0.0,
+   "frames": 8
+  },
+  "scene.stable": {
+   "passed": true
+  },
+  "scene.caret_hidden": {
+   "passed": true
+  },
+  "scene.no_scene_errors": {
+   "passed": true
+  },
+  "scene.local_gateway": {
+   "passed": true
+  },
+  "scene.transcript": {
+   "passed": true
+  },
+  "scene.appearance": {
+   "passed": true
+  },
+  "rail.width": {
+   "actual": 252,
+   "expected": 252,
+   "delta": 0,
+   "passed": true
+  },
+  "main.width": {
+   "actual": 946,
+   "expected": 948,
+   "delta": -2,
+   "passed": true
+  },
+  "composer.height": {
+   "actual": 56.0,
+   "expected": 56,
+   "delta": 0.0,
+   "passed": true
+  },
+  "composer.top": {
+   "actual": 734.0,
+   "expected": 735,
+   "delta": -1.0,
+   "passed": true
+  },
+  "composer.margin": {
+   "actual": 25.0,
+   "expected": 24,
+   "delta": 1.0,
+   "passed": true
+  },
+  "column.alignment": {
+   "actual": 726.5,
+   "expected": 726.5,
+   "delta": 0.0,
+   "passed": true
+  },
+  "last_visible_gap": {
+   "actual": 48,
+   "expected": 48.17,
+   "delta": -0.17,
+   "passed": true
+  },
+  "unclipped": {
+   "passed": true
+  },
+  "button_order": {
+   "passed": true
+  },
+  "rail.left": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.right": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "rail.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "main.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "main.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "main.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "main.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.left": {
+   "actual": 253,
+   "expected": 252,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.right": {
+   "actual": 1199,
+   "expected": 1200,
+   "delta": -1,
+   "passed": true
+  },
+  "viewport.top": {
+   "actual": 1,
+   "expected": 0,
+   "delta": 1,
+   "passed": true
+  },
+  "viewport.bottom": {
+   "actual": 814,
+   "expected": 815,
+   "delta": -1,
+   "passed": true
+  },
+  "body.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "body.width": {
+   "actual": 757,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "body.left": {
+   "actual": 348,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "body.right": {
+   "actual": 1105,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "composer.center": {
+   "actual": 726.5,
+   "expected": 726.0,
+   "delta": 0.5,
+   "passed": true
+  },
+  "composer.width": {
+   "actual": 757.0,
+   "expected": 758.39,
+   "delta": -1.39,
+   "passed": true
+  },
+  "composer.left": {
+   "actual": 348.0,
+   "expected": 346.805,
+   "delta": 1.195,
+   "passed": true
+  },
+  "composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.195,
+   "delta": -0.195,
+   "passed": true
+  },
+  "image.layout.composer.top": {
+   "actual": 734.0,
+   "expected": 734.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.bottom": {
+   "actual": 790.0,
+   "expected": 790.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.left": {
+   "actual": 348.0,
+   "expected": 348.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.right": {
+   "actual": 1105.0,
+   "expected": 1105.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.width": {
+   "actual": 757.0,
+   "expected": 757.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.layout.composer.height": {
+   "actual": 56.0,
+   "expected": 56.0,
+   "delta": 0.0,
+   "passed": true
+  },
+  "image.last_action": {
+   "passed": true,
+   "min_stroke_span": 12.0,
+   "end_gap": 7.0
+  },
+  "image.tools": {
+   "passed": true,
+   "min_stroke_span": 11.0,
+   "end_gap": 8.0
+  },
+  "caret": {
+   "frame": 0,
+   "hidden": true,
+   "contrast": [
+    0.0,
+    0.0,
+    205.0,
+    205.0,
+    205.0,
+    205.0,
+    205.0,
+    205.0
+   ],
+   "pixel_box": [
+    368,
+    756,
+    370,
+    768
+   ]
+  }
+ }
+}

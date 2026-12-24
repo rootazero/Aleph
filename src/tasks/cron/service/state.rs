@@ -17,6 +17,7 @@ pub struct ServiceState<C: Clock> {
     pub store: Arc<tokio::sync::Mutex<CronStore>>,
     pub clock: Arc<C>,
     pub config: CronConfig,
+    pub app_config: std::sync::OnceLock<Arc<tokio::sync::RwLock<crate::Config>>>,
     last_tick_at_ms: AtomicI64,
     shutdown: CancellationToken,
 }
@@ -32,6 +33,7 @@ impl<C: Clock> ServiceState<C> {
             store,
             clock,
             config,
+            app_config: std::sync::OnceLock::new(),
             last_tick_at_ms: AtomicI64::new(0),
             shutdown: CancellationToken::new(),
         }

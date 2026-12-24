@@ -561,10 +561,10 @@ test("pairing_exchanges_the_credential_then_reconnects", async () => {
   const refused = harness({ fetch: async () => ({ status: 401 }) });
   const other = await createHost(refused.player, refused.env);
   assert.deepEqual(await other.call("aleph.pair", { device_token: "d" }), {
-    error: { code: -32000, message: "pairing refused (HTTP 401)" },
+    error: { code: -32000, message: "pairing refused (HTTP 401)", data: { key: "web.pair_refused", args: { status: "401" } } },
   });
   assert.deepEqual(await other.call("aleph.pair", { password: "x" }), {
-    error: { code: -32602, message: "expected bootstrap_ticket or device_token" },
+    error: { code: -32602, message: "expected bootstrap_ticket or device_token", data: { key: "web.pair_params" } },
   });
 });
 
@@ -1759,4 +1759,30 @@ test("a malformed hello cannot select legacy workspace views", async () => {
   const state = await host.call("aleph.connection");
   assert.notEqual(state.state, "connected");
   assert.equal(state.workspace_v1, undefined);
+});
+
+test('i18n_host_switch', async () => {
+  const { player, env } = harness();
+  env.navigator = { language: 'zh-CN' };
+  const host = await createHost(player, env);
+  const message = async () => (await host.call('aleph.disconnect', {})).error.message;
+  assert.equal(await message(), '断开连接时无需参数');
+  env.navigator.language = 'en';
+  assert.equal(await message(), 'disconnect takes no parameters');
+  env.navigator.language = 'zh-Hans';
+  assert.equal(await message(), '断开连接时无需参数');
+});
+
+test('i18n_host_load_failure renders the diagnostic as text', async () => {
+  const detail = '<img src=x onerror=alert(1)> {detail}';
+  for (const [language, expected] of [['en', 'Could not load Aleph Panel.'], ['zh', '无法加载 Aleph 面板。']]) {
+    const { player, env } = harness();
+    const body = { textContent: '' };
+    env.document = { body };
+    env.navigator = { language };
+    env.WebSocket = class { constructor() { throw new Error(detail); } };
+    await assert.rejects(createHost(player, env), { message: detail });
+    assert.equal(body.textContent, `${expected} ${detail}`);
+    assert.equal(Object.hasOwn(body, 'innerHTML'), false);
+  }
 });

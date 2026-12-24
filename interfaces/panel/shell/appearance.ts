@@ -1,3 +1,4 @@
+import type { MessageRef } from "../i18n";
 import { cleanup, effect, host, lifecycle, signal } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { applyPrefs, loadStored, persistPrefs, readPrefs, type Appearance, type FontResult, type Prefs } from "./prefs";
@@ -13,6 +14,10 @@ type Snapshot = {
   points: number | null;
   theme: string | null;
 };
+export type AppearanceReceipt = string | MessageRef
+  | { target: "desktop"; appearance: Appearance; fonts: FontResult; saved: boolean; usage: string }
+  | Pick<Snapshot, "family" | "points" | "theme"> & { target: "tui" };
+
 type Command = { kind: "list" } | { kind: "error"; message: string } | { kind: "reopenTui" }
   | { kind: "query"; target: Target; category: "font" | "theme" }
   | { kind: "edit"; target: Target; edit: unknown };
@@ -31,9 +36,8 @@ function merge(stored: string, appearance: Appearance) {
 
 /** One controller per surface. A native record supersedes legacy data only after import. */
 export function appearanceController(native: boolean, current: () => Prefs | null, show: (p: Prefs) => void,
-  failed: (value: boolean) => void, report: (message: string) => void, generation: () => number, chinese: () => boolean) {
+  failed: (value: boolean) => void, report: (message: string | MessageRef) => void, generation: () => number) {
   const fonts = signal<FontResult>({ factor: null, family: "inherited", size: "inherited" });
-  const t = (en: string, zh: string) => chinese() ? zh : en;
   let disposed = false;
   let revision = -1;
   let rendering = 0;
@@ -91,7 +95,7 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
     if (preserveLegacy) {
       saved = false;
       failed(true);
-      report(t("Could not read preferences. Restore them and reopen the Panel.", "无法读取偏好，请恢复数据后重新打开面板。"));
+      report({ key: "shell.panel.could_not_read_preferences_restore_them_and_reopen_the_panel", args: undefined });
     }
     if (native && host.available()) {
       try {
@@ -101,7 +105,7 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
         if (disposed) return;
         nativeStore = true;
         await accept(snapshot, loaded);
-        if (!snapshot.watching) report(t("Live appearance updates unavailable", "外观实时更新不可用"));
+        if (!snapshot.watching) report({ key: "shell.panel.live_appearance_updates_unavailable", args: undefined });
         if (stored !== null && !loaded.repair && localPrefs(loaded.stored) !== stored) await save(loaded.stored);
         await refresh();
         return;
@@ -143,35 +147,32 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
     };
     void enqueue(edit).catch(e => { failed(true); report(String(e)); });
   }
-  function describe(a: Appearance) {
-    const size = a.fontSize != null ? a.fontSize + " pt" : a.fontScale === "default" && !a.fontScaleExplicit ? "system" : a.fontScale;
-    const status = fonts();
-    return `desktop · font ${a.fontFamily ?? "system"} (${status.family}) · ${size} (${status.size}) · theme ${a.scheme} (${a.light} / ${a.dark})`;
-  }
-  async function run(input: string) {
+  async function run(input: string): Promise<AppearanceReceipt> {
     const cmd = PanelModel.parseConfig(input) as Command | null;
-    if (!cmd || cmd.kind === "error") return cmd?.message ?? "Invalid /config";
-    if (cmd.kind === "reopenTui") return t("Reopen from the local TUI", "请在本机 TUI 中执行重开命令");
+    if (!cmd || cmd.kind === "error") return cmd?.message ?? { key: "shell.panel.invalid_config", args: undefined };
+    if (cmd.kind === "reopenTui") return { key: "shell.panel.reopen_from_the_local_tui", args: undefined };
     const at = generation();
-    return enqueue(async () => {
+    return enqueue(async (): Promise<AppearanceReceipt> => {
       const p = current()!;
       const target = cmd.kind === "list" ? "desktop" : cmd.target;
-      if (target === "tui" && (!nativeStore || at !== generation())) return t("TUI requires a local Desktop connection", "仅本机 Desktop 连接可访问 TUI 外观");
+      if (target === "tui" && (!nativeStore || at !== generation())) return { key: "shell.panel.tui_requires_a_local_desktop_connection", args: undefined };
       if (nativeError) throw new Error(nativeError);
       let peer = false;
       if (nativeStore) {
         const snapshot = await call(cmd.kind === "edit" ? { op: "edit", target, edit: cmd.edit } : { op: "read", target });
-        if (disposed || (target === "tui" && at !== generation())) return t("Connection changed", "连接已切换");
-        if (target === "tui") return `tui · font ${snapshot.family ?? "system"} · ${snapshot.points ? snapshot.points + " pt" : "system"} · theme ${snapshot.theme ?? "amber"} · ${t("saved settings, check TUI for active values", "保存值，生效情况请在 TUI 查看")}`;
+        if (disposed || (target === "tui" && at !== generation())) return { key: "shell.panel.connection_changed", args: undefined };
+        if (target === "tui") return {
+          target, family: snapshot.family, points: snapshot.points, theme: snapshot.theme,
+        };
         peer = snapshot.canEditTui;
         await accept(snapshot);
       } else if (cmd.kind === "edit") {
         const stored = PanelModel.editConfig(p.stored, input);
-        if (!stored) return "Invalid /config";
+        if (!stored) return { key: "shell.panel.invalid_config", args: undefined };
         await Promise.all([present(readPrefs(stored)), save(stored)]);
       }
-      const usage = cmd.kind === "list" ? `/config font|theme desktop${peer ? "|tui" : ""} · ` : "";
-      return usage + describe(current()!.appearance) + (saved ? "" : t(" · session only", " · 仅本次生效"));
+      const usage = cmd.kind === "list" ? `/config font|theme desktop${peer ? "|tui" : ""}` : "";
+      return { target: "desktop", appearance: current()!.appearance, fonts: fonts(), saved, usage };
     }).catch(e => String(e));
   }
   return { keep, change, run, fonts };

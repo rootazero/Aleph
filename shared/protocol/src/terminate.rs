@@ -45,7 +45,7 @@
 //! producers of one message that had never been diffed against each other.
 //!
 //! So the channel row renders from this table, reads `terminate_detail` like
-//! the rest, and takes its locale through `gateway::i18n::Locale -> UiLocale` —
+//! the rest, and takes its locale through [`label_for_locale`] —
 //! resolved from the same `[general] language` read that stamps the run's
 //! `metadata["locale"]`, so the paragraph and the label beneath it derive from
 //! one key rather than two. Coverage went 7 → 14 of the fourteen halts in the
@@ -69,28 +69,10 @@
 //! **vocabulary** is core's; the **words** are the client's; this is where they
 //! meet.
 //!
-//! # The Panel deliberately does not call this
-//!
-//! `interfaces/webchat` depends on this crate and still keeps its own copy of
-//! the strings in `locales/{en,zh}.json`, resolved through `td_string!`. That
-//! is not an oversight and it is not drift-by-neglect:
-//!
-//! * the panel's locale is a **browser-side** setting, not `LC_MESSAGES` — a
-//!   reader who set the UI to English on a machine with `LANG=zh_CN.UTF-8` must
-//!   get English, so the two resolvers genuinely answer different questions;
-//! * `td_string!` resolves keys at **compile time**, so a missing key is a
-//!   build error. Reading a `&'static str` out of a table here would trade that
-//!   away.
-//!
-//! What keeps the two copies honest is not prose but
-//! `RunHalt::label`'s guard in the panel crate, which walks
-//! [`labelled_tokens`] and asserts the panel renders this table's exact bytes
-//! in both locales. Two implementations, one measurement — the shape
-//! `production_lines` already records for the `#[cfg(test)]` cut. It skips
-//! exactly one row, [`CLEAN_TOKEN`], because the panel deliberately has no key
-//! for a word it never prints and a key with no reader is the other half of
-//! the defect that guard exists to stop.
+//! The Panel passes the effective token into its instance translator. Both
+//! surfaces use the same generated catalog, independent of process locale.
 
+use aleph_i18n::{errors::terminate::LABELS, Locale};
 use std::sync::OnceLock;
 
 /// The one token that means "the run ended the way it was supposed to".
@@ -225,65 +207,6 @@ pub fn effective_token<'a>(reason: Option<&'a str>, detail: Option<&'a str>) -> 
     Some(clean(detail).unwrap_or(reason))
 }
 
-/// `(token, English, Chinese)`.
-///
-/// The strings are byte-identical to the panel's `chat.halt_*` keys, and a
-/// guard in `interfaces/webchat` asserts that they stay so. Wording came from
-/// there rather than from `aleph exec`'s older table because it already existed
-/// in two languages and had already been reviewed as a pair; where the two
-/// disagreed (`verifier_veto` was "目标未达成（已暂停等待指示）" here and
-/// "被验证器否决" there) the panel's shorter form won, on the grounds that a
-/// badge naming the *cause* leaves the remedy to the prose beneath it.
-///
-/// [`CLEAN_TOKEN`] has a row here and is skipped by the panel's guard rather
-/// than by this table — see its doc for which surfaces need the word.
-const LABELS: &[(&str, &str, &str)] = &[
-    (CLEAN_TOKEN, "completed", "完成"),
-    ("hit_max_iterations", "hit max iterations", "已达迭代上限"),
-    (
-        "context_budget_exhausted",
-        "context budget exhausted",
-        "上下文预算耗尽",
-    ),
-    (
-        "max_output_tokens_exhausted",
-        "max output tokens reached",
-        "输出 token 上限耗尽",
-    ),
-    (
-        "budget_exhausted_partial_result",
-        "budget exhausted (partial result)",
-        "预算耗尽（保留了部分结果）",
-    ),
-    (
-        "consecutive_failure_cap",
-        "repeated tool failures",
-        "连续工具调用失败",
-    ),
-    (
-        "empty_response_exhausted",
-        "empty model responses",
-        "模型连续返回空响应",
-    ),
-    (
-        "reactive_compact_exhausted",
-        "context overflow, compaction failed",
-        "上下文超窗，自动压缩未能恢复",
-    ),
-    ("stall_timeout", "stalled", "长时间无进展，已熔断"),
-    ("turn_timeout", "turn timed out", "单轮超时"),
-    ("verifier_veto", "verifier blocked", "被验证器否决"),
-    ("stop_hook_halt", "halted by stop hook", "被 Stop hook 拦截"),
-    ("cancelled", "cancelled", "已取消"),
-    ("failed", "failed", "运行失败"),
-    // Retired on the core side (`TerminateReason::DiminishingReturns` has no
-    // producer) and kept for summary back-compat. It gets a row anyway: a
-    // persisted summary from an older core can still carry it, and "a token
-    // that cannot be produced today" is not the same claim as "a token no
-    // reader will ever see".
-    ("diminishing_returns", "no further progress", "进展递减"),
-];
-
 /// The words on screen for `token`.
 ///
 /// An unrecognised token falls through **verbatim**: a core newer than this
@@ -294,24 +217,24 @@ const LABELS: &[(&str, &str, &str)] = &[
 /// clean-ish finish read identically.
 #[must_use]
 pub fn label(token: &str, locale: UiLocale) -> &str {
-    LABELS
-        .iter()
-        .find(|(t, _, _)| *t == token)
-        .map_or(token, |(_, en, zh)| match locale {
-            UiLocale::En => *en,
-            UiLocale::Zh => *zh,
-        })
+    let locale = match locale {
+        UiLocale::En => Locale::En,
+        UiLocale::Zh => Locale::ZhHans,
+    };
+    label_for_locale(token, locale)
 }
 
-/// Every token this module has words for.
-///
-/// Exists for the two guards that keep the table honest — core's census
-/// (`every terminate token this enum can produce is labelled here`) and the
-/// panel's (`the other copy of these strings still matches`). Both walk it
-/// rather than restating it, so a fourteenth row is picked up by both on the
-/// commit that adds it.
+/// Channel deliveries use the generated locale directly.
+pub fn label_for_locale(token: &str, locale: Locale) -> &str {
+    LABELS
+        .iter()
+        .find(|(key, _)| *key == token)
+        .map_or(token, |(_, translate)| translate(locale))
+}
+
+/// Includes clean and retired tokens for receipts and persisted summaries.
 pub fn labelled_tokens() -> impl Iterator<Item = &'static str> {
-    LABELS.iter().map(|(t, _, _)| *t)
+    LABELS.iter().map(|(key, _)| *key)
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
 import { cleanup, signal, Text, View } from "nsh";
@@ -47,9 +48,9 @@ export type SettingsNavigationGuard = (action: () => void, stay?: () => void) =>
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "network"];
 
 export function Settings(props: FontStatusProps & {
+  t: import("../i18n").Translator;
   section: () => SettingsSection;
   belowHeader: boolean;
-  chinese: () => boolean;
   sidebarVisible: () => boolean;
   registerFilterFocus?: FilterFocusRegistration;
   openSection: (section: SettingsSection) => void;
@@ -102,10 +103,10 @@ export function Settings(props: FontStatusProps & {
   const section = props.section();
   if (sdk && (section === "search" || section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
     if (section === "embedding-providers") void props.reembed.reconcile(sdk);
-    const presentation = { sdk, chinese: props.chinese, wide: modelWide };
+    const presentation = { sdk, t: props.t, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
-        <BackToSettings class="ml-6 mt-3" chinese={props.chinese} onPress={() => props.openSection("all")} />
+        <BackToSettings class="ml-6 mt-3" t={props.t} onPress={() => props.openSection("all")} />
       </If>
       {section === "search" ? <GatewaySearch {...presentation} />
         : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
@@ -115,78 +116,77 @@ export function Settings(props: FontStatusProps & {
         : <GatewayEmbeddingProviders {...presentation} recovery={props.embeddingRecovery} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
     </View>;
   }
-  const pageTitle = () => page?.[props.chinese() ? 2 : 1] ?? "";
+  const pageTitle = () => page?.[1](props.t) ?? "";
   if (page && !(sdk && showsChannels())) claimBandTitle(pageTitle);
   return (
     <PanelScroll restoreKey={`settings:${props.section()}`} belowHeader={props.belowHeader} class="flex-1" testID="settings-page-scroll">
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
         <If when={!directPage}>
-          {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
+          {() => <SettingsOverview sdk={sdk} t={props.t} openSection={props.openSection} />}
           <If when={!props.sidebarVisible()}>
-            <SettingsSidebar inline section={props.section} chinese={props.chinese} select={props.openSection}
+            <SettingsSidebar inline section={props.section} t={props.t} select={props.openSection}
               density={() => props.prefs().density} registerFilterFocus={props.registerFilterFocus} />
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <BackToSettings chinese={props.chinese} onPress={() => props.openSection("all")} />
+          <BackToSettings t={props.t} onPress={() => props.openSection("all")} />
         </If>
         <If when={touchLayout() && page && !(sdk && (showsChannels() || shows("skills")))}>
           <PanelHeading level={1}>{pageTitle()}</PanelHeading>
         </If>
         <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior", "network"].includes(props.section())}>
-          <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
+          <Text class="text-muted-foreground">{props.t("settings.panel.settings_connect_to_aleph_to_open_this_settings_page")}</Text>
         </If>
         <If when={props.saveFailed()}>
-          <Text class="text-destructive">{props.chinese() ? "设备未能保存设置。当前设置将在 Panel 重启后丢失。"
-            : "This device could not save your settings. They will be lost when the Panel restarts."}</Text>
+          <Text class="text-destructive">{props.t("settings.panel.settings_this_device_could_not_save_your_settings_they_will_be_lost")}</Text>
         </If>
         <If when={sdk && shows("general")}>
-          <GatewayGeneral model={props.gatewayGeneral} chinese={props.chinese} />
+          <GatewayGeneral model={props.gatewayGeneral} />
         </If>
         <If when={shows("general")}>
-          <LaunchAtLogin chinese={props.chinese} />
+          <LaunchAtLogin t={props.t} />
         </If>
         <If when={sdk && shows("browser")}>
-          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} openRuntimes={props.openRuntimes} />}
+          {() => sdk && <GatewayBrowser sdk={sdk} t={props.t} openRuntimes={props.openRuntimes} />}
         </If>
         <If when={capabilities && shows("browser")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} chinese={props.chinese} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} t={props.t} />}
         </If>
         <If when={capabilities && shows("execution")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.chinese() ? "执行能力" : "Execution capabilities"} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} t={props.t} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.t("settings.panel.settings_execution_capabilities")} />}
         </If>
         <If when={capabilities && shows("commands")}>
-          {() => capabilities && <BuiltinCommandsSettings model={capabilities} chinese={props.chinese} />}
+          {() => capabilities && <BuiltinCommandsSettings model={capabilities} t={props.t} />}
         </If>
         <If when={capabilities && shows("capability-groups")}>
-          {() => capabilities && <CapabilityGroupsSettings model={capabilities} chinese={props.chinese} />}
+          {() => capabilities && <CapabilityGroupsSettings model={capabilities} t={props.t} />}
         </If>
         <If when={shows("network")}>
-          {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
+          {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} t={props.t} />}
         </If>
         <If when={capabilities && shows("network")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["resource"]} filter={(item) => item.id === "gateway:network"} chinese={props.chinese} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["resource"]} filter={(item) => item.id === "gateway:network"} t={props.t} />}
         </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} networkAvailable={() => capabilities?.items().find((item) => item.id === "gateway:network")?.effective_enabled !== false} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} t={props.t} networkAvailable={() => capabilities?.items().find((item) => item.id === "gateway:network")?.effective_enabled !== false} />}
         </If>
         <If when={sdk && shows("workspaces")}>
-          {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}
+          {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} t={props.t} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
-          {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
+          {() => sdk && <GatewayMcp t={props.t} sdk={sdk} capabilities={capabilities} />}
         </If>
         <If when={sdk && shows("policies")}>
-          {() => sdk && <GatewayPolicies sdk={sdk} chinese={props.chinese} />}
+          {() => sdk && <GatewayPolicies sdk={sdk} t={props.t} />}
         </If>
         <If when={sdk && shows("security")}>
-          {() => sdk && <GatewaySecurity sdk={sdk} chinese={props.chinese} />}
+          {() => sdk && <GatewaySecurity sdk={sdk} t={props.t} />}
         </If>
         <If when={sdk && showsChannels()}>
-          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
+          {() => sdk && <GatewayChannels t={props.t} sdk={sdk} initialPlatform={channelPlatform()} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
         </If>
         <If when={shows("appearance")}>
-          {() => <SettingsAppearance prefs={props.prefs} chinese={props.chinese}
+          {() => <SettingsAppearance prefs={props.prefs} t={props.t}
             fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus}
             fontSizeStatus={props.fontSizeStatus} change={props.onAppearance}
             reset={props.resetAppearance} changeDiff={props.onDiffViewMode} />}
@@ -194,39 +194,39 @@ export function Settings(props: FontStatusProps & {
 
         <If when={shows("shortcuts")}>
           <Each of={props.shortcuts()} key={(row) => row.id}>
-            {(row) => <ShortcutEditor row={row} chinese={props.chinese} activeRecorder={props.activeRecorder}
+            {(row) => <ShortcutEditor row={row} t={props.t} activeRecorder={props.activeRecorder}
               onRecord={props.onRecord} labelOf={props.labelOf} onBinding={props.onBinding} />}
           </Each>
         </If>
         <If when={shows("menu")}>
           <If when={props.view()} else={<Text class="text-muted-foreground">
-            {props.chinese() ? "连接 Aleph 后可调整页签。" : "Connect to Aleph to arrange the menu."}
+            {props.t("settings.panel.settings_connect_to_aleph_to_arrange_the_menu")}
           </Text>}>
-            {(current) => <LayoutEditor view={current()} chinese={props.chinese} save={props.layoutSave}
+            {(current) => <LayoutEditor view={current()} t={props.t} save={props.layoutSave}
               onRetry={props.onRetryLayout} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
         </If>
         <If when={shows("behavior")}>
           <If when={sdk} else={<Text class="text-muted-foreground">
-            {props.chinese() ? "连接 Aleph 后可设置 Gateway 回复方式。" : "Connect to Aleph to configure Gateway reply delivery."}
-          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} chinese={props.chinese} />}</If>
-          <PanelSection title={props.chinese() ? "打字速度" : "Typing speed"} gap={gap()}>
+            {props.t("settings.panel.settings_connect_to_aleph_to_configure_gateway_reply_delivery")}
+          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} t={props.t} />}</If>
+          <PanelSection title={props.t("settings.panel.settings_typing_speed")} gap={gap()}>
             <Text class="text-xs text-muted-foreground">
-              {props.chinese() ? "控制聊天中逐步显示回复的速度。" : "Control how fast progressive replies appear in Chat."}
+              {props.t("settings.panel.settings_control_how_fast_progressive_replies_appear_in_chat")}
             </Text>
-            <PanelSlider label={props.chinese() ? "打字速度" : "Typing speed"} min={50} max={400} step={10}
+            <PanelSlider label={props.t("settings.panel.settings_typing_speed")} min={50} max={400} step={10}
               value={props.typingSpeed()} change={props.previewTypingSpeed} commit={props.onTypingSpeed}
-              format={(speed) => props.chinese() ? `${speed} 字符/秒` : `${speed} characters/s`} />
+              format={(speed) => props.t("settings.panel.typing_rate", { speed: String(speed) })} />
           </PanelSection>
         </If>
-        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} chinese={props.chinese} />}</If>
-        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
-        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} chinese={props.chinese} />}</If>
+        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} t={props.t} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} t={props.t} onChatOpened={props.onArchiveChatOpened} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} t={props.t} />}</If>
         <If when={sdk && shows("plugins")}>
-          {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
+          {() => sdk && capabilities && <GatewayPlugins t={props.t} sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("memory")}>
-          {() => sdk && <GatewayMemory sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
+          {() => sdk && <GatewayMemory t={props.t} sdk={sdk} fontFactor={() => props.prefs().fontFactor ?? 1}
             capabilityModel={capabilities || null} />}
         </If>
       </View>
@@ -235,8 +235,8 @@ export function Settings(props: FontStatusProps & {
 }
 
 /** Back from a settings page to the list, where the list is not beside it. */
-function BackToSettings(props: { chinese: () => boolean; class?: string; onPress: () => void }) {
-  const label = () => props.chinese() ? "返回设置" : "Back to Settings";
+function BackToSettings(props: { t: Translator; class?: string; onPress: () => void }) {
+  const label = () => props.t("settings.panel.settings_back_to_settings");
   return <PanelAction tone="quiet" accessibilityLabel={label()} onPress={props.onPress} class={`-ml-2 self-start gap-1 ${props.class ?? ""}`}>
     <Text class="text-sm text-muted-foreground">{`‹ ${label()}`}</Text>
   </PanelAction>;

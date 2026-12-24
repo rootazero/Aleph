@@ -200,6 +200,7 @@ mod tests {
                 run_id: "run".into(),
                 seq: 3,
                 error: "boom".into(),
+                receipt: Default::default(),
                 error_code: None,
                 session_key: None,
             })

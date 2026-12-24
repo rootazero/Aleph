@@ -621,6 +621,7 @@ impl BashExecTool {
         let identity = crate::approval::current_call_identity();
         let turn = current_turn_context();
         let originator = current_originator();
+        let delivery_locale = crate::gateway::i18n::current_delivery_locale();
         let command = crate::builtin_tools::partial_output::with_global_policy(|policy| {
             crate::builtin_tools::partial_output::publish_bounded(
                 code_exec_args.code.as_bytes(),
@@ -688,6 +689,7 @@ impl BashExecTool {
                 crate::sandbox::context::SHELL_SUBMISSION.scope(submission.clone(), launch);
             let launch =
                 crate::approval::with_call_identity(identity, with_originator(originator, launch));
+            let launch = crate::gateway::i18n::with_delivery_locale(delivery_locale, launch);
             let result = match turn {
                 Some(turn) => TURN_CONTEXT.scope(turn, launch).await,
                 None => launch.await,

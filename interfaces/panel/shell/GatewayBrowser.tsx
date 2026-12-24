@@ -1,3 +1,4 @@
+import { messageSignal, MessageError, type MessageRef, type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
@@ -22,9 +23,9 @@ type Field = keyof Writable;
 type TextField = "nav_timeout_secs" | "action_timeout_secs" | "allowed_domains" | "blocked_domains";
 type Flag = "headless" | "block_private" | "block_secrets_in_url" | "block_secrets_in_input" | "redact_secrets_in_content";
 type WriteValue = boolean | string | number | string[];
-type Copy = readonly [en: string, zh: string];
-type Edit = { kind: "saving" } | { kind: "info" | "invalid"; message: string } |
-  { kind: "refused" | "uncertain"; message: string; act: () => void };
+type Copy = (t: Translator) => string;
+type Edit = { kind: "saving" } | { kind: "info" | "invalid"; message: MessageRef } |
+  { kind: "refused" | "uncertain"; message: MessageRef; act: () => void };
 type Receipt = {
   success?: boolean;
   reload_impact?: { kind?: string };
@@ -34,24 +35,24 @@ type Receipt = {
 type Runtime = { name: string; status: string; supported_on_current_os: boolean };
 
 const DRIVER_LABELS: Record<string, Copy> = {
-  managed: ["Playwright CLI (Headless)", "Playwright CLI（无头）"],
-  existing_session: ["Chrome DevTools (Visible)", "Chrome DevTools（可见）"],
-  cdp: ["Aleph CDP (obscura)", "Aleph CDP（obscura）"],
+  managed: (t: Translator) => t("browser.panel.playwright_cli_headless"),
+  existing_session: (t: Translator) => t("browser.panel.chrome_devtools_visible"),
+  cdp: (t: Translator) => t("browser.panel.aleph_cdp_obscura"),
 };
 const PROFILES = [
-  { value: "user", label: ["Your Chrome", "你的 Chrome"] },
-  { value: "managed", label: ["Isolated Instance", "独立实例"] },
+  { value: "user", label: (t: Translator) => t("browser.panel.your_chrome") },
+  { value: "managed", label: (t: Translator) => t("browser.panel.isolated_instance") },
 ] as const;
 const LABELS: Record<TextField | Flag, Copy> = {
-  nav_timeout_secs: ["Navigation timeout", "导航超时"],
-  action_timeout_secs: ["Action timeout", "操作超时"],
-  allowed_domains: ["Allowed domains", "允许的域名"],
-  blocked_domains: ["Blocked domains", "阻止的域名"],
-  headless: ["Run managed browsers headless", "以无头模式运行托管浏览器"],
-  block_private: ["Block private network access", "阻止访问私有网络"],
-  block_secrets_in_url: ["Block credentials in URLs", "阻止 URL 中的凭据"],
-  block_secrets_in_input: ["Block credentials in page input", "阻止网页输入中的凭据"],
-  redact_secrets_in_content: ["Redact credentials in page content", "遮盖网页内容中的凭据"],
+  nav_timeout_secs: (t: Translator) => t("browser.panel.navigation_timeout"),
+  action_timeout_secs: (t: Translator) => t("browser.panel.action_timeout"),
+  allowed_domains: (t: Translator) => t("browser.panel.allowed_domains"),
+  blocked_domains: (t: Translator) => t("browser.panel.blocked_domains"),
+  headless: (t: Translator) => t("browser.panel.run_managed_browsers_headless"),
+  block_private: (t: Translator) => t("browser.panel.block_private_network_access"),
+  block_secrets_in_url: (t: Translator) => t("browser.panel.block_credentials_in_urls"),
+  block_secrets_in_input: (t: Translator) => t("browser.panel.block_credentials_in_page_input"),
+  redact_secrets_in_content: (t: Translator) => t("browser.panel.redact_credentials_in_page_content"),
 };
 const BOUNDS = { nav_timeout_secs: [5, 300], action_timeout_secs: [1, 60] } as const;
 const SECURITY = ["block_private", "block_secrets_in_url", "block_secrets_in_input", "redact_secrets_in_content"] as const;
@@ -61,19 +62,19 @@ const formatDraft = (value: number | string[]) => Array.isArray(value) ? value.j
 const sameValue = (left: Writable[Field], right: WriteValue) => Array.isArray(left) && Array.isArray(right)
   ? left.length === right.length && left.every((value, index) => value === right[index]) : left === right;
 
-export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; openRuntimes: () => void }) {
+export function GatewayBrowser(props: { sdk: PanelSdk; t: Translator; openRuntimes: () => void }) {
   const sdk = props.sdk;
   const settings = signal<Settings | null>(null);
   const drafts = signal<Partial<Record<TextField, string>>>({});
   const edits = signal<Partial<Record<Field, Edit>>>({});
   const runtimes = signal<Runtime[] | null | undefined>(undefined);
   const connected = signal(false);
-  const readError = signal<string>();
+  const readError = messageSignal(props.t);
   let connection: ConnectionState["state"] | undefined;
   let generation = 0;
   let mounted = true;
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
-  const label = (copy: Copy) => t(...copy);
+  const { t } = props;
+  const label = (copy: Copy) => copy(t);
   const active = (request: number) => mounted && sdk.active() && generation === request;
   const saving = (field: Field) => edits()[field]?.kind === "saving";
 
@@ -87,7 +88,7 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
       || !Number.isSafeInteger(current.nav_timeout_secs) || !Number.isSafeInteger(current.action_timeout_secs)
       || typeof current.headless !== "boolean" || typeof current.block_private !== "boolean"
       || typeof current.default_driver !== "string" || typeof current.devtools_profile !== "string") {
-      throw new Error(t("Invalid browser settings response.", "浏览器设置响应无效。"));
+      throw new MessageError(t, { key: "browser.panel.invalid_browser_settings_response", args: undefined });
     }
     return current;
   }
@@ -95,14 +96,14 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   async function load() {
     if (connection !== "connected" || !sdk.active()) return;
     const request = ++generation;
-    readError.set(undefined);
+    readError.set("");
     runtimes.set(undefined);
     try {
       const current = await getSettings();
       if (!active(request)) return;
       settings.set(current);
     } catch (error) {
-      if (active(request)) readError.set((error as Error).message);
+      if (active(request)) readError.set(error instanceof MessageError ? error.ref : (error as Error).message);
       return;
     }
     try {
@@ -121,9 +122,9 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
     settings.set(null);
     drafts.set({});
     edits.set({});
-    readError.set(undefined);
+    readError.set("");
     if (state === "connected") void load();
-    else readError.set(t("Waiting for the Gateway connection…", "正在等待 Gateway 连接…"));
+    else readError.set({ key: "browser.panel.waiting_for_the_gateway_connection", args: undefined });
   }
   const unsubscribe = sdk.subscribe(({ state }) => sync(state));
   cleanup(() => { mounted = false; unsubscribe(); });
@@ -152,16 +153,16 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
       confirm(field, current[field], current.headless_shadowed_by);
       if (sameValue(current[field], value)) {
         clearDraft(field);
-        report(field, { kind: "info", message: t("Readback confirmed the change was saved.", "回读确认修改已保存。") });
+        report(field, { kind: "info", message: { key: "browser.panel.readback_confirmed_the_change_was_saved", args: undefined } });
       } else {
         report(field, { kind: "refused", act: () => void save(field, value, replayConfirmed ? undefined : retryKey),
-          message: t("The Gateway still reports a different value.", "Gateway 仍报告不同的值。") });
+          message: { key: "browser.panel.the_gateway_still_reports_a_different_value", args: undefined } });
       }
     } catch {
       if (active(request)) report(field, { kind: "uncertain", act: () => {
         report(field, { kind: "saving" });
         void readback(field, value, request, retryKey, replayConfirmed);
-      }, message: t("The save outcome is unknown.", "无法确认保存结果。") });
+      }, message: { key: "browser.panel.the_save_outcome_is_unknown", args: undefined } });
     }
   }
 
@@ -182,17 +183,17 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
       }
       confirm(field, value, receipt.headless_shadowed_by);
       clearDraft(field);
-      const status = receipt.provider?.error
-        ? t(`Saved. Browser provider: ${receipt.provider.error}`, `已保存。浏览器 Provider：${receipt.provider.error}`)
+      const status: MessageRef = receipt.provider?.error
+        ? { key: "browser.panel.saved_browser_provider_error", args: { error: String(receipt.provider.error) } }
         : receipt.reload_impact?.kind === "restart"
-          ? t("Saved. Restart required.", "已保存，需要重启。")
-          : t("Saved.", "已保存。");
+          ? { key: "browser.panel.saved_restart_required", args: undefined }
+          : { key: "browser.panel.saved", args: undefined };
       report(field, { kind: "info", message: status });
     } catch (error) {
       if (!active(request)) return;
       if (error instanceof RpcError && [-32603, -32602, -32601, -32000].includes(error.code)) {
         report(field, { kind: "refused", act: () => void save(field, value),
-          message: t(`Save refused. ${error.message}`, `保存被拒绝。${error.message}`) });
+          message: { key: "browser.panel.save_refused_message", args: { message: String(error.message) } } });
       } else {
         await readback(field, value, request, idempotencyKey);
       }
@@ -209,7 +210,7 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
       const [min, max] = BOUNDS[field];
       value = Number(raw);
       if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(value) || value < min || value > max) {
-        report(field, { kind: "invalid", message: t(`Enter a whole number of seconds between ${min} and ${max}.`, `请输入 ${min} 到 ${max} 之间的整数秒数。`) });
+        report(field, { kind: "invalid", message: { key: "browser.panel.enter_a_whole_number_of_seconds_between_min_and_max", args: { min: String(min), max: String(max) } } });
         return;
       }
     }
@@ -220,24 +221,23 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   const verdict = () => {
     const names = PanelModel.browserRequiredRuntimes(settings()!.default_driver) as string[] | null;
     const inventory = runtimes();
-    if (!names || inventory === null) return t("Browser runtime status unavailable.", "无法判断浏览器运行时状态。");
-    if (!names.length) return t("No Aleph runtime required for this mode.", "此模式无需 Aleph 运行时。");
-    if (!inventory) return t("Checking browser runtimes…", "正在检查浏览器运行时…");
+    if (!names || inventory === null) return t("browser.panel.browser_runtime_status_unavailable");
+    if (!names.length) return t("browser.panel.no_aleph_runtime_required_for_this_mode");
+    if (!inventory) return t("browser.panel.checking_browser_runtimes");
     const unsupported = names.filter(name => inventory.some(row => row.name === name && row.supported_on_current_os === false));
-    if (unsupported.length) return t(`Browser runtimes unsupported on this Gateway: ${unsupported.join(", ")}`,
-      `当前 Gateway 系统不支持的浏览器运行时：${unsupported.join("、")}`);
+    if (unsupported.length) return t("browser.panel.browser_runtimes_unsupported_on_this_gateway_value1", { value1: String(unsupported.join(", ")) });
     const missing = names.filter(name => !inventory.some(row => row.name === name && row.status === "ready"));
-    return missing.length ? t(`Browser runtimes unavailable: ${missing.join(", ")}`, `缺少浏览器运行时：${missing.join("、")}`)
-      : t("Browser runtimes are ready.", "浏览器运行时已就绪。");
+    return missing.length ? t("browser.panel.browser_runtimes_unavailable_value1", { value1: String(missing.join(", ")) })
+      : t("browser.panel.browser_runtimes_are_ready");
   };
 
-  const message = (edit: Edit) => edit.kind === "saving" ? t("Saving…", "正在保存…") : edit.message;
+  const message = (edit: Edit) => edit.kind === "saving" ? t("browser.panel.saving") : t(edit.message);
   const action = (edit: Edit) => "act" in edit ? edit.act : undefined;
   const feedback = (field: Field) => <If when={edits()[field]}>{edit => <View class="gap-1">
     <PanelStatus message={message(edit())} />
     <If when={action(edit())}>{(act) =>
       <PanelAction class="self-start" onPress={() => act()()}
-        label={edit().kind === "refused" ? t("Retry save", "重试保存") : t("Check again", "再次回读")} />
+        label={edit().kind === "refused" ? t("browser.panel.retry_save") : t("browser.panel.check_again")} />
     }</If>
   </View>}</If>;
   const choices = <K extends "default_driver" | "devtools_profile",>(field: K, heading: string,
@@ -257,7 +257,7 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
     {feedback(field)}
   </View>;
   const input = (field: TextField, multiline = false) => <View class="gap-1">
-    <Text class="text-sm text-foreground">{label(LABELS[field])}{multiline ? "" : t(" (seconds)", "（秒）")}</Text>
+    <Text class="text-sm text-foreground">{multiline ? label(LABELS[field]) : t("browser.panel.value1_seconds", { value1: String(label(LABELS[field])) })}</Text>
     <PanelInput accessibilityLabel={label(LABELS[field])} class={multiline ? "min-h-20" : undefined} multiline={multiline}
       value={drafts()[field] ?? formatDraft(settings()![field])} readonly={saving(field)}
       onChange={({ value }) => { drafts.set({ ...drafts(), [field]: value }); report(field); }}
@@ -266,36 +266,35 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   </View>;
 
   return <View class="gap-4">
-    <Text class={MUTED}>{t("Choose how Aleph opens browsers and which network destinations it can access.", "选择 Aleph 打开浏览器的方式，以及可以访问的网络目标。")}</Text>
+    <Text class={MUTED}>{t("browser.panel.choose_how_aleph_opens_browsers_and_which_network_destinations_it")}</Text>
     <If when={!settings()}>
-      <PanelStatus message={readError() ?? t("Loading browser settings…", "正在读取浏览器设置…")} />
+      <PanelStatus message={readError() || t("browser.panel.loading_browser_settings")} />
       <If when={readError() && connected()}>
-        <PanelAction class="self-start" onPress={() => void load()} label={t("Retry loading", "重试读取")} />
+        <PanelAction class="self-start" onPress={() => void load()} label={t("browser.panel.retry_loading")} />
       </If>
     </If>
     <If when={settings()}>
-      <PanelSection title={t("Default browser mode", "默认浏览器模式")} gap="gap-3">
-        {choices("default_driver", t("Default browser mode", "默认浏览器模式"), PanelModel.browserDrivers().map(value => ({
-          value, label: DRIVER_LABELS[value] ?? [value, value],
+      <PanelSection title={t("browser.panel.default_browser_mode")} gap="gap-3">
+        {choices("default_driver", t("browser.panel.default_browser_mode"), PanelModel.browserDrivers().map(value => ({
+          value, label: DRIVER_LABELS[value] ?? (() => value),
         })))}
         <PanelStatus message={verdict()} />
-        <PanelAction class="self-start" onPress={props.openRuntimes} label={t("Open Runtimes", "打开运行时")} />
+        <PanelAction class="self-start" onPress={props.openRuntimes} label={t("browser.panel.open_runtimes")} />
       </PanelSection>
-      <PanelSection title={t("Playwright CLI engine", "Playwright CLI 引擎")} gap="gap-3">
+      <PanelSection title={t("browser.panel.playwright_cli_engine")} gap="gap-3">
         {toggle("headless")}
         <If when={settings()?.headless_shadowed_by?.length}>
-          <Text class={MUTED}>{t(`These profiles override headless mode: ${settings()?.headless_shadowed_by?.join(", ")}`,
-            `以下配置覆盖无头模式：${settings()?.headless_shadowed_by?.join("、")}`)}</Text>
+          <Text class={MUTED}>{t("browser.panel.these_profiles_override_headless_mode_value1", { value1: String(settings()?.headless_shadowed_by?.join(", ")) })}</Text>
         </If>
         {input("nav_timeout_secs")}
         {input("action_timeout_secs")}
       </PanelSection>
-      <PanelSection title={t("DevTools profile", "DevTools 配置")} gap="gap-3">
-        {choices("devtools_profile", t("DevTools profile", "DevTools 配置"), PROFILES)}
+      <PanelSection title={t("browser.panel.devtools_profile")} gap="gap-3">
+        {choices("devtools_profile", t("browser.panel.devtools_profile"), PROFILES)}
       </PanelSection>
-      <PanelSection title={t("Security", "安全")} gap="gap-3">
+      <PanelSection title={t("browser.panel.security")} gap="gap-3">
         <Each of={SECURITY}>{field => toggle(field())}</Each>
-        <Text class={MUTED}>{t("Enter one domain per line.", "每行输入一个域名。")}</Text>
+        <Text class={MUTED}>{t("browser.panel.enter_one_domain_per_line")}</Text>
         {input("blocked_domains", true)}
         {input("allowed_domains", true)}
       </PanelSection>

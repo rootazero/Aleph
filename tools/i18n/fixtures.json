@@ -1,0 +1,12 @@
+[
+  { "locale": "en", "key": "chat.message_count", "args": { "count": 0 }, "expected": "0 messages" },
+  { "locale": "en", "key": "chat.message_count", "args": { "count": 1 }, "expected": "1 message" },
+  { "locale": "en", "key": "chat.message_count", "args": { "count": 2 }, "expected": "2 messages" },
+  { "locale": "zh-CN", "key": "chat.message_count", "args": { "count": 1 }, "expected": "1 条消息" },
+  { "locale": "und", "key": "chat.send", "args": {}, "expected": "Send" },
+  { "locale": "zh-Hans", "key": "chat.message_count", "missing": true, "args": { "count": 1 }, "expected": "1 message" },
+  { "locale": "en", "key": "fixture.repeat", "templates": { "en": "{name} / {name}" }, "args": { "name": "{count} 🌏" }, "expected": "{count} 🌏 / {count} 🌏" },
+  {"locale":"en","key":"fixture.separators","templates":{"en":"A\u2028B\u2029C"},"args":{},"expected":"A\u2028B\u2029C"},
+  {"locale":"en","key":"fixture.controls","templates":{"en":"A\bB\fC\\b\\f"},"args":{},"expected":"A\bB\fC\\b\\f"},
+  { "locale": "zh-Hans", "key": "fixture.order", "templates": { "en": "{{{name}}} {text}", "zh-Hans": "{text} {{{name}}}" }, "args": { "name": "<a>{count}", "text": "🌏" }, "expected": "🌏 {<a>{count}}" }
+]

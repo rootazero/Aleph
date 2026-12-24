@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "revision": 2,
+  "themeRevision": 2,
+  "family": "",
+  "size": {
+    "kind": "scale",
+    "value": "default"
+  },
+  "theme": null,
+  "scheme": "dark",
+  "light": "cloudLine",
+  "dark": "andromeda",
+  "translucency": "frosted",
+  "roundness": "default",
+  "density": "compact"
+}

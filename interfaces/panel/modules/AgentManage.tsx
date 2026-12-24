@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelAction, PanelInput, PanelSection, PanelSelect } from "../ui";
 
@@ -9,11 +10,10 @@ export type AgentMutation = { action: Action | "default"; id: string; name?: str
 export function AgentManage(props: {
   agent?: Agent;
   action: Action;
-  chinese: () => boolean;
+  t: Translator;
   pending: () => boolean;
   mutate: (request: AgentMutation) => Promise<boolean>;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const action = signal<Action | null>(null);
   const id = signal("");
   const name = signal(props.agent?.name ?? "");
@@ -49,31 +49,31 @@ export function AgentManage(props: {
   return <View class="gap-2">
     <If when={props.action === "create"} else={
       <PanelAction tone="danger" class="self-start" disabled={disabled()} onPress={() => open("delete")}
-        label={label("删除智能体", "Delete Agent")} />
+        label={props.t("agents.panel.manage_delete_agent")} />
     }>
       <PanelAction tone="primary" class="justify-center" disabled={disabled()} onPress={() => open("create")}
-        accessibilityLabel={label("新建智能体", "New Agent")} accessibilityState={{ expanded: action() === "create" }}
-        label={label("＋ 新建智能体", "＋ New Agent")} />
+        accessibilityLabel={props.t("agents.panel.manage_new_agent")} accessibilityState={{ expanded: action() === "create" }}
+        label={props.t("agents.panel.add_new_agent")} />
     </If>
     <If when={action() !== null}><PanelSection>
       <If when={action() === "create"}>
         <PanelInput value={id()} onChange={({ value }) => id.set(value)} readonly={disabled()}
-          accessibilityLabel={label("新智能体 ID", "New Agent ID")} placeholder={label("智能体 ID", "Agent ID")} />
+          accessibilityLabel={props.t("agents.panel.manage_new_agent_id")} placeholder={props.t("agents.panel.settings_agent_id")} />
         <PanelInput value={name()} onChange={({ value }) => name.set(value)} readonly={disabled()}
-          accessibilityLabel={label("智能体名称", "Agent name")} placeholder={label("智能体名称", "Agent name")} />
-        <PanelSelect label={label("智能体模板", "Agent template")} value={archetype()} disabled={disabled()}
-          items={archetypes.map((kind) => ({ value: kind, title: label({ assistant: "助手", expert: "专家", maker: "创作者", companion: "伙伴" }[kind], kind) }))}
+          accessibilityLabel={props.t("agents.panel.settings_agent_name")} placeholder={props.t("agents.panel.settings_agent_name")} />
+        <PanelSelect label={props.t("agents.panel.manage_agent_template")} value={archetype()} disabled={disabled()}
+          items={archetypes.map((kind) => ({ value: kind, title: ({ assistant: props.t("agents.panel.template_assistant"), expert: props.t("agents.panel.template_expert"), maker: props.t("agents.panel.template_maker"), companion: props.t("agents.panel.template_companion") })[kind] }))}
           onChange={(value) => { const next = archetypes.find((kind) => kind === value); if (next) archetype.set(next); }} />
       </If>
       <If when={action() === "delete"}>
-        <Text class="text-sm text-foreground">{label(`删除 ${displayName()} 并将其工作区移至废纸篓？`, `Delete ${displayName()} and move its workspace to trash?`)}</Text>
+        <Text class="text-sm text-foreground">{props.t("agents.panel.manage_delete_display_name_and_move_its", { display_name: String(displayName()) })}</Text>
       </If>
       <View class="flex-row flex-wrap justify-end gap-2">
-        <PanelAction tone="quiet" disabled={disabled()} onPress={() => action.set(null)} label={label("取消", "Cancel")} />
+        <PanelAction tone="quiet" disabled={disabled()} onPress={() => action.set(null)} label={props.t("common.cancel")} />
         <PanelAction tone={action() === "create" ? "primary" : "danger"}
           disabled={disabled() || (action() === "create" && !id().trim())} onPress={() => void submit()}
-          label={action() === "create" ? busy() ? label("正在创建…", "Creating…") : label("创建智能体", "Create Agent")
-            : busy() ? label("正在删除…", "Deleting…") : label("确认删除", "Confirm deletion")} />
+          label={action() === "create" ? busy() ? props.t("agents.panel.manage_creating") : props.t("agents.panel.manage_create_agent")
+            : busy() ? props.t("agents.panel.manage_deleting") : props.t("agents.panel.manage_confirm_deletion")} />
       </View>
     </PanelSection></If>
   </View>;

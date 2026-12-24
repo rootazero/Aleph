@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, host, platform, signal } from "nsh";
 import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 
@@ -7,13 +8,12 @@ type AutostartStatus =
 
 const DESKTOP = ["macos", "windows", "linux"].includes(platform.os);
 
-export function LaunchAtLogin(props: { chinese: () => boolean }) {
+export function LaunchAtLogin(props: { t: Translator }) {
   const status = signal<AutostartStatus | null>(null);
   const pending = signal<"read" | "write" | null>(null);
   let alive = true;
   cleanup(() => { alive = false; });
 
-  const text = (en: string, zh: string) => props.chinese() ? zh : en;
   async function request(enabled?: boolean) {
     if (pending()) return;
     pending.set(enabled === undefined ? "read" : "write");
@@ -31,33 +31,33 @@ export function LaunchAtLogin(props: { chinese: () => boolean }) {
   if (DESKTOP) void request();
 
   const message = () => {
-    if (!DESKTOP) return text("Launch at login is available in the desktop app.", "开机启动可在桌面应用中设置。");
-    if (pending() === "write") return text("Updating launch at login…", "正在更新开机启动…");
-    if (pending() === "read") return text("Reading launch at login status…", "正在读取开机启动状态…");
+    if (!DESKTOP) return props.t("settings.panel.launch_at_login_launch_at_login_is_available_in_the_desktop_app");
+    if (pending() === "write") return props.t("settings.panel.launch_at_login_updating_launch_at_login");
+    if (pending() === "read") return props.t("settings.panel.launch_at_login_reading_launch_at_login_status");
     const current = status();
     switch (current?.status) {
-      case "enabled": return text("Launch at login is on.", "开机启动已开启。");
-      case "disabled": return text("Launch at login is off.", "开机启动已关闭。");
-      case "requires_approval": return text("Approve Aleph in System Settings to launch at login.", "请在系统设置中允许 Aleph 登录时启动。");
+      case "enabled": return props.t("settings.panel.launch_at_login_launch_at_login_is_on");
+      case "disabled": return props.t("settings.panel.launch_at_login_launch_at_login_is_off");
+      case "requires_approval": return props.t("settings.panel.launch_at_login_approve_aleph_in_system_settings_to_launch_at_login");
       case "unavailable": return current.reason === "not_app_bundle" || current.reason === "identity_mismatch"
-        ? text("Launch at login requires an installed Aleph app.", "开机启动需要已安装的 Aleph 应用。")
-        : text("Launch at login is unavailable on this device.", "此设备无法设置开机启动。");
-      default: return text("Could not confirm the launch at login setting.", "无法确认开机启动状态。");
+        ? props.t("settings.panel.launch_at_login_launch_at_login_requires_an_installed_aleph_app")
+        : props.t("settings.panel.launch_at_login_launch_at_login_is_unavailable_on_this_device");
+      default: return props.t("settings.panel.launch_at_login_could_not_confirm_the_launch_at_login_setting");
     }
   };
   const canSet = () => status()?.status === "enabled" || status()?.status === "disabled" || status()?.status === "requires_approval";
   const turnOn = () => status()?.status === "disabled";
 
-  return <PanelSection title={text("Launch at login", "开机启动")}>
+  return <PanelSection title={props.t("settings.panel.launch_at_login_launch_at_login")}>
     <PanelStatus message={message()} error={DESKTOP && pending() === null && status()?.status === "failed"} />
     <PanelRow>
       <If when={canSet()}>
         <PanelAction disabled={pending() !== null} onPress={() => void request(turnOn())}
-          label={turnOn() ? text("Turn on launch at login", "开启开机启动") : text("Turn off launch at login", "关闭开机启动")} />
+          label={turnOn() ? props.t("settings.panel.launch_at_login_turn_on_launch_at_login") : props.t("settings.panel.launch_at_login_turn_off_launch_at_login")} />
       </If>
       <If when={status()?.status === "failed" || status()?.status === "requires_approval"}>
         <PanelAction tone="quiet" disabled={pending() !== null} onPress={() => void request()}
-          label={text("Read launch at login status", "重新读取开机启动状态")} />
+          label={props.t("settings.panel.launch_at_login_read_launch_at_login_status")} />
       </If>
     </PanelRow>
   </PanelSection>;

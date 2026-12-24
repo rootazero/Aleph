@@ -1,3 +1,4 @@
+import type { Translator } from "../i18n";
 import { cleanup, effect, host, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../shell/sdk";
 import { PanelAction } from "../ui";
@@ -5,23 +6,23 @@ import { bindVoiceHostAudio, type VoiceCaptureTransport } from "./voiceHostAudio
 import { createVoiceTurn, type ComposerVoiceScope, type VoiceCaption, type VoiceTurnStatus } from "./voiceTurn";
 
 const PHASE_LABEL = {
-  idle: "Ready to start",
-  opening: "Waiting for microphone",
-  listening: "Listening",
-  finishing: "Finishing capture",
-  thinking: "Waiting for reply",
-  playing: "Reply playback",
-  stopping: "Stopping voice turn",
+  idle: (t: Translator) => t("conversations.panel.ready_to_start"),
+  opening: (t: Translator) => t("conversations.panel.waiting_for_microphone"),
+  listening: (t: Translator) => t("conversations.panel.listening"),
+  finishing: (t: Translator) => t("conversations.panel.finishing_capture"),
+  thinking: (t: Translator) => t("conversations.panel.waiting_for_reply"),
+  playing: (t: Translator) => t("conversations.panel.reply_playback"),
+  stopping: (t: Translator) => t("conversations.panel.stopping_voice_turn"),
 } as const;
 
-const ERROR_LABEL: Record<Extract<VoiceTurnStatus, { phase: "error" }>["reason"], string> = {
-  audio: "Microphone capture failed",
-  transcription: "Transcription failed",
-  send: "Could not send voice turn",
-  reply: "No usable reply",
-  synthesis: "Speech synthesis failed",
-  playback: "Reply playback failed",
-  connection: "Voice turn stopped: connection lost",
+const ERROR_LABEL: Record<Extract<VoiceTurnStatus, { phase: "error" }>["reason"], (t: Translator) => string> = {
+  audio: (t: Translator) => t("conversations.panel.microphone_capture_failed"),
+  transcription: (t: Translator) => t("conversations.panel.transcription_failed"),
+  send: (t: Translator) => t("conversations.panel.could_not_send_voice_turn"),
+  reply: (t: Translator) => t("conversations.panel.no_usable_reply"),
+  synthesis: (t: Translator) => t("conversations.panel.speech_synthesis_failed"),
+  playback: (t: Translator) => t("conversations.panel.reply_playback_failed"),
+  connection: (t: Translator) => t("conversations.panel.voice_turn_stopped_connection_lost"),
 };
 
 export type ComposerVoiceHold = {
@@ -33,7 +34,7 @@ export function Voice(props: {
   sdk: PanelSdk;
   compact?: boolean;
   composerScope?: () => ComposerVoiceScope;
-  chinese?: boolean;
+  t: Translator;
   hold?: () => ComposerVoiceHold | null;
   onStatus?: (status: VoiceTurnStatus | null) => void;
 }) {
@@ -102,7 +103,7 @@ export function Voice(props: {
 
   const canAct = () => visible() && serviceAvailable() === true && transport() !== null;
   const inactive = () => status().phase === "idle" || status().phase === "error";
-  const copy = (zh: string, en: string) => props.chinese ? zh : en;
+  const { t } = props;
   const start = (mode: "conversation" | "dictation") => {
     if (!canAct()) return;
     startedHold = null;
@@ -125,57 +126,57 @@ export function Voice(props: {
   });
   const label = () => {
     const next = status();
-    return next.phase === "error" ? ERROR_LABEL[next.reason] : PHASE_LABEL[next.phase];
+    return next.phase === "error" ? ERROR_LABEL[next.reason](t) : PHASE_LABEL[next.phase](t);
   };
 
   return (
     <View class={props.compact ? "gap-2" : "flex-1 gap-4 p-6"}>
-      <Text class={props.compact ? "text-sm font-semibold text-foreground" : "text-xl font-semibold text-foreground"}>{copy("语音", "Voice")}</Text>
+      <Text class={props.compact ? "text-sm font-semibold text-foreground" : "text-xl font-semibold text-foreground"}>{t("conversations.panel.voice")}</Text>
       <If when={props.composerScope && canAct() && inactive()}>
-        <Text class="text-xs text-muted-foreground">{copy("开始连续语音对话，或录制一条语音消息。", "Start a voice conversation or record a single voice message.")}</Text>
+        <Text class="text-xs text-muted-foreground">{t("conversations.panel.start_a_voice_conversation_or_record_a_single_voice_message")}</Text>
       </If>
       <If when={transport() === null}>
         <Text class="text-muted-foreground">
-          {availability() === "checking" ? "Checking microphone and playback availability" : "Microphone and playback are not available in this host"}
+          {availability() === "checking" ? t("conversations.panel.checking_microphone_and_playback_availability") : t("conversations.panel.microphone_and_playback_are_not_available_in_this_host")}
         </Text>
       </If>
       <If when={serviceAvailable() !== true}>
         <Text class="text-muted-foreground">
-          {serviceAvailable() === null ? "Checking voice service availability" : "Voice service is unavailable"}
+          {serviceAvailable() === null ? t("conversations.panel.checking_voice_service_availability") : t("conversations.panel.voice_service_is_unavailable")}
         </Text>
       </If>
       <If when={transport() !== null && serviceAvailable() === true}>
         <Text class="text-foreground">{label()}</Text>
       </If>
       <If when={visible() && captions() ? currentCaption() : null}>{(caption) => <View class="gap-1">
-        <Text class="text-sm text-muted-foreground">{caption().speaker === "user" ? "You" : "Assistant"}</Text>
+        <Text class="text-sm text-muted-foreground">{caption().speaker === "user" ? t("conversations.panel.you") : t("conversations.panel.assistant")}</Text>
         <Text class="text-foreground" accessibilityLiveRegion="polite">{caption().text}</Text>
       </View>}</If>
       <If when={status().limitReached}>
-        <Text class="text-muted-foreground">Capture limit reached</Text>
+        <Text class="text-muted-foreground">{t("conversations.panel.capture_limit_reached")}</Text>
       </If>
       <If when={canAct()}>
         <View class="flex-row flex-wrap gap-2">
-          <PanelAction label={captions() ? "Hide captions" : "Show captions"} onPress={() => captions.set(!captions())} />
+          <PanelAction label={captions() ? t("conversations.panel.hide_captions") : t("conversations.panel.show_captions")} onPress={() => captions.set(!captions())} />
           <If when={inactive()}>
-            <PanelAction tone="primary" label={copy("开始对话", "Start")}
-              accessibilityLabel={copy("开始语音对话", "Start voice conversation")}
+            <PanelAction tone="primary" label={t("conversations.panel.start")}
+              accessibilityLabel={t("conversations.panel.start_voice_conversation")}
               onPress={() => start("conversation")} />
             <If when={props.composerScope}>
-              <PanelAction label={copy("录制语音消息", "Record voice message")} onPress={() => start("dictation")} />
+              <PanelAction label={t("conversations.panel.record_voice_message")} onPress={() => start("dictation")} />
             </If>
           </If>
           <If when={status().phase === "listening"}>
-            <PanelAction label={dictating() ? copy("录制完成", "Finish recording") : copy("说完了", "Finish speaking")}
-              accessibilityLabel={copy("结束录音并发送", "Finish speaking")}
+            <PanelAction label={dictating() ? t("conversations.panel.finish_recording") : t("conversations.panel.finish_speaking")}
+              accessibilityLabel={t("conversations.panel.finish_speaking_action")}
               onPress={() => { if (canAct()) turn.finish(); }} />
           </If>
           <If when={status().phase === "playing" && !dictating()}>
-            <PanelAction label="Interrupt" accessibilityLabel="Interrupt reply and listen again"
+            <PanelAction label={t("conversations.panel.interrupt")} accessibilityLabel={t("conversations.panel.interrupt_reply_and_listen_again")}
               onPress={() => { if (canAct()) turn.interrupt(); }} />
           </If>
           <If when={!inactive() && status().phase !== "stopping"}>
-            <PanelAction label="Stop" accessibilityLabel="Stop voice conversation" onPress={() => turn.cancel()} />
+            <PanelAction label={t("conversations.panel.stop")} accessibilityLabel={t("conversations.panel.stop_voice_conversation")} onPress={() => turn.cancel()} />
           </If>
         </View>
       </If>

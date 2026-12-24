@@ -1,3 +1,4 @@
+import { messageSignal, MessageError, type MessageRef } from "../i18n";
 import { computed, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
@@ -23,7 +24,7 @@ type GlobalDraft = Partial<Pick<SearchConfig, "enabled" | typeof privacyFields[n
 };
 type WriteReceipt = { success: boolean; reload_impact?: { kind: string } };
 type ProbeReceipt = { success: boolean; verified?: boolean; message: string };
-type Readback = { message: string; reset?: () => void; shared?: boolean; restart?: boolean };
+type Readback = { message: string | MessageRef; reset?: () => void; shared?: boolean; restart?: boolean };
 
 function configResource<T extends ProviderConfig>(sdk: PanelSdk, lane: Lane) {
   const value = signal<T | null>(null);
@@ -53,7 +54,7 @@ function configResource<T extends ProviderConfig>(sdk: PanelSdk, lane: Lane) {
 
 export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
   const { sdk } = props;
-  const t: Localize = (english, chinese) => props.chinese() ? chinese : english;
+  const t = props.t;
   const presets = PanelModel.searchPresets() as Preset[];
   const presetByName = new Map(presets.map(row => [row.name, row]));
   const search = configResource<SearchConfig>(sdk, "search");
@@ -66,9 +67,9 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
   const catalogOverride = signal<boolean | null>(null);
   const confirmRemove = signal(false);
   const busy = signal(false);
-  const notice = signal("");
+  const notice = messageSignal(t);
   const restart = signal(false);
-  const actionError = signal("");
+  const actionError = messageSignal(t);
   const searchRows = computed(() => search.value()?.backends ?? []);
   const fetchRows = computed(() => fetch.value()?.backends ?? []);
   const catalogOpen = computed(() => catalogOverride() ?? searchRows().length === 0);
@@ -137,8 +138,8 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
   }
 
   function badge(row: Provider, lane: Lane) {
-    if (lane === "search" && row.name === defaultProvider()) return t("Default", "默认");
-    return row.verified ? t("Verified", "已验证") : t("Configured", "已配置");
+    if (lane === "search" && row.name === defaultProvider()) return t("providers.panel.embedding_providers_default");
+    return row.verified ? t("providers.panel.embedding_providers_verified") : t("providers.panel.generation_configured");
   }
 
   function picked(lane: Lane, name: string) {
@@ -154,7 +155,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
     try {
       await action();
     } catch (failure) {
-      if (sdk.active()) actionError.set(failure instanceof Error ? failure.message : String(failure));
+      if (sdk.active()) actionError.set(failure instanceof MessageError ? failure.ref : failure instanceof Error ? failure.message : String(failure));
     } finally {
       if (sdk.active()) busy.set(false);
     }
@@ -176,7 +177,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
     const state = resource(lane);
     const beforeWrite = selection();
     const reset = () => { if (selection() === beforeWrite) readback.reset?.(); };
-    const uncertain = t("Read the current Gateway settings to confirm whether the write was applied.", "请读回 Gateway 当前设置以确认写入是否生效。");
+    const uncertain = ({ key: "providers.panel.search_read_the_current_gateway_settings_to_confirm_whether", args: undefined } as const);
     let receipt: WriteReceipt;
     try {
       receipt = await sdk.invoke(method, { ...fields, idempotency_key: newIdempotencyKey() }) as WriteReceipt;
@@ -200,10 +201,10 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
   }
 
   function settingsSummary(config: SearchConfig) {
-    const state = config.enabled ? t("Enabled", "已启用") : t("Disabled", "未启用");
+    const state = config.enabled ? t("providers.panel.providers_enabled") : t("providers.panel.search_disabled");
     const row = config.backends.find(backend => backend.name === config.default_provider);
     const name = row ? label(row.name, row.provider_type) : config.default_provider;
-    return `${state} · ${name || t("No default", "未设置默认服务")} · ${t(`${config.max_results} results`, `${config.max_results} 条结果`)} · ${config.timeout_seconds}s`;
+    return `${state} · ${name || t("providers.panel.search_no_default")} · ${t("providers.panel.search_max_results_results", { max_results: config.max_results })} · ${config.timeout_seconds}s`;
   }
 
   async function saveGlobal() {
@@ -215,20 +216,20 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
       if (changes[key] !== undefined && changes[key] !== !!current[key]) patch[key] = changes[key];
     }
     const maxResults = changes.max_results === undefined ? current.max_results
-      : integer(changes.max_results, 1, 100, t("Maximum search results", "搜索结果上限"), t);
+      : integer(changes.max_results, 1, 100, t("providers.panel.search_maximum_search_results"), t);
     const timeout = changes.timeout_seconds === undefined ? current.timeout_seconds
-      : integer(changes.timeout_seconds, 1, 300, t("Search timeout", "搜索超时"), t);
+      : integer(changes.timeout_seconds, 1, 300, t("providers.panel.search_search_timeout"), t);
     if (maxResults !== current.max_results) patch.max_results = maxResults;
     if (timeout !== current.timeout_seconds) patch.timeout_seconds = timeout;
     if (!Object.keys(patch).length) return;
-    await update("search", patch, { message: t("Search settings saved.", "搜索设置已保存。"), reset: () => globals.set({}) });
+    await update("search", patch, { message: ({ key: "providers.panel.search_search_settings_saved", args: undefined } as const), reset: () => globals.set({}) });
   }
 
   function connectionFields() {
     const row = original();
     const values = providerPatch(draft(), row, chosenPreset(), !isSearch(), t);
     if (isSearch() && !row && configuredNames().has(String(values.name))) {
-      throw new Error(t("This provider name already exists.", "此服务名称已存在。"));
+      throw new MessageError(t, { key: "providers.panel.search_this_provider_name_already_exists", args: undefined });
     }
     return values;
   }
@@ -240,7 +241,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
     if (selectedProvider() && Object.keys(fields).length === 1) return;
     const name = String(fields.name);
     await update(lane, { backends: [fields] }, {
-      message: t("Provider saved.", "服务已保存。"), shared: lane === "search" && name === "firecrawl",
+      message: ({ key: "providers.panel.search_provider_saved", args: undefined } as const), shared: lane === "search" && name === "firecrawl",
       reset: () => { selection.set({ kind: "provider", lane, name }); resetProvider(); },
     });
   }
@@ -252,9 +253,9 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
     const values = shared() ? { name: "firecrawl" } : connectionFields();
     const saved = !!row && Object.keys(values).length === 1;
     if (!saved && "allow_private_upstream" in values) {
-      throw new Error(t("Save the private upstream setting before testing.", "请先保存私网上游设置，再测试连接。"));
+      throw new MessageError(t, { key: "providers.panel.search_save_the_private_upstream_setting_before_testing", args: undefined });
     }
-    const status = t("Read current settings to confirm the saved verification.", "请读回当前设置以确认持久验证状态。");
+    const status = ({ key: "providers.panel.search_read_current_settings_to_confirm_the_saved_verification", args: undefined } as const);
     let result: ProbeReceipt;
     try {
       result = await sdk.invoke(`${lane}_config.test`, {
@@ -267,28 +268,31 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
       throw failure;
     }
     if (!sdk.active()) return;
-    if (!result?.success) throw new Error(result?.message ?? t("Connection test failed.", "连接测试失败。"));
+    if (!result?.success) {
+      if (result?.message != null) throw new Error(result.message);
+      throw new MessageError(t, { key: "providers.panel.embedding_providers_connection_test_failed", args: undefined });
+    }
     if (!saved) {
-      notice.set(t("Draft connection succeeded. Save and test it to verify the provider.", "草稿连接成功。请保存后再次测试，以验证此服务。"));
+      notice.set(({ key: "providers.panel.search_draft_connection_succeeded_save_and_test_it_to", args: undefined } as const));
       return;
     }
     resource(lane).readback.set({ message: result.verified
-      ? t("Saved connection verified.", "已验证保存的连接。")
-      : t("Connection succeeded. Read back the current saved configuration.", "连接成功，已读回当前保存的配置。") });
+      ? ({ key: "providers.panel.search_saved_connection_verified", args: undefined } as const)
+      : ({ key: "providers.panel.search_connection_succeeded_read_back_the_current_saved_configuration", args: undefined } as const) });
     await reconcile(lane);
   }
 
   async function setDefault() {
     const row = selectedProvider();
     if (!row?.verified || row.name === defaultProvider() || !editable() || !supported()) return;
-    await update("search", { default_provider: row.name }, { message: t("Default provider saved.", "默认服务已保存。") });
+    await update("search", { default_provider: row.name }, { message: ({ key: "providers.panel.search_default_provider_saved", args: undefined } as const) });
   }
 
   async function removeProvider() {
     const row = selectedProvider();
     if (!row || row.name === defaultProvider() || !editable()) return;
     await write("search", "search_config.deleteBackend", { name: row.name }, {
-      message: t("Provider removed.", "服务已移除。"), shared: row.name === "firecrawl", reset: () => {
+      message: ({ key: "providers.panel.search_provider_removed", args: undefined } as const), shared: row.name === "firecrawl", reset: () => {
         selection.set(null);
         catalogOverride.set(true);
         confirmRemove.set(false);
@@ -300,17 +304,17 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
   function resourceStatus(lane: Lane) {
     const state = resource(lane);
     return <View class="gap-2">
-      <If when={state.loading()}><PanelStatus message={t("Loading…", "正在加载…")} /></If>
+      <If when={state.loading()}><PanelStatus message={t("providers.panel.search_loading")} /></If>
       <If when={state.value() && state.value()?.supports_patch_v1 !== true}>
-        <Text class="text-sm text-muted-foreground">{t("Upgrade the Gateway to edit or test these settings.", "请升级 Gateway 以编辑或测试这些设置。")}</Text>
+        <Text class="text-sm text-muted-foreground">{t("providers.panel.search_upgrade_the_gateway_to_edit_or_test_these")}</Text>
       </If>
       <If when={state.error() && !state.readback()}>
         <PanelStatus error message={state.error()} />
-        <PanelAction label={lane === "search" ? t("Retry Search", "重试搜索设置") : t("Retry Fetch", "重试抓取设置")}
+        <PanelAction label={lane === "search" ? t("providers.panel.search_retry_search") : t("providers.panel.search_retry_fetch")}
           disabled={busy() || state.loading()} onPress={() => void state.read()} />
       </If>
       <If when={state.readback() && (selectedLane() !== lane || (!props.wide() && !selection()))}>
-        <PanelAction label={t("Retry readback", "重试读回")} disabled={busy()} onPress={() => void run(() => reconcile(lane))} />
+        <PanelAction label={t("providers.panel.search_retry_readback")} disabled={busy()} onPress={() => void run(() => reconcile(lane))} />
       </If>
     </View>;
   }
@@ -318,7 +322,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
   function renderList() {
     return <>
       <If when={!props.wide() && !selection()}>{operationStatus}</If>
-      <ProviderSectionTitle>{t("Search providers", "搜索服务")}</ProviderSectionTitle>
+      <ProviderSectionTitle>{t("providers.panel.search_search_providers")}</ProviderSectionTitle>
       {resourceStatus("search")}
       <If when={search.value()}>
         <Each of={searchRows()} key={row => row.name}>{row => {
@@ -328,35 +332,35 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
             badge={badge(row(), "search")} selected={picked("search", name())} disabled={busy()}
             onPress={() => open({ kind: "provider", lane: "search", name: name() })} />;
         }}</Each>
-        <PanelAction label={catalogOpen() ? t("Hide provider catalog", "收起服务目录") : t("Browse provider catalog", "浏览服务目录")}
+        <PanelAction label={catalogOpen() ? t("providers.panel.search_hide_provider_catalog") : t("providers.panel.search_browse_provider_catalog")}
           onPress={() => catalogOverride.set(!catalogOpen())} />
         <If when={catalogOpen()}>
-          <ListFilter label={t("Filter search providers", "筛选搜索服务")} value={filter} onChange={filter.set}
+          <ListFilter label={t("providers.panel.search_filter_search_providers")} value={filter} onChange={filter.set}
             onSubmit={() => { const first = catalog()[0]; if (first) open({ kind: "provider", lane: "search", name: first.name }); }} />
           <Each of={catalog()} key={row => row.name}>{row => (
             <ProviderDirectoryRow title={providerLabel(row())} {...providerAppearance(row().name, t)}
               selected={picked("search", row().name)} disabled={busy()} onPress={() => open({ kind: "provider", lane: "search", name: row().name })} />
           )}</Each>
-          <If when={!catalog().length}><PanelEmpty text={t("No matching presets.", "没有匹配的预设。")} /></If>
-          <AddProviderRow label={t("Add custom search provider", "添加自定义搜索服务")} disabled={busy()}
+          <If when={!catalog().length}><PanelEmpty text={t("providers.panel.search_no_matching_presets")} /></If>
+          <AddProviderRow label={t("providers.panel.search_add_custom_search_provider")} disabled={busy()}
             onPress={() => open({ kind: "provider", lane: "search", name: "", custom: true })} />
         </If>
-        <ProviderDirectoryRow title={t("Search settings", "搜索设置")} subtitle={settingsSummary(search.value()!)}
+        <ProviderDirectoryRow title={t("providers.panel.search_search_settings")} subtitle={settingsSummary(search.value()!)}
           selected={selection()?.kind === "global"} disabled={busy()} onPress={() => open({ kind: "global" })} />
       </If>
-      <ProviderSectionTitle>{t("URL Fetch providers", "URL 抓取服务")}</ProviderSectionTitle>
+      <ProviderSectionTitle>{t("providers.panel.search_url_fetch_providers")}</ProviderSectionTitle>
       {resourceStatus("fetch")}
       <If when={fetch.value()}>
         <Each of={fetchRows()} key={row => row.name}>{row => (
-          <ProviderDirectoryRow title={row().name === "firecrawl" ? t("Firecrawl Fetch", "Firecrawl 抓取") : label(row().name, row().provider_type)} badge={badge(row(), "fetch")}
+          <ProviderDirectoryRow title={row().name === "firecrawl" ? t("providers.panel.search_firecrawl_fetch") : label(row().name, row().provider_type)} badge={badge(row(), "fetch")}
             selected={picked("fetch", row().name)} disabled={busy()} onPress={() => open({ kind: "provider", lane: "fetch", name: row().name })} />
         )}</Each>
         <If when={!fetchRows().some(row => row.name === "crawl4ai")}>
-          <AddProviderRow label={t("Add Crawl4AI", "添加 Crawl4AI")} disabled={busy()}
+          <AddProviderRow label={t("providers.panel.search_add_crawl4ai")} disabled={busy()}
             onPress={() => open({ kind: "provider", lane: "fetch", name: "crawl4ai" })} />
         </If>
         <If when={!fetchRows().some(row => row.name === "firecrawl")}>
-          <ProviderDirectoryRow title={t("Firecrawl Fetch", "Firecrawl 抓取")} subtitle={t("Shares its Search connection", "共享搜索连接")}
+          <ProviderDirectoryRow title={t("providers.panel.search_firecrawl_fetch")} subtitle={t("providers.panel.search_shares_its_search_connection")}
             selected={picked("fetch", "firecrawl")} disabled={busy()} onPress={() => open({ kind: "provider", lane: "fetch", name: "firecrawl" })} />
         </If>
       </If>
@@ -365,36 +369,36 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
 
   function renderGlobals() {
     return <If when={search.value()}>{current => <>
-      <Text class="text-lg font-semibold text-foreground">{t("Search settings", "搜索设置")}</Text>
+      <Text class="text-lg font-semibold text-foreground">{t("providers.panel.search_search_settings")}</Text>
       <PanelSection>
-        <SearchToggle label={t("Enable search", "启用搜索")} checked={() => globals().enabled ?? current().enabled}
+        <SearchToggle label={t("providers.panel.search_enable_search")} checked={() => globals().enabled ?? current().enabled}
           disabled={disabled} change={checked => setGlobal("enabled", checked)} />
-        <NumberField label={t("Maximum search results", "搜索结果上限")} sliderLabel={t("Maximum search results range", "搜索结果上限滑块")}
+        <NumberField label={t("providers.panel.search_maximum_search_results")} sliderLabel={t("providers.panel.search_maximum_search_results_range")}
           value={() => globals().max_results ?? String(current().max_results)} change={value => setGlobal("max_results", value)}
           min={1} max={20} step={1} disabled={disabled} />
-        <NumberField label={t("Search timeout (seconds)", "搜索超时（秒）")} sliderLabel={t("Search timeout range", "搜索超时滑块")}
+        <NumberField label={t("providers.panel.search_search_timeout_seconds")} sliderLabel={t("providers.panel.search_search_timeout_range")}
           value={() => globals().timeout_seconds ?? String(current().timeout_seconds)} change={value => setGlobal("timeout_seconds", value)}
           min={5} max={60} step={5} disabled={disabled} />
       </PanelSection>
-      <PanelSection title={t("Personal information filtering", "个人信息过滤")}>
-        <Each of={privacyFields} key={field => field[0]}>{field => <SearchToggle label={t(field()[1], field()[2])}
+      <PanelSection title={t("providers.panel.search_personal_information_filtering")}>
+        <Each of={privacyFields} key={field => field[0]}>{field => <SearchToggle label={field()[1](t)}
           checked={() => globals()[field()[0]] ?? !!current()[field()[0]]} disabled={disabled}
           change={checked => setGlobal(field()[0], checked)} />}</Each>
       </PanelSection>
-      <PanelAction label={t("Save search settings", "保存搜索设置")} tone="primary" disabled={disabled() || !Object.keys(globals()).length}
+      <PanelAction label={t("providers.panel.search_save_search_settings")} tone="primary" disabled={disabled() || !Object.keys(globals()).length}
         onPress={() => void run(saveGlobal)} />
     </>}</If>;
   }
 
   function renderProvider() {
     const kind = () => draft().type;
-    const title = () => draft().name || t("Custom search provider", "自定义搜索服务");
-    const apiKeyLabel = () => t("API key", "API 密钥");
+    const title = () => draft().name || t("providers.panel.search_custom_search_provider");
+    const apiKeyLabel = () => t("providers.panel.search_api_key");
     const subtitle = () => isSearch() ? providerAppearance(kind(), t).subtitle : undefined;
-    const storeHint = () => selectedProvider()?.has_api_key ? t("Stored key · leave blank to keep", "已保存密钥，留空以保留") : undefined;
+    const storeHint = () => selectedProvider()?.has_api_key ? t("providers.panel.search_stored_key_leave_blank_to_keep") : undefined;
     const adding = () => selectedProvider() === undefined;
     const isCustom = () => { const page = selection(); return page?.kind === "provider" && page.custom; };
-    const choices = presets.map(preset => ({ value: preset.name, label: providerLabel(preset), chinese: providerLabel(preset) }));
+    const choices = presets.map(preset => ({ value: preset.name, label: providerLabel(preset) }));
     return <>
       <View class="gap-1">
         <Text class="text-lg font-semibold text-foreground">{label(title(), kind())}</Text>
@@ -402,106 +406,106 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
         <If when={selectedProvider()}>{row => <Text class="text-sm text-muted-foreground">{badge(row(), selectedLane())}</Text>}</If>
       </View>
       <If when={isCustom()}>
-        <PanelSection title={t("Provider type", "服务类型")}>
+        <PanelSection title={t("providers.panel.search_provider_type")}>
           <If when={editable()}>
-            <PanelSegmented choices={choices} label="Provider type" chineseLabel="服务类型" chinese={props.chinese()}
+            <PanelSegmented choices={choices} testIDPrefix="Provider type" label={t("providers.panel.search_provider_type")}
               selected={kind()} change={chooseType} gap="gap-2" />
           </If>
-          <LabeledInput label={t("Provider name", "服务名称")} value={() => draft().name} disabled={disabled} change={value => setDraft("name", value)} />
+          <LabeledInput label={t("providers.panel.search_provider_name")} value={() => draft().name} disabled={disabled} change={value => setDraft("name", value)} />
         </PanelSection>
       </If>
       <If when={shared()}>
         <PanelSection>
-          <Text class="text-sm text-foreground">{t("Firecrawl uses the endpoint and API key from Search settings.", "Firecrawl 使用搜索设置中的地址和 API 密钥。")}</Text>
+          <Text class="text-sm text-foreground">{t("providers.panel.search_firecrawl_uses_the_endpoint_and_api_key_from")}</Text>
           <If when={selectedProvider()?.base_url}><Text class="text-sm text-muted-foreground">{selectedProvider()?.base_url}</Text></If>
-          <Text class="text-sm text-muted-foreground">{selectedProvider()?.has_api_key ? t("Shared key configured", "已配置共享密钥") : t("Shared key required", "需要共享密钥")}</Text>
-          <PanelAction label={t("Open Firecrawl Search settings", "打开 Firecrawl 搜索设置")} disabled={!search.value() || busy()}
+          <Text class="text-sm text-muted-foreground">{selectedProvider()?.has_api_key ? t("providers.panel.search_shared_key_configured") : t("providers.panel.search_shared_key_required")}</Text>
+          <PanelAction label={t("providers.panel.search_open_firecrawl_search_settings")} disabled={!search.value() || busy()}
             onPress={() => open({ kind: "provider", lane: "search", name: "firecrawl" })} />
         </PanelSection>
       </If>
       <If when={!shared() && supported()}>
-        <PanelSection title={t("Connection", "连接")}>
+        <PanelSection title={t("providers.panel.search_connection")}>
           <If when={!isSearch() || chosenPreset()?.needsApiKey || selectedProvider()?.has_api_key}>
             <LabeledInput label={apiKeyLabel()} value={() => draft().apiKey} masked disabled={disabled}
               placeholder={() => storeHint() ?? chosenPreset()?.apiKeyPlaceholder ?? undefined} change={value => setDraft("apiKey", value)} />
           </If>
           <If when={!isSearch() || chosenPreset()?.defaultBaseUrl || chosenPreset()?.needsBaseUrl || selectedProvider()?.base_url}>
-            <LabeledInput label="Base URL" value={() => draft().baseUrl} disabled={disabled}
+            <LabeledInput label={t("providers.panel.providers_base_url")} value={() => draft().baseUrl} disabled={disabled}
               placeholder={() => chosenPreset()?.defaultBaseUrl ?? undefined} change={value => setDraft("baseUrl", value)} />
           </If>
           <If when={isSearch() && chosenPreset()?.needsEngineId}>
-            <LabeledInput label={t("Search engine ID", "搜索引擎 ID")} value={() => draft().engineId} disabled={disabled} change={value => setDraft("engineId", value)} />
+            <LabeledInput label={t("providers.panel.search_search_engine_id")} value={() => draft().engineId} disabled={disabled} change={value => setDraft("engineId", value)} />
           </If>
           <If when={isSearch() && chosenPreset()?.supportsEngines}>
-            <LabeledInput label={t("SearXNG engines", "SearXNG 引擎")} value={() => draft().engines} disabled={disabled}
-              placeholder={() => t("Comma-separated engine names", "用逗号分隔引擎名称")} change={value => setDraft("engines", value)} />
+            <LabeledInput label={t("providers.panel.search_searxng_engines")} value={() => draft().engines} disabled={disabled}
+              placeholder={() => t("providers.panel.search_comma_separated_engine_names")} change={value => setDraft("engines", value)} />
           </If>
           <If when={isSearch() && (chosenPreset()?.needsBaseUrl || selectedProvider()?.allow_private_upstream || !!draft().baseUrl.trim())}>
-            <SearchToggle label={t("Allow private upstream", "允许私网上游")} checked={() => draft().allowPrivate} disabled={disabled}
+            <SearchToggle label={t("providers.panel.search_allow_private_upstream")} checked={() => draft().allowPrivate} disabled={disabled}
               change={value => setDraft("allowPrivate", value)} />
-            <Text class="text-xs text-muted-foreground">{t("Enable only for a trusted private service. Save before testing.", "仅为可信的私网服务启用。请先保存再测试。")}</Text>
+            <Text class="text-xs text-muted-foreground">{t("providers.panel.search_enable_only_for_a_trusted_private_service_save")}</Text>
           </If>
           <If when={!isSearch()}>
-            <NumberField label={t("Fetch timeout (seconds)", "抓取超时（秒）")} sliderLabel={t("Fetch timeout range", "抓取超时滑块")}
+            <NumberField label={t("providers.panel.search_fetch_timeout_seconds")} sliderLabel={t("providers.panel.search_fetch_timeout_range")}
               value={() => draft().timeout} change={value => setDraft("timeout", value)} min={5} max={300} step={5} disabled={disabled} />
           </If>
         </PanelSection>
       </If>
       <If when={!!kind() && !supported()}>
-        <Text class="text-sm text-muted-foreground">{t(`Provider type unavailable: ${kind()}`, `服务类型不可用：${kind()}`)}</Text>
+        <Text class="text-sm text-muted-foreground">{t("providers.panel.search_provider_type_unavailable_kind", { kind: String(kind()) })}</Text>
         <If when={selectedProvider()?.base_url}><Text class="text-sm text-muted-foreground">{selectedProvider()?.base_url}</Text></If>
       </If>
       <PanelRow>
         <If when={supported()}>
-          <PanelAction label={t("Test connection", "测试连接")} disabled={disabled() || (shared() && !selectedProvider()?.has_api_key)}
+          <PanelAction label={t("providers.panel.search_test_connection")} disabled={disabled() || (shared() && !selectedProvider()?.has_api_key)}
             onPress={() => void run(testProvider)} />
-          <If when={!shared()}><PanelAction label={t("Save", "保存")} tone="primary" disabled={disabled()} onPress={() => void run(saveProvider)} /></If>
+          <If when={!shared()}><PanelAction label={t("providers.panel.providers_save")} tone="primary" disabled={disabled()} onPress={() => void run(saveProvider)} /></If>
         </If>
         <If when={isSearch() && !adding()}>
           <If when={supported() && selectedProvider()?.name !== defaultProvider()}>
-            <PanelAction label={t("Set as default", "设为默认")} disabled={disabled() || !selectedProvider()?.verified}
+            <PanelAction label={t("providers.panel.embedding_providers_set_as_default")} disabled={disabled() || !selectedProvider()?.verified}
               onPress={() => void run(setDefault)} />
           </If>
-          <PanelAction label={t("Remove provider", "移除服务")} tone="danger" disabled={disabled() || selectedProvider()?.name === defaultProvider()}
+          <PanelAction label={t("providers.panel.search_remove_provider")} tone="danger" disabled={disabled() || selectedProvider()?.name === defaultProvider()}
             onPress={() => confirmRemove.set(true)} />
         </If>
       </PanelRow>
       <If when={isSearch() && selectedProvider() && selectedProvider()?.name !== defaultProvider() && !selectedProvider()?.verified && supported()}>
-        <Text class="text-sm text-muted-foreground">{t("Verify the saved connection to make this provider the default.", "验证已保存的连接后即可设为默认服务。")}</Text>
+        <Text class="text-sm text-muted-foreground">{t("providers.panel.search_verify_the_saved_connection_to_make_this_provider")}</Text>
       </If>
       <If when={confirmRemove()}>
-        <PanelDialog title={t(`Remove ${title()}?`, `移除 ${title()}？`)}
-          cancel={{ label: t("Cancel", "取消"), run: () => { if (!busy()) confirmRemove.set(false); } }}
-          confirm={{ label: t("Confirm removal", "确认移除"), tone: "danger", disabled: disabled(), run: () => run(removeProvider) }} />
+        <PanelDialog title={t("providers.panel.search_remove_title", { title: String(title()) })}
+          cancel={{ label: t("common.cancel"), run: () => { if (!busy()) confirmRemove.set(false); } }}
+          confirm={{ label: t("providers.panel.search_confirm_removal"), tone: "danger", disabled: disabled(), run: () => run(removeProvider) }} />
       </If>
     </>;
   }
 
   function operationStatus() {
     return <>
-      <If when={busy()}><PanelStatus message={t("Working…", "正在处理…")} /></If>
+      <If when={busy()}><PanelStatus message={t("providers.panel.search_working")} /></If>
       <If when={notice()}><PanelStatus message={notice()} /></If>
-      <If when={restart()}><PanelStatus message={t("Restart Gateway to apply the saved settings.", "请重启 Gateway 以应用已保存的设置。")} /></If>
+      <If when={restart()}><PanelStatus message={t("providers.panel.search_restart_gateway_to_apply_the_saved_settings")} /></If>
       <If when={actionError()}><PanelStatus error message={actionError()} /></If>
     </>;
   }
 
   function renderDetail() {
     return <>
-      <If when={!selection()}><PanelEmpty text={t("Select a provider or open Search settings.", "请选择服务或打开搜索设置。")} /></If>
+      <If when={!selection()}><PanelEmpty text={t("providers.panel.search_select_a_provider_or_open_search_settings")} /></If>
       <If when={selection()?.kind === "global"}>{renderGlobals}</If>
       <If when={selection()?.kind === "provider"}>{renderProvider}</If>
       {operationStatus()}
       <If when={resource(selectedLane()).readback()}>
-        <Text class="text-sm text-muted-foreground">{t("Read current settings before making another change.", "再次修改前请读回当前设置。")}</Text>
-        <PanelAction label={t("Retry readback", "重试读回")} disabled={busy()} onPress={() => void run(() => reconcile(selectedLane()))} />
+        <Text class="text-sm text-muted-foreground">{t("providers.panel.search_read_current_settings_before_making_another_change")}</Text>
+        <PanelAction label={t("providers.panel.search_retry_readback")} disabled={busy()} onPress={() => void run(() => reconcile(selectedLane()))} />
       </If>
     </>;
   }
 
   void search.read();
   void fetch.read();
-  return <ModelSettingsLayout page="search" chinese={props.chinese} wide={props.wide} detailOpen={() => selection() !== null}
+  return <ModelSettingsLayout page="search" t={props.t} wide={props.wide} detailOpen={() => selection() !== null}
     onBack={() => open(null)} backDisabled={busy} list={renderList} detail={renderDetail} />;
 }
 

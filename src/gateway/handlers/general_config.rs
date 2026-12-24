@@ -108,6 +108,13 @@ pub async fn handle_update(
             }
         };
         json_merge(&mut base, &incoming);
+        // An explicit reset must not opt a migrated config back into inheritance.
+        if incoming
+            .get("response_language")
+            .is_some_and(Value::is_null)
+        {
+            base["response_language"] = Value::from("auto");
+        }
 
         let merged: crate::config::types::GeneralConfig = match serde_json::from_value(base) {
             Ok(g) => g,
@@ -154,6 +161,110 @@ mod tests {
     use super::*;
     use crate::utils::paths::AlephHomeEnvGuard;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn i18n_legacy_clear_then_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let path = home.path().join("config.toml");
+        std::fs::write(&path, "[general]\nlanguage = 'zh-Hans'\n").unwrap();
+        let config = Arc::new(RwLock::new(Config::load_from_file(&path).unwrap()));
+        let request = JsonRpcRequest::with_id(
+            "general_config.update",
+            Some(json!({"language": null})),
+            json!(1),
+        );
+        assert!(handle_update(request, config, make_event_bus())
+            .await
+            .is_success());
+        let cfg = Config::load_from_file(path).unwrap();
+        assert_eq!(cfg.general.language, None);
+        assert_eq!(cfg.general.effective_response_language(), Some("zh-Hans"));
+    }
+
+    #[tokio::test]
+    async fn i18n_response_update_preserves_general_extensions_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let path = home.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[general]\nlanguage = 'en'\nextension = 42\n[general.vendor]\nflags = ['a', 'b']\n",
+        )
+        .unwrap();
+        for body in [
+            json!({"response_language": "fr-CA"}),
+            json!({"language": null}),
+        ] {
+            let config = Arc::new(RwLock::new(Config::load_from_file(&path).unwrap()));
+            let request = JsonRpcRequest::with_id("general_config.update", Some(body), json!(1));
+            assert!(handle_update(request, config, make_event_bus())
+                .await
+                .is_success());
+            let saved: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(
+                saved["general"]
+                    .get("extension")
+                    .and_then(toml::Value::as_integer),
+                Some(42)
+            );
+            assert_eq!(
+                saved["general"]["vendor"]["flags"],
+                toml::Value::try_from(["a", "b"]).unwrap()
+            );
+            let cfg = Config::load_from_file(&path).unwrap();
+            assert_eq!(cfg.general.effective_response_language(), Some("fr-CA"));
+        }
+        assert_eq!(Config::load_from_file(path).unwrap().general.language, None);
+    }
+
+    #[tokio::test]
+    async fn i18n_reply_only_then_old_client_and_failed_save() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let path = home.path().join("config.toml");
+        std::fs::write(&path, "[general]\nlanguage = 'en'\n").unwrap();
+        let config = Arc::new(RwLock::new(Config::load_from_file(&path).unwrap()));
+        let update =
+            |params| JsonRpcRequest::with_id("general_config.update", Some(params), json!(1));
+        let get = || JsonRpcRequest::with_id("general_config.get", None, json!(2));
+        let read = handle_get(get(), config.clone()).await.result.unwrap();
+        assert_eq!(read["response_language"], "en");
+        for body in [
+            json!({"response_language": "auto"}),
+            json!({"language": "zh"}),
+        ] {
+            assert!(
+                handle_update(update(body), config.clone(), make_event_bus())
+                    .await
+                    .is_success()
+            );
+            let read = handle_get(get(), config.clone()).await.result.unwrap();
+            assert_eq!(read["response_language"], "auto");
+            assert_eq!(
+                Config::load_from_file(&path)
+                    .unwrap()
+                    .general
+                    .effective_response_language(),
+                None
+            );
+        }
+        let original = serde_json::to_value(&config.read().await.general).unwrap();
+        std::fs::write(&path, "[broken").unwrap();
+        let failed = handle_update(
+            update(json!({"response_language": "en"})),
+            config.clone(),
+            make_event_bus(),
+        )
+        .await;
+        assert!(!failed.is_success());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[broken");
+        assert_eq!(
+            serde_json::to_value(&config.read().await.general).unwrap(),
+            original
+        );
+    }
 
     fn make_event_bus() -> Arc<GatewayEventBus> {
         Arc::new(GatewayEventBus::new())

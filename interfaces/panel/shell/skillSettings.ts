@@ -1,3 +1,4 @@
+import { type MessageRef, type Translator, MessageError, messageSignal } from "../i18n";
 import { signal } from "nsh";
 import { RpcError, type PanelSdk } from "./sdk";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
@@ -57,11 +58,11 @@ type CatalogEvent = { scope?: string; detail?: { state?: string; catalog_revisio
 type Change = { enabled: boolean } | { scope: SkillScope } | { api_key: string };
 type Transaction = { id: number; connection: object };
 
-export function createSkillSettings(sdk: PanelSdk) {
+export function createSkillSettings(sdk: PanelSdk, t: Translator) {
   const catalog = signal<string | null>(null);
   const skills = signal<SkillStatus[]>([]);
   const busy = signal(false);
-  const issue = signal("");
+  const issue = messageSignal(t);
   const manageable = () => sdk.active() && catalog() === "ready" && skills().length > 0;
   const activation = createCapabilitySettings(sdk, manageable, false);
   let disposed = false;
@@ -100,7 +101,7 @@ export function createSkillSettings(sdk: PanelSdk) {
     } catch (error) {
       if (!current(request)) return;
       issue.set(error instanceof RpcError && error.code === -32000
-        ? "Skills require administrator permission." : "Skill status is unavailable.");
+        ? { key: "extensions.panel.skills_require_administrator_permission", args: undefined } : { key: "extensions.panel.skill_status_is_unavailable", args: undefined });
       if (catalog() === null) catalog.set("error");
     }
   }
@@ -170,7 +171,7 @@ export function createSkillSettings(sdk: PanelSdk) {
     if (!current(request)) return false;
     const confirmed = snapshot?.skills.find((row) => row.id === skillId);
     if (!matchingReceipt(confirmed, skillId, change)) {
-      throw new Error("The Gateway did not confirm the requested skill setting.");
+      throw new MessageError(t, { key: "extensions.panel.the_gateway_did_not_confirm_the_requested_skill_setting", args: undefined });
     }
     return true;
   }
@@ -179,7 +180,7 @@ export function createSkillSettings(sdk: PanelSdk) {
     const before = skills().find((item) => item.id === skillId);
     if (!before) return false;
     if ("api_key" in change && !change.api_key.trim()) {
-      issue.set("API key cannot be empty.");
+      issue.set({ key: "extensions.panel.api_key_cannot_be_empty", args: undefined });
       return false;
     }
     const request = begin();
@@ -188,7 +189,7 @@ export function createSkillSettings(sdk: PanelSdk) {
       if ("enabled" in change) {
         const item = activation.items().find((entry) => entry.id === `skill:${skillId}`);
         if (item && !activation.unsupported()) {
-          if (!item.editable) throw new Error("This skill has no editable activation setting.");
+          if (!item.editable) throw new MessageError(t, { key: "extensions.panel.this_skill_has_no_editable_activation_setting", args: undefined });
           const result = await activation.set(item, change.enabled);
           if (!current(request) || result.kind === "ignored") return false;
           if (result.kind !== "confirmed") {
@@ -205,16 +206,16 @@ export function createSkillSettings(sdk: PanelSdk) {
         }
         if (!activation.unsupported()) {
           if (activation.loadError()) throw new Error(activation.loadError());
-          throw new Error("This skill has no editable activation setting.");
+          throw new MessageError(t, { key: "extensions.panel.this_skill_has_no_editable_activation_setting", args: undefined });
         }
       }
       return await update(request, skillId, change);
     } catch (error) {
       if (current(request)) {
-        const message = capabilityRevisionConflict(error)
-          ? "This setting changed. Review its current value and try again."
+        const message: MessageRef | string = capabilityRevisionConflict(error)
+          ? { key: "extensions.panel.this_setting_changed_review_its_current_value_and_try", args: undefined }
           : error instanceof Error ? error.message : String(error);
-        issue.set("api_key" in change ? message.replaceAll(change.api_key, "[redacted]") : message);
+        issue.set(typeof message !== "string" ? message : error instanceof MessageError ? error.ref : "api_key" in change ? message.replaceAll(change.api_key, "[redacted]") : message);
       }
       return false;
     } finally {
@@ -234,13 +235,13 @@ export function createSkillSettings(sdk: PanelSdk) {
       }) as { count?: number; ok?: boolean; result?: { success: boolean; message: string }; skill?: SkillStatus };
       if (!current(request)) return false;
       if (method === "skills.install" && (!Number.isInteger(result?.count) || result.count! < 1)) {
-        throw new Error("The Gateway did not confirm an installed skill.");
+        throw new MessageError(t, { key: "extensions.panel.the_gateway_did_not_confirm_an_installed_skill", args: undefined });
       }
       if (method === "skills.remove" && result?.ok !== true) {
-        throw new Error("The Gateway did not confirm skill removal.");
+        throw new MessageError(t, { key: "extensions.panel.the_gateway_did_not_confirm_skill_removal", args: undefined });
       }
       if (method === "skills.install_dep" && result.result?.success !== true) {
-        throw new Error(result.result?.message || "The Gateway did not confirm the dependency installation.");
+        throw result.result?.message ? new Error(result.result.message) : new MessageError(t, { key: "extensions.panel.the_gateway_did_not_confirm_the_dependency_installation", args: undefined });
       }
       if (method === "skills.install_dep" && result.skill?.id === params.skill_id) {
         project(result.skill);
@@ -250,7 +251,7 @@ export function createSkillSettings(sdk: PanelSdk) {
       }
       return true;
     } catch (error) {
-      if (current(request)) issue.set(error instanceof Error ? error.message : String(error));
+      if (current(request)) issue.set(error instanceof MessageError ? error.ref : error instanceof Error ? error.message : String(error));
       return false;
     } finally {
       release(request);

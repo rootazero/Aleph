@@ -434,6 +434,7 @@ impl SimpleExecutionEngine {
                         run_id: run_id.clone(),
                         seq: final_seq,
                         error: e.to_string(),
+                        receipt: Default::default(),
                         error_code: Some(error_code),
                         session_key: None,
                     })

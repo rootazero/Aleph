@@ -1,23 +1,24 @@
+import type { Translator } from "../../i18n";
 import { batch, computed, effect, signal, untracked, type Signal } from "nsh";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk, type SwitchBlock } from "../../shell/sdk";
 import type { AgentSuggestion } from "./AgentSuggestions";
 import { matchMention } from "./mention";
 
 export type SwitchReason = SwitchBlock | "conflict" | "forbidden" | "unavailable" | "unknown" | "unsupported";
-const messages: Record<SwitchReason, [string, string]> = {
-  shared: ["共享会话不能切换 Agent。", "Shared conversations cannot switch agents."],
-  unknown_origin: ["无法确认这是独立聊天。", "This conversation is not confirmed as independent."],
-  read_only: ["只读会话不能切换 Agent。", "Read-only conversations cannot switch agents."],
-  running: ["请等待当前任务完成或先停止任务。", "Wait for this run to finish or stop it first."],
-  approval: ["请先处理待审批的请求。", "Resolve the pending approval first."],
-  queue: ["请先处理队列中的消息。", "Resolve queued messages first."],
-  uncertain: ["请先确认上一条消息的发送结果。", "Check the previous send before switching."],
-  continuation: ["请先完成或停止可继续的任务。", "Finish or stop the pending task first."],
-  conflict: ["其他窗口已切换 Agent，请确认当前目标。", "Another window changed the agent. Check the current agent."],
-  forbidden: ["无权切换到此 Agent。", "You cannot switch to this agent."],
-  unavailable: ["此 Agent 不可用，请重新选择。", "This agent is unavailable. Choose again."],
-  unknown: ["切换结果未知，请刷新并确认当前目标。", "Switch result unknown. Refresh and check the current agent."],
-  unsupported: ["当前会话不支持切换 Agent。", "This conversation does not support switching agents."],
+const messages: Record<SwitchReason, (t: Translator) => string> = {
+  shared: t => t("chat_controls.switch_shared"),
+  unknown_origin: t => t("chat_controls.switch_unknown_origin"),
+  read_only: t => t("chat_controls.switch_read_only"),
+  running: t => t("chat_controls.switch_running"),
+  approval: t => t("chat_controls.switch_approval"),
+  queue: t => t("chat_controls.switch_queue"),
+  uncertain: t => t("chat_controls.switch_uncertain"),
+  continuation: t => t("chat_controls.switch_continuation"),
+  conflict: t => t("chat_controls.switch_conflict"),
+  forbidden: t => t("chat_controls.switch_forbidden"),
+  unavailable: t => t("chat_controls.switch_unavailable"),
+  unknown: t => t("chat_controls.switch_unknown"),
+  unsupported: t => t("chat_controls.switch_unsupported"),
 };
 
 export function switchFailure(error: unknown): SwitchReason {
@@ -27,8 +28,8 @@ export function switchFailure(error: unknown): SwitchReason {
   return typeof reason === "string" && Object.hasOwn(messages, reason) ? reason : "unknown";
 }
 
-export function switchMessage(reason: SwitchReason, chinese: boolean) {
-  return messages[reason][chinese ? 0 : 1];
+export function switchMessage(reason: SwitchReason, t: Translator) {
+  return messages[reason](t);
 }
 
 type Range = { start: number; end: number };

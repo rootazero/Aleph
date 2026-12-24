@@ -51,8 +51,8 @@ impl Directory {
     pub fn label(&self) -> Option<&str> {
         match &self.view {
             View::Pending => None,
-            View::Failed => Some("unavailable / 不可用 · /cwd"),
-            View::Restricted => Some("restricted / 无权查看"),
+            View::Failed => Some("unavailable · /cwd"),
+            View::Restricted => Some("restricted"),
             View::Ready(label) | View::Draft { label, .. } => Some(label),
         }
     }
@@ -101,38 +101,38 @@ impl Directory {
         self.confirmation = None;
         let Some(reply) = reply else {
             self.view = View::Failed;
-            return "Core directory unavailable. Retry /cwd. / 无法读取目录，请重试 /cwd。".into();
+            return "Core directory unavailable. Retry /cwd.".into();
         };
         let directory = reply.directory;
         if Some(directory.revision) < self.revision {
             if matches!(self.view, View::Pending) {
                 self.view = View::Failed;
             }
-            return "Directory changed. Retry /cwd. / 目录已变化，请重试 /cwd。".into();
+            return "Directory changed. Retry /cwd.".into();
         }
         self.revision = Some(directory.revision);
         let label = match directory.state {
             Status::Restricted => {
                 self.view = View::Restricted;
-                return "Core directory restricted / 无权查看 Core 目录".into();
+                return "Core directory restricted".into();
             }
-            Status::Unavailable => "unavailable / 不可用 · /cwd --reset".to_string(),
+            Status::Unavailable => "unavailable · /cwd --reset".to_string(),
             Status::Default | Status::Selected => directory
                 .cwd
                 .as_deref()
                 .filter(|p| safe(p))
-                .unwrap_or("default / 默认")
+                .unwrap_or("default")
                 .to_string(),
         };
         let mut message = format!("Core · {label}");
         self.view = View::Ready(label);
         if let Some(root) = directory.project_root.as_deref().filter(|p| safe(p)) {
             if directory.cwd.as_deref() != Some(root) {
-                message.push_str(&format!("\nProject / 项目 · {root}"));
+                message.push_str(&format!("\nProject · {root}"));
             }
         }
         if let Some(error) = reply.error.filter(|e| safe(e)) {
-            message.push_str(&format!("\nDirectory error / 目录错误 · {error}"));
+            message.push_str(&format!("\nDirectory error · {error}"));
         }
         for path in reply
             .suggestions
@@ -145,7 +145,9 @@ impl Directory {
         }
         if let (Some(path), Some(token)) = (target, reply.confirmation.filter(|t| !t.is_empty())) {
             self.confirmation = Some((path.to_owned(), token));
-            message.push_str(&format!("\nCreate on Core / 在 Core 上新建 {path} ?\n/cwd --create · Confirm / 确认   /cwd --cancel · Cancel / 取消"));
+            message.push_str(&format!(
+                "\nCreate on Core {path}?\n/cwd --create · Confirm   /cwd --cancel · Cancel"
+            ));
         }
         message
     }
@@ -207,17 +209,12 @@ pub(super) async fn execute(state: &mut AppState, client: &AlephClient, args: &s
 async fn command(dir: &mut Directory, key: &str, client: &AlephClient, args: &str) -> String {
     let pending = dir.confirmation.take();
     let target = match args {
-        "--cancel" => return "Creation cancelled / 已取消新建目录".into(),
-        "--create" if pending.is_none() => {
-            return "No pending creation / 没有待确认的新建目录".into()
-        }
+        "--cancel" => return "Creation cancelled".into(),
+        "--create" if pending.is_none() => return "No pending creation".into(),
         "" | "--reset" | "--create" => None,
         _ => match absolute_path(args) {
             Some(path) => Some(path),
-            None => {
-                return "Use /cwd <absolute path> or /cwd --reset. / 请输入完整绝对路径或重置目录。"
-                    .into()
-            }
+            None => return "Use /cwd <absolute path> or /cwd --reset.".into(),
         },
     };
     if key.is_empty() {
@@ -225,13 +222,13 @@ async fn command(dir: &mut Directory, key: &str, client: &AlephClient, args: &st
             dir.view = match target {
                 Some(path) => View::Draft {
                     path: path.to_owned(),
-                    label: format!("draft / 草稿 · {path}"),
+                    label: format!("draft · {path}"),
                 },
                 None => View::Pending,
             };
         }
-        let path = dir.draft().unwrap_or("default / 默认");
-        return format!("Core · {path}\nDraft, checked on first send / 草稿，首次发送时校验");
+        let path = dir.draft().unwrap_or("default");
+        return format!("Core · {path}\nDraft, checked on first send");
     }
     // A manual read or edit supersedes any queued background inspection.
     dir.generation = dir.generation.wrapping_add(1);
@@ -255,4 +252,16 @@ async fn command(dir: &mut Directory, key: &str, client: &AlephClient, args: &st
     }
     let result = client.call::<_, Reply>(RPC, Some(params)).await.ok();
     dir.apply(result, target)
+}
+
+#[test]
+fn cwd_failure_and_restriction_are_english() {
+    let mut directory = Directory::default();
+    assert_eq!(
+        directory.apply(None, None),
+        "Core directory unavailable. Retry /cwd."
+    );
+    assert_eq!(directory.label(), Some("unavailable · /cwd"));
+    directory.view = View::Restricted;
+    assert_eq!(directory.label(), Some("restricted"));
 }

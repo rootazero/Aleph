@@ -1,4 +1,5 @@
-export type Localize = (english: string, chinese: string) => string;
+import { MessageError, type Translator } from "../i18n";
+export type Localize = Translator;
 
 export type Provider = {
   name: string;
@@ -38,23 +39,23 @@ export type Preset = {
 };
 
 export const privacyFields = [
-  ["pii_enabled", "Personal information filtering", "个人信息过滤"],
-  ["pii_scrub_email", "Email addresses", "电子邮件地址"],
-  ["pii_scrub_phone", "Phone numbers", "电话号码"],
-  ["pii_scrub_ssn", "Social security numbers", "社会保障号码"],
-  ["pii_scrub_credit_card", "Credit card numbers", "信用卡号码"],
+  ["pii_enabled", (t: Translator) => t("providers.panel.search_personal_information_filtering")],
+  ["pii_scrub_email", (t: Translator) => t("providers.panel.field_email_addresses")],
+  ["pii_scrub_phone", (t: Translator) => t("providers.panel.field_phone_numbers")],
+  ["pii_scrub_ssn", (t: Translator) => t("providers.panel.field_social_security_numbers")],
+  ["pii_scrub_credit_card", (t: Translator) => t("providers.panel.field_credit_card_numbers")],
 ] as const;
 
-const branding: Record<string, readonly [string, string, string]> = {
-  tavily: ["#277858", "Search optimized for AI", "面向 AI 优化的搜索"],
-  brave: ["#bd3c22", "Independent web index", "独立网页索引"],
-  google: ["#2861bb", "Programmable Search Engine", "可编程搜索引擎"],
-  bing: ["#007b79", "Microsoft web search", "微软网页搜索"],
-  searxng: ["#305f9c", "Self-hosted metasearch", "自托管元搜索"],
-  exa: ["#5532a5", "Semantic web search", "语义网页搜索"],
-  firecrawl: ["#ab4d20", "Web search and page extraction", "网页搜索与内容提取"],
-  duckduckgo: ["#a9432c", "Privacy-focused search", "注重隐私的搜索"],
-  jina: ["#424a53", "Search and page content", "搜索与网页内容"],
+const branding: Record<string, readonly [string, (t: Translator) => string]> = {
+  tavily: ["#277858", (t: Translator) => t("providers.panel.field_search_optimized_for_ai")],
+  brave: ["#bd3c22", (t: Translator) => t("providers.panel.field_independent_web_index")],
+  google: ["#2861bb", (t: Translator) => t("providers.panel.field_programmable_search_engine")],
+  bing: ["#007b79", (t: Translator) => t("providers.panel.field_microsoft_web_search")],
+  searxng: ["#305f9c", (t: Translator) => t("providers.panel.field_self_hosted_metasearch")],
+  exa: ["#5532a5", (t: Translator) => t("providers.panel.field_semantic_web_search")],
+  firecrawl: ["#ab4d20", (t: Translator) => t("providers.panel.field_web_search_and_page_extraction")],
+  duckduckgo: ["#a9432c", (t: Translator) => t("providers.panel.field_privacy_focused_search")],
+  jina: ["#424a53", (t: Translator) => t("providers.panel.field_search_and_page_content")],
 };
 
 export function providerLabel(preset: Preset) {
@@ -65,7 +66,7 @@ export function providerLabel(preset: Preset) {
 
 export function providerAppearance(type: string, t: Localize) {
   const brand = branding[type];
-  return { color: brand?.[0], subtitle: brand && t(brand[1], brand[2]) };
+  return { color: brand?.[0], subtitle: brand && brand[1](t) };
 }
 
 export type ProviderDraft = {
@@ -95,7 +96,7 @@ export function providerDraft(row: Provider | undefined, preset: Preset | undefi
 export function integer(raw: string, min: number, max: number, label: string, t: Localize) {
   const value = Number(raw);
   if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(value) || value < min || value > max) {
-    throw new Error(t(`${label} must be an integer from ${min} to ${max}.`, `${label}必须是 ${min} 至 ${max} 的整数。`));
+    throw new MessageError(t, { key: "providers.panel.search_settings_label_must_be_an_integer_from_min_to", args: { label: String(label), min: String(min), max: String(max) } });
   }
   return value;
 }
@@ -106,13 +107,13 @@ export function providerPatch(draft: ProviderDraft, row: Provider | undefined, p
   const key = draft.apiKey.trim();
   const engine = draft.engineId.trim();
   const engines = draft.engines.trim();
-  if (!name || !draft.type) throw new Error(t("Choose a provider type and enter a name.", "请选择服务类型并输入名称。"));
+  if (!name || !draft.type) throw new MessageError(t, { key: "providers.panel.search_settings_choose_a_provider_type_and_enter_a_name", args: undefined });
   if (row?.name !== name && name === "firecrawl" && draft.type !== name) {
-    throw new Error(t("Firecrawl is reserved for the Firecrawl provider.", "Firecrawl 名称保留给 Firecrawl 服务。"));
+    throw new MessageError(t, { key: "providers.panel.search_settings_firecrawl_is_reserved_for_the_firecrawl_provider", args: undefined });
   }
-  if ((fetch || preset?.needsBaseUrl) && !url) throw new Error(t("Enter a Base URL.", "请输入 Base URL。"));
-  if (preset?.needsEngineId && !engine) throw new Error(t("Enter a search engine ID.", "请输入搜索引擎 ID。"));
-  if (preset?.needsApiKey && !key && !row?.has_api_key) throw new Error(t("Enter an API key.", "请输入 API 密钥。"));
+  if ((fetch || preset?.needsBaseUrl) && !url) throw new MessageError(t, { key: "providers.panel.search_settings_enter_a_base_url", args: undefined });
+  if (preset?.needsEngineId && !engine) throw new MessageError(t, { key: "providers.panel.search_settings_enter_a_search_engine_id", args: undefined });
+  if (preset?.needsApiKey && !key && !row?.has_api_key) throw new MessageError(t, { key: "providers.panel.search_settings_enter_an_api_key", args: undefined });
   const fields: Record<string, unknown> = { name };
   if (!row) fields.provider_type = draft.type;
   if (url !== (row?.base_url ?? "")) fields.base_url = url || null;
@@ -121,7 +122,7 @@ export function providerPatch(draft: ProviderDraft, row: Provider | undefined, p
   if (preset?.supportsEngines && engines !== (row?.engines ?? "")) fields.engines = engines || null;
   if (!fetch && draft.allowPrivate !== (row?.allow_private_upstream ?? false)) fields.allow_private_upstream = draft.allowPrivate;
   if (fetch && draft.timeout.trim() !== String(row?.timeout_seconds ?? "")) {
-    fields.timeout_seconds = draft.timeout.trim() ? integer(draft.timeout, 5, 300, t("Fetch timeout", "抓取超时"), t) : null;
+    fields.timeout_seconds = draft.timeout.trim() ? integer(draft.timeout, 5, 300, t("providers.panel.search_settings_fetch_timeout"), t) : null;
   }
   return fields;
 }

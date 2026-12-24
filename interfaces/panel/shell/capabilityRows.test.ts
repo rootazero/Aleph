@@ -1,3 +1,6 @@
+import { createTranslator } from "../i18n";
+const en = createTranslator(() => "en");
+const zh = createTranslator(() => "zh-Hans");
 // The pure projections behind the built-in commands and capability groups pages.
 import { expect, test } from "nsh/test";
 import type { CapabilitySetting } from "./capabilitySettings";
@@ -44,11 +47,11 @@ test("built-in rows group by namespace with ungrouped rows last", () => {
     row({ id: "builtin:cron_manage", label: "cron_manage", group: "cron" }),
   ];
 
-  const groups = builtinGroups(items, "", false);
+  const groups = builtinGroups(items, "", en);
   expect(groups.map((group) => group.key)).toEqual(["cron", "session", ""]);
   expect(groups[0].rows.map((item) => item.label)).toEqual(["cron_list", "cron_manage"]);
   expect(groups[2].title).toBe("Other");
-  expect(builtinGroups(items, "", true)[2].title).toBe("其他");
+  expect(builtinGroups(items, "", zh)[2].title).toBe("其他");
 });
 
 test("a search keeps only matching rows and drops emptied groups", () => {
@@ -57,9 +60,9 @@ test("a search keeps only matching rows and drops emptied groups", () => {
     row({ id: "builtin:session_new", label: "session_new", group: "session", description: "Start a session" }),
   ];
 
-  const groups = builtinGroups(items, "session", false);
+  const groups = builtinGroups(items, "session", en);
   expect(groups.map((group) => group.key)).toEqual(["session"]);
-  expect(builtinGroups(items, "nothing matches", false)).toEqual([]);
+  expect(builtinGroups(items, "nothing matches", en)).toEqual([]);
 });
 
 test("the summary counts switched-off rows", () => {
@@ -83,16 +86,16 @@ test("a runtime failure keeps its badge when a reason is present", () => {
 });
 
 test("badge labels exist in both languages", () => {
-  expect(capabilityBadgeLabel("enabled", false)).toBe("Enabled");
-  expect(capabilityBadgeLabel("enabled", true)).toBe("已启用");
-  expect(capabilityBadgeLabel("restart_required", false)).toBe("Restart required");
-  expect(capabilityBadgeLabel("blocked", true)).toBe("被阻止");
+  expect(capabilityBadgeLabel("enabled", en)).toBe("Enabled");
+  expect(capabilityBadgeLabel("enabled", zh)).toBe("已启用");
+  expect(capabilityBadgeLabel("restart_required", en)).toBe("Restart required");
+  expect(capabilityBadgeLabel("blocked", zh)).toBe("被阻止");
 });
 
 test("a row that cannot be switched explains why", () => {
-  expect(lockReason(row(), false)).toBeUndefined();
-  expect(lockReason(row({ editable: false }), false)).toContain("recovery command");
-  expect(lockReason(row({ editable: false }), true)).toContain("恢复命令");
+  expect(lockReason(row(), en)).toBeUndefined();
+  expect(lockReason(row({ editable: false }), en)).toContain("recovery command");
+  expect(lockReason(row({ editable: false }), zh)).toContain("恢复命令");
 });
 
 test("member detail projects from the group row and tolerates its absence", () => {
@@ -109,14 +112,14 @@ test("member state and outcome read in both languages", () => {
   const missing = { id: "terminal", native_enabled: false, effective_enabled: false, provider: "unavailable", outcome: "pending" };
   const failed = { id: "memory", native_enabled: true, effective_enabled: false, provider: "memory", status: "off", outcome: "failed", error: "refused" };
 
-  expect(memberState(ready, false)).toBe("terminal · ready");
-  expect(memberState(ready, true)).toBe("终端 · 就绪");
-  expect(memberState(missing, false)).toBe("No provider observed");
-  expect(memberState(missing, true)).toBe("未观测到提供方");
-  expect(memberOutcomeLabel(ready, false)).toBe("Applied");
-  expect(memberOutcomeLabel(missing, true)).toBe("切换中");
-  expect(memberOutcomeLabel(failed, false)).toBe("Failed");
-  expect(memberOutcomeLabel({ ...ready, outcome: undefined }, false)).toBeUndefined();
+  expect(memberState(ready, en)).toBe("terminal · ready");
+  expect(memberState(ready, zh)).toBe("终端 · 就绪");
+  expect(memberState(missing, en)).toBe("No provider observed");
+  expect(memberState(missing, zh)).toBe("未观测到提供方");
+  expect(memberOutcomeLabel(ready, en)).toBe("Applied");
+  expect(memberOutcomeLabel(missing, zh)).toBe("切换中");
+  expect(memberOutcomeLabel(failed, en)).toBe("Failed");
+  expect(memberOutcomeLabel({ ...ready, outcome: undefined }, en)).toBeUndefined();
 });
 
 test("execution switches retain their identity and show the observed state", () => {
@@ -128,6 +131,6 @@ test("execution switches retain their identity and show the observed state", () 
     expect(capabilityBadge(item)).toBe("enabled");
     expect(capabilityBadge({ ...item, runtime_state: "failed" })).toBe("failed");
     expect(capabilityBadge({ ...item, effective_enabled: false, blocked_reason: "handler unavailable" })).toBe("blocked");
-    expect(lockReason(item, true)).toBe(undefined);
+    expect(lockReason(item, zh)).toBe(undefined);
   }
 });

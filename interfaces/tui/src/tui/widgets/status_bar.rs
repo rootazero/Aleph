@@ -232,7 +232,7 @@ impl StatusBar<'_> {
         for knob in SessionKnob::ALL {
             if knob == SessionKnob::Think {
                 if let Some(view) = self.thinking {
-                    let summary = super::thinking_picker::summary(view, self.locale);
+                    let summary = super::thinking_picker::summary(view);
                     out.push(Segment::one(
                         SegKind::Knob,
                         format!(" thinking:{summary} "),
@@ -252,7 +252,7 @@ impl StatusBar<'_> {
                 text_style,
             ));
             if let Some(route) = self.knobs.mode_route.filter(|_| auto) {
-                let label = route_label(route, self.run_id.is_some(), self.locale);
+                let label = route_label(route, self.run_id.is_some());
                 out.push(Segment::one(SegKind::Knob, label, text_style));
             }
         }
@@ -363,13 +363,8 @@ fn working_verb(locale: Locale, run_id: &str, elapsed: Duration) -> &'static str
     verb(locale, seed)
 }
 
-fn route_label(route: &aleph_protocol::ModeRouteSnapshot, active: bool, locale: Locale) -> String {
-    let turn = match (locale, active) {
-        (Locale::En, true) => "This turn",
-        (Locale::En, false) => "Last turn",
-        (Locale::Zh, true) => "本轮",
-        (Locale::Zh, false) => "上轮",
-    };
+fn route_label(route: &aleph_protocol::ModeRouteSnapshot, active: bool) -> String {
+    let turn = if active { "This turn" } else { "Last turn" };
     let mut mode = route.mode.clone();
     if let Some(initial) = mode.get_mut(..1) {
         initial.make_ascii_uppercase();
@@ -377,11 +372,7 @@ fn route_label(route: &aleph_protocol::ModeRouteSnapshot, active: bool, locale: 
     if route.reason == "model" {
         format!(" {turn} {mode} ")
     } else {
-        let fallback = match locale {
-            Locale::En => "fallback",
-            Locale::Zh => "回退",
-        };
-        format!(" {turn} {mode} ({fallback}: {}) ", route.reason)
+        format!(" {turn} {mode} (fallback: {}) ", route.reason)
     }
 }
 
@@ -532,9 +523,6 @@ mod tests {
         assert!(painted(&bar, 240).contains("Last turn Code"));
         bar.knobs.mode_route = Some(&fallback);
         assert!(painted(&bar, 240).contains("Last turn Chat (fallback: timeout)"));
-        bar.locale = Locale::Zh;
-        let chinese = painted(&bar, 240).replace(' ', "");
-        assert!(chinese.contains("上轮Chat(回退:timeout)"));
     }
 
     /// The wire, end to end: what `fit` keeps is what reaches the cells.

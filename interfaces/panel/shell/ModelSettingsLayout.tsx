@@ -1,3 +1,4 @@
+import { type MessageRef, type Translator } from "../i18n";
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { type InputProps } from "nsh/base";
 import { ListFilter } from "./ListFilter";
@@ -5,19 +6,19 @@ import { NavigationRow, PaneFrame, PanelAction, PanelHeading, PanelInput, PanelV
 import { claimBandTitle } from "../ui/titleBandModel";
 
 export type ModelSettingsPresentation = {
-  chinese: () => boolean;
+  t: Translator;
   wide: () => boolean;
 };
 
-type Localized = readonly [english: string, chinese: string];
+type Localized = MessageRef;
 
 const headings = {
-  providers: [["AI Providers", "AI 提供商"], ["Configure AI model providers", "配置 AI 模型提供商"]],
-  generation: [["Generation Providers", "生成提供商"], ["Configure generation model providers", "配置生成模型提供商"]],
-  reranking: [["Reranking Providers", "重排序提供商"], ["Configure reranking providers", "配置重排序提供商"]],
-  embedding: [["Embedding Providers", "嵌入提供商"], ["Configure embedding model providers", "配置嵌入模型提供商"]],
-  search: [["Search", "搜索"], ["Configure web search and URL fetch providers", "配置网页搜索和 URL 抓取服务"]],
-  acp: [["ACP Harnesses", "ACP 适配器"], ["Configure external agent CLIs", "配置外部 Agent CLI"]],
+  providers: [({ key: "providers.panel.model_settings_layout_ai_providers", args: undefined } as const), ({ key: "providers.panel.model_settings_layout_configure_ai_model_providers", args: undefined } as const)],
+  generation: [({ key: "providers.panel.model_settings_layout_generation_providers", args: undefined } as const), ({ key: "providers.panel.model_settings_layout_configure_generation_model_providers", args: undefined } as const)],
+  reranking: [({ key: "providers.panel.model_settings_layout_reranking_providers", args: undefined } as const), ({ key: "providers.panel.model_settings_layout_configure_reranking_providers", args: undefined } as const)],
+  embedding: [({ key: "providers.panel.model_settings_layout_embedding_providers", args: undefined } as const), ({ key: "providers.panel.model_settings_layout_configure_embedding_model_providers", args: undefined } as const)],
+  search: [({ key: "providers.panel.model_settings_layout_search", args: undefined } as const), ({ key: "providers.panel.model_settings_layout_configure_web_search_and_url_fetch_providers", args: undefined } as const)],
+  acp: [({ key: "providers.panel.model_settings_layout_acp_harnesses", args: undefined } as const), ({ key: "providers.panel.model_settings_layout_configure_external_agent_clis", args: undefined } as const)],
 } as const satisfies Record<string, readonly [Localized, Localized]>;
 
 export function ModelSettingsLayout(props: ModelSettingsPresentation & {
@@ -30,8 +31,8 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   detailHeader?: () => JSX.Element;
   detail: () => JSX.Element;
 }) {
-  const localized = (label: Localized) => label[props.chinese() ? 1 : 0];
-  const backLabel = () => props.backLabel?.() ?? localized(["Back to list", "返回列表"]);
+  const localized = props.t;
+  const backLabel = () => props.backLabel?.() ?? localized(({ key: "providers.panel.model_settings_layout_back_to_list", args: undefined } as const));
   let listOffset = 0;
   const [title, description] = headings[props.page];
   claimBandTitle(() => localized(title));

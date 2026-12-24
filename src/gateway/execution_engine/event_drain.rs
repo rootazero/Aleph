@@ -255,6 +255,7 @@ pub(crate) async fn emit_flow_event(
                     run_id: run_id.to_string(),
                     seq,
                     error: reason,
+                    receipt: Default::default(),
                     error_code: Some("safety_block".to_string()),
                     // Post-admission: `RunAccepted` already seeded the index.
                     session_key: None,

@@ -48,7 +48,7 @@ use super::private_turn::{
     run_private_turn, PrivateTurnInput, PrivateTurnOutcome, PrivateTurnWiring,
     PRIVATE_TURN_ASSISTANT_MARKER, PRIVATE_TURN_USER_MARKER,
 };
-use super::public_admission::{PublicAdmission, PublicRunRegistry, PUBLIC_BUSY_NOTICE};
+use super::public_admission::{public_busy_notice, PublicAdmission, PublicRunRegistry};
 use super::public_history::{PublicHistorySession, PublicHistoryStore, PublicHistoryTurn};
 use super::TelecomPublicContext;
 use crate::orchestrator::dispatch::{
@@ -262,7 +262,7 @@ async fn run_public_sms_bounded(
     let permit = match admission {
         PublicAdmission::Admitted(p) => p,
         refused => {
-            let notice = refused.notice().unwrap_or(PUBLIC_BUSY_NOTICE);
+            let notice = refused.notice().unwrap_or(public_busy_notice());
             return if send_reply_bounded(sink, notice.to_string(), delivery_timeout, None)
                 .await
                 .is_ok()
@@ -274,15 +274,19 @@ async fn run_public_sms_bounded(
         }
     };
     let Some(harness) = harness else {
-        let disposition =
-            if send_reply_bounded(sink, PUBLIC_BUSY_NOTICE.to_string(), delivery_timeout, None)
-                .await
-                .is_ok()
-            {
-                PublicRunDisposition::Refused(PUBLIC_BUSY_NOTICE)
-            } else {
-                PublicRunDisposition::Failed
-            };
+        let disposition = if send_reply_bounded(
+            sink,
+            public_busy_notice().to_string(),
+            delivery_timeout,
+            None,
+        )
+        .await
+        .is_ok()
+        {
+            PublicRunDisposition::Refused(public_busy_notice())
+        } else {
+            PublicRunDisposition::Failed
+        };
         drop(permit);
         return disposition;
     };
@@ -493,7 +497,7 @@ async fn run_public_sms_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::telecom::public_admission::PUBLIC_OVER_SPEND_NOTICE;
+    use crate::gateway::telecom::public_admission::public_over_spend_notice;
     use crate::gateway::telecom::public_context::test_support::sample_public_context;
     use crate::orchestrator::dispatch::{FlowOutcome, FlowStreamEvent};
     use crate::orchestrator::errors::FlowError;
@@ -958,13 +962,13 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(second, PublicRunDisposition::Refused(PUBLIC_BUSY_NOTICE));
+        assert_eq!(second, PublicRunDisposition::Refused(public_busy_notice()));
 
         assert!(reg.cancel_binding("bind-a"));
         assert_eq!(first.await.unwrap(), PublicRunDisposition::Cancelled);
         assert_eq!(
             *sink.sent.lock().unwrap(),
-            vec![PUBLIC_BUSY_NOTICE.to_string()],
+            vec![public_busy_notice().to_string()],
             "only the busy notice; the cancelled run delivers nothing"
         );
         assert_eq!(reg.active_count(), 0);
@@ -986,7 +990,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(d, PublicRunDisposition::Refused(PUBLIC_OVER_SPEND_NOTICE));
+        assert_eq!(d, PublicRunDisposition::Refused(public_over_spend_notice()));
         assert!(runner.public_runs.lock().unwrap().is_empty());
     }
 
@@ -1004,7 +1008,7 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(d, PublicRunDisposition::Refused(PUBLIC_BUSY_NOTICE));
+        assert_eq!(d, PublicRunDisposition::Refused(public_busy_notice()));
         assert_eq!(reg.active_count(), 0);
     }
 
@@ -1135,9 +1139,9 @@ mod tests {
             .await;
             assert_eq!(d, PublicRunDisposition::Failed);
             let notice = if admission_refusal {
-                PUBLIC_OVER_SPEND_NOTICE
+                public_over_spend_notice()
             } else {
-                PUBLIC_BUSY_NOTICE
+                public_busy_notice()
             };
             assert_eq!(*sink.attempts.lock().unwrap(), vec![notice.to_string()]);
             assert_eq!(reg.active_count(), 0);
@@ -1191,9 +1195,9 @@ mod tests {
             assert_eq!(d, PublicRunDisposition::Failed);
             assert_eq!(reg.active_count(), 0, "no leaked admission");
             let notice = if admission_refusal {
-                PUBLIC_OVER_SPEND_NOTICE
+                public_over_spend_notice()
             } else {
-                PUBLIC_BUSY_NOTICE
+                public_busy_notice()
             };
             assert_eq!(*sink.sent.lock().unwrap(), vec![notice.to_string()]);
             assert!(runner.public_runs.lock().unwrap().is_empty());
@@ -1535,7 +1539,10 @@ mod tests {
         );
         let next = SpyRunner::new(Ok("fine"), None);
         let (d2, _) = run_with(&reg, &next, Some(&store), "bind-a", "next").await;
-        assert_eq!(d2, PublicRunDisposition::Refused(PUBLIC_OVER_SPEND_NOTICE));
+        assert_eq!(
+            d2,
+            PublicRunDisposition::Refused(public_over_spend_notice())
+        );
         assert!(next.public_runs.lock().unwrap().is_empty());
         // Unknown cost refuses reuse of the old budget, not the history itself.
         let fresh = PublicRunRegistry::new(4, 1_000);
@@ -1600,7 +1607,7 @@ mod tests {
             Some(&control),
         )
         .await;
-        assert_eq!(second, PublicRunDisposition::Refused(PUBLIC_BUSY_NOTICE));
+        assert_eq!(second, PublicRunDisposition::Refused(public_busy_notice()));
         assert!(
             ledger.operator_view(&id, chrono::Utc::now()).is_some(),
             "a busy refusal must not cancel the live turn's pending request"

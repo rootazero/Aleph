@@ -428,6 +428,7 @@ fn spawn_registered_run<P, R, E>(
                 run_id: run_id.clone(),
                 seq,
                 error: error_message,
+                receipt: e.receipt_kind().display(),
                 error_code: Some(error_code.to_string()),
                 // This is the one `RunError` producer whose run never reached
                 // the engine, so no `RunAccepted` ever seeded the delivery

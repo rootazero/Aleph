@@ -3,6 +3,12 @@ use crate::shell_auth::enrollment::{BindingAction, EnrollmentChallenge, Enrollme
 use core_foundation::base::CFTypeRef;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_foundation::NSString;
+
+#[cfg(feature = "local-shell-auth")]
+fn host_locale() -> aleph_i18n::Locale {
+    let locale = objc2_foundation::NSLocale::currentLocale();
+    aleph_i18n::Locale::resolve(&locale.localeIdentifier().to_string())
+}
 use std::time::{Duration, Instant};
 
 #[link(name = "LocalAuthentication", kind = "framework")]
@@ -55,7 +61,7 @@ impl Authentication {
     #[cfg(feature = "local-shell-auth")]
     pub(super) fn local(interactive: bool) -> Result<Self, IdentityError> {
         let auth =
-            Self::with_reason("Aleph 本机开发验证 · 仅使用一次临时硬件密钥，不访问已有凭据")?;
+            Self::with_reason(&aleph_i18n::native::verify(host_locale()))?;
         if !interactive {
             auth.suppress_ui();
         }
@@ -83,7 +89,7 @@ impl Authentication {
             let reply=block2::RcBlock::new(move |success:Bool,_error:*mut NSError| {
                 let _=done.send(success.as_bool().then(Instant::now));
             });
-            let reason=NSString::from_str("Aleph 本机开发验证 · 确认使用临时密钥签署本次回执");
+            let reason=NSString::from_str(&aleph_i18n::native::sign(host_locale()));
             // LAPolicyDeviceOwnerAuthentication. Always use a new context after release.
             unsafe {let _: ()=msg_send![&*auth.0, evaluatePolicy:2isize, localizedReason:&*reason, reply:&*reply];}
             result.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().flatten().ok_or(INVALID)

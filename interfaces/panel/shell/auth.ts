@@ -8,7 +8,7 @@ export const GATEWAY_TOKEN_KEY = "aleph_gateway_token";
 export type CredentialKind = "bootstrap_ticket" | "device_token" | "token";
 export type PairParams = { bootstrap_ticket?: string; device_token?: string; token?: string; device_id?: string };
 export type PairResult = { device_id?: string; device_token?: string } | null;
-export type PairAnswer = { result?: PairResult; error?: { code: number; message: string } };
+export type PairAnswer = { result?: PairResult; error?: { code: number; message: string; data?: { key?: unknown; args?: { status?: unknown } } } };
 
 export function classifyCredential(secret: string): CredentialKind {
   if (secret.startsWith("aleph-bt-")) return "bootstrap_ticket";

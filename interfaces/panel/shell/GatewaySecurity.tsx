@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { PanelAction, PanelDialog, PanelHeading, PanelRow, PanelSection, PanelStatus, touchLayout } from "../ui";
@@ -10,15 +11,15 @@ import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 const REVISION_CONFLICT = -32031;
 
-export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean }) {
-  const t = (english: string, chineseText: string) => props.chinese?.() ? chineseText : english;
+export function GatewaySecurity(props: { sdk: PanelSdk; t: Translator }) {
+  const { t } = props;
   const draft = signal<SecurityDraft | null>(null);
   const loaded = signal<{ snapshot: SecuritySnapshot; draft: SecurityDraft } | null>(null);
   const pending = signal(false);
   const needsRefresh = signal(false);
   const confirm = signal(false);
-  const status = signal("");
-  const errors = signal<Record<string, string>>({});
+  const status = messageSignal(t);
+  const errors = signal<Record<string, (t: Translator) => string>>({});
   let key = 0;
   const nextKey = () => ++key;
   let mounted = true;
@@ -40,7 +41,7 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
     if (!baseline || editingDisabled()) return;
     draft.set(baseline.draft);
     errors.set({});
-    status.set(t("Draft reset to the last Gateway snapshot.", "已重置为最近一次 Gateway 快照。"));
+    status.set({ key: "security.panel.draft_reset_to_the_last_gateway_snapshot", args: undefined });
   }
   const accessChanged = (saved: SecurityDraft, value: SecurityDraft) => saved.network !== value.network
     || saved.protectOutbound !== value.protectOutbound || saved.allowPrivate !== value.allowPrivate;
@@ -53,7 +54,7 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
     if (save && !data) return;
     if (data && Object.keys(data.errors).length) {
       errors.set(data.errors);
-      status.set("Check the highlighted security fields.");
+      status.set({ key: "security.panel.check_the_highlighted_security_fields", args: undefined });
       return;
     }
     if (data && baseline && accessChanged(baseline.draft, current()) && !confirm()) {
@@ -96,18 +97,18 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
       needsRefresh.set(false);
       securityWrite = null;
       if (save) status.set(restart
-        ? t("Security settings saved. Restart the Gateway to apply all changes.", "安全设置已保存。重启 Gateway 后全部更改生效。")
-        : t("Security settings saved.", "安全设置已保存。"));
+        ? { key: "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes", args: undefined }
+        : { key: "security.panel.security_settings_saved", args: undefined });
     } catch (failure) {
       if (!active()) return;
       if (saved) {
         needsRefresh.set(true);
         status.set(restart
-          ? "Security settings saved. Restart the Gateway to apply all changes. Reload to read the current settings."
-          : "Security settings saved. Reload to read the current settings.");
+          ? { key: "security.panel.security_settings_saved_restart_the_gateway_to_apply_all_changes_reload", args: undefined }
+          : { key: "security.panel.security_settings_saved_reload_to_read_the_current_settings", args: undefined });
       } else if (writeStarted && failure instanceof RpcError && failure.code === HOST_UNAVAILABLE) {
         needsRefresh.set(true);
-        status.set("Reload security settings to check the save result.");
+        status.set({ key: "security.panel.reload_security_settings_to_check_the_save_result", args: undefined });
       } else {
         if (writeStarted && failure instanceof RpcError && failure.code === REVISION_CONFLICT) needsRefresh.set(true);
         status.set((failure as Error).message);
@@ -119,49 +120,49 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
 
   void perform();
   return <View class="gap-4">
-    <If when={touchLayout()}><PanelHeading level={1}>{t("Security", "安全")}</PanelHeading></If>
+    <If when={touchLayout()}><PanelHeading level={1}>{t("security.panel.security")}</PanelHeading></If>
     <PanelRow>
-      <PanelAction label={dirty() ? t("Reload security settings and discard draft", "重新载入安全设置并放弃草稿")
-        : t("Refresh security settings", "刷新安全设置")}
+      <PanelAction label={dirty() ? t("security.panel.reload_security_settings_and_discard_draft")
+        : t("security.panel.refresh_security_settings")}
         disabled={pending() || confirm()} onPress={() => void perform()} />
     </PanelRow>
     <If when={!!status()}>{() => <PanelStatus message={status()} />}</If>
     <If when={draft() !== null}>{() => <View class="gap-4">
-      <PanelSection title={t("Gateway access", "Gateway 访问")}>
-        <Text class="text-sm text-foreground">{t("Gateway binds to", "Gateway 绑定到")} {current().network === "localhost"
-          ? t("loopback only", "仅回环地址") : t("all networks", "所有网络")}.</Text>
+      <PanelSection title={t("security.panel.gateway_access")}>
+        <Text class="text-sm text-foreground">{current().network === "localhost"
+          ? t("security.panel.gateway_loopback") : t("security.panel.gateway_all_networks")}</Text>
         <PanelRow><PanelAction disabled={editingDisabled()}
-          label={current().network === "localhost" ? "Use all networks" : "Use loopback only"}
+          label={current().network === "localhost" ? t("security.panel.use_all_networks") : t("security.panel.use_loopback_only")}
           onPress={() => change({ network: current().network === "localhost" ? "allnetworks" : "localhost" })} /></PanelRow>
       </PanelSection>
-      <PanelSection title={t("Outbound request protection", "出站请求保护")}>
+      <PanelSection title={t("security.panel.outbound_request_protection")}>
         <PanelRow>
-          <PanelAction disabled={editingDisabled()} label={`${current().protectOutbound ? "Disable" : "Enable"} outbound protection`}
+          <PanelAction disabled={editingDisabled()} label={current().protectOutbound ? t("security.panel.disable_outbound_protection") : t("security.panel.enable_outbound_protection")}
             onPress={() => change({ protectOutbound: !current().protectOutbound })} />
           <PanelAction disabled={editingDisabled() || !current().protectOutbound}
-            label={`${current().allowPrivate ? "Block" : "Allow"} private networks`}
+            label={current().allowPrivate ? t("security.panel.block_private_networks") : t("security.panel.allow_private_networks")}
             onPress={() => change({ allowPrivate: !current().allowPrivate })} />
         </PanelRow>
-        <SecurityField label="Maximum redirects" value={current().redirects} disabled={editingDisabled()}
-          error={errors()["Maximum redirects"]} change={redirects => change({ redirects })} />
-        <SecurityField label="Allowed hosts" value={current().allowed} disabled={editingDisabled()} multiline={true}
+        <SecurityField label={t("security.panel.maximum_redirects")} value={current().redirects} disabled={editingDisabled()}
+          error={errors().redirects?.(t)} change={redirects => change({ redirects })} />
+        <SecurityField label={t("security.panel.allowed_hosts")} value={current().allowed} disabled={editingDisabled()} multiline={true}
           change={allowed => change({ allowed })} />
-        <SecurityField label="Blocked hosts" value={current().blocked} disabled={editingDisabled()} multiline={true}
+        <SecurityField label={t("security.panel.blocked_hosts")} value={current().blocked} disabled={editingDisabled()} multiline={true}
           change={blocked => change({ blocked })} />
       </PanelSection>
       <GatewaySecurityEditors t={t} draft={current()} disabled={editingDisabled()} errors={errors()} nextKey={nextKey} change={change} />
       <PanelRow>
-        <PanelAction label={t("Reset security draft", "重置安全设置草稿")} disabled={editingDisabled() || !dirty()}
+        <PanelAction label={t("security.panel.reset_security_draft")} disabled={editingDisabled() || !dirty()}
           onPress={resetDraft} />
-        <PanelAction label={t("Save security settings", "保存安全设置")} tone="primary" disabled={editingDisabled() || !dirty()}
+        <PanelAction label={t("security.panel.save_security_settings")} tone="primary" disabled={editingDisabled() || !dirty()}
           onPress={() => void perform(true)} />
       </PanelRow>
       <If when={confirm()}>
-        <PanelDialog title="Apply the changes to Gateway access or outbound protection?"
-          cancel={{ label: "Cancel access changes", run: () => confirm.set(false) }}
-          confirm={{ label: "Confirm access changes", tone: "danger", disabled: blocked(), run: () => perform(true) }} />
+        <PanelDialog title={t("security.panel.apply_the_changes_to_gateway_access_or_outbound_protection")}
+          cancel={{ label: t("security.panel.cancel_access_changes"), run: () => confirm.set(false) }}
+          confirm={{ label: t("security.panel.confirm_access_changes"), tone: "danger", disabled: blocked(), run: () => perform(true) }} />
       </If>
-      <GatewayCredentials sdk={props.sdk} />
+      <GatewayCredentials sdk={props.sdk} t={t} />
     </View>}</If>
   </View>;
 }

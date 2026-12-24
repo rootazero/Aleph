@@ -123,6 +123,12 @@ shell-dev: nsh-dev
 
 # ─── Single Stage ───
 
+# Verify checked-in catalogs before running the isolated expansion contract.
+i18n-check:
+    node tools/i18n/generate.mjs --check
+    node tools/i18n/audit.mjs
+    node --test tools/i18n/*.test.mjs interfaces/panel/web/i18n.test.mjs
+
 # The shared TSX Panel (`interfaces/panel`): its Rust model's cargo tests and the
 # TSX tests (`nsh test`), the type check, and the web host's Node tests.
 panel-tsx-test:
@@ -141,6 +147,7 @@ panel-tsx-stage:
 # Build the TSX Panel's JS bundle (`out-bundle/`), which the NSH shell's
 # `tsx-panel` feature compiles in.
 panel-tsx-bundle:
+    node tools/i18n/generate.mjs --check
     nsh check {{panel_tsx_dir}}
     nsh build {{panel_tsx_dir}} -o {{panel_tsx_dir}}/out-bundle
 

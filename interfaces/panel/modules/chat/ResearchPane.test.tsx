@@ -1,3 +1,4 @@
+import { createTranslator } from "../../i18n";
 import { expect, test } from "nsh/test";
 import { acceptResearchUpdate, type ResearchIdentity } from "./research";
 import { modeLabel } from "./modeCommands";
@@ -5,6 +6,9 @@ import { modeLabel } from "./modeCommands";
 const active: ResearchIdentity = {
   generation: 3, session_key: "one", study_id: "study", revision: "9007199254740993", run_id: "current",
 };
+
+const en = createTranslator(() => "en");
+const zh = createTranslator(() => "zh-Hans");
 
 test("late_other_session_same_revision", () => {
   expect(acceptResearchUpdate(active, { ...active, session_key: "other" })).toBe(false);
@@ -21,8 +25,8 @@ test("research accepts revision gaps without rounding decimal revisions", () => 
 });
 
 test("research uses localized mode labels", () => {
-  expect(modeLabel("research", true)).toBe("研究");
-  expect(modeLabel("research", false)).toBe("Research");
+  expect(modeLabel("research", zh)).toBe("研究");
+  expect(modeLabel("research", en)).toBe("Research");
 });
 
 test("research changes run only at a strictly higher revision of the same study", () => {

@@ -1,3 +1,4 @@
+import { type Translator, type MessageRef, MessageError } from "../i18n";
 // Shared shapes and helpers for the session wakeup panel.
 //
 // The Gateway owns the loop capability; the Panel only renders the projection
@@ -88,8 +89,8 @@ export function instanceIdOf(row: WakeupRow | null | undefined): number | null {
   return typeof row?.instance_id === "number" ? row.instance_id : null;
 }
 
-export function durationLabel(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "unknown";
+export function durationLabel(t: Translator, ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return t("wakeups.panel.unknown");
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -109,80 +110,80 @@ export function durationInput(ms: number): string {
 
 // Mirrors the Gateway duration grammar: "1500ms", "30s", "5m", "2h" or a
 // bare millisecond count.
-export function parseInterval(text: string): number {
+export function parseInterval(t: Translator, text: string): number {
   const value = text.trim().toLowerCase();
-  if (!value) throw new Error("Enter an interval.");
+  if (!value) throw new MessageError(t, { key: "wakeups.panel.enter_an_interval", args: undefined });
   const match = /^(\d+)\s*(ms|s|m|h)?$/.exec(value);
-  if (!match) throw new Error("Enter an interval such as 30s, 5m, or 2h.");
+  if (!match) throw new MessageError(t, { key: "wakeups.panel.enter_an_interval_such_as_30s_5m_or_2h", args: undefined });
   const amount = Number(match[1]);
-  if (!Number.isSafeInteger(amount)) throw new Error("Enter an interval such as 30s, 5m, or 2h.");
+  if (!Number.isSafeInteger(amount)) throw new MessageError(t, { key: "wakeups.panel.enter_an_interval_such_as_30s_5m_or_2h", args: undefined });
   const unit = match[2] ?? "ms";
   const factor = unit === "ms" ? 1 : unit === "s" ? 1_000 : unit === "m" ? 60_000 : 3_600_000;
   const milliseconds = amount * factor;
   if (!Number.isSafeInteger(milliseconds) || milliseconds < MIN_INTERVAL_MS) {
-    throw new Error("The interval must be at least one second.");
+    throw new MessageError(t, { key: "wakeups.panel.the_interval_must_be_at_least_one_second", args: undefined });
   }
   return milliseconds;
 }
 
-export function positiveInteger(value: string, label: string): number | null {
+export function positiveInteger(t: Translator, value: string, invalid: MessageRef): number | null {
   const text = value.trim();
   if (!text) return null;
-  if (!/^\d+$/.test(text)) throw new Error(`Enter ${label} as a whole number.`);
+  if (!/^\d+$/.test(text)) throw new MessageError(t, invalid);
   const number = Number(text);
-  if (!Number.isSafeInteger(number) || number < 1) throw new Error(`Enter ${label} as a whole number.`);
+  if (!Number.isSafeInteger(number) || number < 1) throw new MessageError(t, invalid);
   return number;
 }
 
 // Core stores wake stamps as epoch milliseconds. A relative duration is
 // accepted as well, so one formatter covers both shapes.
-export function stampLabel(value: number | null | undefined, relative: "in" | "ago"): string {
-  if (value == null || !Number.isFinite(value)) return "unknown";
-  if (value >= EPOCH_FLOOR) return new Date(value).toLocaleString();
-  return `${relative} ${durationLabel(value)}`;
+export function stampLabel(t: Translator, value: number | null | undefined, relative: "in" | "ago"): string {
+  if (value == null || !Number.isFinite(value)) return t("wakeups.panel.unknown");
+  if (value >= EPOCH_FLOOR) return new Date(value).toLocaleString(t.locale());
+  return relative === "in" ? t("wakeups.panel.in_time", { time: String(durationLabel(t, value)) }) : t("wakeups.panel.time_ago", { time: String(durationLabel(t, value)) });
 }
 
-export function triggerLabel(trigger: WakeupTrigger | null | undefined): string {
-  if (!trigger) return "unavailable";
+export function triggerLabel(t: Translator, trigger: WakeupTrigger | null | undefined): string {
+  if (!trigger) return t("wakeups.panel.unavailable");
   const kind = (trigger.kind ?? "").toLowerCase();
   switch (kind) {
     case "fixed":
       return trigger.interval_ms != null
-        ? `Fixed · every ${durationLabel(trigger.interval_ms)}`
-        : "Fixed";
+        ? t("wakeups.panel.fixed_every_value", { value: String(durationLabel(t, trigger.interval_ms)) })
+        : t("wakeups.panel.fixed");
     case "adaptive":
-      return "Adaptive · model-paced";
+      return t("wakeups.panel.adaptive_model_paced");
     case "batch":
-      return "Subagent batch";
+      return t("wakeups.panel.subagent_batch");
     case "calendar":
-      return `Calendar · ${trigger.cron ?? "expression unavailable"}${trigger.tz ? ` (${trigger.tz})` : ""}`;
+      return `${t("wakeups.panel.calendar")} · ${trigger.cron ?? t("wakeups.panel.expression_unavailable")}${trigger.tz ? ` (${trigger.tz})` : ""}`;
     case "event":
-      return `Event · ${trigger.source ?? "source unavailable"}${trigger.id ? ` ${trigger.id}` : ""}`;
+      return `${t("wakeups.panel.event")} · ${trigger.source ?? t("wakeups.panel.source_unavailable")}${trigger.id ? ` ${trigger.id}` : ""}`;
     case "clock_and_task":
-      return `${triggerLabel(trigger.clock)} · Task ${trigger.task?.id ?? "unavailable"}`;
+      return `${triggerLabel(t, trigger.clock)} · ${t("wakeups.panel.task")} ${trigger.task?.id ?? t("wakeups.panel.unavailable")}`;
     case "process":
-      return `Background process ${trigger.id ?? ""}`.trim();
+      return t("wakeups.panel.background_process_value", { value: String(trigger.id ?? "") }).trim();
     case "workflow":
-      return `Ordered workflow ${trigger.selection?.run_id ?? ""}`.trim();
+      return t("wakeups.panel.ordered_workflow_value", { value: String(trigger.selection?.run_id ?? "") }).trim();
     default:
-      return trigger.kind ? `Trigger · ${trigger.kind}` : "unavailable";
+      return trigger.kind ? t("wakeups.panel.trigger_value", { value: String(trigger.kind) }) : t("wakeups.panel.unavailable");
   }
 }
 
-export function cadenceLabel(cadence: unknown): string {
+export function cadenceLabel(t: Translator, cadence: unknown): string {
   if (typeof cadence === "string") return cadence;
   if (cadence && typeof cadence === "object") {
     const value = cadence as { kind?: unknown; interval_ms?: unknown; fallback_ms?: unknown };
     const kind = String(value.kind ?? "").toLowerCase();
     if (kind === "fixed" && typeof value.interval_ms === "number") {
-      return `Every ${durationLabel(value.interval_ms)}`;
+      return t("wakeups.panel.every_value", { value: String(durationLabel(t, value.interval_ms)) });
     }
     if (kind.includes("model") && typeof value.fallback_ms === "number") {
-      return `Model-paced · fallback ${durationLabel(value.fallback_ms)}`;
+      return t("wakeups.panel.model_paced_fallback_value", { value: String(durationLabel(t, value.fallback_ms)) });
     }
     if (kind) return kind;
   }
-  return "unavailable";
+  return t("wakeups.panel.unavailable");
 }
 
 export function triggerKindOf(row: WakeupRow | null | undefined): TriggerKind {
@@ -207,12 +208,12 @@ export function cleanupPending(row: WakeupRow): boolean {
 }
 
 // The event source a wakeup waits for, when no next wake is scheduled.
-export function waitingFor(row: WakeupRow): string | null {
+export function waitingFor(t: Translator, row: WakeupRow): string | null {
   if (row.next_wake_ms != null) return null;
   const kind = (row.trigger?.kind ?? "").toLowerCase();
   if (kind !== "event") return null;
   const source = row.trigger?.source ?? "";
   const id = row.trigger?.id ?? "";
   const label = [source, id].filter(Boolean).join(" ");
-  return label || "an event";
+  return label || t("wakeups.panel.an_event");
 }

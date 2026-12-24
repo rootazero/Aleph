@@ -1,4 +1,5 @@
 import type { Density } from "../shell/prefs";
+import { type Translator, type MessageRef, messageSignal } from "../i18n";
 import { batch, cleanup, effect, horizontalSizeClass, Scroll, signal, Text, untracked, View, type JSX, type Signal } from "nsh";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { NavigationRow, PANEL_PAGE_BODY, PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
@@ -23,12 +24,11 @@ type Project = {
 export function Projects(props: {
   density?: () => Density;
   sdk: PanelSdk;
-  chinese: () => boolean;
+  t: Translator;
   chatAvailable: () => boolean;
   setSidebarContent?: SetWorkbenchSidebarContent;
   renderRoom: (room: ProjectRoom, draft: Signal<string>, back: () => void, unavailable: () => void) => JSX.Element;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const { sdk } = props;
   const projects = signal<Project[] | null>(null);
   const projectId = signal<string | null>(null);
@@ -43,9 +43,9 @@ export function Projects(props: {
   const renameDraft = signal<string | null>(null);
   const archiveConfirm = signal(false);
   const writing = signal(false);
-  const notice = signal<string | null>(null);
+  const notice = messageSignal(props.t);
   const loading = signal(false);
-  const error = signal<string | null>(null);
+  const error = messageSignal(props.t);
   const refreshPending = signal(false);
   const directoryError = signal(false);
   let generation = 0;
@@ -67,7 +67,7 @@ export function Projects(props: {
     }
   }
 
-  async function show(id: string | null, confirmed?: string, preserveView = false) {
+  async function show(id: string | null, confirmed?: MessageRef, preserveView = false) {
     const request = ++generation;
     const current = () => request === generation && sdk.active();
     if (!preserveView) {
@@ -79,11 +79,11 @@ export function Projects(props: {
       createDraft.set(null);
       renameDraft.set(null);
       archiveConfirm.set(false);
-      notice.set(confirmed ?? null);
+      notice.set(confirmed ?? "");
       writing.set(false);
       if (!id && !props.setSidebarContent) projects.set(null);
     }
-    error.set(null);
+    error.set("");
     loading.set(true);
     try {
       if (id) {
@@ -102,8 +102,8 @@ export function Projects(props: {
       if (id && failure instanceof RpcError && failure.code === -32009) {
         projectUnavailable();
       } else {
-        error.set(id ? label("无法加载此项目。", "The project could not be loaded.")
-          : label("无法加载项目。", "Projects could not be loaded."));
+        error.set(id ? { key: "projects.panel.the_project_could_not_be_loaded", args: undefined }
+          : { key: "projects.panel.projects_could_not_be_loaded", args: undefined });
       }
     } finally {
       if (current()) loading.set(false);
@@ -116,19 +116,19 @@ export function Projects(props: {
     const request = generation;
     const current = () => request === generation && sdk.active();
     writing.set(true);
-    notice.set(null);
-    error.set(null);
+    notice.set("");
+    error.set("");
     try {
       const { project } = await sdk.invoke("projects.create", { name }) as { project: Project };
       if (!current()) return;
       if (!project.id || project.name !== name) throw new Error("Unexpected project create result");
-      await show(project.id, label("项目已创建。", "Project created."));
+      await show(project.id, { key: "projects.panel.project_created", args: undefined });
       if (props.setSidebarContent && projectId() === project.id && sdk.active()) void loadDirectory();
     } catch {
       if (!current()) return;
       createDraft.set(null);
       projects.set(null);
-      error.set(label("无法确认项目已创建。请刷新项目列表后重试。", "Project creation could not be confirmed. Refresh projects before retrying."));
+      error.set({ key: "projects.panel.project_creation_could_not_be_confirmed_refresh_projects_before_retrying", args: undefined });
     } finally {
       if (current()) writing.set(false);
     }
@@ -158,13 +158,13 @@ export function Projects(props: {
     const request = ++roomRequest;
     const current = () => request === roomRequest && projectId() === project.id && sdk.active();
     openingRoom.set(true);
-    notice.set(null);
-    error.set(null);
+    notice.set("");
+    error.set("");
     try {
       const result = await sdk.invoke("projects.room_session", { id: project.id }) as { id: string; session_key: string };
       if (!current()) return;
       if (result.id !== project.id || typeof result.session_key !== "string" || !result.session_key || !props.chatAvailable()) {
-        error.set(label("无法打开项目对话。", "Unable to open the project conversation."));
+        error.set({ key: "projects.panel.unable_to_open_the_project_conversation", args: undefined });
         return;
       }
       if (draftRoomKey !== result.session_key) roomDraft.set("");
@@ -176,7 +176,7 @@ export function Projects(props: {
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === -32009) projectUnavailable();
-      else error.set(label("无法打开项目对话。", "Unable to open the project conversation."));
+      else error.set({ key: "projects.panel.unable_to_open_the_project_conversation", args: undefined });
     } finally {
       if (current()) openingRoom.set(false);
     }
@@ -190,8 +190,8 @@ export function Projects(props: {
     const request = generation;
     const current = () => request === generation && sdk.active();
     writing.set(true);
-    notice.set(null);
-    error.set(null);
+    notice.set("");
+    error.set("");
     try {
       if (action === "archive") {
         const result = await sdk.invoke("projects.archive", { id: project.id }) as { id: string; status: string };
@@ -199,7 +199,7 @@ export function Projects(props: {
         if (result.id !== project.id || result.status !== "archived") {
           throw new Error("Unexpected project archive result");
         }
-        await show(null, label("项目已归档。", "Project archived."));
+        await show(null, { key: "projects.panel.project_archived", args: undefined });
       } else {
         const result = await sdk.invoke("projects.rename", { id: project.id, name }) as { project: Project };
         if (!current()) return;
@@ -208,7 +208,7 @@ export function Projects(props: {
         }
         overview.set(result.project);
         projects.update((rows) => rows?.map((row) => row.id === project.id ? result.project : row) ?? null);
-        notice.set(label("项目名称已保存。", "Project name saved."));
+        notice.set({ key: "projects.panel.project_name_saved", args: undefined });
       }
     } catch (failure) {
       if (!current()) return;
@@ -216,9 +216,9 @@ export function Projects(props: {
         projectUnavailable();
       } else if (failure instanceof RpcError && failure.code === -32008) {
         overview.set({ ...project, manageable: false });
-        error.set(label("Core 拒绝了此变更，需要项目管理权限。", "Core refused the change. Project management access is required."));
+        error.set({ key: "projects.panel.core_refused_the_change_project_management_access_is_required", args: undefined });
       } else {
-        error.set(label("无法确认变更已生效。请刷新项目后重试。", "The change could not be confirmed. Refresh the project before retrying."));
+        error.set({ key: "projects.panel.the_change_could_not_be_confirmed_refresh_the_project_before", args: undefined });
       }
     } finally {
       if (current()) {
@@ -233,7 +233,7 @@ export function Projects(props: {
     overview.set(null);
     resetRoom();
     section.set(null);
-    error.set(label("此项目不可用。", "This project is unavailable."));
+    error.set({ key: "projects.panel.this_project_is_unavailable", args: undefined });
   }
 
   const requestedProject = sdk.intent()?.project_id;
@@ -259,28 +259,28 @@ export function Projects(props: {
   const directory = () => <View class="gap-2">
     <If when={createDraft() === null} else={
       <PanelSection>
-        <PanelInput accessibilityLabel={label("新项目名称", "New project name")} value={createDraft() ?? ""} readonly={writing()}
+        <PanelInput accessibilityLabel={props.t("projects.panel.new_project_name")} value={createDraft() ?? ""} readonly={writing()}
           onChange={({ value }) => createDraft.set(value)} />
         <PanelRow>
           <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}
-            label={label("创建项目", "Create project")} />
-          <PanelAction disabled={writing()} onPress={() => createDraft.set(null)} label={label("取消创建", "Cancel creation")} />
+            label={props.t("projects.panel.create_project")} />
+          <PanelAction disabled={writing()} onPress={() => createDraft.set(null)} label={props.t("projects.panel.cancel_creation")} />
         </PanelRow>
       </PanelSection>
     }>
       <PanelAction class="self-start" disabled={loading() || writing() || projects() === null} onPress={() => {
         if (projectId()) void show(null);
-        error.set(null);
-        notice.set(null);
+        error.set("");
+        notice.set("");
         createDraft.set("");
-      }} label={label("新建项目", "New project")} />
+      }} label={props.t("projects.panel.new_project")} />
     </If>
-    <If when={directoryError()}><PanelStatus error message={label("无法加载项目。", "Projects could not be loaded.")} /></If>
-    <If when={loading() && projects() === null && !projectId()}><PanelStatus message={label("正在加载项目…", "Loading projects…")} /></If>
-    <If when={projects()?.length === 0}><PanelEmpty text={label("没有可见项目。", "No visible projects.")} /></If>
+    <If when={directoryError()}><PanelStatus error message={props.t("projects.panel.projects_could_not_be_loaded")} /></If>
+    <If when={loading() && projects() === null && !projectId()}><PanelStatus message={props.t("projects.panel.loading_projects")} /></If>
+    <If when={projects()?.length === 0}><PanelEmpty text={props.t("projects.panel.no_visible_projects")} /></If>
     <View>
       <Each of={projects() ?? []} key={(project) => project.id}>
-        {(project) => <NavigationRow density={props.density?.()} label={label(`打开项目 ${project().name}`, `Open project ${project().name}`)}
+        {(project) => <NavigationRow density={props.density?.()} label={props.t("projects.panel.open_project_name", { name: String(project().name) })}
           selected={projectId() === project().id} disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
           <Text class="truncate text-sm text-foreground">{project().name}</Text>
         </NavigationRow>}
@@ -290,13 +290,13 @@ export function Projects(props: {
   const refresh = () => <PanelAction tone="quiet" onPress={() => {
     if (projectId() && props.setSidebarContent) void loadDirectory();
     void show(projectId(), undefined, true);
-  }} disabled={loading() || writing() || openingRoom()} label={label("刷新项目", "Refresh projects")} />;
+  }} disabled={loading() || writing() || openingRoom()} label={props.t("projects.panel.refresh_projects")} />;
 
   const sidebar = () => horizontalSizeClass() !== "compact" && props.setSidebarContent;
   effect(() => {
     const publish = sidebar();
     if (!publish) return;
-    publish(() => <View role="navigation" testID="project-directory-sidebar" accessibilityLabel={label("项目目录", "Project directory")}
+    publish(() => <View role="navigation" testID="project-directory-sidebar" accessibilityLabel={props.t("projects.panel.project_directory")}
       class="min-h-0 flex-1 gap-2 px-2 pb-2">
       <View class="items-start">{refresh()}</View>
       <Scroll class="min-h-0 flex-1" scrollbar>{directory()}</Scroll>
@@ -307,10 +307,10 @@ export function Projects(props: {
   return (
     <View class={PANEL_PAGE_BODY}>
       <PanelRow>
-        <If when={projectId()}><PanelAction tone="quiet" disabled={writing()} onPress={() => void show(null)} label={label("所有项目", "All projects")} /></If>
+        <If when={projectId()}><PanelAction tone="quiet" disabled={writing()} onPress={() => void show(null)} label={props.t("projects.panel.all_projects")} /></If>
         <If when={!sidebar()}>{refresh()}</If>
       </PanelRow>
-      <If when={loading() && projectId()}><PanelStatus message={label("正在加载项目…", "Loading projects…")} /></If>
+      <If when={loading() && projectId()}><PanelStatus message={props.t("projects.panel.loading_projects")} /></If>
       <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
       <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={section() ? overview() : null} else={
@@ -320,42 +320,42 @@ export function Projects(props: {
             <If when={overview()}>
               {(project) => <PanelSection>
                 <Text class="text-sm font-semibold text-foreground">{project().name}</Text>
-                <Text class="text-sm text-muted-foreground">{label("状态", "Status")} · {project().status === "active" ? label("活跃", "active")
-                  : project().status === "archived" ? label("已归档", "archived") : project().status}</Text>
-                <Text class="text-sm tabular-nums text-muted-foreground">{label("成员", "Members")} · {project().member_ids.length}</Text>
-                <Text class="text-sm text-muted-foreground">{project().workspace_path ?? label("未绑定工作区", "No workspace bound")}</Text>
+                <Text class="text-sm text-muted-foreground">{props.t("projects.panel.status")} · {project().status === "active" ? props.t("projects.panel.active")
+                  : project().status === "archived" ? props.t("projects.panel.archived") : project().status}</Text>
+                <Text class="text-sm tabular-nums text-muted-foreground">{props.t("projects.panel.members")} · {project().member_ids.length}</Text>
+                <Text class="text-sm text-muted-foreground">{project().workspace_path ?? props.t("projects.panel.no_workspace_bound")}</Text>
                 <PanelRow>
                   <PanelAction tone="primary" disabled={writing() || openingRoom() || !props.chatAvailable()} busy={openingRoom()}
-                    onPress={() => void openRoom(project())} label={label("打开项目对话", "Open project chat")} />
-                  <PanelAction disabled={writing()} onPress={() => section.set("workspace")} label={label("打开工作区", "Open workspace")} />
-                  <PanelAction disabled={writing()} onPress={() => section.set("members")} label={label("打开项目成员", "Open project members")} />
-                  <PanelAction disabled={writing()} onPress={() => section.set("channels")} label={label("打开项目渠道", "Open project channels")} />
-                  <PanelAction disabled={writing()} onPress={() => section.set("memory")} label={label("打开项目记忆", "Open project memory")} />
-                  <PanelAction disabled={writing()} onPress={() => section.set("board")} label={label("打开项目看板", "Open project board")} />
+                    onPress={() => void openRoom(project())} label={props.t("projects.panel.open_project_chat")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("workspace")} label={props.t("projects.panel.open_workspace")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("members")} label={props.t("projects.panel.open_project_members")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("channels")} label={props.t("projects.panel.open_project_channels")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("memory")} label={props.t("projects.panel.open_project_memory")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("board")} label={props.t("projects.panel.open_project_board")} />
                   <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
-                    <PanelAction disabled={writing()} onPress={() => section.set("workspace-settings")} label={label("工作区设置", "Workspace settings")} />
-                    <PanelAction onPress={() => { notice.set(null); error.set(null); renameDraft.set(project().name); }}
-                      label={label("重命名项目", "Rename project")} />
+                    <PanelAction disabled={writing()} onPress={() => section.set("workspace-settings")} label={props.t("projects.panel.workspace_settings")} />
+                    <PanelAction onPress={() => { notice.set(""); error.set(""); renameDraft.set(project().name); }}
+                      label={props.t("projects.panel.rename_project")} />
                     <If when={project().status === "active"}>
-                      <PanelAction tone="danger" onPress={() => { notice.set(null); error.set(null); archiveConfirm.set(true); }}
-                        label={label("归档项目", "Archive project")} />
+                      <PanelAction tone="danger" onPress={() => { notice.set(""); error.set(""); archiveConfirm.set(true); }}
+                        label={props.t("projects.panel.archive_project")} />
                     </If>
                   </If>
                 </PanelRow>
                 <If when={renameDraft() !== null}>
-                  <PanelInput accessibilityLabel={label("项目名称", "Project name")} value={renameDraft() ?? ""} readonly={writing()}
+                  <PanelInput accessibilityLabel={props.t("projects.panel.project_name")} value={renameDraft() ?? ""} readonly={writing()}
                     onChange={({ value }) => renameDraft.set(value)} />
                   <PanelRow>
                     <PanelAction tone="primary" disabled={writing() || !renameDraft()?.trim() || renameDraft()?.trim() === project().name}
-                      onPress={() => void change(project(), "rename")} label={label("保存项目名称", "Save project name")} />
-                    <PanelAction disabled={writing()} onPress={() => renameDraft.set(null)} label={label("取消重命名", "Cancel rename")} />
+                      onPress={() => void change(project(), "rename")} label={props.t("projects.panel.save_project_name")} />
+                    <PanelAction disabled={writing()} onPress={() => renameDraft.set(null)} label={props.t("projects.panel.cancel_rename")} />
                   </PanelRow>
                 </If>
                 <If when={archiveConfirm()}>
-                  <PanelDialog title={label("归档项目", "Archive project")}
-                    cancel={{ label: label("取消归档", "Cancel archive"), run: () => archiveConfirm.set(false) }}
-                    confirm={{ label: label("确认归档", "Confirm archive"), tone: "danger", disabled: writing(), run: () => change(project(), "archive") }}>
-                    <Text class="text-sm text-muted-foreground">{label("归档后项目将从活跃列表移除，成员名单和记忆会保留。", "Archiving removes this project from the active list and keeps its roster and memory.")}</Text>
+                  <PanelDialog title={props.t("projects.panel.archive_project")}
+                    cancel={{ label: props.t("projects.panel.cancel_archive"), run: () => archiveConfirm.set(false) }}
+                    confirm={{ label: props.t("projects.panel.confirm_archive"), tone: "danger", disabled: writing(), run: () => change(project(), "archive") }}>
+                    <Text class="text-sm text-muted-foreground">{props.t("projects.panel.archiving_removes_this_project_from_the_active_list_and_keeps")}</Text>
                   </PanelDialog>
                 </If>
               </PanelSection>}
@@ -367,42 +367,42 @@ export function Projects(props: {
           <PanelAction class="self-start" onPress={() => {
             if (section() === "members") void show(project().id);
             else section.set(null);
-          }} label={label("项目概览", "Project overview")} />
+          }} label={props.t("projects.panel.project_overview")} />
         }>
           <PanelHeading level={2}>{project().name}</PanelHeading>
           <If when={props.chatAvailable() ? room() : null} else={
             <View class="gap-2">
-              <PanelStatus message={label("对话暂不可用。", "Chat is unavailable.")} />
-              <PanelAction tone="quiet" class="self-start" onPress={closeRoom} label={label("返回项目", "Back to project")} />
+              <PanelStatus message={props.t("projects.panel.chat_is_unavailable")} />
+              <PanelAction tone="quiet" class="self-start" onPress={closeRoom} label={props.t("projects.panel.back_to_project")} />
             </View>
           }>
             {(target) => props.renderRoom(target(), roomDraft, closeRoom, projectUnavailable)}
           </If>
         </If>
-        <If when={section() === "workspace"}><ProjectWorkspace sdk={sdk} projectId={project().id} chinese={props.chinese} /></If>
+        <If when={section() === "workspace"}><ProjectWorkspace sdk={sdk} projectId={project().id} t={props.t} /></If>
         <If when={section() === "members"}>
-          <ProjectMembers sdk={sdk} chinese={props.chinese} projectId={project().id} ownerId={project().owner_user_id}
+          <ProjectMembers sdk={sdk} t={props.t} projectId={project().id} ownerId={project().owner_user_id}
             manageable={project().manageable} onUnavailable={projectUnavailable} />
         </If>
         <If when={section() === "workspace-settings"}>
           <Scroll class="flex-1" style={{ minHeight: 0 }}>
-            <ProjectWorkspaceSettings sdk={sdk} chinese={props.chinese} projectId={project().id} workspacePath={project().workspace_path}
+            <ProjectWorkspaceSettings sdk={sdk} t={props.t} projectId={project().id} workspacePath={project().workspace_path}
               onUnavailable={projectUnavailable} onSaved={(path) => {
                 section.set(null);
                 overview.set({ ...project(), workspace_path: path });
-                notice.set(path === null ? label("已解除工作区文件夹绑定。", "Workspace folder unbound.")
-                  : label("工作区文件夹已保存。", "Workspace folder saved."));
+                notice.set(path === null ? { key: "projects.panel.workspace_folder_unbound", args: undefined }
+                  : { key: "projects.panel.workspace_folder_saved", args: undefined });
               }} />
           </Scroll>
         </If>
         <If when={section() === "channels"}>
-          <ProjectChannels sdk={sdk} chinese={props.chinese} projectId={project().id} canWrite={project().manageable} onUnavailable={projectUnavailable} />
+          <ProjectChannels sdk={sdk} t={props.t} projectId={project().id} canWrite={project().manageable} onUnavailable={projectUnavailable} />
         </If>
         <If when={section() === "memory"}>
-          <ProjectMemory sdk={sdk} chinese={props.chinese} projectId={project().id} onUnavailable={projectUnavailable} />
+          <ProjectMemory sdk={sdk} t={props.t} projectId={project().id} onUnavailable={projectUnavailable} />
         </If>
         <If when={section() === "board"}>
-          <ProjectBoard sdk={sdk} chinese={props.chinese} projectId={project().id} onUnavailable={projectUnavailable} />
+          <ProjectBoard sdk={sdk} t={props.t} projectId={project().id} onUnavailable={projectUnavailable} />
         </If>
       </View>}</If>
     </View>

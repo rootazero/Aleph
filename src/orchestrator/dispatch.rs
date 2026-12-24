@@ -1416,6 +1416,7 @@ impl Orchestrator {
         // `run_loop`, which re-seeds the originator from request metadata. A
         // sixth carrier field would have zero consumers (R10).
         let originator = crate::tools::turn_context::current_originator();
+        let delivery_locale = crate::gateway::i18n::current_delivery_locale();
         // Fifth capture at the same boundary: the session store the gateway
         // published for hook payloads (`execution_engine/execute.rs`). Every
         // tool-dispatch hook (PreToolUse / PostToolUse / …), `Stop` and the
@@ -1541,6 +1542,8 @@ impl Orchestrator {
             );
             let harness_run =
                 crate::tools::directory_transition::scope(directory_turn, harness_run);
+            let harness_run =
+                crate::gateway::i18n::with_delivery_locale(delivery_locale, harness_run);
             let outcome = std::panic::AssertUnwindSafe(crate::skill::provider::with_prepared_turn(
                 skill_turn,
                 harness_run,

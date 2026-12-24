@@ -1,3 +1,4 @@
+import { type Translator, messageSignal } from "../../i18n";
 import { cleanup, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
 import { TextView } from "nsh/base";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
@@ -32,9 +33,9 @@ function isMarkdown(mime: string | undefined) {
 
 export { exportConversationArtifact, saveConversationMarkdown } from "./conversationExport";
 
-export function createConversationFiles(sdk: PanelSdk, session: () => string | null, onArrival?: (count: number) => void) {
+export function createConversationFiles(t: Translator, sdk: PanelSdk, session: () => string | null, onArrival?: (count: number) => void) {
   const rows = signal<Artifact[] | null>(null);
-  const failure = signal<string | null>(null);
+  const failure = messageSignal(t);
   let scope: { key: string; connection: object; known: Set<string> | null; loading: boolean; pending: boolean } | null = null;
   const active = (current: NonNullable<typeof scope>) =>
     scope === current && session() === current.key && sdk.active() && sdk.connectionScope() === current.connection;
@@ -53,7 +54,7 @@ export function createConversationFiles(sdk: PanelSdk, session: () => string | n
       const previous = current.known;
       current.known = ids;
       rows.set(result.items);
-      failure.set(null);
+      failure.set("");
       if (onArrival && previous) {
         const count = [...ids].filter((id) => !previous.has(id)).length;
         if (count) onArrival(count);
@@ -61,7 +62,7 @@ export function createConversationFiles(sdk: PanelSdk, session: () => string | n
     } catch {
       if (!active(current)) return;
       rows.set(null);
-      failure.set("Could not load the conversation files.");
+      failure.set({ key: "workbench.panel.could_not_load_the_conversation_files", args: undefined });
     } finally {
       current.loading = false;
       if (current.pending && active(current)) { current.pending = false; void refresh(); }
@@ -74,7 +75,7 @@ export function createConversationFiles(sdk: PanelSdk, session: () => string | n
     if (scope?.key === key && scope.connection === connection) return;
     scope = key === null ? null : { key, connection, known: null, loading: false, pending: false };
     rows.set(null);
-    failure.set(null);
+    failure.set("");
     if (scope) void refresh();
   });
   cleanup(sdk.on("session.artifact", ({ data }) => {
@@ -99,20 +100,16 @@ export function ConversationFiles(props: {
   sheets?: () => void;
   openOffice?: (key: ResourceKey) => void;
   pin?: (id: string) => Promise<void>;
-  chinese: () => boolean;
+  t: Translator;
 }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
-  const { rows, failure: listFailure, refresh } = props.files ?? createConversationFiles(props.sdk, () => props.sessionKey);
+  const { rows, failure: listFailure, refresh } = props.files ?? createConversationFiles(props.t, props.sdk, () => props.sessionKey);
   const preview = signal<Preview | null>(null);
   const selected = signal<Artifact | null>(null);
-  const failure = signal<string | null>(null);
-  const errorMessage = () => {
-    const loadError = listFailure();
-    return failure() ?? (loadError && label("无法加载会话文件。", loadError));
-  };
+  const failure = messageSignal(props.t);
+  const errorMessage = () => failure() || listFailure();
   const downloading = signal(false);
   const pinning = signal(false);
   async function pin(id: string) {
@@ -125,7 +122,7 @@ export function ConversationFiles(props: {
     }
   }
   const exporting = signal(false);
-  const exportStatus = signal<string | null>(null);
+  const exportStatus = messageSignal(props.t);
   let disposed = false;
   let previewRequest = 0;
 
@@ -146,13 +143,13 @@ export function ConversationFiles(props: {
         const result = value as { exports?: Source[] };
         sources.set((result.exports ?? []).filter(item => item.key.session === session));
       }
-    }).catch(() => { if (active() && lookup === request) failure.set(label("无法读取原稿记录", "Cannot load source records")); });
+    }).catch(() => { if (active() && lookup === request) failure.set({ key: "workbench.panel.cannot_load_source_records", args: undefined }); });
   });
   async function importOffice(row: Artifact) {
     const kind = kindFor(row.filename), session = props.sessionKey, scope = props.sdk.connectionScope();
     if (!kind || !allowed(kind) || importing()) return;
     const current = () => active() && scope === props.sdk.connectionScope() && session === props.sessionKey && allowed(kind);
-    importing.set(true); failure.set(null);
+    importing.set(true); failure.set("");
     try {
       const { session_instance } = await props.sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { session_instance: string };
       if (!current() || !session_instance) return;
@@ -172,7 +169,7 @@ export function ConversationFiles(props: {
       if (!sameKey(receipt?.key, request.key) || receipt.request_id !== request.request_id || receipt.revision !== "1") throw new Error();
       if (memory.importing === request) memory.importing = undefined;
       props.openOffice?.(request.key);
-    } catch { if (current()) failure.set(label("导入失败，请检查文件后重试", "Import failed. Check the file and retry.")); }
+    } catch { if (current()) failure.set({ key: "workbench.panel.import_failed_check_the_file_and_retry", args: undefined }); }
     finally { if (active()) importing.set(false); }
   }
   const imageSource = () => {
@@ -192,7 +189,7 @@ export function ConversationFiles(props: {
   function failImage(src: string) {
     if (!active() || imageSource() !== src) return;
     clearPreview();
-    failure.set(label("无法预览此文件。", "Could not preview this file."));
+    failure.set({ key: "workbench.panel.could_not_preview_this_file", args: undefined });
   }
 
   effect(() => {
@@ -206,7 +203,7 @@ export function ConversationFiles(props: {
     const ticket = ++previewRequest;
     selected.set(row);
     preview.set(null);
-    failure.set(null);
+    failure.set("");
     try {
       const params = { session_key: props.sessionKey, id: row.id };
       if (row.image_preview) {
@@ -231,21 +228,20 @@ export function ConversationFiles(props: {
         rows.set(null);
         void refresh();
       }
-      failure.set(label("无法预览此文件。", "Could not preview this file."));
+      failure.set({ key: "workbench.panel.could_not_preview_this_file", args: undefined });
     }
   }
 
   async function exportConversation(format: "html" | "markdown") {
     if (!active() || exporting()) return;
     exporting.set(true);
-    exportStatus.set(null);
+    exportStatus.set("");
     try {
       const filename = await exportConversationArtifact(props.sdk, props.sessionKey, format);
-      if (active()) exportStatus.set(label(`已导出 ${filename}`, `Exported ${filename}`));
+      if (active()) exportStatus.set({ key: "workbench.panel.exported_filename", args: { filename } });
     } catch (error) {
       if (active()) exportStatus.set(error instanceof RpcError
-        ? error.message : label("无法确认是否已导出。请先检查文件列表再重试。",
-          "The export could not be confirmed. Check the file list before trying again."));
+        ? error.message : { key: "workbench.panel.the_export_could_not_be_confirmed_check_the_file_list", args: undefined });
     } finally {
       if (active()) {
         await refresh();
@@ -261,7 +257,7 @@ export function ConversationFiles(props: {
     const origin = props.sdk.connection().browser_origin;
     if (!active() || !origin || !row.browser_preview || openingBrowser()) return;
     openingBrowser.set(true);
-    failure.set(null);
+    failure.set("");
     try {
       const result = await props.sdk.invoke("artifacts.list", { session_key: props.sessionKey }) as
         { session_key?: string; items?: { id: string; url: string }[] } | null;
@@ -271,7 +267,7 @@ export function ConversationFiles(props: {
       const { opened } = await openUrl(`${origin}${url}`);
       if (!opened) throw new Error();
     } catch {
-      if (active()) failure.set(label("无法在浏览器中打开此文档。", "Could not open this document in a browser."));
+      if (active()) failure.set({ key: "workbench.panel.could_not_open_this_document_in_a_browser", args: undefined });
     } finally {
       if (active()) openingBrowser.set(false);
     }
@@ -280,12 +276,12 @@ export function ConversationFiles(props: {
   async function download(row: Artifact) {
     if (!active() || downloading()) return;
     downloading.set(true);
-    failure.set(null);
+    failure.set("");
     try {
       await downloadConversationFile(output, { session_key: props.sessionKey, id: row.id, size: row.size });
     } catch {
-      if (active()) failure.set(nativeSave ? label("无法保存此文件。", "Could not save this file.")
-        : label("无法下载此文件。", "Could not download this file."));
+      if (active()) failure.set(nativeSave ? { key: "workbench.panel.could_not_save_this_file", args: undefined }
+        : { key: "workbench.panel.could_not_download_this_file", args: undefined });
     } finally {
       if (active()) downloading.set(false);
     }
@@ -296,16 +292,16 @@ export function ConversationFiles(props: {
   return (
     <View class="min-h-0 flex-1 gap-2 p-3">
       <View class="flex-row flex-wrap items-center gap-2">
-        <If when={props.sheets}><PanelAction label={label("表格", "Sheets")} onPress={() => props.sheets?.()} /></If>
+        <If when={props.sheets}><PanelAction label={props.t("workbench.panel.sheets")} onPress={() => props.sheets?.()} /></If>
         <If when={props.projectId}>
           <PanelAction onPress={() => workspace.set(!workspace())}
-            label={showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")} />
+            label={showWorkspace() ? props.t("workbench.panel.published_files") : props.t("workbench.panel.project_workspace")} />
         </If>
         <If when={!showWorkspace()}>
-          <PanelAction label={label("刷新", "Refresh")} accessibilityLabel={label("刷新会话文件", "Refresh conversation files")}
-            onPress={() => { failure.set(null); void refresh(); }} />
-          <PanelAction label={label("导出 HTML", "Export HTML")} disabled={exporting()} onPress={() => void exportConversation("html")} />
-          <PanelAction label={label("导出 Markdown", "Export Markdown")} disabled={exporting()} onPress={() => void exportConversation("markdown")} />
+          <PanelAction label={props.t("workbench.panel.refresh")} accessibilityLabel={props.t("workbench.panel.refresh_conversation_files")}
+            onPress={() => { failure.set(""); void refresh(); }} />
+          <PanelAction label={props.t("workbench.panel.export_html")} disabled={exporting()} onPress={() => void exportConversation("html")} />
+          <PanelAction label={props.t("workbench.panel.export_markdown")} disabled={exporting()} onPress={() => void exportConversation("markdown")} />
         </If>
       </View>
       <If when={!showWorkspace()}>
@@ -314,45 +310,45 @@ export function ConversationFiles(props: {
         <If when={selected()} else={
           <Scroll class="flex-1" scrollbar>
             <If when={!errorMessage() && rows() === null}>
-              <PanelStatus message={label("正在加载文件…", "Loading files…")} />
+              <PanelStatus message={props.t("workbench.panel.loading_files")} />
             </If>
             <If when={rows()?.length === 0}>
-              <PanelEmpty text={label("当前会话暂无文件。", "No files in this conversation.")} />
+              <PanelEmpty text={props.t("workbench.panel.no_files_in_this_conversation")} />
             </If>
             <Each of={rows() ?? []} key={(row) => row.id}>
               {(row) => (
                 <View class="gap-2 border-b border-border py-2">
                   <View class="min-w-0">
                     <Text>{row().filename}</Text>
-                    <Text class="text-muted-foreground">{row().size.toLocaleString()} {label("字节", "bytes")}</Text>
+                    <Text class="text-muted-foreground">{props.t("workbench.panel.bytes", { count: row().size })}</Text>
                   </View>
                   <View class="flex-row flex-wrap items-center gap-2">
                     <If when={row().text_preview || row().image_preview}>
-                      <PanelAction label={label("预览", "Preview")} accessibilityLabel={`${label("预览", "Preview")} ${row().filename}`}
+                      <PanelAction label={props.t("workbench.panel.preview")} accessibilityLabel={props.t("workbench.panel.preview_filename", { filename: row().filename })}
                         onPress={() => void open(row())} />
                     </If>
                     <If when={row().browser_preview && props.sdk.connection().browser_origin}>
-                      <PanelAction label={label("在浏览器中打开", "Open in browser")}
-                        accessibilityLabel={label(`在浏览器中打开 ${row().filename}`, `Open ${row().filename} in browser`)}
+                      <PanelAction label={props.t("workbench.panel.open_in_browser")}
+                        accessibilityLabel={props.t("workbench.panel.open_filename_in_browser", { filename: row().filename })}
                         disabled={openingBrowser()} onPress={() => void openInBrowser(row())} />
                     </If>
                     <If when={!!props.pin}>
-                      <PanelAction label={label("固定", "Pin")} accessibilityLabel={`${label("固定", "Pin")} ${row().filename}`}
+                      <PanelAction label={props.t("workbench.panel.pin")} accessibilityLabel={props.t("workbench.panel.pin_filename", { filename: row().filename })}
                         disabled={pinning()} onPress={() => void pin(row().id)} />
                     </If>
                     <If when={nativeSave || !!output.downloadArtifact}>
-                      <PanelAction label={nativeSave ? label("另存为…", "Save As…") : label("下载", "Download")}
-                        accessibilityLabel={`${nativeSave ? label("另存为", "Save") : label("下载", "Download")} ${row().filename}`}
+                      <PanelAction label={nativeSave ? props.t("workbench.panel.save_as") : props.t("workbench.panel.download")}
+                        accessibilityLabel={nativeSave ? props.t("workbench.panel.save_as_filename", { filename: row().filename }) : props.t("workbench.panel.download_filename", { filename: row().filename })}
                         disabled={downloading()} onPress={() => void download(row())} />
                     </If>
                   </View>
                   <If when={source(row().id)}>{item =>
-                    <PanelAction label={`${label("打开原稿", "Open source")} · v${item().revision}`}
-                      accessibilityLabel={`${label("打开原稿", "Open source")} ${row().filename}`}
+                    <PanelAction label={props.t("workbench.panel.open_source_v_revision", { revision: String(item().revision) })}
+                      accessibilityLabel={props.t("chat_controls.open_source", { filename: row().filename })}
                       onPress={() => props.openOffice?.(item().key)} />
                   }</If>
                   <If when={kindFor(row().filename) && allowed(kindFor(row().filename)!)}>
-                    <PanelAction label={label("导入编辑", "Import to edit")} disabled={importing()}
+                    <PanelAction label={props.t("workbench.panel.import_to_edit")} disabled={importing()}
                       onPress={() => void importOffice(row())} />
                   </If>
                 </View>
@@ -362,12 +358,12 @@ export function ConversationFiles(props: {
         }>
           {(file) => (
             <View class="flex-1 gap-2">
-              <PanelAction class="self-start" onPress={clearPreview} label={label("返回文件列表", "Back to files")} />
+              <PanelAction class="self-start" onPress={clearPreview} label={props.t("workbench.panel.back_to_files")} />
               <Text class="font-medium">{file().filename}</Text>
-              <If when={preview() === null}><PanelStatus message={label("正在加载预览…", "Loading preview…")} /></If>
+              <If when={preview() === null}><PanelStatus message={props.t("workbench.panel.loading_preview")} /></If>
               <If when={imageSource()}>
                 {(src) => (
-                  <Image src={src()} accessibilityLabel={label(`${file().filename} 的图片预览`, `Image preview for ${file().filename}`)}
+                  <Image src={src()} accessibilityLabel={props.t("workbench.panel.image_preview_for_filename", { filename: file().filename })}
                     class="flex-1 object-contain"
                     onError={() => failImage(src())} />
                 )}
@@ -378,7 +374,7 @@ export function ConversationFiles(props: {
                     <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>
                       <TextView markdown={text().content} options={{ html: false, mdx: false }} links="report" selectable />
                     </If>
-                    <If when={text().truncated}><PanelStatus message={label("预览已截断。", "Preview truncated.")} /></If>
+                    <If when={text().truncated}><PanelStatus message={props.t("workbench.panel.preview_truncated")} /></If>
                   </Scroll>
                 )}
               </If>
@@ -388,7 +384,7 @@ export function ConversationFiles(props: {
       </If>
       <If when={showWorkspace()}>
         {(id) => <Each of={[id()]} key={(projectId) => projectId}>
-          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} chinese={props.chinese} />}
+          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} t={props.t} />}
         </Each>}
       </If>
     </View>

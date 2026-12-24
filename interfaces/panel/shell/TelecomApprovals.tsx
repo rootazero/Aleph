@@ -1,3 +1,4 @@
+import { messageSignal, type Translator } from "../i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "./sdk";
@@ -17,7 +18,7 @@ type Approval = {
 };
 type Review = Approval & { body: string; complete: true };
 
-export function TelecomApprovals(props: { sdk: PanelSdk }) {
+export function TelecomApprovals(props: { t: Translator; sdk: PanelSdk }) {
   const rows = signal<Approval[]>([]);
   const failed = signal(false);
   let polling = false;
@@ -57,18 +58,18 @@ export function TelecomApprovals(props: { sdk: PanelSdk }) {
 
   return (
     <View class="gap-2">
-      <If when={failed()}><PanelStatus error message="Could not load Telecom approvals." /></If>
+      <If when={failed()}><PanelStatus error message={props.t("approval.panel.could_not_load_telecom_approvals")} /></If>
       <Each of={rows()} key={(row) => `${row.id}:${row.stage}:${row.expires_at_ms}`}>
-        {(row) => <TelecomApproval approval={row()} sdk={props.sdk} onResolved={() => remove(row().id)} />}
+        {(row) => <TelecomApproval t={props.t} approval={row()} sdk={props.sdk} onResolved={() => remove(row().id)} />}
       </Each>
     </View>
   );
 }
 
-function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved: () => void }) {
+function TelecomApproval(props: { t: Translator; approval: Approval; sdk: PanelSdk; onResolved: () => void }) {
   const review = signal<Review | null>(null);
   const busy = signal(false);
-  const failure = signal<string | null>(null);
+  const failure = messageSignal(props.t);
   let disposed = false;
   const active = () => !disposed && props.sdk.active();
   cleanup(() => { disposed = true; });
@@ -76,7 +77,7 @@ function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved:
   async function read() {
     if (busy() || !active()) return;
     busy.set(true);
-    failure.set(null);
+    failure.set("");
     review.set(null);
     try {
       const { id, stage } = props.approval;
@@ -87,7 +88,7 @@ function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved:
           answer.expires_at_ms <= Date.now()) throw new Error();
       review.set(answer);
     } catch {
-      if (active()) failure.set("Could not review this approval.");
+      if (active()) failure.set({ key: "approval.panel.could_not_review_this_approval", args: undefined });
     } finally {
       if (active()) busy.set(false);
     }
@@ -98,11 +99,11 @@ function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved:
     if (!current || busy() || !active()) return;
     if (current.expires_at_ms <= Date.now()) {
       review.set(null);
-      failure.set("This approval has expired.");
+      failure.set({ key: "approval.panel.this_approval_has_expired", args: undefined });
       return;
     }
     busy.set(true);
-    failure.set(null);
+    failure.set("");
     try {
       const { id, stage, body } = current;
       const answer = await props.sdk.invoke("telecom.approval.resolve", { id, stage, body, approve }) as
@@ -113,7 +114,7 @@ function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved:
     } catch {
       if (active()) {
         review.set(null);
-        failure.set("Could not confirm the decision. Review the pending approval again.");
+        failure.set({ key: "approval.panel.could_not_confirm_the_decision_review_the_pending_approval_again", args: undefined });
       }
     } finally {
       if (active()) busy.set(false);
@@ -121,25 +122,25 @@ function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved:
   }
 
   return (
-    <PanelSection title="Telecom approval">
-      <Text class="text-sm text-foreground">{props.approval.stage === "private_read" ? "Private read" : "Disclosure"} · {props.approval.channel === "sms" ? "SMS" : "Voice"}</Text>
+    <PanelSection title={props.t("approval.panel.telecom_approval")}>
+      <Text class="text-sm text-foreground">{props.approval.stage === "private_read" ? props.t("approval.panel.private_read") : props.t("approval.panel.disclosure")} · {props.approval.channel === "sms" ? props.t("approval.panel.sms") : props.t("approval.panel.voice")}</Text>
       <If when={review()} else={<Text class="text-sm text-foreground">{props.approval.preview}{props.approval.truncated ? "…" : ""}</Text>}>
         {(value) => (
           <View class="gap-1">
-            <Text class="text-xs text-muted-foreground">Binding {value().binding_ref}</Text>
-            <Text class="text-xs tabular-nums text-muted-foreground">Connection {value().connection_generation}</Text>
-            <Text class="text-xs text-muted-foreground">Caller {value().caller_digest}</Text>
-            <Text class="text-xs text-muted-foreground">Turn {value().turn_id}</Text>
-            <Text class="text-xs tabular-nums text-muted-foreground">Session epoch {value().session_epoch}</Text>
+            <Text class="text-xs text-muted-foreground">{props.t("approval.panel.binding_value", { value: String(value().binding_ref) })}</Text>
+            <Text class="text-xs tabular-nums text-muted-foreground">{props.t("approval.panel.connection_value", { value: String(value().connection_generation) })}</Text>
+            <Text class="text-xs text-muted-foreground">{props.t("approval.panel.caller_value", { value: String(value().caller_digest) })}</Text>
+            <Text class="text-xs text-muted-foreground">{props.t("approval.panel.turn_value", { value: String(value().turn_id) })}</Text>
+            <Text class="text-xs tabular-nums text-muted-foreground">{props.t("approval.panel.session_epoch_value", { value: String(value().session_epoch) })}</Text>
             <Text class="font-mono text-sm text-foreground">{value().body}</Text>
           </View>
         )}
       </If>
       <If when={failure()}>{(message) => <PanelStatus error message={message()} />}</If>
       <PanelRow>
-        <PanelAction label="Review full request" disabled={busy()} onPress={() => void read()} />
-        <PanelAction tone="primary" label="Approve" disabled={busy() || !review()} onPress={() => void decide(true)} />
-        <PanelAction label="Deny" disabled={busy() || !review()} onPress={() => void decide(false)} />
+        <PanelAction label={props.t("approval.panel.review_full_request")} disabled={busy()} onPress={() => void read()} />
+        <PanelAction tone="primary" label={props.t("approval.panel.approve")} disabled={busy() || !review()} onPress={() => void decide(true)} />
+        <PanelAction label={props.t("approval.panel.deny")} disabled={busy() || !review()} onPress={() => void decide(false)} />
       </PanelRow>
     </PanelSection>
   );

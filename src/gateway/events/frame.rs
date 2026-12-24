@@ -104,6 +104,8 @@ pub enum GatewayEventFrame {
         seq: u64,
         error: String,
         error_code: Option<String>,
+        #[serde(flatten)]
+        receipt: aleph_protocol::receipt::ReceiptDisplay,
         /// Present only when the run may not be resolvable by id — see
         /// `event_emitter::types::StreamEvent::RunError::session_key`. Read by
         /// `EventVisibilityIndex::note_frame`, which seeds the run→session
@@ -743,12 +745,14 @@ impl From<StreamEvent> for GatewayEventFrame {
                 seq,
                 error,
                 error_code,
+                receipt,
                 session_key,
             } => Self::RunError {
                 run_id,
                 seq,
                 error,
                 error_code,
+                receipt,
                 session_key,
             },
             StreamEvent::AskUser {
