@@ -42,6 +42,16 @@ def snapshot():
 
 
 class LinuxCaptureTests(unittest.TestCase):
+    def test_pinned_copy_does_not_make_the_transcript_ambiguous(self):
+        data = snapshot()
+        rows = data['rows']
+        message = SCENE['messages'][-2]['text']
+        rows.append(dict(parent=4, role='button', name='跳到原消息 · ' + message, extents=[580, 4, 300, 32]))
+        rows.append(dict(parent=len(rows) - 1, role='label', name=message, extents=[590, 8, 270, 24]))
+        self.assertEqual(observations(data, SCENE)['sources']['viewport'], 6)
+        rows[-2]['name'] = '跳到原消息 · 其他消息'
+        self.assertNotIn('viewport', observations(data, SCENE)['sources'])
+
     def test_window_coordinates_keep_real_frame_inset_and_shift(self):
         data = observations(snapshot(), SCENE)
         self.assertEqual(data['scale'], 2)
