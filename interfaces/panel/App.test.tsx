@@ -4311,6 +4311,75 @@ test("desktop project directory stays in the workbench when switching projects",
   await app.waitFor("id:project-directory-sidebar", { state: "gone" });
 });
 
+async function openProjectWithTaskAlert() {
+  const project = { id: "first", name: "First project", status: "active", workspace_path: "/repo",
+    member_ids: [], owner_user_id: null, manageable: false };
+  const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const tasks = ["alpha", "beta"].map(id => ({ id, project_id: project.id, creator_id: "owner", state: "ready",
+    title: `Task ${id}`, revision: 1, path: `/repo/${id}`, branch: id, base_ref: "main", base_commit: "base",
+    resources: [1, 2].map(index => ({ kind: "session", id: `${id}-${index}` })) }));
+  const app = await openPanel({ width: 1600, height: 960, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([projectTab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "worktrees.refresh": () => tasks,
+    "worktrees.list": () => tasks,
+    "gateway.metrics.run_concurrency": () => ({ running_sessions: [] }),
+    "exec.approvals.pending": () => ({ pending: [] }),
+    "embedding_providers.list": () => [{ id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+      api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true, verified: true, is_active: true, has_api_key: false }],
+  }) } });
+  await openModuleTab(app, "Projects");
+  await app.waitFor("label:Open project First project");
+  await app.press("label:Open project First project");
+  await app.waitFor("Development tasks");
+  await app.press("Development tasks");
+  await app.waitFor("label:Task beta");
+  for (const topic of ["stream.run_accepted", "stream.run_complete"]) {
+    await app.host.send("aleph.event", { topic, data: { session_key: "alpha-2", run_id: "run-alpha" } });
+  }
+  return app;
+}
+
+async function pressTaskAlert(app: Awaited<ReturnType<typeof openPanel>>) {
+  await app.press("label:Alerts");
+  await app.press("label:Open task · alpha · Completed");
+}
+
+test("task alert preserves a dirty settings draft on cancel and opens the requested session on discard", async () => {
+  const app = await openProjectWithTaskAlert();
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  const field = "label:Embedding provider models";
+  await app.waitFor(field);
+  await app.type(field, ", draft");
+  await pressTaskAlert(app);
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  expect(app.value(field)).toBe("saved, draft");
+  await pressTaskAlert(app);
+  await app.press("Discard changes");
+  await app.waitFor("label:Session 2");
+  expect(app.accessibility("label:Session 2")?.selected).toBe(true);
+  expect(app.accessibility("label:Task alpha")?.selected).toBe(true);
+  expect(app.accessibility("label:Alerts")?.description).toBe("0 pending approvals, 0 alerts");
+});
+
+test("task alert does not override a later selection after returning from the project overview", async () => {
+  const app = await openProjectWithTaskAlert();
+  await pressTaskAlert(app);
+  await app.waitFor("label:Session 2");
+  expect(app.accessibility("label:Task alpha")?.selected).toBe(true);
+  await app.press("label:Task beta");
+  expect(app.accessibility("label:Task beta")?.selected).toBe(true);
+  await app.press("Project overview");
+  await app.press("Development tasks");
+  await app.waitFor("label:Session 1");
+  expect(app.accessibility("label:Task beta")?.selected).toBe(true);
+  expect(app.accessibility("label:Session 1")?.selected).toBe(true);
+});
+
 test("desktop Teams uses the workbench sidebar and keeps the compact page menu", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),

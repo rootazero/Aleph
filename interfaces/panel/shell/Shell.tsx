@@ -235,10 +235,14 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   function openTaskAlert(session: string) {
     const item = visibleTaskAlerts().find(row => row.session === session);
     if (!item) return;
-    const { project, tree } = item;
-    if (!access.navigate("aleph:projects", { project_id: project, worktree_id: tree, session_key: session })) return;
-    taskAlerts.update(rows => rows.filter(row => row !== item));
-    closeAlerts();
+    if (settingsOpen()) closeAlerts();
+    navigateFromSettings(() => {
+      if (!visibleTaskAlerts().includes(item)) return;
+      const { project, tree } = item;
+      if (selectModule("aleph:projects", { project_id: project, worktree_id: tree, session_key: session })) {
+        taskAlerts.update(rows => rows.filter(row => row !== item));
+      }
+    });
   }
   // The connection subject is opaque. Resolve the Core user once per task connection.
   let taskUser: string | Promise<string | undefined> | undefined;
@@ -936,10 +940,24 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
 
   const routedOverlayOpen = () => phoneOverlay() !== null && bandAlerts !== "local";
 
-  const openModule = (key: string) => navigateFromSettings(() => {
+  function selectModule(key: string, intent?: Intent) {
     const replaceRoute = settingsOpen() || routedOverlayOpen();
     const web = platform.os === "web" && host.available();
+    if (!access.navigate(key, intent)) return false;
+    settingsSection.set(null);
+    if (web) {
+      webRoute.set(null);
+      navigateWeb({ section: null }, replaceRoute);
+    }
+    bandAlerts = null;
+    phoneOverlay.set(null);
+    return true;
+  }
+
+  const openModule = (key: string) => navigateFromSettings(() => {
     if (key === OVERVIEW) {
+      const replaceRoute = settingsOpen() || routedOverlayOpen();
+      const web = platform.os === "web" && host.available();
       const home = { section: "overview" } as const;
       const reopening = view()?.layout.active === OVERVIEW;
       batch(() => {
@@ -956,14 +974,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       });
       return;
     }
-    settingsSection.set(null);
-    if (web) {
-      webRoute.set(null);
-      access.navigate(key);
-      navigateWeb({ section: null }, replaceRoute);
-    } else access.navigate(key);
-    bandAlerts = null;
-    phoneOverlay.set(null);
+    selectModule(key);
   });
 
   function setSettingsOpen(open: boolean) {

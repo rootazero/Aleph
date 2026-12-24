@@ -242,8 +242,14 @@ export function Projects(props: {
   }
 
   const intent = sdk.intent(), requestedProject = intent?.project_id;
-  const taskTarget = typeof intent?.worktree_id === "string" && typeof intent.session_key === "string"
+  let taskTarget = typeof intent?.worktree_id === "string" && typeof intent.session_key === "string"
     ? { id: intent.worktree_id, session: intent.session_key } : undefined;
+  function takeTaskTarget(id: string) {
+    if (id !== requestedId) return;
+    const target = taskTarget;
+    taskTarget = undefined;
+    return target;
+  }
   const requestedId = typeof requestedProject === "string" && requestedProject ? requestedProject : null;
   if (requestedId && props.setSidebarContent) void loadDirectory();
   void show(requestedId).then(() => {
@@ -392,7 +398,7 @@ export function Projects(props: {
           </If>
         </If>
         <If when={section() === "tasks" && !props.taskMemory?.(project().id).isolated()}>
-          <Workbench target={project().id === requestedId ? taskTarget : undefined} projectId={project().id} sdk={sdk} t={props.t} manageable={project().manageable}
+          <Workbench takeTarget={takeTaskTarget} projectId={project().id} sdk={sdk} t={props.t} manageable={project().manageable}
             memory={props.taskMemory?.(project().id)} terminalAvailable={props.terminalAvailable}
             renderRoom={props.renderRoom} chatAvailable={props.chatAvailable} />
         </If>

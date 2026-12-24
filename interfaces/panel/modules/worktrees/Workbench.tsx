@@ -23,7 +23,7 @@ type Reviews = { pending: Ticket[]; departed: Task[]; failures?: { ticket: strin
   patch?: string; next_cursor?: number; truncated?: boolean; binary?: boolean; lossy?: boolean };
 type Props = {
   projectId: string; sdk: PanelSdk; t: Translator; manageable?: boolean; chatAvailable?: () => boolean;
-  target?: { id: string; session: string };
+  takeTarget?: (projectId: string) => { id: string; session: string } | undefined;
   memory?: TaskMemory; terminalAvailable?: () => boolean;
   renderRoom?: (room: ProjectRoom, draft: Signal<string>, back: () => void, unavailable: () => void) => JSX.Element;
 };
@@ -47,7 +47,6 @@ export function Workbench(props: Props): JSX.Element {
   const titleStale = (tree: Task) => tree.id !== titleEdit().id || tree.revision !== titleEdit().revision;
   const active = computed(() => trees().find(t => t.id === selected()));
   const wide = () => width() >= 990;
-  let target = props.target;
   let generation = 0, serial = 0, disposed = false, verify = true;
   let retry: ReturnType<typeof setTimeout> | undefined, refresh: ReturnType<typeof setTimeout> | undefined;
   const token = (): ViewToken => ({ connection: sdk.connectionScope(), subject: sdk.connection().subject ?? "",
@@ -133,9 +132,9 @@ export function Workbench(props: Props): JSX.Element {
       // A background snapshot cannot confirm a failed mutation or a dropped receipt.
       accept(rows);
       if (check || mode() === "tasks") error.set("");
+      const target = props.takeTarget?.(projectId);
       if (target) {
         const { id, session } = target;
-        target = undefined;
         const tree = rows.find(row => row.id === id && row.state === "ready" && sessions(row).includes(session));
         if (tree) { view(id).pane.set("conversation"); choose(id, session); }
         else error.set({ key: "worktrees.panel.task_unavailable", args: undefined });
