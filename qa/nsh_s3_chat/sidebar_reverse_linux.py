@@ -19,6 +19,24 @@ def outcome(opened, closed, samples):
     return 'returned-late' if min(samples) <= closed + 2 else 'reversed'
 
 
+def verify_observation(trial):
+    frames = trial['frames']
+    opened, closed = trial['opened'][0], trial['closed'][0]
+    progress = ((opened - frame[2]) / (opened - closed) for frame in frames)
+    trigger_index = next((i for i, p in enumerate(progress) if trial['threshold'] < p < .85), None)
+    click, sample = trial.get('click'), trial.get('sample')
+    if bool(click) != (trigger_index is not None) or (click and sample[:3] != frames[trigger_index]):
+        raise ValueError('Trigger did not use the first sample in the specified range')
+    if click and click['x'] != sample[2] + (2 if trial['edge'] else sample[4] // 2):
+        raise ValueError('Unexpected trigger point')
+    positions = [] if trigger_index is None else [f[2] for f in frames[trigger_index + 1:]]
+    expected = dict(end=frames[-1][2], finish=frames[-1][1], minimum=min(positions, default=None),
+                    observed=outcome(opened, closed, positions))
+    for key, value in expected.items():
+        if trial[key] != value:
+            raise ValueError(f'AT-SPI {key} disagrees with sampled frames')
+
+
 def screen_point(window, x, y):
     # Match desktop_light_linux.observations for GTK client-side borders.
     ox, oy = window.get('origin', (0, 0))

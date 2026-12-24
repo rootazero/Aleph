@@ -14,6 +14,10 @@ from PIL import Image
 
 from desktop_light import SCENE
 
+ASSETS = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets'
+MAC = ASSETS / '2026-12-24-desktop-mac/mac'
+P16 = ASSETS / '2026-12-23-desktop-p16/mac'
+
 
 def validate_p16(out, states, cycles):
     from p16_mac import validate
@@ -23,15 +27,42 @@ def validate_p16(out, states, cycles):
 class MacWindowReplay(unittest.TestCase):
     def test_round_trip_away_from_tail_preserves_reading_position(self):
         from p16_mac import check_cycles, validate
-        root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/mac'
         for theme in ('light', 'dark'):
-            out = root / theme / 'ax'
+            out = MAC / theme / 'ax'
             states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
             cycles = check_cycles(states)
             validate(out, states, cycles)
+            with patch.dict(states, {'away-closed': states['up-reflow']}):
+                with self.assertRaisesRegex(RuntimeError, 'reading position'):
+                    validate(out, states, cycles)
             states['away-reopen']['second'][1] += 14
             with self.assertRaisesRegex(RuntimeError, 'reading position'):
                 validate(out, states, cycles)
+
+    def test_owned_frames_match_saved_rows_and_have_opaque_interiors(self):
+        from p16_mac import title_rows
+        for theme in ('light', 'dark'):
+            out = MAC / theme / 'ax'
+            states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
+            for name in ('regular', 'short'):
+                saved = json.loads((out / f'{name}-rows.json').read_text())
+                button = saved['button']
+                scale = saved['scale']
+                images = []
+                for key in (name, name + '-scroll'):
+                    self.assertEqual(states[key]['prompt_bounds'], [button])
+                    self.assertEqual(states[key]['pinned'], states[name]['pinned'])
+                    with Image.open(out / f'{key}.png') as shot:
+                        self.assertEqual(shot.size, tuple(v * scale for v in states[key]['size']))
+                        alpha = shot.getchannel('A')
+                        self.assertEqual(alpha.crop((32, 32, shot.width - 32, shot.height - 32)).getextrema(), (255, 255))
+                        images.append(shot.convert('RGB'))
+                self.assertNotEqual(states[name]['second'][1], states[name + '-scroll']['second'][1])
+                for group, right in [('rows', 1060), ('through_button', button[0] + button[2])]:
+                    rows = title_rows(*images, button, scale, right=right)
+                    self.assertEqual(rows, saved[group])
+                    for row in rows.values():
+                        self.assertEqual((row['changed'], row['outside']), (0, 0))
 
     def test_scrolled_view_exposes_localized_jump_action(self):
         from p16_mac import inspect
@@ -53,27 +84,23 @@ class MacWindowReplay(unittest.TestCase):
         self.assertFalse(stable['pure'])
         self.assertEqual((stable['changed'], stable['outside']), (0, 0))
 
-
     def test_closed_workspace_requires_its_toggle(self):
         from p16_mac import check_cycles
-        validate = validate_p16
-        out = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac/light'
+        out = P16 / 'light'
         states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
         for toggle in (None, [1140, 3, 28, 28]):
             with patch.dict(states['right-reversed'], {'expand': toggle}):
                 with self.assertRaisesRegex(RuntimeError, 'right'):
-                    validate(out, states, check_cycles(states))
+                    validate_p16(out, states, check_cycles(states))
 
     def test_stable_state_after_reverse(self):
         from p16_mac import check_cycles
-        validate = validate_p16
-        root = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/mac'
         for theme in ('light', 'dark'):
-            out = root / theme
+            out = P16 / theme
             states = json.loads((out / 'states.json').read_text(encoding='utf-8'))
             cycles = check_cycles(states)
             self.assertEqual(cycles, json.loads((out / 'cycles.json').read_text()))
-            validate(out, states, cycles)
+            validate_p16(out, states, cycles)
             for side in ('left', 'right'):
                 events = json.loads((out / f'{side}-events.json').read_text())
                 states['left-closed'] = {'show': [85, 3, 28, 28]}
@@ -84,14 +111,14 @@ class MacWindowReplay(unittest.TestCase):
                         shutil.copyfile(file, Path(tmp) / file.name)
                     (Path(tmp) / f'{side}-events.json').write_text(json.dumps(events))
                     with self.assertRaisesRegex(RuntimeError, side):
-                        validate(Path(tmp), states, cycles)
+                        validate_p16(Path(tmp), states, cycles)
                 key = f'{side}-reversed'
                 with self.subTest(theme=theme, side=side), patch.dict(states[key], {side: [0, 0, 28, 28] if side == 'right' else None}):
                     with self.assertRaisesRegex(RuntimeError, side):
-                        validate(out, states, cycles)
+                        validate_p16(out, states, cycles)
                 with patch.dict(states, {f'{side}-recovered': states['restored']}):
                     with self.assertRaisesRegex(RuntimeError, side):
-                        validate(out, states, cycles)
+                        validate_p16(out, states, cycles)
 
 
 HERE = Path(__file__).resolve().parent

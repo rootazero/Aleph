@@ -4,10 +4,32 @@ import json
 from pathlib import Path
 import unittest
 
-from sidebar_reverse_linux import diagnose, outcome, screen_point, summarize
+from sidebar_reverse_linux import diagnose, outcome, screen_point, summarize, verify_observation
 
 
 class ReverseTests(unittest.TestCase):
+    def test_replay_release_and_diagnostic_observations(self):
+        folder = Path(__file__).resolve().parents[2] / 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/linux'
+        count = 0
+        for path in folder.glob('*.trials.jsonl.gz'):
+            with gzip.open(path, 'rt', encoding='utf-8') as trials:
+                for line in trials:
+                    verify_observation(json.loads(line))
+                    count += 1
+        self.assertEqual(count, 198)
+
+    def test_after_click_frames_must_match_the_recorded_return(self):
+        trial = dict(opened=[215], closed=[7], frames=[[1, 2, 140], [4, 5, 80], [6, 7, 215]],
+                     threshold=.16, edge=True, sample=[1, 2, 140, 4, 28, 28], click=dict(x=142),
+                     end=215, finish=7, minimum=80, observed='reversed')
+        verify_observation(trial)
+        trial['frames'][1][2] = 7
+        with self.assertRaisesRegex(ValueError, 'minimum'):
+            verify_observation(trial)
+        trial['minimum'] = 7
+        with self.assertRaisesRegex(ValueError, 'observed'):
+            verify_observation(trial)
+
     def test_scaled_origin(self):
         self.assertEqual(screen_point(dict(x=40, y=50, scale=2), 215, 20), (470, 90))
 

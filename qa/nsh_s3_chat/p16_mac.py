@@ -248,7 +248,11 @@ def validate(out, states, cycles, *, close_label='关闭提醒', historical_left
         for key in ('away', 'away-closed', 'away-reopen'):
             require(states[key]['jump'], key)
         before, after = states['away'], states['away-reopen']
-        require(before['second'][1] > states['close-1']['second'][1] + 2
+        closed, tail = states['away-closed'], states['close-1']
+        require(before['right'] and after['right'] and closed['expand'] and not closed['right']
+                and closed['size'] == tail['size'] and closed['viewport'] == tail['viewport']
+                and closed['second'][1] > tail['second'][1] + 2
+                and abs(closed['second'][1] - before['second'][1]) <= 2
                 and before['size'] == after['size']
                 and before['viewport'] == after['viewport']
                 and abs(before['second'][1] - after['second'][1]) <= 2, 'reading position')

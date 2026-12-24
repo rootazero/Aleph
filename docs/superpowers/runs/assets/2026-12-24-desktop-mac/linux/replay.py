@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 import desktop_light as light
 import desktop_light_linux as linux
-from sidebar_reverse_linux import summarize
+from sidebar_reverse_linux import summarize, verify_observation
 
 
 SCENE = light.SCENE
@@ -146,12 +146,7 @@ def analyze(path):
             yield dict(**common, atspi=xs, gtk=gtk, divider=sorted(set(widths)), target=target, passed=bool(passed))
         else:
             sample = trial.get('sample')
-            progress = [(215-f[2])/208 for f in trial['frames']]
-            idx = next((j for j, f in enumerate(progress) if trial['threshold'] < f < .85), None)
-            if bool(click) != (idx is not None) or (click and sample[:3] != trial['frames'][idx]):
-                raise ValueError('Trigger did not use the first sample in the specified range')
-            if click and click['x'] != sample[2] + (2 if trial['edge'] else sample[4]//2):
-                raise ValueError('Unexpected trigger point')
+            verify_observation(trial)
             yield dict(**common, threshold=trial['threshold'], edge=trial['edge'], observed=trial['observed'],
                        diagnosis=diagnosis, minimum=trial['minimum'], sample_x=sample[2] if sample else None,
                        request_x=click['x'] if click else None, restored=trial.get('restored'))
