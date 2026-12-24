@@ -150,6 +150,79 @@ async fn cancel_and_budget() {
         assert_eq!(tools.batches.len(), limit);
     }
 }
+fn catalog() -> Vec<Tool> {
+    vec![Tool {
+        name: "read".into(),
+        description: String::new(),
+        schema: serde_json::Value::Null,
+    }]
+}
+
+#[tokio::test]
+async fn sequential_rejects_an_unadvertised_call_without_entering_the_handler() {
+    let mut tools = Sequential::new(vec![], |call: Call| std::future::ready(ok(&call.id)));
+    let output = HarnessLoop
+        .run_agent(
+            &mut script(&["outside"]),
+            &mut tools,
+            "go",
+            Options::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(&output.messages[2], Message::Tool(o) if matches!(o.result, Err(Failure::Denied(_))))
+    );
+}
+
+#[tokio::test]
+async fn cancellation_during_a_pending_tool_preserves_the_reservation() {
+    let opts = Options {
+        session: Some("same".into()),
+        ..Options::default()
+    };
+    let stop = opts.cancel.clone();
+    let mut entered = 0;
+    let mut tools = Sequential::new(catalog(), |_: Call| {
+        entered += 1;
+        stop.cancel();
+        std::future::pending::<Observation>()
+    });
+    let mut initial = script(&["first"]);
+    let first = HarnessLoop.run_agent(&mut initial, &mut tools, "go", opts);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(1), first)
+        .await
+        .expect("did not stop");
+    assert!(matches!(result, Err(Error::Cancelled)));
+    let retry = Options {
+        session: Some("same".into()),
+        first_turn: 1,
+        ..Options::default()
+    };
+    let next = HarnessLoop
+        .run_agent(&mut script(&["next"]), &mut tools, "go", retry)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&next.messages[2], Message::Tool(o) if matches!(o.result, Err(Failure::OutcomeUnknown)))
+    );
+    assert_eq!(entered, 1);
+}
+
+#[tokio::test]
+async fn continuation_stays_out_of_output_and_debug_logs() {
+    let mut model = script(&["check"]);
+    let reply = model.replies.front_mut().unwrap();
+    reply.continuation = Some(serde_json::json!("secret-sentinel").into());
+    assert!(!format!("{reply:?}").contains("secret-sentinel"));
+    let output = HarnessLoop
+        .run_agent(&mut model, &mut Fake::default(), "go", Options::default())
+        .await
+        .unwrap();
+    assert!(matches!(&output.messages[1], Message::Assistant(r) if r.continuation.is_none()));
+    assert!(!format!("{output:?}").contains("secret-sentinel"));
+}
+
 #[tokio::test]
 async fn empty_response_is_not_completion() {
     let mut model = Fake {
@@ -177,7 +250,7 @@ async fn sequential_refuses_unknown_and_withheld_replay() {
             .replies
             .push_front(script(&["first"]).replies.pop_front().unwrap());
         let mut failure = Some(failure);
-        let mut tools = Sequential::new(vec![], |call: Call| {
+        let mut tools = Sequential::new(catalog(), |call: Call| {
             std::future::ready(Observation {
                 id: call.id,
                 result: Err(failure.take().expect("unexpected second entry")),
@@ -201,7 +274,7 @@ async fn revoked_retry() {
         .push_front(script(&["first"]).replies.pop_front().unwrap());
     let mut executions = 0;
     let mut attempts = 0;
-    let mut tools = Sequential::new(vec![], |call: Call| {
+    let mut tools = Sequential::new(catalog(), |call: Call| {
         attempts += 1;
         let result = if attempts == 1 {
             executions += 1;

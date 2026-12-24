@@ -35,12 +35,33 @@ pub struct Observation {
     pub result: Result<Value, Failure>,
 }
 
+/// Provider-only state. Excluded from diagnostics and the final transcript.
+pub struct Continuation(Value);
+
+impl From<Value> for Continuation {
+    fn from(value: Value) -> Self {
+        Self(value)
+    }
+}
+
+impl Continuation {
+    pub fn as_value(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Continuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private]")
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Reply {
     pub text: String,
     pub calls: Vec<Call>,
     pub images: Vec<String>,
-    pub continuation: Option<Value>,
+    pub continuation: Option<Continuation>,
     pub tokens: Option<u64>,
 }
 
@@ -128,6 +149,13 @@ where
             if batch.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
+            if !self.catalog.iter().any(|tool| tool.name == call.name) {
+                output.push(Observation {
+                    id: call.id.clone(),
+                    result: Err(Failure::Denied("tool unavailable".into())),
+                });
+                continue;
+            }
             // Reserve before awaiting so dropping this future cannot unlock a retry.
             let key = (
                 batch.scope.to_owned(),
@@ -212,6 +240,11 @@ impl HarnessLoop {
             tokens: Some(0),
         };
         let result = self.run(request, &mut memory, &cancel).await?;
+        for message in &mut memory.messages {
+            if let Message::Assistant(reply) = message {
+                reply.continuation = None;
+            }
+        }
         Ok(Output {
             messages: memory.messages,
             tool_calls: result.tool_calls,
@@ -271,16 +304,18 @@ impl<M: Model, T: Tools> Memory<'_, M, T> {
         if !order.tools(turn as u64) {
             return Err(Error::Protocol("unexpected tools phase"));
         }
-        let results = self
-            .tools
-            .execute(Batch {
-                scope: self.options.scope,
-                session,
-                turn,
-                calls: &reply.calls,
-                cancel,
-            })
-            .await?;
+        let execution = self.tools.execute(Batch {
+            scope: self.options.scope,
+            session,
+            turn,
+            calls: &reply.calls,
+            cancel,
+        });
+        let results = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            result = execution => result?,
+        };
         let mut by_id = HashMap::new();
         for item in results {
             if !ids.contains(&item.id) || by_id.insert(item.id.clone(), item).is_some() {

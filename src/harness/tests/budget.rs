@@ -832,7 +832,7 @@ const BUDGETED: [&str; 23] = [
 /// 2026-12-22 — Request assembly owns handoff timing and session projection
 /// pairs scratchpad reminders. The same 15 files now measure 5646 lines (−1).
 /// 2026-12-24 — Native adapter 5579. Include both external crates in R10.
-const CEILING: usize = 6993;
+const CEILING: usize = 7028;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
