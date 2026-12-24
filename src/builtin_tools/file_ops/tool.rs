@@ -7,7 +7,9 @@ use tracing::info;
 
 use super::batch::{execute_batch_move, execute_organize};
 use super::ops::{execute_copy, execute_delete, execute_list, execute_mkdir, execute_move};
-use super::path_utils::{check_and_resolve_path, get_denied_paths, DeniedPath};
+use super::path_utils::{
+    check_and_resolve_path, current_denied_paths, static_denied_paths, DeniedPath,
+};
 use super::search::execute_search;
 use super::stats::execute_stats;
 use super::types::{FileOperation, FileOpsArgs, FileOpsOutput};
@@ -29,7 +31,7 @@ impl FileOpsTool {
 
     /// Create a new `FileOpsTool` with default settings
     pub fn new() -> Self {
-        let denied_paths = get_denied_paths();
+        let denied_paths = static_denied_paths();
         info!(
             denied_paths_count = denied_paths.len(),
             "FileOpsTool: initialized with denied_paths"
@@ -60,7 +62,7 @@ impl FileOpsTool {
 
     /// Check if path is allowed (exposed for testing)
     pub fn check_path(&self, path: &Path) -> std::result::Result<std::path::PathBuf, ToolError> {
-        check_and_resolve_path(path, &self.denied_paths, None)
+        check_and_resolve_path(path, &current_denied_paths(&self.denied_paths), None)
     }
 
     /// Execute file operation based on args (internal implementation)
@@ -98,9 +100,10 @@ impl FileOpsTool {
         let output_dir = self.resolve_output_dir().await;
         let output_dir_ref = output_dir.as_deref();
 
+        let denied_paths = current_denied_paths(&self.denied_paths);
         let result = match args.operation {
             FileOperation::List => {
-                execute_list(path, &self.denied_paths, output_dir_ref, args.limit).await
+                execute_list(path, &denied_paths, output_dir_ref, args.limit).await
             }
             FileOperation::Move => {
                 let dest = args.destination.ok_or_else(|| {
@@ -110,7 +113,7 @@ impl FileOpsTool {
                     path,
                     Path::new(&dest),
                     args.create_parents,
-                    &self.denied_paths,
+                    &denied_paths,
                     output_dir_ref,
                 )
                 .await
@@ -123,33 +126,20 @@ impl FileOpsTool {
                     path,
                     Path::new(&dest),
                     args.create_parents,
-                    &self.denied_paths,
+                    &denied_paths,
                     output_dir_ref,
                 )
                 .await
             }
-            FileOperation::Delete => execute_delete(path, &self.denied_paths, output_dir_ref).await,
+            FileOperation::Delete => execute_delete(path, &denied_paths, output_dir_ref).await,
             FileOperation::Mkdir => {
-                execute_mkdir(
-                    path,
-                    args.create_parents,
-                    &self.denied_paths,
-                    output_dir_ref,
-                )
-                .await
+                execute_mkdir(path, args.create_parents, &denied_paths, output_dir_ref).await
             }
             FileOperation::Search => {
                 let pattern = args.pattern.ok_or_else(|| {
                     ToolError::InvalidArgs("Pattern required for search operation".to_string())
                 })?;
-                execute_search(
-                    path,
-                    &pattern,
-                    &self.denied_paths,
-                    output_dir_ref,
-                    args.limit,
-                )
-                .await
+                execute_search(path, &pattern, &denied_paths, output_dir_ref, args.limit).await
             }
             FileOperation::BatchMove => {
                 let pattern = args.pattern.ok_or_else(|| {
@@ -167,19 +157,17 @@ impl FileOpsTool {
                     &pattern,
                     Path::new(&dest),
                     args.create_parents,
-                    &self.denied_paths,
+                    &denied_paths,
                     output_dir_ref,
                 )
                 .await
             }
-            FileOperation::Organize => {
-                execute_organize(path, &self.denied_paths, output_dir_ref).await
-            }
+            FileOperation::Organize => execute_organize(path, &denied_paths, output_dir_ref).await,
             FileOperation::Stats => {
                 execute_stats(
                     path,
                     args.pattern.as_deref(),
-                    &self.denied_paths,
+                    &denied_paths,
                     output_dir_ref,
                     args.limit,
                     args.sort_by,

@@ -729,7 +729,7 @@ impl ZahirFacade {
                 cols,
             } => (session_id, PtyOperation::Resize { rows, cols }),
             PtyToolParams::Close { session_id } => (session_id, PtyOperation::Close),
-            params @ (PtyToolParams::Spawn { .. } | PtyToolParams::List {}) => {
+            params @ (PtyToolParams::Spawn { .. } | PtyToolParams::List { .. }) => {
                 let context = Self::terminal_call_context(call_id);
                 let reference = Reference {
                     id: CapabilityId {
@@ -765,15 +765,21 @@ impl ZahirFacade {
                 .await;
             }
         };
-        Box::pin(self.invoke_terminal_gateway(
-            PtyInvokeParams {
-                session_id,
-                operation,
-            },
-            call_id,
-            cancel,
-            captured,
-        ))
+        Box::pin(
+            self.invoke_terminal_gateway(
+                PtyInvokeParams {
+                    worktree_id: captured
+                        .as_ref()
+                        .and_then(|owned| owned.worktree_id())
+                        .cloned(),
+                    session_id,
+                    operation,
+                },
+                call_id,
+                cancel,
+                captured,
+            ),
+        )
         .await
     }
 

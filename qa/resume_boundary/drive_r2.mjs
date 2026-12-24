@@ -2071,8 +2071,9 @@ async function cmdRatchet(boot) {
 const engineSlots = async (conn) => {
   const m = await conn.attempt("gateway.metrics.run_concurrency", {});
   const rc = m.result?.run_concurrency;
+  // These probes park ordinary chats, all in one group on the same agent.
   return rc && typeof rc.global_total === "number" && typeof rc.per_agent_cap === "number"
-    ? { globalTotal: rc.global_total, perAgentCap: rc.per_agent_cap }
+    ? { globalTotal: rc.global_total, ordinaryCap: rc.per_group_cap ?? rc.per_agent_cap }
     : null;
 };
 
@@ -2090,9 +2091,9 @@ async function cmdParallelSlots(n) {
   const e = await engineSlots(conn);
   conn.close();
   check(
-    e !== null && e.globalTotal >= need && e.perAgentCap >= need,
-    `the engine can hold ${need} parked dangles on one agent (max_runs_global and max_runs_per_agent both >= ${need})`,
-    e ? `global_total ${e.globalTotal}, per_agent_cap ${e.perAgentCap}` : "run_concurrency did not answer",
+    e !== null && e.globalTotal >= need && e.ordinaryCap >= need,
+    `the engine can hold ${need} parked dangles on one agent (global and ordinary session limits both >= ${need})`,
+    e ? `global_total ${e.globalTotal}, ordinary session limit ${e.ordinaryCap}` : "run_concurrency did not answer",
   );
 }
 
@@ -2131,9 +2132,9 @@ async function cmdParallel(cap, clean, ...keys) {
   // cap is named before the equality below is measured against it.
   const engine = await engineSlots(conn);
   check(
-    engine !== null && engine.globalTotal > want && engine.perAgentCap > want,
+    engine !== null && engine.globalTotal > want && engine.ordinaryCap > want,
     `the engine's run slots exceed the [resume] cap of ${want} (else the equality below would be the engine's number, not the coordinator's)`,
-    engine ? `global_total ${engine.globalTotal}, per_agent_cap ${engine.perAgentCap}` : "run_concurrency did not answer",
+    engine ? `global_total ${engine.globalTotal}, ordinary session limit ${engine.ordinaryCap}` : "run_concurrency did not answer",
   );
   let maxInFlight = 0;
   let firstAtCap = null;

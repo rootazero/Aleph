@@ -374,7 +374,29 @@ impl ExecutionJournal {
         validate: impl FnOnce() -> Result<(), ToolError>,
         handler: impl Future<Output = Result<T, ToolError>>,
     ) -> Result<T, ToolError> {
-        Self::invoke_typed(
+        Self::invoke_with_async_validation(
+            journal,
+            target,
+            input,
+            owner_generation,
+            || std::future::ready(validate()),
+            handler,
+        )
+        .await
+    }
+
+    pub(crate) async fn invoke_with_async_validation<
+        T,
+        V: Future<Output = Result<(), ToolError>>,
+    >(
+        journal: Option<Self>,
+        target: CapabilityId,
+        input: ToolExecutionInputEvidence,
+        owner_generation: Option<u64>,
+        validate: impl FnOnce() -> V,
+        handler: impl Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, ToolError> {
+        Self::invoke_typed_with_async_validation(
             journal,
             target,
             input,
@@ -401,8 +423,31 @@ impl ExecutionJournal {
         storage_failure: impl Fn(ToolError) -> E,
         classify: impl FnOnce(&Result<T, E>) -> ToolExecutionSettlement,
     ) -> Result<T, E> {
+        Self::invoke_typed_with_async_validation(
+            journal,
+            target,
+            input,
+            owner_generation,
+            || std::future::ready(validate()),
+            handler,
+            storage_failure,
+            classify,
+        )
+        .await
+    }
+
+    async fn invoke_typed_with_async_validation<T, E, V: Future<Output = Result<(), E>>>(
+        journal: Option<Self>,
+        target: CapabilityId,
+        input: ToolExecutionInputEvidence,
+        owner_generation: Option<u64>,
+        validate: impl FnOnce() -> V,
+        handler: impl Future<Output = Result<T, E>>,
+        storage_failure: impl Fn(ToolError) -> E,
+        classify: impl FnOnce(&Result<T, E>) -> ToolExecutionSettlement,
+    ) -> Result<T, E> {
         let Some(mut journal) = journal else {
-            validate()?;
+            validate().await?;
             return handler.await;
         };
         let attempt_id = Uuid::new_v4();
@@ -445,7 +490,7 @@ impl ExecutionJournal {
         if replay_pilot {
             crate::session::replay_qa::observe("original-admission").await;
         }
-        let (result, settlement) = match validate().and_then(|()| {
+        let (result, settlement) = match validate().await.and_then(|()| {
             journal
                 .validate_entry_authorization()
                 .map_err(&storage_failure)

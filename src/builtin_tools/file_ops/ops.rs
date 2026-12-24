@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, info};
 
 use super::path_utils::{
-    check_and_resolve_path, contains_denied_descendant, path_is_denied, resolve_for_removal,
-    DeniedPath,
+    check_and_resolve_path, contains_denied_descendant, is_private_worktree_path, path_is_denied,
+    resolve_for_removal, DeniedPath,
 };
 use super::types::{FileInfo, FileOpsOutput, DEFAULT_ENTRY_LIMIT};
 use crate::builtin_tools::error::ToolError;
@@ -62,6 +62,14 @@ pub async fn execute_list(
             }
         };
 
+        let entry_path = entry.path();
+        let Ok(target) = tokio::fs::canonicalize(&entry_path).await else {
+            skipped += 1;
+            continue;
+        };
+        if path_is_denied(&entry_path, denied_paths) || path_is_denied(&target, denied_paths) {
+            continue;
+        }
         let metadata = match entry.metadata().await {
             Ok(m) => m,
             Err(_) => {
@@ -70,7 +78,6 @@ pub async fn execute_list(
             }
         };
 
-        let entry_path = entry.path();
         let mut info = FileInfo::with_path(&entry_path);
         info.is_dir = metadata.is_dir();
         info.size = metadata.len();
@@ -328,14 +335,11 @@ pub async fn execute_move(
     // to a location an ordinary `file_read` will happily read — the
     // non-destructive twin of the `delete` hole. `is_dir()` is false for a
     // symlink here (lstat), and moving a link moves only the link.
-    if from_meta.is_dir() {
-        if let Some(protected) = contains_denied_descendant(&from_canonical, denied_paths) {
-            return Err(ToolError::InvalidArgs(format!(
-                "Access denied: {} contains a protected location ({})",
-                from.display(),
-                protected.display()
-            )));
-        }
+    if from_meta.is_dir() && contains_denied_descendant(&from_canonical, denied_paths).is_some() {
+        return Err(ToolError::InvalidArgs(format!(
+            "Access denied: {} contains a protected location",
+            from.display()
+        )));
     }
 
     // Create parent directories if needed. `tokio::fs::try_exists` + async
@@ -543,6 +547,12 @@ impl CopyTally {
         if skipped == 0 {
             return String::new();
         }
+        if self.named.is_empty() {
+            return format!(
+                ". PARTIAL COPY: skipped {skipped} entries — {} protected by policy, {} unresolvable. The source is unchanged.",
+                self.protected, self.unresolvable
+            );
+        }
         let names = self
             .named
             .iter()
@@ -550,14 +560,14 @@ impl CopyTally {
             .collect::<Vec<_>>()
             .join(", ");
         let more = if skipped > self.named.len() {
-            format!(" (first {} of {skipped})", self.named.len())
+            format!(" (showing {} of {skipped})", self.named.len())
         } else {
             String::new()
         };
         format!(
             ". PARTIAL COPY: skipped {skipped} entries — {} protected by policy, \
              {} unresolvable (could not be checked, so neither copied nor cleared){more}: {names}. \
-             The source is unchanged; `files` lists the skipped source paths.",
+             The source is unchanged; `files` lists the disclosed source paths.",
             self.protected, self.unresolvable
         )
     }
@@ -598,7 +608,7 @@ impl CopyTally {
 /// Recursively copy a directory with symlink-cycle + deny guards.
 ///
 /// Skips are accumulated into `tally` rather than swallowed: whatever this
-/// function declines to copy, [`execute_copy`] names in its result.
+/// function declines to copy, [`execute_copy`] counts without naming private worktrees.
 fn copy_dir_recursive(
     from: &Path,
     to: &Path,
@@ -620,7 +630,13 @@ fn copy_dir_recursive(
 
         let is_symlink = from_path.is_symlink();
 
-        let canonical = match fs::canonicalize(&from_path) {
+        let resolved = fs::canonicalize(&from_path);
+        // Protect the original name even for a replaced link or unreadable entry.
+        if (is_symlink || resolved.is_err()) && is_private_worktree_path(&from_path, denied_paths) {
+            tally.protected += 1;
+            continue;
+        }
+        let canonical = match resolved {
             Ok(canonical) => canonical,
             Err(e) if is_symlink => {
                 return Err(ToolError::Execution(format!(
@@ -653,6 +669,10 @@ fn copy_dir_recursive(
         // through its target. Checked before the cycle guard so a denied target
         // does not consume a `visited` slot.
         if path_is_denied(&canonical, denied_paths) {
+            if is_private_worktree_path(&canonical, denied_paths) {
+                tally.protected += 1;
+                continue;
+            }
             info!(
                 entry = %from_path.display(),
                 target = %canonical.display(),
@@ -732,14 +752,11 @@ pub async fn execute_delete(
     // that entry directly is correctly refused: nothing on the denylist names
     // `<config_dir>` itself, so the downward check waved this through and
     // `secrets.vault` + the `data/` auth databases went with the tree.
-    if is_dir {
-        if let Some(protected) = contains_denied_descendant(&canonical, denied_paths) {
-            return Err(ToolError::InvalidArgs(format!(
-                "Access denied: {} contains a protected location ({})",
-                path.display(),
-                protected.display()
-            )));
-        }
+    if is_dir && contains_denied_descendant(&canonical, denied_paths).is_some() {
+        return Err(ToolError::InvalidArgs(format!(
+            "Access denied: {} contains a protected location",
+            path.display()
+        )));
     }
 
     let items_deleted = if is_symlink {
@@ -1092,6 +1109,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worktree_list_and_copy_hide_private_ref_names() {
+        use crate::projects::{ProjectStore, Reservation};
+        use aleph_protocol::worktrees::{OperationId, ProjectId};
+
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let common = root.join(".git");
+        let refs = common.join("refs/heads/task");
+        fs::create_dir_all(&refs).unwrap();
+        fs::write(refs.join("private-branch"), "private").unwrap();
+        fs::write(refs.join("shared"), "shared").unwrap();
+        let store = ProjectStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        store.create_schema().unwrap();
+        let project = {
+            // Both writes replace the process-wide roster, even for an in-memory store.
+            let _guard = crate::projects::roster::TEST_GUARD
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let project = store.create("refs", Some("alice"), Some(&root)).unwrap();
+            store.add_member(&project.id, "bob").unwrap();
+            project
+        };
+        store
+            .reserve_worktree(&Reservation {
+                project_id: ProjectId(project.id),
+                creator_id: "alice".into(),
+                operation_id: OperationId("refs".into()),
+                title: "private".into(),
+                description: None,
+                repository: common.display().to_string(),
+                path: root.join("private").display().to_string(),
+                branch: "refs/heads/task/private-branch".into(),
+                base_ref: "HEAD".into(),
+                base_commit: "a".repeat(40),
+                merge_target: None,
+            })
+            .unwrap();
+        for (actor, allowed) in [("alice", true), ("bob", false)] {
+            let policy = super::super::path_utils::denied_paths_for(Some(&store), Some(actor));
+            let listed = execute_list(&refs, &policy, None, None)
+                .await
+                .unwrap()
+                .files
+                .unwrap();
+            assert!(listed.iter().any(|file| file.name == "shared"));
+            assert_eq!(
+                listed.iter().any(|file| file.name == "private-branch"),
+                allowed
+            );
+            let destination = root.join(actor);
+            let copy = execute_copy(&refs, &destination, true, &policy, None)
+                .await
+                .unwrap();
+            assert!(destination.join("shared").exists());
+            assert_eq!(destination.join("private-branch").exists(), allowed);
+            assert_eq!(copy.message.contains("PARTIAL COPY"), !allowed);
+            assert!(!copy.message.contains("private-branch"));
+            assert!(copy.files.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn worktree_parent_refusals_hide_checkout_and_lock_names() {
+        let root = tempdir().unwrap();
+        let id = "6f57ed20-1234-4abc-88dd-0123456789ab";
+        for (parent, child) in [
+            (".git", format!("aleph-{id}.lock")),
+            (".worktrees", "private-name-6f57ed20".into()),
+        ] {
+            let directory = root.path().join(parent);
+            fs::create_dir(&directory).unwrap();
+            let private = directory.join(child);
+            fs::write(&private, "private").unwrap();
+            let denied = [DeniedPath::literal(private.to_string_lossy())];
+            let destination = root.path().join("moved");
+            for result in [
+                execute_move(&directory, &destination, false, &denied, None).await,
+                execute_delete(&directory, &denied, None).await,
+            ] {
+                let ToolError::InvalidArgs(message) = result.unwrap_err() else {
+                    panic!("expected a protected directory refusal");
+                };
+                assert_eq!(
+                    message,
+                    format!(
+                        "Access denied: {} contains a protected location",
+                        directory.display()
+                    )
+                );
+            }
+            assert!(private.exists());
+            assert!(!destination.exists());
+        }
+    }
+
+    #[tokio::test]
     async fn delete_refuses_parent_holding_protected_entry() {
         let root = tempdir().unwrap();
         let config = root.path().join("aleph");
@@ -1103,10 +1216,8 @@ mod tests {
         let err = execute_delete(&config, &denied, None)
             .await
             .expect_err("deleting the parent of a protected entry must be refused");
-        assert!(
-            err.to_string().contains("secrets.vault"),
-            "refusal must name the protected location, got: {err}"
-        );
+        assert!(err.to_string().contains("contains a protected location"));
+        assert!(!err.to_string().contains("secrets.vault"));
         assert!(vault.exists(), "the protected leaf must survive");
     }
 
@@ -1123,10 +1234,8 @@ mod tests {
         let err = execute_move(&config, &dest, false, &denied, None)
             .await
             .expect_err("relocating the parent of a protected entry must be refused");
-        assert!(
-            err.to_string().contains("secrets.vault"),
-            "refusal must name the protected location, got: {err}"
-        );
+        assert!(err.to_string().contains("contains a protected location"));
+        assert!(!err.to_string().contains("secrets.vault"));
         assert!(vault.exists(), "the protected leaf must stay put");
         assert!(!dest.exists(), "the tree must not be relocated");
     }

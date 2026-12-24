@@ -49,7 +49,8 @@ use tracing::info;
 
 use super::edit_match::{apply_ranges, locate, locate_lines, LocateResult};
 use super::path_utils::{
-    check_and_resolve_path, get_denied_paths, resolve_for_removal, DeniedPath,
+    check_and_resolve_path, current_denied_paths, resolve_for_removal, static_denied_paths,
+    DeniedPath,
 };
 use super::text::is_binary;
 use crate::builtin_tools::error::ToolError;
@@ -179,7 +180,7 @@ make several coordinated edits at once."#;
     #[must_use]
     pub fn new() -> Self {
         Self {
-            denied_paths: get_denied_paths(),
+            denied_paths: static_denied_paths(),
             tool_context_handle: None,
         }
     }
@@ -718,7 +719,12 @@ make several coordinated edits at once."#;
                 "absolute path `{path}` is not allowed; apply_patch requires relative paths"
             ));
         }
-        resolver(Path::new(path), &self.denied_paths, output_dir).map_err(|e| e.to_string())
+        resolver(
+            Path::new(path),
+            &current_denied_paths(&self.denied_paths),
+            output_dir,
+        )
+        .map_err(|e| e.to_string())
     }
 }
 

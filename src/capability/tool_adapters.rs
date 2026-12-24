@@ -21,6 +21,7 @@ use crate::tools::descriptor::{ReplayPolicy, ToolCapabilityDescriptor, ToolKind,
 use crate::tools::registry::{RegistrationHandle, ToolHandlerRegistry};
 use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolOutput};
 use aleph_protocol::capability::{PtyInvokeParams, PtySpawnParams, PtyToolParams, UiInvokeParams};
+use aleph_protocol::worktrees::WorktreeId;
 use async_trait::async_trait;
 use base64::Engine;
 use schemars::schema_for;
@@ -321,8 +322,12 @@ impl TerminalCapabilitySource {
         params: aleph_protocol::capability::PtyInvokeParams,
         cancel: CancellationToken,
     ) -> Result<Value, CapabilityDispatchError> {
-        let owned = crate::gateway::handlers::pty::capture_owned_session(&params.session_id, self)
-            .map_err(|error| self.map_owned_error(error, &params.session_id))?;
+        let owned = crate::gateway::handlers::pty::capture_owned_session(
+            &params.session_id,
+            params.worktree_id.as_ref(),
+            self,
+        )
+        .map_err(|error| self.map_owned_error(error, &params.session_id))?;
         self.invoke_params_with_owner(params, cancel, owned).await
     }
 
@@ -351,7 +356,9 @@ impl TerminalCapabilitySource {
         params
             .validate()
             .map_err(|error| CapabilityDispatchError::InvalidInput(error.into()))?;
-        if owned.session_id() != params.session_id {
+        if owned.session_id() != params.session_id
+            || owned.worktree_id() != params.worktree_id.as_ref()
+        {
             return Err(CapabilityDispatchError::NotFound(CapabilityId {
                 namespace: "aleph/terminal".into(),
                 name: format!("session-{}", params.session_id),
@@ -377,8 +384,12 @@ impl TerminalCapabilitySource {
             .ok_or(CapabilityDispatchError::Unavailable)?;
         let generation = owned.generation();
         let session_id = params.session_id;
-        let current = crate::gateway::handlers::pty::capture_owned_session(&session_id, self)
-            .map_err(|error| self.map_owned_error(error, &session_id))?;
+        let current = crate::gateway::handlers::pty::capture_owned_session(
+            &session_id,
+            params.worktree_id.as_ref(),
+            self,
+        )
+        .map_err(|error| self.map_owned_error(error, &session_id))?;
         if !owned.provider_matches(&manager.provider_handle(), current.generation()) {
             return Err(CapabilityDispatchError::Unavailable);
         }
@@ -429,6 +440,15 @@ impl TerminalCapabilitySource {
             .invoke(generation, session_id, request, cancel)
             .await
             .map_err(map_provider_error)?;
+        if params.worktree_id.is_some()
+            && matches!(
+                &reply,
+                ProviderReply::Snapshot(_) | ProviderReply::History(_)
+            )
+        {
+            crate::gateway::handlers::pty::terminal_actor(params.worktree_id.as_ref())
+                .map_err(map_pty_error)?;
+        }
         let result = match reply {
             ProviderReply::Snapshot(snapshot) => serde_json::to_value(snapshot),
             ProviderReply::History(history) => serde_json::to_value(history),
@@ -451,15 +471,7 @@ impl TerminalCapabilitySource {
         owned: Option<crate::gateway::handlers::pty::OwnedPtySession>,
     ) -> Result<Value, CapabilityInvocationError> {
         if let Some(owned) = &owned {
-            let session_id = match &params {
-                PtyToolParams::Input { session_id, .. }
-                | PtyToolParams::Attach { session_id }
-                | PtyToolParams::History { session_id, .. }
-                | PtyToolParams::Resize { session_id, .. }
-                | PtyToolParams::Close { session_id } => Some(session_id),
-                PtyToolParams::Spawn { .. } | PtyToolParams::List {} => None,
-            };
-            if let Some(session_id) = session_id {
+            if let Some(session_id) = params.session_id() {
                 if session_id != owned.session_id() {
                     return Err(CapabilityInvocationError::Handler(
                         CapabilityDispatchError::NotFound(CapabilityId {
@@ -486,75 +498,39 @@ impl TerminalCapabilitySource {
         params: PtyToolParams,
         cancel: CancellationToken,
     ) -> Result<Value, CapabilityDispatchError> {
-        match params {
-            PtyToolParams::Spawn { params } => self.invoke_spawn(params, cancel).await,
-            PtyToolParams::List {} => self.invoke_list().await,
+        use aleph_protocol::capability::PtyOperation;
+        let (session_id, operation) = match params {
+            PtyToolParams::Spawn { params } => return self.invoke_spawn(params, cancel).await,
+            PtyToolParams::List { worktree_id } => {
+                return self.invoke_list(worktree_id.as_ref()).await
+            }
             PtyToolParams::Input {
                 session_id,
                 data,
                 base64,
-            } => {
-                self.invoke_params(
-                    PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Input { data, base64 },
-                    },
-                    cancel,
-                )
-                .await
-            }
+            } => (session_id, PtyOperation::Input { data, base64 }),
             PtyToolParams::History {
                 session_id,
                 before,
                 limit,
-            } => {
-                self.invoke_params(
-                    aleph_protocol::capability::PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::History {
-                            before,
-                            limit,
-                        },
-                    },
-                    cancel,
-                )
-                .await
-            }
-            PtyToolParams::Attach { session_id } => {
-                self.invoke_params(
-                    PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Attach,
-                    },
-                    cancel,
-                )
-                .await
-            }
+            } => (session_id, PtyOperation::History { before, limit }),
+            PtyToolParams::Attach { session_id } => (session_id, PtyOperation::Attach),
             PtyToolParams::Resize {
                 session_id,
                 rows,
                 cols,
-            } => {
-                self.invoke_params(
-                    PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Resize { rows, cols },
-                    },
-                    cancel,
-                )
-                .await
-            }
-            PtyToolParams::Close { session_id } => {
-                self.invoke_params(
-                    PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Close,
-                    },
-                    cancel,
-                )
-                .await
-            }
-        }
+            } => (session_id, PtyOperation::Resize { rows, cols }),
+            PtyToolParams::Close { session_id } => (session_id, PtyOperation::Close),
+        };
+        self.invoke_params(
+            PtyInvokeParams {
+                worktree_id: None,
+                session_id,
+                operation,
+            },
+            cancel,
+        )
+        .await
     }
 
     fn validate_spawn(
@@ -587,21 +563,40 @@ impl TerminalCapabilitySource {
         let cfg = self.config.read().await;
         let terminal: TerminalConfig = cfg.effective_terminal();
         Self::check_spawn_enabled(&terminal)?;
-        let roots = crate::gateway::pty::workspace_roots(&cfg.agents.defaults);
-        let cwd = crate::gateway::pty::jail::resolve_spawn_cwd(params.cwd.as_deref(), &roots)
-            .map_err(CapabilityDispatchError::InvalidInput)?;
-        let actor = super::special_dispatch::DOMAIN_TOOL_CALL
-            .try_with(|call| call.owner_actor.clone())
-            .unwrap_or_else(|_| crate::gateway::visibility::ambient_actor());
+        let actor = crate::gateway::handlers::pty::terminal_actor(params.worktree_id.as_ref())
+            .map_err(map_pty_error)?;
         let mut params = params;
-        params.cwd = Some(crate::utils::paths::display_string(&cwd));
+        if params.worktree_id.is_some() {
+            if params.cwd.is_some() {
+                return Err(CapabilityDispatchError::InvalidInput(
+                    "worktree terminals use the task directory".into(),
+                ));
+            }
+        } else {
+            let roots = crate::gateway::pty::workspace_roots(&cfg.agents.defaults);
+            let cwd = crate::gateway::pty::jail::resolve_spawn_cwd(params.cwd.as_deref(), &roots)
+                .map_err(CapabilityDispatchError::InvalidInput)?;
+            if let Some(store) = crate::projects::ProjectStore::opened() {
+                if store
+                    .private_worktree_records(None)
+                    .map_err(|_| CapabilityDispatchError::Unavailable)?
+                    .iter()
+                    .any(|[_, path, _, _]| cwd.starts_with(path))
+                {
+                    return Err(CapabilityDispatchError::InvalidInput(
+                        "worktree terminals require worktree_id".into(),
+                    ));
+                }
+            }
+            params.cwd = Some(crate::utils::paths::display_string(&cwd));
+        }
+        drop(cfg);
         aleph_protocol::terminal_provider::validate_spawn_params(&params)
             .map_err(|error| CapabilityDispatchError::InvalidInput(error.into()))?;
         let manager = self
             .manager
             .get()
             .ok_or(CapabilityDispatchError::Unavailable)?;
-        drop(cfg);
         let call = TERMINAL_SOURCE_CALL
             .try_with(Arc::clone)
             .map_err(|_| CapabilityDispatchError::Unavailable)?;
@@ -622,19 +617,17 @@ impl TerminalCapabilitySource {
         }
     }
 
-    async fn invoke_list(&self) -> Result<Value, CapabilityDispatchError> {
-        let actor = super::special_dispatch::DOMAIN_TOOL_CALL
-            .try_with(|call| call.owner_actor.clone())
-            .unwrap_or_else(|_| crate::gateway::visibility::ambient_actor());
-        let sessions = self
-            .manager
-            .get()
-            .map_or_else(Vec::new, |manager| manager.list(actor.as_deref()));
-        serde_json::to_value(aleph_protocol::pty::PtyListResponse {
-            sessions,
-            appearance: None,
-        })
-        .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
+    async fn invoke_list(
+        &self,
+        worktree_id: Option<&WorktreeId>,
+    ) -> Result<Value, CapabilityDispatchError> {
+        let actor =
+            crate::gateway::handlers::pty::terminal_actor(worktree_id).map_err(map_pty_error)?;
+        let listing = self.manager.get().map_or_else(Default::default, |manager| {
+            manager.list(actor.as_deref(), worktree_id)
+        });
+        serde_json::to_value(listing)
+            .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
 
     pub(crate) async fn invoke_tool(&self, input: Value) -> Result<ToolOutput, ToolError> {
@@ -643,7 +636,7 @@ impl TerminalCapabilitySource {
                 name: "terminal_capability".into(),
                 cause: error.to_string(),
             })?;
-        if !matches!(params, PtyToolParams::List {}) {
+        if !matches!(params, PtyToolParams::List { worktree_id: None }) {
             return Err(ToolError::PermissionDenied {
                 name: "terminal_capability".into(),
                 reason: "Human terminal sessions are reserved for the operator. Use an advertised interactive bash job instead.".into(),
@@ -724,15 +717,15 @@ impl CapabilityHandler for TerminalCapabilitySource {
     ) -> Result<Value, CapabilityDispatchError> {
         TERMINAL_SOURCE_CALL
             .scope(Arc::new(call), async {
-                match serde_json::from_value::<PtyToolParams>(input.clone()) {
-                    Ok(params) => self.invoke_tool_params(params, cancel).await,
-                    Err(_) => {
-                        let params =
-                            serde_json::from_value::<PtyInvokeParams>(input).map_err(|error| {
-                                CapabilityDispatchError::InvalidInput(error.to_string())
-                            })?;
-                        self.invoke_params(params, cancel).await
-                    }
+                let invalid = |error: serde_json::Error| {
+                    CapabilityDispatchError::InvalidInput(error.to_string())
+                };
+                if input.get("operation").is_some_and(Value::is_string) {
+                    self.invoke_tool_params(serde_json::from_value(input).map_err(invalid)?, cancel)
+                        .await
+                } else {
+                    self.invoke_params(serde_json::from_value(input).map_err(invalid)?, cancel)
+                        .await
                 }
             })
             .await

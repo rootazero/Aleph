@@ -143,7 +143,8 @@ impl ShellLifecycle {
                 .map_err(|_| denied())?
                 .take()
                 .ok_or_else(denied)?;
-            let remaining = self.remaining(std::time::Duration::from_millis(250));
+            let remaining = self
+                .remaining(aleph_sandbox_provider_ipc::workspace_fd::SPAWN_CONFIRMATION_TIMEOUT);
             let expires = std::time::Instant::now() + remaining;
             if !aleph_sandbox_provider_ipc::workspace_fd::request_spawn(&mut endpoint, remaining) {
                 return Err(denied());

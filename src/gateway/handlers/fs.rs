@@ -256,6 +256,7 @@ pub async fn handle_list_dir(request: JsonRpcRequest, config: SharedConfig) -> J
         }
     };
 
+    let denied = crate::builtin_tools::file_ops::get_denied_paths();
     let mut entries: Vec<serde_json::Value> = Vec::with_capacity(64);
     loop {
         let entry = match read.next_entry().await {
@@ -275,6 +276,9 @@ pub async fn handle_list_dir(request: JsonRpcRequest, config: SharedConfig) -> J
             continue;
         }
         let full = entry.path();
+        if crate::builtin_tools::file_ops::path_is_denied(&full, &denied) {
+            continue;
+        }
         // `file_type()` reports the LINK itself, not its target, so a
         // symlinked directory used to be listed as a file and the picker
         // offered it as one. Resolve the link and classify the TARGET —
@@ -286,9 +290,10 @@ pub async fn handle_list_dir(request: JsonRpcRequest, config: SharedConfig) -> J
         let is_dir = if file_type.as_ref().is_some_and(|t| t.is_symlink()) {
             match tokio::fs::canonicalize(&full).await {
                 Ok(target) => {
-                    roots.iter().any(|root| target.starts_with(root))
-                        && refuse_if_denied(&target).is_ok()
-                        && target.is_dir()
+                    if crate::builtin_tools::file_ops::path_is_denied(&target, &denied) {
+                        continue;
+                    }
+                    roots.iter().any(|root| target.starts_with(root)) && target.is_dir()
                 }
                 Err(_) => false,
             }

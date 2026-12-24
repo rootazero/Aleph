@@ -731,7 +731,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // callers allowed to choose one. Never derive a grant from tool input.
         let turn = match crate::projects::current_binding() {
             Some(binding)
-                if super::super::turn_mode::is_human_turn(request)
+                if !request
+                    .metadata
+                    .contains_key(crate::projects::binding::WORKTREE_SESSION)
+                    && super::super::turn_mode::is_human_turn(request)
                     && request
                         .metadata
                         .contains_key(crate::projects::DIRECTORY_KEY)
@@ -854,7 +857,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 turn.clone(),
                 super::with_workspace_context(next, cwd, Some(binding), Box::pin(skills)),
             )
-            .await
+            .await?
         }
         .await;
         let Some(close) = turn.and_then(|turn| turn.take_closer()) else {
@@ -1638,6 +1641,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 self.config.truncate_tool_descriptions,
                 deferred.clone(),
                 self.tool_health.clone(),
+            )
+            .with_caller_loopback(
+                request
+                    .metadata
+                    .get("caller_is_loopback")
+                    .is_some_and(|v| v == "true"),
             )
             .with_user_grant(super::super::LiveUserTurn::grant(request))
             .with_session_mode(session_mode)

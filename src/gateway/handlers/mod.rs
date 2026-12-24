@@ -123,6 +123,7 @@ pub mod security_config;
 pub mod services;
 pub mod session;
 pub mod workbench;
+pub mod worktrees;
 
 pub mod coordination;
 pub mod dreaming;
@@ -426,6 +427,7 @@ impl HandlerRegistry {
         let mut registry: HandlerRegistry = Self::empty();
 
         // Register built-in handlers
+        worktrees::register(&mut registry);
         registry.register("health", health::handle);
         registry.register("echo", echo::handle);
         registry.register("version", version::handle);

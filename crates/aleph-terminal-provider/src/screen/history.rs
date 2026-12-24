@@ -4,7 +4,7 @@ use aleph_protocol::pty::{
     PtyHistoryError, PtyHistoryRequest, PtyHistoryResponse, PtyHistoryRow, PTY_HISTORY_MAX_BYTES,
 };
 
-use super::{convert, diff::row_runs, Screen};
+use super::{diff::row_runs, Screen};
 
 impl Screen {
     pub fn history(
@@ -46,7 +46,7 @@ impl Screen {
             let index = oldest + offset as u64;
             let row = PtyHistoryRow {
                 index: index.to_string(),
-                runs: row_runs(&ring[offset]).iter().map(convert::run).collect(),
+                runs: row_runs(&ring[offset]),
             };
             let older_before = (index > oldest).then(|| index.to_string());
             let envelope = PtyHistoryResponse {

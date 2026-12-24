@@ -105,6 +105,13 @@ where
         pub message_id: Option<String>,
     }
 
+    if !alephcore::gateway::handlers::agent::valid_worktree_hint(&request) {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Invalid worktree session",
+        );
+    }
     let retry = match alephcore::gateway::handlers::chat::retry_message_id(request.params.as_ref())
     {
         Ok(retry) => retry,
@@ -356,6 +363,13 @@ where
 
     #[cfg(feature = "handoff-bench")]
     let install_timer = alephcore::gateway::handlers::chat::chat_send_timer();
+    if !alephcore::gateway::handlers::agent::valid_worktree_hint(&request) {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Invalid worktree session",
+        );
+    }
     let catalog = request
         .params
         .as_ref()
@@ -872,7 +886,7 @@ mod tests {
         let bus = Arc::new(GatewayEventBus::new());
         let router = Arc::new(AgentRouter::new());
         let runs = Arc::new(
-            AgentRunManager::new(router, bus.clone(), agents.clone(), engine.clone())
+            AgentRunManager::new(router.clone(), bus.clone(), agents.clone(), engine.clone())
                 .with_session_store(sessions.clone()),
         );
         let request =
@@ -899,6 +913,33 @@ mod tests {
                     (None, tasks.clone()),
                 )
             };
+            // Both production entry points must reject forged hints before
+            // routing, creating a session, or registering a run.
+            for field in ["worktree_id", "worktree_root", "worktree_session"] {
+                let mut params = json!({"session_key":"agent:main:ordinary", "input":"hello"});
+                params[field] = json!("forged");
+                let run = handle_run_with_engine(
+                    request("agent.run", params.clone()),
+                    engine.clone(),
+                    bus.clone(),
+                    router.clone(),
+                    agents.clone(),
+                    Arc::new(tokio::sync::RwLock::new(Default::default())),
+                    None,
+                    sessions.clone(),
+                    None,
+                )
+                .await;
+                let chat = dispatch(params).await;
+                for response in [run, chat] {
+                    assert_eq!(response.error.unwrap().message, "Invalid worktree session");
+                }
+            }
+            assert!(sessions
+                .list_sessions(Default::default())
+                .await
+                .unwrap()
+                .is_empty());
             for params in [
                 json!({"message":"hi", "independent_chat":true,
                     "model_override":{"kind":"qualified","provider":"missing","model":"removed"}}),

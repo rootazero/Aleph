@@ -2,6 +2,16 @@
 
 本文件描述当前终端能力。原先的 herdr 风格运行时 agent 探测、状态仲裁、观察工具和 agent 面板已经移除；历史设计与实现记录保留在 `docs/superpowers/` 中，不再作为现行架构契约。
 
+## 工作树终端
+
+`interfaces/panel/modules/Terminal.tsx` 在开发任务中携带工作树身份。`src/gateway/handlers/pty.rs` 校验当前主体与会话归属，启动目录由 Core 按绑定解析。切换任务时释放原订阅，返回时重新附加。终端内 `cd` 不会改写所属任务。撤权后拒绝附加和输入，Core 重启后按实际存活状态展示。普通终端保持原有语义。交互式 shell 仍受操作系统账号权限约束。
+
+运行 `python3 qa/worktrees/dual.py --case pty`，由 `qa/worktrees/dual.py` 在同一 Core 上验证 Desktop IPC 与配对 WSS 的目录、标记、切换、撤权和退出状态。共享界面及截图见[开发任务与双端验证](DESKTOP_SHELL.md#开发任务与双端验证)。
+
+## 终端 Provider 的 Rust 接口迁移
+
+`aleph-terminal-provider` 的屏幕差量和完整快照直接使用 `aleph_protocol::pty` 中的行、样式段和补丁类型。`screen::convert` 已移除。Rust 调用方可直接使用 `screen.full_patch()`，原来调用 `convert::run`、`convert::colour` 的位置直接传递样式段和颜色。`StyleRun.attrs` 使用 `PtyAttrs`，从网格单元格的 `Attrs` 转换时写 `PtyAttrs(cell.attrs.0)`，构造粗体写 `PtyAttrs(PtyAttrs::BOLD)`。原来的 `convert::patch(&patch)` 如需保留源对象，可用 `patch.clone()`。此变更要求使用上述接口的 Rust 调用方更新源码。Desktop IPC、Gateway 和 Provider 的线上消息格式保持不变。
+
 ## 作业与会话 / Jobs and sessions
 
 | 入口 / Surface | 标识和归属 / Identity and ownership |

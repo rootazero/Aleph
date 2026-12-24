@@ -63,3 +63,71 @@ impl BrowserCapabilitySource {
         )
     }
 }
+
+impl BrowserCapabilitySource {
+    /// Only the verified snapshot supplies the profile identity. The viewer
+    /// never accepts a client-selected profile or a browser debugging endpoint.
+    pub(crate) async fn preview(
+        &self,
+        tree: &aleph_protocol::worktrees::WorktreeSnapshot,
+        managed: Option<(uuid::Uuid, u16)>,
+        operation: aleph_protocol::browser_workspace::WorkspaceRequest,
+    ) -> Result<
+        aleph_protocol::browser_workspace::WorkspaceReply,
+        aleph_protocol::worktrees::WorktreeError,
+    > {
+        self.preview_with_dispatch(tree, managed, None, operation, &mut None)
+            .await
+    }
+
+    fn preview_scope(
+        tree: &aleph_protocol::worktrees::WorktreeSnapshot,
+    ) -> Result<[u8; 32], aleph_protocol::worktrees::WorktreeError> {
+        use aleph_protocol::worktrees::WorktreeError;
+        let identity = serde_json::to_vec(&(&tree.creator_id, &tree.project_id, &tree.id))
+            .map_err(|_| WorktreeError::Storage)?;
+        Ok(Sha256::digest(identity).into())
+    }
+
+    pub(crate) async fn preview_with_dispatch(
+        &self,
+        tree: &aleph_protocol::worktrees::WorktreeSnapshot,
+        managed: Option<(uuid::Uuid, u16)>,
+        manual_group: Option<uuid::Uuid>,
+        operation: aleph_protocol::browser_workspace::WorkspaceRequest,
+        provider_generation: &mut Option<u64>,
+    ) -> Result<
+        aleph_protocol::browser_workspace::WorkspaceReply,
+        aleph_protocol::worktrees::WorktreeError,
+    > {
+        let managed = managed.map(|(id, port)| aleph_browser_provider_ipc::ManagedPreview {
+            process_id: *id.as_bytes(),
+            port,
+        });
+        self.runtime
+            .worktree_viewer(
+                aleph_browser_provider_ipc::Request::WorktreePreview {
+                    scope: Self::preview_scope(tree)?,
+                    manual_group: manual_group.map(|id| *id.as_bytes()),
+                    managed,
+                    operation,
+                },
+                provider_generation,
+            )
+            .await
+    }
+
+    pub(crate) async fn revoke_preview(
+        &self,
+        tree: &aleph_protocol::worktrees::WorktreeSnapshot,
+        id: uuid::Uuid,
+        generation: u64,
+    ) -> bool {
+        let Ok(scope) = Self::preview_scope(tree) else {
+            return false;
+        };
+        self.runtime
+            .revoke_worktree_preview(generation, scope, *id.as_bytes())
+            .await
+    }
+}

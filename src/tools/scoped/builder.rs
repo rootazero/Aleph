@@ -91,6 +91,7 @@ impl ScopedToolService {
             approval_requester: None,
             config_approval_requester: None,
             turn_context: None,
+            caller_is_loopback: false,
             user_grant: None,
             workflow_parent: None,
             desktop_invocation: None,
@@ -341,6 +342,11 @@ impl ScopedToolService {
     /// the originating channel.
     pub fn with_turn_context(mut self, ctx: crate::tools::turn_context::TurnContext) -> Self {
         self.turn_context = Some(ctx);
+        self
+    }
+
+    pub(crate) fn with_caller_loopback(mut self, loopback: bool) -> Self {
+        self.caller_is_loopback = loopback;
         self
     }
 

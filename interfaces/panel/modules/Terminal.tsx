@@ -15,7 +15,7 @@ type History = { loading: boolean; page: { rows: { index: string; text: string }
 type Appearance = { font_family: string; font_size_px: number };
 type TerminalView = {
   tabs: Tab[]; appearance: Appearance | null; selected: string | null; screen: Screen | null;
-  connected: boolean; covered: boolean;
+  connected: boolean; covered: boolean; exited: boolean;
   stopped: boolean; mutation_pending: boolean; error: string | null; history: History | null;
 };
 type Request = { serial: number; method: string; params: Record<string, unknown> };
@@ -61,12 +61,18 @@ function textStyle(run: Run, foregroundDefault: string, backgroundDefault: strin
 
 const NON_BREAKING_SPACE = "\u00a0";
 
-export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Translator; setSidebarContent?: SetWorkbenchSidebarContent }) {
+export function Terminal(props: { selections?: Map<string, string>; worktreeId?: () => string; density?: () => Density; sdk: PanelSdk; t: Translator; setSidebarContent?: SetWorkbenchSidebarContent }) {
   const sdk = props.sdk;
   const { t } = props;
   const foreground = () => token("foreground");
   const background = () => token("background");
-  const model = new TerminalModel();
+  let worktreeId = props.worktreeId?.();
+  const selections = props.selections ?? new Map<string, string>();
+  let model = new TerminalModel();
+  if (worktreeId !== undefined) model.bindWorktree(worktreeId);
+  const scope = () => worktreeId === undefined ? {} : { worktree_id: worktreeId };
+  const current = (owner: TerminalModel) => !disposed && sdk.active() && owner === model &&
+    props.worktreeId?.() === worktreeId;
   const state = signal(model.view() as TerminalView);
   const inputError = messageSignal(props.t);
   const resizeError = signal(false);
@@ -90,7 +96,7 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
   let viewport: { width: number; height: number } | undefined;
   let lastSize = "";
   let queuedSize = "";
-  let resizing = false;
+  let resizing: TerminalModel | undefined;
   let resizeFailure: { target: Target; size: string; attempts: number } | undefined;
   let writeQueue: { target: Target; tail: Promise<void> } | undefined;
 
@@ -119,10 +125,11 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
     resizeTimer = setTimeout(async () => {
       queuedSize = "";
       if (!sameTarget(target)) return;
-      resizing = true;
+      const owner = model;
+      resizing = owner;
       try {
         await sdk.invoke("pty.resize", {
-          session_id: target.session_id, rows, cols, idempotency_key: newIdempotencyKey(),
+          ...scope(), session_id: target.session_id, rows, cols, idempotency_key: newIdempotencyKey(),
         });
         if (sameTarget(target)) {
           lastSize = size;
@@ -136,8 +143,10 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
           resizeError.set(attempts >= 2);
         }
       } finally {
-        resizing = false;
-        if (!disposed) resize();
+        if (resizing === owner) {
+          resizing = undefined;
+          if (!disposed) resize();
+        }
       }
     }, 80);
   }
@@ -148,27 +157,47 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
     resize();
     if (focusRequested && view.screen && view.covered) {
       focusRequested = false;
-      setTimeout(() => { if (!disposed && state().screen && !state().history) inputRef?.focus(); }, 0);
+      const owner = model;
+      setTimeout(() => { if (current(owner) && state().screen && !state().history) inputRef?.focus(); }, 0);
     }
   }
 
   async function run(request: Request) {
+    const owner = model;
+    if (!current(owner)) return;
+    const task = worktreeId;
+    const mutation = request.method === "pty.spawn" || request.method === "pty.close";
     try {
       const params = request.method === "pty.list" ? request.params : {
         ...request.params, idempotency_key: newIdempotencyKey(),
       };
       const response = await sdk.invoke(request.method, params);
-      if (disposed || !sdk.active()) return;
-      model.complete(request.serial, response ?? null, null, Date.now());
+      if (!current(owner)) return;
+      // Reconciliation may select the first tab itself. Only restore if the user
+      // had no selection before this list (a new spawn can win the race).
+      const restore = request.method === "pty.list" && worktreeId !== undefined &&
+        selections.has(worktreeId) && !(model.view() as TerminalView).selected;
+      const listApplied = model.complete(request.serial, response ?? null, null, Date.now());
+      if (listApplied && worktreeId !== undefined) {
+        const selected = selections.get(worktreeId);
+        selections.delete(worktreeId);
+        if (restore && selected) model.select(selected);
+      }
     } catch (failure) {
-      if (disposed || !sdk.active()) return;
+      if (!current(owner)) return;
       model.complete(request.serial, null, String(failure), Date.now());
+    } finally {
+      // A replacement model may have listed this task before the old mutation settled.
+      if (mutation && owner !== model && task === worktreeId && current(model)) {
+        model.mutationSettled();
+        advance();
+      }
     }
     advance();
   }
 
   function advance() {
-    if (disposed || !sdk.active()) return;
+    if (!current(model)) return;
     clearTimeout(timer);
     let next = model.next(Date.now()) as (Request | { serial: number; observe: true } | { retry_at: number | null });
     if ("observe" in next) {
@@ -180,9 +209,20 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
     else if ("retry_at" in next && next.retry_at !== null) timer = setTimeout(advance, Math.max(0, next.retry_at - Date.now()));
   }
 
-  function connectionChanged(connection: ReturnType<PanelSdk["connection"]>) {
+  function connectionChanged(connection: ReturnType<PanelSdk["connection"]>, switched = false) {
     const live = connection.state === "connected";
-    if (live !== connected || connection.voice_binding !== connectionId) {
+    if (switched || live !== connected || connection.voice_binding !== connectionId) {
+      if (!switched && !props.selections) selections.clear();
+      if (switched || (worktreeId !== undefined && epoch > 0)) {
+        // Model serials restart at one. In-flight completions are fenced by instance as well as epoch.
+        model = new TerminalModel();
+        if (worktreeId !== undefined) model.bindWorktree(worktreeId);
+        clearTimeout(resizeTimer);
+        resizing = undefined;
+        queuedSize = lastSize = "";
+        resizeFailure = undefined;
+        resizeError.set(false);
+      }
       connectionId = connection.voice_binding;
       connected = live;
       epoch += 1;
@@ -203,7 +243,17 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
   const stopWarning = sdk.on("connection.warning", receive);
   const stopConnection = sdk.subscribe(connectionChanged);
   connectionChanged(sdk.connection());
+  effect(() => {
+    const next = props.worktreeId?.();
+    if (next === worktreeId) return;
+    const selected = (model.view() as TerminalView).selected;
+    if (worktreeId !== undefined && selected) selections.set(worktreeId, selected);
+    worktreeId = next;
+    connectionChanged(sdk.connection(), true);
+  });
   cleanup(() => {
+    const selected = (model.view() as TerminalView).selected;
+    if (worktreeId && selected) selections.set(worktreeId, selected);
     disposed = true;
     stopPty();
     stopWarning();
@@ -227,7 +277,7 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
   }
 
   function sameTarget(target: Target) {
-    return !disposed && sdk.active() && equalTarget(model.inputTarget() as Target | null, target);
+    return current(model) && equalTarget(model.inputTarget() as Target | null, target);
   }
 
   function send(bytes: number[]) {
@@ -243,7 +293,7 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
       if (!sameTarget(target)) return;
       try {
         await sdk.invoke("pty.input", {
-          session_id: target.session_id, data, base64: true, idempotency_key: newIdempotencyKey(),
+          ...scope(), session_id: target.session_id, data, base64: true, idempotency_key: newIdempotencyKey(),
         });
       } catch {
         if (sameTarget(target)) inputError.set({ key: "operations.panel.terminal_input_could_not_be_sent", args: undefined });
@@ -278,15 +328,17 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
   }
 
   async function history(older = false) {
+    const owner = model;
+    if (!current(owner)) return;
     const read = model.openHistory(older) as { revision: number; params: Record<string, unknown> } | null;
     if (!read) return;
     publish();
     try {
       const response = await sdk.invoke("pty.history", read.params);
-      if (disposed || !sdk.active()) return;
+      if (!current(owner)) return;
       model.completeHistory(read.revision, response ?? null, null, null);
     } catch (failure) {
-      if (disposed || !sdk.active()) return;
+      if (!current(owner)) return;
       model.completeHistory(read.revision, null, String(failure), failure instanceof RpcError ? failure.code : null);
     }
     publish();
@@ -349,7 +401,7 @@ export function Terminal(props: { density?: () => Density; sdk: PanelSdk; t: Tra
       </If>
       <If when={!state().connected}><PanelStatus message={t("operations.panel.reconnecting")} /></If>
       <If when={state().connected && !state().selected && state().covered && !state().error}>
-        <PanelStatus message={t("operations.panel.no_terminal_sessions")} />
+        <PanelStatus message={state().exited ? t("operations.panel.terminal_exited") : t("operations.panel.no_terminal_sessions")} />
       </If>
       <View class={state().history ? "hidden" : `relative min-h-0 min-w-0 flex-1 overflow-hidden ${panelCard("inset")}`}
         accessibilityLabel={t("operations.panel.terminal_screen")} onPress={() => inputRef?.focus()}

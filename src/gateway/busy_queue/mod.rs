@@ -367,7 +367,15 @@ pub(crate) fn admit_live_directory(
     ) -> crate::scope::authority::FireAuthority,
 ) -> Result<(), &'static str> {
     use crate::gateway::fire_gate;
-    let authority = resolve(fire_gate::subject_for_session_row(row, &request.metadata));
+    // A task already has a durable owner before its first chat row is materialized.
+    let subject = if row.is_none()
+        && crate::projects::binding::worktree_session(&request.session_key).is_some()
+    {
+        fire_gate::subject_from_metadata(&request.metadata)
+    } else {
+        fire_gate::subject_for_session_row(row, &request.metadata)
+    };
+    let authority = resolve(subject);
     let granted = matches!(
         authority,
         crate::scope::authority::FireAuthority::Granted(_)
@@ -432,16 +440,47 @@ fn verify_directory(
         .get("caller_role")
         .map(String::as_str)
         .or(granted.then_some("operator"));
+    let task = crate::projects::binding::worktree_session(session_key);
     if !personal_key(session_key)
-        || row.is_none_or(is_room)
+        || row.map_or(task.is_none(), is_room)
         || !crate::gateway::caller_identity::caller_may_choose_directory_as(role, loopback)
         || (!granted && !loopback)
     {
         return Err("Session directory permission could not be verified.");
     }
-    let actual = workspace
-        .and_then(std::path::Path::to_str)
-        .and_then(|raw| checked_selection(raw).ok());
+    let actual = if let Some(key) = task {
+        // Queue workers have no ambient RPC principal. Use the fresh fire grant for
+        // private-path checks. Execution rechecks Git ownership before using it.
+        let refused = "Worktree session permission could not be verified.";
+        let actor = crate::scope::scope_from_metadata(metadata)
+            .filter(|_| granted)
+            .ok_or(refused)?
+            .owner_user_id;
+        let store = crate::projects::ProjectStore::shared();
+        let id = store
+            .session_worktree(&key)
+            .map_err(|_| refused)?
+            .ok_or(refused)?;
+        let tree = store.worktree(&id).map_err(|_| refused)?;
+        crate::projects::authz::authorize_worktree(
+            &actor,
+            &tree,
+            crate::projects::authz::WorktreeAction::Read,
+            &store,
+        )
+        .map_err(|_| refused)?;
+        let denied = crate::builtin_tools::file_ops::denied_paths_for(Some(&store), Some(&actor));
+        workspace
+            .and_then(|path| crate::projects::resolve_directory(path).ok())
+            .filter(|selection| {
+                selection.project_root == std::path::Path::new(&tree.path)
+                    && !crate::builtin_tools::file_ops::path_is_denied(&selection.cwd, &denied)
+            })
+    } else {
+        workspace
+            .and_then(std::path::Path::to_str)
+            .and_then(|raw| checked_selection(raw).ok())
+    };
     let valid = match binding.selection {
         Some(selected) => {
             binding.revision > 0

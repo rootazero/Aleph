@@ -44,11 +44,23 @@ pub struct FsScope {
     /// phrases tasks in its own paths) into the isolated checkout — mirroring
     /// the trusted root used for OS-sandboxed command execution.
     pub rebase: Option<(PathBuf, PathBuf)>,
+    pub(crate) task_session: Option<String>,
 }
 
 impl FsScope {
     /// Explicit selections share the command CWD. Unselected sessions keep
     /// the historical artifact directory, including legacy one-turn overrides.
+    pub(crate) fn for_task(mut self, key: String) -> Self {
+        self.task_session = Some(key);
+        self
+    }
+
+    pub(crate) fn outside_task(&self, canonical: &std::path::Path) -> bool {
+        self.task_session.is_some()
+            && (!canonical.starts_with(&self.base)
+                || self.base.canonicalize().as_ref().ok() != Some(&self.base))
+    }
+
     #[must_use]
     pub fn for_run(workspace: &std::path::Path, selected: bool) -> Self {
         Self::workspace(if selected {
@@ -61,7 +73,11 @@ impl FsScope {
     /// Resolve relative paths against this base without an absolute remap.
     #[must_use]
     pub const fn workspace(base: PathBuf) -> Self {
-        Self { base, rebase: None }
+        Self {
+            base,
+            rebase: None,
+            task_session: None,
+        }
     }
 
     /// Scope for a worktree-isolated agent: relative paths resolve at the
@@ -71,6 +87,7 @@ impl FsScope {
         Self {
             base: worktree_root.clone(),
             rebase: Some((repo_root, worktree_root)),
+            task_session: None,
         }
     }
 
@@ -206,5 +223,20 @@ mod tests {
     fn workspace_scope_has_no_rebase() {
         let scope = FsScope::workspace(PathBuf::from("/ws"));
         assert_eq!(scope.rebase_path(Path::new("/ws/file")), None);
+    }
+
+    #[test]
+    fn worktree_session_scope_refuses_parent_and_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let task = root.join("one");
+        std::fs::create_dir(&task).unwrap();
+        let files = FsScope::for_run(&task, true).for_task("first".into());
+        assert!(!files.outside_task(&task.join("file")));
+        assert!(files.outside_task(&root.join("file")));
+        assert!(files.outside_task(&root.join("two/file")));
+        assert!(!FsScope::workspace(task.clone()).outside_task(&root));
+        std::fs::remove_dir(&task).unwrap();
+        assert!(files.outside_task(&task.join("file")));
     }
 }

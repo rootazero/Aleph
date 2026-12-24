@@ -409,6 +409,14 @@ pub trait ExecutionAdapter: Send + Sync {
         Vec::new()
     }
 
+    /// Cancellation only signals writers. Adapters must prove all owned runs have drained.
+    async fn wait_for_worktree_runs(
+        &self,
+        _keys: &std::collections::HashSet<String>,
+    ) -> Result<(), SessionBusy> {
+        Err(SessionBusy)
+    }
+
     /// Running session keys and their revision, when captured together by the
     /// adapter. Adapters without a revision still supply their current keys.
     fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {

@@ -1440,6 +1440,38 @@ async fn panel_team_creation_replays_only_the_same_roster_for_a_bound_user() {
 }
 
 #[tokio::test]
+async fn worktree_changes_never_replay_a_gateway_response() {
+    let caller = peer("alice").snapshot().await.unwrap();
+    for method in ["worktrees.changes", "worktrees.diff"] {
+        let req =
+            JsonRpcRequest::with_id(method, Some(json!({"idempotency_key":"same"})), json!(1));
+        let plan = prepare(&req, &caller, true).unwrap();
+        assert_eq!(plan.lane, Lane::Query);
+        assert!(plan.key.is_none());
+    }
+}
+
+#[tokio::test]
+async fn worktree_mutations_reauthorize_at_core_even_with_a_gateway_key() {
+    let caller = peer("alice").snapshot().await.unwrap();
+    for method in [
+        "worktrees.create",
+        "worktrees.reconcile",
+        "worktrees.refresh",
+        "worktrees.rename",
+        "worktrees.sessions.create",
+        "worktrees.settings.set",
+    ] {
+        for params in [json!({}), json!({"idempotency_key":"same"})] {
+            let req = JsonRpcRequest::with_id(method, Some(params), json!(1));
+            let plan = prepare(&req, &caller, true).unwrap();
+            assert_eq!(plan.lane, Lane::Mutate);
+            assert!(plan.key.is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn research_updates_always_recheck_authority_before_command_replay() {
     let caller = peer("alice").snapshot().await.unwrap();
     for params in [

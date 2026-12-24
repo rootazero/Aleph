@@ -20,6 +20,10 @@
 //! top-level comma: an earlier scraper required the quote to sit right after
 //! the paren and saw 2 of the 4 topics once rustfmt wrapped the call.
 //!
+//! The PTY manager forwards the first argument of `self.publish_frame` to
+//! `TopicEvent::new`. For that producer the census checks each caller, so a
+//! new topic still needs a visibility classification.
+//!
 //! A first argument that is neither a literal nor a resolvable `&str`
 //! constant comes back as `topic: None` — "this scan cannot say", never "no
 //! topic". Each such producer is registered in [`COMPOSED_TOPICS`] with the
@@ -48,8 +52,7 @@ use crate::utils::source_scan::{
     code_keeping_literals, production_text, strip_visibility, ModuleDeclarations,
 };
 
-/// One `TopicEvent::new(<topic>, …)` call in the production half of a file
-/// under `src/`.
+/// One topic supplied to `TopicEvent::new` in production code under `src/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TopicProducer {
     /// Path relative to the crate root, `/`-separated (`src/gateway/…`).
@@ -198,15 +201,18 @@ impl<'a> Census<'a> {
     }
 }
 
-/// The first argument of every `TopicEvent::new(` call in `code`, trimmed and
-/// with interior whitespace runs collapsed to one space.
+/// The topic arguments reaching `TopicEvent::new(`, with `publish_frame`'s
+/// forwarded parameter expanded to its callers' arguments. Whitespace runs
+/// collapse to one space.
 ///
 /// Ends at the first top-level `,` (or the call's closing paren), tracking
 /// `()[]{}` depth and string literals, so a composed argument such as
 /// `format!("a.{}", b)` comes back whole rather than cut at its inner comma.
 pub(crate) fn topic_event_first_args(code: &str) -> Vec<String> {
+    const CALL: &str = "TopicEvent::new(";
     let mut out = Vec::new();
-    for seg in code.split("TopicEvent::new(").skip(1) {
+    for (start, _) in code.match_indices(CALL) {
+        let seg = &code[start + CALL.len()..];
         let mut depth = 0usize;
         let mut in_str = false;
         let mut escaped = false;
@@ -238,11 +244,81 @@ pub(crate) fn topic_event_first_args(code: &str) -> Vec<String> {
         }
         let Some(end) = end else { continue };
         let arg = seg[..end].split_whitespace().collect::<Vec<_>>().join(" ");
+        if arg == "topic" {
+            if let Some(args) = publish_frame_topics(code, start) {
+                out.extend(args);
+                continue;
+            }
+        }
         if !arg.is_empty() {
             out.push(arg);
         }
     }
     out
+}
+
+/// Expand only the direct `publish_frame(&self, topic, …)` forwarder in the
+/// enclosing impl. If the link cannot be established, keep the unresolved
+/// `topic` in the census so the visibility check fails closed.
+fn publish_frame_topics(code: &str, start: usize) -> Option<Vec<String>> {
+    use syn::spanned::Spanned;
+    use syn::visit::{self, Visit};
+
+    // Do not infer caller topics when a local pattern can shadow the parameter.
+    struct Shadow(bool);
+    impl<'ast> Visit<'ast> for Shadow {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.0 |= pat.ident == "topic";
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+
+    struct Callers<'a> {
+        code: &'a str,
+        args: Vec<String>,
+    }
+    impl<'ast> Visit<'ast> for Callers<'_> {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == "publish_frame"
+                && matches!(&*call.receiver, syn::Expr::Path(p) if p.path.is_ident("self"))
+            {
+                if let Some(arg) = call.args.first() {
+                    let text = &self.code[arg.span().byte_range()];
+                    self.args
+                        .push(text.split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+    }
+
+    let file = syn::parse_file(code).ok()?;
+    for item in file.items {
+        let syn::Item::Impl(block) = item else {
+            continue;
+        };
+        let forwards = block.items.iter().any(|item| {
+            let syn::ImplItem::Fn(method) = item else {
+                return false;
+            };
+            let mut shadow = Shadow(false);
+            shadow.visit_block(&method.block);
+            !shadow.0 && method.sig.ident == "publish_frame"
+                && method.block.span().byte_range().contains(&start)
+                && method.sig.receiver().is_some()
+                && matches!(method.sig.inputs.iter().nth(1), Some(syn::FnArg::Typed(arg))
+                    if matches!(&*arg.pat, syn::Pat::Ident(p) if p.ident == "topic" && p.mutability.is_none()))
+        });
+        if forwards {
+            let mut callers = Callers {
+                code,
+                args: Vec::new(),
+            };
+            callers.visit_item_impl(&block);
+            return (!callers.args.is_empty()).then_some(callers.args);
+        }
+    }
+    None
 }
 
 /// The payload of a plain `"…"` literal, or `None` for anything else.
@@ -536,6 +612,68 @@ mod tests {
     }
 
     #[test]
+    fn publish_frame_follows_only_calls_that_feed_the_topic_event() {
+        let code = r#"
+            impl Manager {
+                fn send(&self, other: &Bus) {
+                    self.publish_frame(
+                        PTY_SCREEN_TOPIC, id, data,
+                    );
+                    self.publish_frame(aleph_protocol::pty::PTY_EXIT_TOPIC, id, data);
+                    self.publish_frame(format!("new.{}", id), id, data);
+                    other.publish_frame(UNRELATED, data);
+                }
+                fn publish_frame(&self, topic: &'static str, id: &str, data: Value) {
+                    send(TopicEvent::new(topic, data));
+                }
+                fn unrelated(&self, topic: &str) {
+                    send(TopicEvent::new(topic, data));
+                }
+            }
+            impl Other {
+                fn send(&self) { self.publish_frame(UNRELATED, data); }
+            }
+        "#;
+        assert_eq!(
+            topic_event_first_args(code),
+            [
+                "PTY_SCREEN_TOPIC",
+                "aleph_protocol::pty::PTY_EXIT_TOPIC",
+                r#"format!("new.{}", id)"#,
+                "topic",
+            ]
+        );
+        let changed = code.replace("TopicEvent::new(topic,", "TopicEvent::new(OTHER,");
+        assert_eq!(topic_event_first_args(&changed), ["OTHER", "OTHER"]);
+    }
+
+    #[test]
+    fn worktree_publish_frame_shadowed_parameter_stays_unresolved() {
+        let code = r#"
+            impl Manager {
+                fn send(&self) { self.publish_frame(ALLOWED, data); }
+                fn publish_frame(&self, topic: &'static str, data: Value) {
+                    let topic = LOCAL;
+                    send(TopicEvent::new(topic, data));
+                }
+            }
+        "#;
+        assert_eq!(topic_event_first_args(code), ["topic"]);
+    }
+
+    #[test]
+    fn publish_frame_without_visible_callers_stays_unresolved() {
+        let code = r#"
+            impl Manager {
+                fn publish_frame(&self, topic: &'static str, data: Value) {
+                    send(TopicEvent::new(topic, data));
+                }
+            }
+        "#;
+        assert_eq!(topic_event_first_args(code), ["topic"]);
+    }
+
+    #[test]
     fn a_constant_resolves_through_its_qualifier_and_through_an_alias() {
         let mut consts = StrConsts::default();
         consts.absorb(
@@ -623,6 +761,7 @@ mod tests {
             ),
             ("src/cluster/enrollment.rs", "node.disconnected"),
             ("src/gateway/pty/manager.rs", "pty.screen"),
+            ("src/gateway/pty/manager.rs", "pty.exit"),
             ("src/gateway/subagent_tree_relay.rs", "run.subagent_tree"),
             (
                 "src/gateway/event_emitter/artifact_ping.rs",

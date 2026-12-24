@@ -12,6 +12,7 @@
     "retry_resize": "重试调整大小",
     "retry": "重试",
     "reconnecting": "正在重新连接…",
+    "terminal_exited": "终端已退出",
     "no_terminal_sessions": "没有终端会话",
     "terminal_screen": "终端屏幕",
     "terminal_input": "终端输入",

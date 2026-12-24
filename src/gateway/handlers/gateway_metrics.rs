@@ -136,7 +136,7 @@ async fn visible_running_keys(store: &dyn SessionStore, keys: Vec<String>) -> Ve
 /// per field, not one per handler.
 ///
 /// What genuinely IS load and stays process-wide for everyone:
-/// `global_in_use` / `global_total` / `per_agent_cap` / `waiting` and
+/// `global_in_use` / `global_total` / `per_agent_cap` / `per_group_cap` / `waiting` and
 /// `busy_queue.total_waiting`. A member seeing "6/8 slots in use" learns how
 /// busy the server is, not whose work it is doing — that is the gauge's entire
 /// purpose.
@@ -150,6 +150,7 @@ pub async fn handle_gateway_metrics_run_concurrency(
         global_in_use: snapshot.global_in_use,
         global_total: snapshot.global_total,
         per_agent_cap: snapshot.per_agent_cap,
+        per_group_cap: snapshot.per_group_cap,
         waiting: snapshot.waiting,
         per_agent: Some(
             snapshot
@@ -302,7 +303,8 @@ mod tests {
         let engine = serde_json::to_value(ConcurrencySnapshot {
             global_in_use: 1,
             global_total: 8,
-            per_agent_cap: 3,
+            per_agent_cap: 0,
+            per_group_cap: Some(3),
             waiting: 0,
             per_agent: vec![AgentSlotUsage {
                 agent_id: "main".to_string(),
@@ -313,7 +315,8 @@ mod tests {
         let wire = serde_json::to_value(aleph_protocol::RunConcurrency {
             global_in_use: 1,
             global_total: 8,
-            per_agent_cap: 3,
+            per_agent_cap: 0,
+            per_group_cap: Some(3),
             waiting: 0,
             per_agent: Some(vec![aleph_protocol::AgentSlotUsage {
                 agent_id: "main".to_string(),
@@ -534,9 +537,9 @@ mod tests {
         let result = resp.result.unwrap();
         assert_eq!(result["run_concurrency"]["global_total"], 8);
         assert_eq!(result["run_concurrency"]["global_in_use"], 0);
-        // Second-optimization fields: per-agent sub-cap, idle queue depth, and
-        // an empty per-agent breakdown when nothing is running.
-        assert_eq!(result["run_concurrency"]["per_agent_cap"], 3);
+        // The default group limit does not cap the agent's aggregate usage.
+        assert_eq!(result["run_concurrency"]["per_agent_cap"], 0);
+        assert_eq!(result["run_concurrency"]["per_group_cap"], 3);
         assert_eq!(result["run_concurrency"]["waiting"], 0);
         assert!(result["run_concurrency"]["per_agent"]
             .as_array()

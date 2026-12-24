@@ -327,12 +327,7 @@ impl Screen {
             // say that with `None` (see `published_clear`) and spells it
             // `Some("")` instead, so one client rule covers both: an empty
             // OR absent title means there is none.
-            //
-            // CURRENT values, not "changed" ones: this is the attach path,
-            // and a client that was not here for the change has to be told
-            // the level. `PtySession::attach_snapshot` reaches the wire by
-            // handing this straight to `convert::patch`, so these three
-            // lines are the whole of the snapshot wiring for these bits.
+            // A late client needs current values even after the diff was sent.
             cursor_visible: Some(self.state.cursor_visible),
             bracketed_paste: Some(self.state.bracketed_paste),
             cwd: self.state.cwd.clone(),

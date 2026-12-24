@@ -202,6 +202,29 @@ pub async fn handle_directory(
     if !visibility::session_visible(&meta) || !personal_key(&key) || is_room(&meta) {
         return visibility::not_found_response(request.id);
     }
+    if let Some(origin) = crate::projects::binding::worktree_session(&key) {
+        if params.action != Action::Inspect {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Worktree directory is fixed",
+            );
+        }
+        let Some(actor) = caller::current_session_control_user() else {
+            return visibility::not_found_response(request.id);
+        };
+        let service = crate::projects::worktrees::WorktreeService::new(
+            crate::projects::ProjectStore::shared(),
+        );
+        let Ok(Some(run)) = service.session_root(&actor, &origin).await else {
+            return visibility::not_found_response(request.id);
+        };
+        let binding = DirectoryBinding {
+            revision: run.revision,
+            selection: Some(run.selection),
+        };
+        return JsonRpcResponse::success(request.id, json!(display(&binding, None, true)));
+    }
     let Ok(binding) = read_directory(&meta) else {
         return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid stored directory");
     };
@@ -434,7 +457,8 @@ async fn switch_with_approval(
     const REFUSED: &str = "Directory switch was not approved. Use /cwd to select the directory.";
 
     let requester = requester.ok_or(REFUSED)?;
-    if !personal_key(key)
+    if crate::projects::binding::worktree_session(key).is_some()
+        || !personal_key(key)
         || crate::approval::current_call_identity().is_none()
         || !crate::tools::turn_context::current_turn_context()
             .is_some_and(|turn| turn.session_key == *key && !turn.unattended && !turn.side_question)

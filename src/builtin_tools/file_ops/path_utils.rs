@@ -153,6 +153,46 @@ pub(crate) fn protected_read_paths() -> Vec<PathBuf> {
 
 /// Return credential locations, privileged host paths, and operator globs.
 pub fn get_denied_paths() -> Vec<DeniedPath> {
+    current_denied_paths(&static_denied_paths()).into_owned()
+}
+
+/// Registries reuse tools across callers. Only the static floor belongs to the tool.
+pub(crate) fn current_denied_paths(base: &[DeniedPath]) -> std::borrow::Cow<'_, [DeniedPath]> {
+    let actor = crate::gateway::visibility::ambient_principal()
+        .or_else(crate::gateway::caller_identity::current_session_control_user);
+    with_private_worktrees(
+        base,
+        crate::projects::ProjectStore::opened(),
+        actor.as_deref(),
+    )
+}
+
+pub(crate) fn denied_paths_for(
+    store: Option<&crate::projects::ProjectStore>,
+    actor: Option<&str>,
+) -> Vec<DeniedPath> {
+    with_private_worktrees(&static_denied_paths(), store, actor).into_owned()
+}
+
+fn with_private_worktrees<'a>(
+    base: &'a [DeniedPath],
+    store: Option<&crate::projects::ProjectStore>,
+    actor: Option<&str>,
+) -> std::borrow::Cow<'a, [DeniedPath]> {
+    let mut denied = std::borrow::Cow::Borrowed(base);
+    if let Some(store) = store {
+        match store.private_worktree_paths(actor) {
+            Ok(paths) if paths.is_empty() => (),
+            Ok(paths) => denied
+                .to_mut()
+                .extend(paths.into_iter().map(DeniedPath::private_worktree)),
+            Err(_) => denied.to_mut().push(DeniedPath::operator_spelled("**")),
+        }
+    }
+    denied
+}
+
+pub(crate) fn static_denied_paths() -> Vec<DeniedPath> {
     let mut denied_paths = credential_denied_paths();
 
     // Add Unix-specific paths. Beyond the classic credential files, deny the
@@ -229,6 +269,8 @@ pub struct DeniedPath {
 enum DeniedKind {
     /// Matched exactly as built; never expanded.
     Location,
+    /// A literal whose name must also be withheld from operation results.
+    PrivateWorktree,
     /// A `~/…` / `%VAR%` template, expanded when it is compiled.
     Template,
     /// A glob, compiled by the OS floor's translator; never expanded.
@@ -258,6 +300,13 @@ impl DeniedPath {
         Self {
             spelling,
             kind: DeniedKind::Location,
+        }
+    }
+
+    fn private_worktree(spelling: String) -> Self {
+        Self {
+            kind: DeniedKind::PrivateWorktree,
+            ..Self::literal(spelling)
         }
     }
 
@@ -686,6 +735,9 @@ fn denied_entry_normalized(entry: &DeniedPath) -> Arc<DeniedEntry> {
 /// ([`names_within`]): where names are compared case-insensitively, a path
 /// that spells a denied entry in another case is that entry.
 pub fn path_is_denied(canonical: &Path, denied_paths: &[DeniedPath]) -> bool {
+    if crate::tools::fs_scope::current().is_some_and(|scope| scope.outside_task(canonical)) {
+        return true;
+    }
     // Computed at most once per call, and only if a pattern entry is present.
     let mut slash_form: Option<String> = None;
     for denied in denied_paths {
@@ -706,6 +758,13 @@ pub fn path_is_denied(canonical: &Path, denied_paths: &[DeniedPath]) -> bool {
         }
     }
     false
+}
+
+pub(super) fn is_private_worktree_path(path: &Path, denied_paths: &[DeniedPath]) -> bool {
+    denied_paths.iter().any(|entry| {
+        entry.kind == DeniedKind::PrivateWorktree
+            && path_is_denied(path, std::slice::from_ref(entry))
+    })
 }
 
 /// The denylist entry living *beneath* `candidate`, if any.
@@ -1370,6 +1429,29 @@ mod tests {
         .expect("relative path must resolve inside the scope base");
         let canonical_scope = scope_root.path().canonicalize().unwrap();
         assert_eq!(resolved, canonical_scope.join("sub/file.txt"));
+    }
+
+    #[tokio::test]
+    async fn worktree_session_scope_checks_canonical_tool_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let task = root.join("one");
+        std::fs::create_dir(&task).unwrap();
+        std::fs::create_dir(root.join("two")).unwrap();
+        let files = crate::tools::fs_scope::FsScope::for_run(&task, true).for_task("first".into());
+        crate::tools::fs_scope::with_fs_scope(Some(files), async {
+            let resolve = |path: &Path| check_and_resolve_path(path, &[], None);
+            assert_eq!(resolve(Path::new("marker")).unwrap(), task.join("marker"));
+            assert!(resolve(&root.join("marker")).is_err());
+            assert!(resolve(&root.join("two/marker")).is_err());
+            assert!(resolve(Path::new("../two/marker")).is_err());
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(root.join("two"), task.join("link")).unwrap();
+                assert!(resolve(Path::new("link/marker")).is_err());
+            }
+        })
+        .await;
     }
 
     /// Worktree isolation: an absolute path under the parent repo is rebased

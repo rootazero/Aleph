@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use super::ops::read_file_bytes;
-use super::path_utils::{check_and_resolve_path, get_denied_paths, DeniedPath};
+use super::path_utils::{
+    check_and_resolve_path, current_denied_paths, static_denied_paths, DeniedPath,
+};
 use super::read_cache::{ReadCache, ReadCacheDecision};
 use super::text::{clamp_line, is_binary, read_window_tokens, DEFAULT_READ_LINE_LIMIT};
 use crate::context::budget::pressure::{chars_for_result_token_budget, estimate_tokens_smart};
@@ -102,7 +104,7 @@ pub struct FileReadTool {
 impl FileReadTool {
     /// Create a new `FileReadTool` with default settings.
     pub fn new() -> Self {
-        let denied_paths = get_denied_paths();
+        let denied_paths = static_denied_paths();
         info!(
             denied_paths_count = denied_paths.len(),
             "FileReadTool: initialized with denied_paths"
@@ -120,7 +122,7 @@ impl FileReadTool {
     pub(crate) fn can_read_saved_text(path: &Path, text: &str) -> bool {
         text.len() as u64 <= DEFAULT_MAX_READ_SIZE
             && !is_binary(text.as_bytes())
-            && check_and_resolve_path(path, &get_denied_paths(), None)
+            && check_and_resolve_path(path, &static_denied_paths(), None)
                 .is_ok_and(|resolved| path.canonicalize().is_ok_and(|saved| saved == resolved))
     }
 
@@ -361,7 +363,7 @@ impl AlephTool for FileReadTool {
 
         let (canonical, size, bytes) = read_file_bytes(
             path,
-            &self.denied_paths,
+            &current_denied_paths(&self.denied_paths),
             self.max_read_size,
             output_dir.as_deref(),
         )

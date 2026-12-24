@@ -59,11 +59,11 @@ pub struct ExecutionConfig {
     #[serde(default = "default_max_runs_global")]
     pub max_runs_global: usize,
 
-    /// Per-agent sub-cap so one busy agent can't monopolize all global slots
-    /// (default: 3, audit C4). Per-session is hard-capped at 1 by
-    /// `SessionRunRegistry`.
-    #[serde(default = "default_max_runs_per_agent")]
-    pub max_runs_per_agent: usize,
+    /// Explicit limits apply across all sessions of an agent. When omitted,
+    /// ordinary chats share three slots and each independent task checkout
+    /// has its own three slots, all subject to the same global limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs_per_agent: Option<usize>,
 
     /// Sub-agents one agent run may have executing concurrently (default: 4).
     ///
@@ -169,10 +169,6 @@ const fn default_max_runs_global() -> usize {
     8
 }
 
-const fn default_max_runs_per_agent() -> usize {
-    3
-}
-
 const fn default_collaboration_enabled() -> bool {
     true
 }
@@ -209,7 +205,7 @@ impl Default for ExecutionConfig {
             progress_push: false,
             mid_turn_steering: default_mid_turn_steering(),
             max_runs_global: default_max_runs_global(),
-            max_runs_per_agent: default_max_runs_per_agent(),
+            max_runs_per_agent: None,
             max_concurrent_subagents: default_max_concurrent_subagents(),
             subagents_enabled: default_collaboration_enabled(),
             tasks_enabled: default_collaboration_enabled(),
@@ -307,7 +303,12 @@ mod tests {
         // Absent concurrency caps default to 8 (global) / 3 (per-agent) —
         // backward-compatible with TOML files predating these knobs.
         assert_eq!(parsed.max_runs_global, 8);
-        assert_eq!(parsed.max_runs_per_agent, 3);
+        assert_eq!(parsed.max_runs_per_agent, None);
+        assert!(!toml::to_string(&parsed)
+            .unwrap()
+            .contains("max_runs_per_agent"));
+        let explicit: ExecutionConfig = toml::from_str("max_runs_per_agent = 3").unwrap();
+        assert_eq!(explicit.max_runs_per_agent, Some(3));
         // Absent busy-queue / steering knobs keep the values that used to be
         // hardcoded constants — zero drift for TOML files predating them.
         assert_eq!(parsed.busy_queue_max_per_session, 32);

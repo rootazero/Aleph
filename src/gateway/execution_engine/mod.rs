@@ -89,7 +89,9 @@ pub use concurrency::{AgentSlotUsage, ConcurrencySnapshot};
 pub use engine::{ContinuationDeps, ExecutionEngine};
 pub(crate) use execute::continuation_request;
 pub use run_loop::prepare_session_for_run;
-pub(crate) use run_loop::{request_scope, with_request_scope};
+pub(crate) use run_loop::{
+    bind_worktree_run, request_scope, with_request_scope, with_workspace_context,
+};
 #[cfg(test)]
 pub(crate) use run_trace_sinks::PersistenceProbe;
 pub(crate) use run_trace_sinks::{ChildTraceSinks, RunTraceSinks};
@@ -120,9 +122,9 @@ pub struct ExecutionEngineConfig {
     /// Global cap on concurrently-executing runs across all sessions/agents.
     /// Held for the run's lifetime by `ConcurrencyLimiter` (audit 1.4).
     pub max_runs_global: usize,
-    /// Per-agent sub-cap so one busy agent can't monopolize all global slots
-    /// (audit C4). per-session is hard-capped at 1 by `SessionRunRegistry`.
-    pub max_runs_per_agent: usize,
+    /// Explicit limits cover all checkouts of the agent. The default groups
+    /// independent task checkouts separately from ordinary chats.
+    pub max_runs_per_agent: Option<usize>,
     /// Default timeout for runs (seconds)
     pub default_timeout_secs: u64,
     /// Mid-loop steering: when a message arrives for a session whose loop is
@@ -155,7 +157,7 @@ impl Default for ExecutionEngineConfig {
     fn default() -> Self {
         Self {
             max_runs_global: 8,
-            max_runs_per_agent: 3,
+            max_runs_per_agent: None,
             default_timeout_secs: 172_800,
             mid_turn_steering: true,
             max_pending_steering: steering::MAX_PENDING_STEERING,

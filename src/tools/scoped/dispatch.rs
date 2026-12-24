@@ -944,6 +944,27 @@ impl ScopedToolService {
         .map_err(|stage| Self::authority_error(name, stage))
     }
 
+    pub(crate) async fn release_shell_output<T>(
+        name: &str,
+        journaled: bool,
+        panel: Option<&dyn crate::sandbox::context::ShellSubmission>,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+        release: impl FnOnce() -> Result<T, ToolError>,
+    ) -> Result<T, ToolError> {
+        crate::sandbox::context::panel_shell_turn(panel, deadline, cancel)
+            .await
+            .map_err(|stage| Self::authority_error(name, stage))
+            .and_then(|_turn| release())
+            .map_err(|error| {
+                if journaled {
+                    ToolError::OutputWithheld { name: name.into() }
+                } else {
+                    error
+                }
+            })
+    }
+
     fn authority_error(name: &str, stage: &'static str) -> ToolError {
         ToolError::PermissionDenied {
             name: name.into(),
@@ -958,6 +979,22 @@ impl ScopedToolService {
         cancel: CancellationToken,
         capture: &mut Option<Value>,
     ) -> Result<ToolOutput, ToolError> {
+        if let Some(files) = crate::tools::fs_scope::current() {
+            if let Some(key) = &files.task_session {
+                let refused = |reason: &str| ToolError::PermissionDenied {
+                    name: name.to_owned(),
+                    reason: reason.to_owned(),
+                };
+                let run = crate::projects::resolve_current_worktree_origin(key)
+                    .await
+                    .map_err(refused)?;
+                if files.outside_task(&files.base)
+                    || (files.rebase.is_none() && run.selection.cwd != files.base)
+                {
+                    return Err(refused("Worktree directory changed"));
+                }
+            }
+        }
         // Canonicalize the emitted name to the registered tool name BEFORE any
         // gate. resolve()/execute() swap `.`↔`_`, so a denied / operator-only
         // tool can otherwise be reached by emitting the alias form
@@ -2310,12 +2347,31 @@ impl ScopedToolService {
                         );
                         let invocation =
                             crate::workflow::launch::PARENT.scope(workflow_parent, invocation);
-                        let result = ExecutionJournal::invoke(
+                        let panel = panel_submission
+                            .as_deref()
+                            .map(|source| source as &dyn crate::sandbox::context::ShellSubmission);
+                        let deadline = tokio::time::Instant::from_std(deadline);
+                        let result = ExecutionJournal::invoke_with_async_validation(
                             journal,
                             target,
                             evidence,
                             Some(generation),
-                            || {
+                            || async {
+                                let _turn = crate::sandbox::context::panel_shell_turn(
+                                    panel,
+                                    deadline,
+                                    &entry_cancel,
+                                )
+                                .await
+                                .map_err(|stage| {
+                                    if entry_cancel.is_cancelled() {
+                                        ToolError::Cancelled {
+                                            name: entry.descriptor.name.clone(),
+                                        }
+                                    } else {
+                                        Self::authority_error(&entry.descriptor.name, stage)
+                                    }
+                                })?;
                                 Self::validate_entry_after_journal(
                                     registry.as_deref(),
                                     &lease,
@@ -2344,34 +2400,29 @@ impl ScopedToolService {
                             Box::pin(invocation),
                         )
                         .await?;
-                        let release = Self::validate_output_authority(
-                            registry.as_deref(),
-                            &lease,
-                            &facade,
-                            &backend_lease,
-                            false,
-                        );
-                        let output = Self::release_tool_output(
-                            result,
-                            release,
+                        Self::release_shell_output(
                             &entry.descriptor.name,
                             journaled,
-                        )?;
-                        Self::admit_shell(
-                            &entry.descriptor.name,
-                            shell_ingress.as_deref(),
-                            panel_submission.as_deref(),
-                            output,
+                            panel,
+                            deadline,
+                            &entry_cancel,
+                            || {
+                                Self::validate_output_authority(
+                                    registry.as_deref(),
+                                    &lease,
+                                    &facade,
+                                    &backend_lease,
+                                    false,
+                                )?;
+                                Self::admit_shell(
+                                    &entry.descriptor.name,
+                                    shell_ingress.as_deref(),
+                                    panel_submission.as_deref(),
+                                    result,
+                                )
+                            },
                         )
-                        .map_err(|e| {
-                            if journaled {
-                                ToolError::OutputWithheld {
-                                    name: entry.descriptor.name.clone(),
-                                }
-                            } else {
-                                e
-                            }
-                        })
+                        .await
                     }),
                 );
                 let result = match research {

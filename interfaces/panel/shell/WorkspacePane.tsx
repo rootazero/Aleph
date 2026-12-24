@@ -56,6 +56,7 @@ export function WorkspacePane(props: {
   open: boolean;
   hidden?: boolean;
   windowTop?: boolean;
+  focusOnOpen?: boolean;
   band: Omit<BandWorkspace, "open" | "edge"> | null;
   preferredWidth: number | null;
   onCommitWidth: (width: number | null) => void;
@@ -85,7 +86,7 @@ export function WorkspacePane(props: {
   const visible = computed(() => compact() ? props.open : edge() > 0);
   let closeButton: ViewRef | undefined;
   effect(() => {
-    if (!props.open || props.hidden || !visible()) return;
+    if (props.focusOnOpen === false || !props.open || props.hidden || !visible()) return;
     const frame = requestAnimationFrame(() => closeButton?.focus());
     return () => cancelAnimationFrame(frame);
   });

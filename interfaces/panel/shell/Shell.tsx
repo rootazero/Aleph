@@ -16,6 +16,7 @@ import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { createMemoryBatchScopes } from "../modules/MemoryVault";
 import { Overview } from "../modules/Overview";
+import { TaskMemory, revalidateTaskAccess, type ProjectChange } from "../modules/worktrees/memory";
 import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
 import { BrowserPanelButton } from "./BrowserPanelButton";
@@ -227,6 +228,61 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const pendingDrafts = new Set<ChatSendLease>();
   const sendsRevision = signal(0);
   const sends = createChatSends(generation, () => connection().state === "connected", () => sendsRevision.update((n) => n + 1));
+  const tasks = new Map<string, TaskMemory>();
+  const taskAlerts = signal<{ project: string; tree: string; session: string; phase: string }[]>([]);
+  const projectMountEpoch = signal(0);
+  const visibleTaskAlerts = () => taskAlerts().filter(item => tasks.get(item.project)?.target(item.session) === item.tree);
+  function openTaskAlert(session: string) {
+    const item = visibleTaskAlerts().find(row => row.session === session);
+    if (!item) return;
+    const { project, tree } = item;
+    if (!access.navigate("aleph:projects", { project_id: project, worktree_id: tree, session_key: session })) return;
+    taskAlerts.update(rows => rows.filter(row => row !== item));
+    closeAlerts();
+  }
+  // The connection subject is opaque. Resolve the Core user once per task connection.
+  let taskUser: string | Promise<string | undefined> | undefined;
+  function currentTaskUser() {
+    const owner = generation();
+    return taskUser ??= rpc("users.me", {}).then(result => {
+      const value = (result as { user: { user_id: string } | null })?.user?.user_id;
+      const id = typeof value === "string" && value.trim() ? value : undefined;
+      if (owner === generation()) taskUser = id;
+      return id;
+    }).catch(() => {
+      if (owner === generation()) taskUser = undefined;
+      return undefined;
+    });
+  }
+  function checkTaskAccess(change?: ProjectChange) {
+    if (!tasks.size) return;
+    const owner = generation();
+    void revalidateTaskAccess(tasks, () => rpc("projects.list", {}), change, currentTaskUser()).catch(() => {
+      if (owner === generation()) notice.set({ key: "chat.panel.directory_could_not_load_projects_retry", args: undefined });
+    });
+  }
+  function isolatedTaskSession(session: string | null) {
+    if (session) for (const memory of tasks.values()) {
+      if (memory.drafts.has(session)) return memory.isolated();
+    }
+    return false;
+  }
+  function taskMemory(project: string) {
+    void currentTaskUser();
+    let memory = tasks.get(project);
+    if (!memory) {
+      memory = new TaskMemory(session => {
+        const key = composerKey(sends.composerId(session));
+        chatComposers.delete(key); composerSettlements.delete(key); chatSendFiles.delete(key);
+      }, (session, text) => {
+        const key = composerKey(sends.composerId(session));
+        const current = chatComposers.get(key);
+        if (current?.text === text) chatComposers.set(key, { ...current, text: "", revision: (current.revision ?? 0) + 1 });
+      });
+      tasks.set(project, memory);
+    }
+    return memory;
+  }
   const reembed = createReembedJob();
   const clearContinuity = () => {
     reembed.clear();
@@ -240,6 +296,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     composerSettlements.clear();
     chatSendFiles.clear();
     pendingDrafts.clear();
+    tasks.clear();
     workspaceEditor = createWorkspaceEditor();
     embeddingRecovery = createEmbeddingRecovery();
     generationRecovery = { current: null };
@@ -427,8 +484,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           if (sends.chatSendPending(sends.composerId(null))) sends.newChatDraft();
           for (const lease of pendingDrafts) lease.finish("unknown");
           const current = sends.composerId(null);
-          const drafts = sends.chatDrafts().map(({ draft }) => ({ generation: current.generation, target: { draft } }));
+          const drafts: ReturnType<typeof sends.composerId>[] = sends.chatDrafts().map(({ draft }) => ({ generation: current.generation, target: { draft } }));
           const retained = new Map<string, ChatComposerState>();
+          for (const memory of tasks.values()) {
+            for (const key of memory.drafts.keys()) drafts.push(sends.composerId(key));
+          }
           for (const id of [...drafts, current]) {
             const state = chatComposers.get(composerKey(id));
             if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), state);
@@ -443,6 +503,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
           if (sameTarget) initialRoute ??= readInitialWebRoute();
         }
+        taskUser = undefined;
         generation.update((value) => value + 1);
         sends.reconnect(sameTarget);
         runningSequence = null;
@@ -450,7 +511,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         runningNeedsRead.set(true);
         layoutSave.set("idle");
         alertModel = new AlertModel();
-        alerts.set([]);
+        alerts.set([]); taskAlerts.set([]);
         traceWarnings.set([]);
         bandAlerts = null;
         phoneOverlay.set(null);
@@ -473,6 +534,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     if (changed && next.state === "connected") {
       const sdk = settingsSdk();
       if (sdk && reembed.job()) void reembed.reconcile(sdk);
+      checkTaskAccess();
       void load(generation());
     }
   };
@@ -545,6 +607,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         } else intents.set(key, intent);
       }
       batch(() => {
+        if (key === "aleph:projects" && current.layout.active === key && intent?.worktree_id) {
+          projectMountEpoch.update(epoch => epoch + 1);
+        }
         if (openSessionDirectory) {
           if (web) webRoute.set(sessionDirectoryRoute);
           if (current.layout.active === OVERVIEW) dashboardMountEpoch.update((epoch) => epoch + 1);
@@ -623,7 +688,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       return drafts;
     },
     chatComposer(sessionKey) {
-      if (connection().state !== "connected") return null;
+      if (connection().state !== "connected" || isolatedTaskSession(sessionKey)) return null;
       const key = composerKey(sends.composerId(sessionKey));
       let settlement = composerSettlements.get(key);
       if (!settlement) { settlement = signal(0); composerSettlements.set(key, settlement); }
@@ -631,7 +696,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       return chatComposers.get(key) ?? null;
     },
     rememberChatComposer(sessionKey, state) {
-      if (connection().state !== "connected") return;
+      if (connection().state !== "connected" || isolatedTaskSession(sessionKey)) return;
       const key = composerKey(sends.composerId(sessionKey));
       if (state) {
         const previous = chatComposers.get(key);
@@ -650,11 +715,13 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       else observationPositions.delete(module);
     },
     chatAttachmentReservations(sessionKey) {
+      if (isolatedTaskSession(sessionKey)) return [];
       const key = composerKey(sends.composerId(sessionKey));
       composerSettlements.get(key)?.();
       return chatSendFiles.get(key) ?? [];
     },
     acquireChatSend(sessionKey, submitted) {
+      if (isolatedTaskSession(sessionKey)) return null;
       const id = sends.composerId(sessionKey);
       const finishSend = this.beginChatSend(id, submitted.attempt);
       if (!finishSend) return null;
@@ -722,6 +789,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
               ...(restoreTarget && submitted.binding ? { binding: submitted.binding } : {}),
             });
           }
+          if (sessionKey && outcome === "refused") {
+            const restored = chatComposers.get(key);
+            if (restored) for (const memory of tasks.values()) memory.drafts.get(sessionKey)?.set(restored.text);
+          }
           composerSettlements.get(key)?.update((value) => value + 1);
           finishSend(outcome === "unknown", outcome === "refused");
         },
@@ -771,6 +842,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (event?.topic === "connection.stale" || event?.topic === "connection.warning") {
         reembed.interrupt();
         runningNeedsRead.set(true);
+        checkTaskAccess();
+      } else if (event?.topic === "projects.changed") {
+        checkTaskAccess(event.data as ProjectChange);
       } else if (event?.topic === "stream.running_set_changed") {
         const snapshot = event.data as { running?: unknown; seq?: unknown; registrations?: unknown } | null;
         if (typeof snapshot?.seq !== "number" || !applyRunningSessions(snapshot.running, snapshot.seq, snapshot.registrations)) return;
@@ -788,6 +862,21 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
     if (event?.topic === "capabilities.changed" && connection().state === "connected") {
       void load(generation());
+    }
+    if (connection().state === "connected" && (event.topic.startsWith("stream.run") || event.topic.startsWith("approval."))) {
+      for (const [project, memory] of tasks) {
+        const session = memory.receive(event);
+        const tree = session && memory.target(session);
+        if (!session || !tree) continue;
+        if (["stream.run_complete", "stream.run_error", "approval.requested"].includes(event.topic)) {
+          const phase = memory.runs.status([session]);
+          if (phase && ["complete", "failed", "approval"].includes(phase)) {
+            taskAlerts.update(rows => [{ project, tree, session, phase }, ...rows.filter(row => row.session !== session)].slice(0, 32));
+          }
+        } else if (["stream.run_accepted", "approval.resolved", "approval.expired"].includes(event.topic)) {
+          taskAlerts.update(rows => rows.filter(row => row.session !== session));
+        }
+      }
     }
     for (const listener of [...eventListeners]) listener(event);
   };
@@ -1068,7 +1157,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     if (!current || !slot) return [];
     const declaration = slot.renderer === "dom" ? `#${current.projectGeneration}#${current.revision}` : "";
     const epoch = generation();
-    const dashboard = slot.key === OVERVIEW ? `#${dashboardMountEpoch()}` : "";
+    const dashboard = slot.key === OVERVIEW ? `#${dashboardMountEpoch()}` :
+      slot.key === "aleph:projects" ? `#${projectMountEpoch()}` : "";
     return [{ slot, generation: epoch, key: `${slot.key}#${slot.renderer}#${epoch}${declaration}${dashboard}` }];
   });
 
@@ -1117,7 +1207,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     sdk: PanelSdk;
   } | null>(null);
   const phoneApprovalCount = () => phoneApprovals()?.approvals.pendingCount() ?? 0;
-  const alertCount = () => alerts().length;
+  const alertCount = () => alerts().length + visibleTaskAlerts().length;
   const alertsAvailable = () => view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected";
   const phoneApprovalsEnabled = computed(() =>
     (horizontalSizeClass() === "compact" || phoneOverlay() !== null) && alertsAvailable());
@@ -1326,15 +1416,19 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
                           welcome={welcome} dismissWelcome={() => welcome.set(undefined)}
                           desktopChat={DESKTOP_WORKBENCH ? desktopChatControls : undefined}
+                          taskMemory={taskMemory} terminalAvailable={() => {
+                            const tab = tabOf(TERMINAL);
+                            return tab?.status === "enabled" && tab.renderer === "tsx";
+                          }}
                           chatAvailable={() => {
                             const chat = tabOf("aleph:chat");
                             return chat?.status === "enabled" && chat.renderer === "tsx";
                           }}
                           createRoomSdk={(room) => {
                             const owner = item().generation;
-                            void load(owner, room);
+                            if (!room.worktree_id) void load(owner, room);
                             cleanup(() => {
-                              if (owner === generation() && connection().state === "connected") void load(owner);
+                              if (!room.worktree_id && owner === generation() && connection().state === "connected") void load(owner);
                             });
                             return createSdk("aleph:chat", owner, access, room);
                           }}
@@ -1422,6 +1516,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             {(state) => (
               <Each of={[state()]} key={(item) => item.generation}>
                 {(item) => <PhoneAlerts t={i18n.t} approvals={item().approvals} sdk={item().sdk} alerts={alerts}
+                  tasks={visibleTaskAlerts} openTask={openTaskAlert}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
                   back={wideWorkbench() ? undefined : backFromAlerts}
@@ -1458,6 +1553,8 @@ function ModuleSlot(props: {
   dismissWelcome(): void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   chatAvailable: () => boolean;
+  terminalAvailable: () => boolean;
+  taskMemory: (project: string) => TaskMemory;
   createRoomSdk: (room: ProjectRoom) => PanelSdk;
   canvasIntent: () => string | null;
   localRestart: LocalRestart;
@@ -1509,11 +1606,13 @@ function ModuleSlot(props: {
       return workspace(<Teams sdk={sdk} density={props.density} t={props.t} setSidebarContent={props.setSidebarContent} />);
     case "aleph:projects":
       return workspace(<Projects sdk={sdk} density={props.density} t={props.t} chatAvailable={props.chatAvailable}
+        taskMemory={props.taskMemory} terminalAvailable={props.terminalAvailable}
         setSidebarContent={props.setSidebarContent}
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
-          return <Chat t={props.t} sdk={roomSdk} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
+          return <Chat t={props.t} sdk={roomSdk} setReaderMode={props.setReaderMode}
+            voiceAvailable={room.worktree_id ? () => false : props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

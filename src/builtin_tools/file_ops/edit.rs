@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use super::edit_match::{apply_ranges, locate, LocateResult};
-use super::path_utils::{check_and_resolve_path, get_denied_paths, DeniedPath};
+use super::path_utils::{
+    check_and_resolve_path, current_denied_paths, static_denied_paths, DeniedPath,
+};
 use super::text::{clamp_line, is_binary};
 use crate::builtin_tools::error::ToolError;
 use crate::error::Result;
@@ -235,7 +237,7 @@ pub struct FileEditTool {
 impl FileEditTool {
     /// Create a new `FileEditTool` with default denied paths
     pub fn new() -> Self {
-        let denied_paths = get_denied_paths();
+        let denied_paths = static_denied_paths();
         info!(
             denied_paths_count = denied_paths.len(),
             "FileEditTool: initialized"
@@ -279,7 +281,7 @@ impl FileEditTool {
         let output_dir_ref = output_dir.as_deref();
         let canonical = check_and_resolve_path(
             Path::new(&args.file_path),
-            &self.denied_paths,
+            &current_denied_paths(&self.denied_paths),
             output_dir_ref,
         )?;
 

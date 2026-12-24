@@ -244,10 +244,10 @@ enabled = true
     return config, env
 
 
-def stage(root, args):
+def stage(root, args, *, source=ROOT):
     """Use the installer's verified Provider layout in the disposable root."""
-    installer = ROOT / "scripts/install.sh"
-    protocol = (ROOT / "crates/aleph-browser-provider-ipc/src/lib.rs").read_text()
+    installer = source / "scripts/install.sh"
+    protocol = (source / "crates/aleph-browser-provider-ipc/src/lib.rs").read_text()
     version = re.search(r"^pub const PROTOCOL_VERSION: u16 = (\d+);$", protocol, re.MULTILINE)[1]
     machine = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}.get(platform.machine())
     system = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())

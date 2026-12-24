@@ -334,7 +334,7 @@ async fn terminal_revocation_invalidates_only_the_owner_and_rejects_old_generati
     assert!(attached.seq >= spawn.seq);
     let manager = source.manager().unwrap();
     let old = as_terminal_owner("owner", async {
-        crate::gateway::handlers::pty::capture_owned_session(sid, &source).unwrap()
+        crate::gateway::handlers::pty::capture_owned_session(sid, None, &source).unwrap()
     })
     .await;
     let old_frame = json!({"session_id": sid, "provider_generation": old.generation()});
@@ -354,6 +354,7 @@ async fn terminal_revocation_invalidates_only_the_owner_and_rejects_old_generati
         .await
         .unwrap();
     let params = aleph_protocol::capability::PtyInvokeParams {
+        worktree_id: None,
         session_id: sid.clone(),
         operation: PtyOperation::Attach,
     };

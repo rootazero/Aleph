@@ -51,6 +51,8 @@ const SCHEMA_VERSION: i32 = 22;
 /// Unified security storage backed by `SQLite`
 pub struct SecurityStore {
     pub(crate) conn: Mutex<Connection>,
+    // Desktop and paired Shell effects reserve the same SQLite writer.
+    pub(crate) shell_queue: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SecurityStore {
@@ -59,6 +61,7 @@ impl SecurityStore {
         let conn = crate::utils::sqlite_open::open_sqlite_safe(path.as_ref())?;
         let store = Self {
             conn: Mutex::new(conn),
+            shell_queue: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -69,6 +72,7 @@ impl SecurityStore {
         let conn = Connection::open_in_memory()?;
         let store = Self {
             conn: Mutex::new(conn),
+            shell_queue: Default::default(),
         };
         store.migrate()?;
         Ok(store)

@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use super::notes;
 use super::walk::{display_path, walk, WalkRequest};
 use crate::builtin_tools::error::ToolError;
-use crate::builtin_tools::file_ops::{get_denied_paths, DeniedPath};
+use crate::builtin_tools::file_ops::{current_denied_paths, static_denied_paths, DeniedPath};
 use crate::builtin_tools::{notify_tool_result, notify_tool_start};
 use crate::error::Result;
 use async_trait::async_trait;
@@ -97,7 +97,7 @@ impl FindTool {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            denied_paths: get_denied_paths(),
+            denied_paths: static_denied_paths(),
             tool_context_handle: None,
         }
     }
@@ -128,7 +128,7 @@ impl FindTool {
             path,
             glob: Some(args.pattern.as_str()),
             respect_ignore: respected_ignore,
-            denied_paths: &self.denied_paths,
+            denied_paths: &current_denied_paths(&self.denied_paths),
             output_dir: output_dir.as_deref(),
         })?;
 

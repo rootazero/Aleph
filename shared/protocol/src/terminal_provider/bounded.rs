@@ -231,6 +231,9 @@ pub(super) struct History {
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "PtySpawnParams", deny_unknown_fields)]
 pub(super) struct SpawnParams {
+    // Core owns this association. The provider receives only the resolved cwd.
+    #[serde(skip)]
+    worktree_id: Option<crate::worktrees::WorktreeId>,
     #[serde(
         default,
         serialize_with = "serialize_optional_spawn_text",

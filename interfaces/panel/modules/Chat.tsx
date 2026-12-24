@@ -13,6 +13,7 @@ import { EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, pa
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
+import { sessions as worktreeSessions, type Snapshot as WorktreeSnapshot } from "./worktrees/selection";
 import { readAgentBinding, type AgentBinding, HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
@@ -327,7 +328,8 @@ export function Chat(props: {
     const scope = projectScope();
     return scope && scope.key === sessionKey() ? scope.id : null;
   };
-  const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
+  const taskId = typeof intent?.worktree_id === "string" ? intent.worktree_id : null;
+  const projectConversation = () => taskId !== null || roomProjectId() !== null || activeProjectId() !== null;
   const appearanceReceipt = appearanceReceiptSignal(props.t);
   const appearanceMenu = signal("");
   const clarification = useClarification(sdk, sessionKey, props.t, result => appearanceReceipt.set(result));
@@ -365,6 +367,7 @@ export function Chat(props: {
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
+  const reservedTask = signal(!!taskId);
   const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
   const acknowledged = new Map<string, string>();
   const acknowledging = new Set<string>();
@@ -390,7 +393,7 @@ export function Chat(props: {
     }
   };
   const waitingForAdmission = signal(sessionKey() !== null);
-  const approvals = createExecutionApprovals(sdk, () => historyReady() && !waitingForAdmission() ? sessionKey() : null);
+  const approvals = createExecutionApprovals(sdk, () => historyReady() && !reservedTask() && !waitingForAdmission() ? sessionKey() : null);
   const companionComplete = signal(false);
   const historyError = signal<string | null>(null);
   const historyFailed = () => historyError() !== null;
@@ -887,12 +890,21 @@ export function Chat(props: {
   };
 
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
+    let reserved = false;
     const history = (await sdk.invoke("chat.history", {
       session_key: key, limit: HISTORY_LIMIT, scrollback: {}, context_progress: true,
       ...(room ? { room_project_id: room } : {}),
       run_observation: cursor ? { cursor } : {},
+    }).catch(async (failure) => {
+      // Core reserves the session key on task creation. Chat metadata starts with the first turn.
+      if (!taskId || !reservedTask() || !(failure instanceof RpcError) || failure.code !== RESOURCE_NOT_FOUND) throw failure;
+      const tree = await sdk.invoke("worktrees.get", { worktree_id: taskId }) as WorktreeSnapshot;
+      if (tree.id !== taskId || tree.state !== "ready" || !worktreeSessions(tree).includes(key)) throw failure;
+      reserved = true;
+      return { session_key: key, messages: [] };
     })) as History;
     if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
+    if (taskId && sdk.active() && !reserved) reservedTask.set(false);
     return history;
   };
 
@@ -1004,7 +1016,7 @@ export function Chat(props: {
             outcome.set({ ...terminal, row: row?.key ?? null });
           }
         }
-        if (recovered) {
+        if (recovered && !reservedTask()) {
           flushReveal();
           void loadChildren(key);
         }
@@ -1124,7 +1136,10 @@ export function Chat(props: {
     const terminal = event.topic === "stream.run_complete";
     const failed = event.topic === "stream.run_error";
     const queued = queuedFollowUps().find((entry) => entry.run_id === data?.run_id);
-    const admitted = (queued || submittingFollowUp) && event.topic === "stream.run_accepted" && data?.session_key === sessionKey();
+    if (taskId && event.topic === "stream.run_accepted" && data?.session_key === sessionKey()) reservedTask.set(false);
+    // A first turn or a batch launch may originate in the task list, outside this composer.
+    const admitted = (queued || submittingFollowUp || (taskId && !sending() && !run)) &&
+      event.topic === "stream.run_accepted" && data?.session_key === sessionKey();
     if (data?.run_id && data.session_key === sessionKey() && event.topic === "stream.run_queued" && typeof data.ahead === "number") {
       const entry = { ...queued, run_id: data.run_id, ahead: data.ahead };
       ++queueRevision;
@@ -1459,7 +1474,7 @@ export function Chat(props: {
     flushSessionOptionRefresh();
   });
   cleanup(stopSessionUpdates);
-  if (sessionTitle() === null) void refreshTitle();
+  if (!taskId && sessionTitle() === null) void refreshTitle();
 
   const selectSessionOption = async (field: "session_mode" | "exec_tier", value: string | null) => {
     if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering() ||
@@ -1786,6 +1801,7 @@ export function Chat(props: {
     if (interruptRun) params.interrupt_run_id = interruptRun;
     const room = roomProjectId();
     if (room && !retry?.catalogRequest) params.project_id = room;
+    if (taskId) params.worktree_id = taskId;
     ++childNavigation;
     haltToken.set(null);
     notice.set(null);
@@ -1836,6 +1852,7 @@ export function Chat(props: {
         void load();
         return "sent";
       }
+      if (taskId) reservedTask.set(false);
       if (!queueMode) retryProvenance.set(retry?.catalogRequest ? null : { session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
@@ -2403,7 +2420,7 @@ export function Chat(props: {
     if (canShortcut()) expandedTools.set({ value: !expandedTools()?.value });
   } });
 
-  const conversationName = () => sessionTitle() ?? sessionKey() ?? props.t("chat.panel.new_conversation");
+  const conversationName = () => sessionTitle() ?? (taskId ? props.t("chat.panel.task_conversation") : sessionKey() ?? props.t("chat.panel.new_conversation"));
   const contextLevel = () => vialLevel(occupancy());
   const contextStatus = () => vialStatus(occupancy(), props.t);
   const progressDetail = () => [contextDetail(currentProgress(), props.t), windowDetail(requestWindow(), props.t)].filter(Boolean).join(" · ");
@@ -2421,9 +2438,10 @@ export function Chat(props: {
   const onMainInsets = (left: number, right: number) => titleInsets.set({ left, right });
   const showHero = () => desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen();
   const edgeColor = () => paneBackdrop() ? token("pane") : token("pane").slice(0, 7);
-  const wideComposer = () => fullTranscript() || (horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web"));
+  const narrowTask = () => !!taskId && paneWidth() < 500 * props.fontFactor();
+  const wideComposer = () => fullTranscript() || (!narrowTask() && horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web"));
   const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
-  const stackedComposer = () => enlargedCompact() || horizontalSizeClass() === "compact";
+  const stackedComposer = () => narrowTask() || enlargedCompact() || horizontalSizeClass() === "compact";
   const showCommands = () => !mention.match() && !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
@@ -2502,7 +2520,7 @@ export function Chat(props: {
   const composersBlocked = () => targetBlocked() || sdk.chatSendUnknown(sessionKey()) ||
     sending() || directory.busy() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
-  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: currentAgent, ready: historyReady, t: props.t,
+  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: currentAgent, ready: () => historyReady() && !reservedTask(), t: props.t,
     independent: () => desktopHost && !projectConversation(),
     focus: focusComposer, notice: text => notice.set(text), disabled: () => composersBlocked() || savingSessionOption(),
     shortcut: () => canSend() && !showCommands() && !voiceOpen() && !workspaceOpen() && !team() && !thoughtTarget() && !appearanceMenu(),
@@ -2879,14 +2897,14 @@ export function Chat(props: {
       </View>
     </ComposerPopover>
   </If>;
-  const pickModel = () => <ModelPicker toolDisplay={toolDisplay()} sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+  const pickModel = () => <ModelPicker toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} t={props.t} />;
   const pickReasoning = () => <ReasoningPicker toolDisplay={toolDisplay()} state={thinking} compact={wideComposer()} t={props.t}
     disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions toolDisplay={toolDisplay()} sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} t={props.t} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
-  const pickTier = () => <ChatSessionOptions toolDisplay={toolDisplay()} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
+  const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} t={props.t} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon class={fullTranscript() ? floatingToolClass("attachment") : composerToolbarIconClass()}
     disabled={savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
@@ -3151,7 +3169,7 @@ export function Chat(props: {
                   <Text>{props.t("chat.panel.back_to_project")}</Text>
                 </PanelAction>
               }</If>
-              <If when={horizontalSizeClass() === "compact" && !roomProjectId()}>
+              <If when={horizontalSizeClass() === "compact" && !roomProjectId() && !taskId}>
                 <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.back_to_sessions")} label={props.t("chat.panel.sessions")} disabled={!canChangeConversation()}
                   onPress={openSessions} />
               </If>
@@ -3424,7 +3442,11 @@ export function Chat(props: {
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
                 <ExecutionApprovalList t={props.t} state={approvals} />
               </If>
-              <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
+              <If when={!wideComposer()}>
+                <If when={taskId} else={<>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</>}>
+                  <View class="flex-row flex-wrap items-center gap-1">{pickModel}{pickMode}{pickTier}{pickReasoning}</View>
+                </If>
+              </If>
             </View>
           </Scroll>
           <View class="gap-1">
@@ -3453,7 +3475,7 @@ export function Chat(props: {
               message={error() === ATTACHMENT_LIMIT_ERROR ? props.t(attachmentLimit) : error()} />}</If>
           </View>
         </If>
-        <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() ? sessionKey() : null}>
+        <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() && !reservedTask() ? sessionKey() : null}>
           {(key) => <RunActivity sdk={sdk} session={key()} t={props.t} revision={workflowRevision()} projectId={roomProjectId()}
             agentRevision={() => projectConversation() ? undefined : binding()?.revision} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
             if (!target) return;

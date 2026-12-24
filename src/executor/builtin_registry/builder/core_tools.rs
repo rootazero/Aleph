@@ -89,6 +89,13 @@ impl BuiltinToolRegistry {
 
         reg(
             tools,
+            "worktree_manage",
+            crate::capability::worktrees::DESCRIPTION,
+            None,
+            compact_tool_schema::<crate::capability::worktrees::WorktreeCommand>(),
+        );
+        reg(
+            tools,
             "project_manage",
             <crate::builtin_tools::project_manage::ProjectManageTool as AlephTool>::DESCRIPTION,
             <crate::builtin_tools::project_manage::ProjectManageTool as AlephTool>::MAX_RESULT_TOKENS,

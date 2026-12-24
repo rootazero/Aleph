@@ -55,7 +55,7 @@ async fn attempt(input: &str, change: Change) {
     let agent = fixture.agents.get("second").await.unwrap();
     let store = agent.session_store();
     let engine = test_engine_with_config(ExecutionEngineConfig {
-        max_runs_per_agent: 1,
+        max_runs_per_agent: Some(1),
         ..Default::default()
     });
     let registry = &engine.session_run_registry;

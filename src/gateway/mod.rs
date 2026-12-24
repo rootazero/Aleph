@@ -53,7 +53,7 @@ pub mod origin_policy;
 pub(crate) mod panel_project_context;
 pub mod process_announce;
 pub mod protocol;
-mod provider_process;
+pub(crate) mod provider_process;
 pub mod pty;
 pub mod router;
 pub mod runtime_footer;

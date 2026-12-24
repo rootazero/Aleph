@@ -1382,6 +1382,15 @@ impl BuiltinToolRegistry {
                 tool.call_json(arguments).await
             }),
 
+            "worktree_manage" => Box::pin(async move {
+                let operation = serde_json::from_value(arguments)
+                    .map_err(|_| AlephError::tool("invalid worktree request"))?;
+                crate::capability::worktrees::invoke_tool(operation)
+                    .await
+                    .map_err(|error| {
+                        AlephError::tool(format!("worktree request failed: {error:?}"))
+                    })
+            }),
             // Project rooms (R8 conversational face). The store is the same
             // process-global catalogue the `projects.*` RPC handlers use, so
             // both faces read and write one table. Security store and event

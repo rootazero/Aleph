@@ -97,9 +97,15 @@ impl McpScope {
     }
 
     pub fn finish(self) {
+        drop(self);
+    }
+}
+
+impl Drop for McpScope {
+    fn drop(&mut self) {
         if let Some(sink) = &self.trace_sink {
             sink.on_trace(&LoopTraceEvent::McpScopeCleaned {
-                agent_id: self.agent_id,
+                agent_id: self.agent_id.clone(),
                 leaked: false,
             });
         }

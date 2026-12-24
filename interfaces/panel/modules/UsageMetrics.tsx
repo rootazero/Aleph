@@ -19,6 +19,7 @@ type RunMetrics = {
     global_in_use: number;
     global_total: number;
     per_agent_cap: number;
+    per_group_cap?: number;
     waiting: number;
     per_agent?: { agent_id: string; in_use: number }[] | null;
   };
@@ -420,7 +421,9 @@ export function UsageMetrics(props: { sdk: PanelSdk; t: Translator }) {
               const agents = () => slots().per_agent;
               const cap = () => slots().per_agent_cap;
               const queue = () => metrics().busy_queue;
-              const reading = (used: number, capacity: number) => t("usage.panel.used_capacity_slots_in_use", { used: String(used), capacity: String(capacity) });
+              const reading = (used: number, capacity?: number) => capacity === undefined
+                ? t("usage.panel.used_slots_in_use", { used: String(used) })
+                : t("usage.panel.used_capacity_slots_in_use", { used: String(used), capacity: String(capacity) });
               return <PanelSection>
                 <If when={slots().global_total > 0} else={<Text class="text-sm text-muted-foreground">
                   {t("usage.panel.this_gateway_does_not_report_run_slot_limits")}
@@ -451,7 +454,9 @@ export function UsageMetrics(props: { sdk: PanelSdk; t: Translator }) {
                     <Text class="text-sm font-medium text-foreground">{t("usage.panel.per_agent_run_slots")}</Text>
                     <Each of={rows()} key={(agent) => agent.agent_id}>{(agent) => <View class="gap-1">
                       <Text class="text-sm text-foreground">{agent().agent_id}</Text>
-                      <Occupancy used={agent().in_use} capacity={cap()} label={t("usage.panel.agent_id_run_slot_occupancy", { agent_id: String(agent().agent_id) })} reading={reading(agent().in_use, cap())} />
+                      <If when={cap() > 0 && agent().in_use <= cap()} else={<Text class="text-sm text-foreground">{reading(agent().in_use)}</Text>}>
+                        <Occupancy used={agent().in_use} capacity={cap()} label={t("usage.panel.agent_id_run_slot_occupancy", { agent_id: String(agent().agent_id) })} reading={reading(agent().in_use, cap())} />
+                      </If>
                     </View>}</Each>
                   </If>
                 </View>}</If>

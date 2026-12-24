@@ -61,9 +61,14 @@ pub struct RunConcurrency {
     /// Total slots configured, server-wide.
     #[serde(default)]
     pub global_total: usize,
-    /// The per-agent sub-cap: the most concurrent runs one agent may hold.
+    /// The agent-wide sub-cap. Zero means there is no shared agent cap:
+    /// independent groups may each have limits, and the global cap still applies.
     #[serde(default)]
     pub per_agent_cap: usize,
+    /// With grouped limits, ordinary chats share one group per agent and
+    /// each independent worktree has another. Never divide agent totals by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_group_cap: Option<usize>,
     /// Runs blocked waiting for a slot — the depth behind the semaphores.
     #[serde(default)]
     pub waiting: usize,
@@ -130,6 +135,7 @@ mod tests {
         }))
         .expect("parse");
         assert_eq!(m.run_concurrency.global_in_use, 2);
+        assert_eq!(m.run_concurrency.per_group_cap, None);
         assert_eq!(m.running_seq, None);
         assert!(m.registrations.is_empty());
         assert_eq!(m.busy_queue.total_waiting, 0);
@@ -198,6 +204,7 @@ mod tests {
                 global_in_use: 3,
                 global_total: 8,
                 per_agent_cap: 2,
+                per_group_cap: None,
                 waiting: 1,
                 per_agent: Some(vec![AgentSlotUsage {
                     agent_id: "ops".into(),

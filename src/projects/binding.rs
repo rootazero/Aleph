@@ -200,9 +200,36 @@ pub fn conversation_of(key: &SessionKey) -> Option<(String, BindingPeerKind, Str
     }
 }
 
+/// A nested run is bound to its root session. The prefix identifies a reserved
+/// key, never an access grant. Missing rows in that namespace fail closed.
+pub(crate) fn worktree_session(key: &SessionKey) -> Option<String> {
+    let mut root = key;
+    while let SessionKey::Subagent { parent_key, .. } = root {
+        root = parent_key;
+    }
+    let raw = root.with_epoch(0).to_key_string();
+    super::worktrees::is_worktree_key(&raw).then_some(raw)
+}
+
+pub(crate) const WORKTREE_SESSION: &str = "worktree_session";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_session_scope_follows_epoch_and_child_but_not_rooms() {
+        let raw = format!("agent:main:wt-{}", "a".repeat(64));
+        let key = SessionKey::from_key_string(&raw).unwrap();
+        assert_eq!(worktree_session(&key), Some(raw.clone()));
+        let nested = SessionKey::subagent(key.with_next_epoch(), "child");
+        assert_eq!(worktree_session(&nested), Some(raw));
+        assert_eq!(
+            worktree_session(&SessionKey::project_room("main", "wt-room")),
+            None
+        );
+        assert_eq!(worktree_session(&SessionKey::main("main")), None);
+    }
 
     #[test]
     fn a_group_key_resolves_to_its_conversation() {

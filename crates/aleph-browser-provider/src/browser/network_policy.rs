@@ -81,12 +81,27 @@ impl From<ssrf::SsrfError> for PolicyViolation {
 #[derive(Debug, Clone, Default)]
 pub struct BrowserSsrfGuard {
     config: SsrfConfig,
+    preview_port: Option<u16>,
 }
 
 impl BrowserSsrfGuard {
     #[must_use]
     pub const fn new(config: SsrfConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            preview_port: None,
+        }
+    }
+
+    pub(crate) fn for_preview(&self, port: u16) -> Self {
+        Self {
+            config: self.config.clone(),
+            preview_port: Some(port),
+        }
+    }
+
+    pub(crate) fn is_preview(&self) -> bool {
+        self.preview_port.is_some()
     }
 
     /// Whether this policy lets a browser reach private / loopback ranges.
@@ -159,9 +174,31 @@ impl BrowserSsrfGuard {
         // validates every returned IP against the blocklist, so a hostname
         // that currently maps to loopback / private / link-local / metadata
         // is rejected before being handed to Playwright/Chrome.
-        let (url, pinned) = ssrf::validate_url_with_pinned(url_str, &core_policy)
-            .await
-            .map_err(PolicyViolation::from)?;
+        let (url, pinned) = if let Some(port) = self.preview_port {
+            // A target-local exception for the literal approved origin only. Keep
+            // explicit domain restrictions and navigation secret checks intact.
+            let url =
+                url::Url::parse(url_str).map_err(|e| PolicyViolation::InvalidUrl(e.to_string()))?;
+            if port == 0
+                || url.scheme() != "http"
+                || url.host_str() != Some("127.0.0.1")
+                || url.port_or_known_default() != Some(port)
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(PolicyViolation::InvalidUrl(
+                    "outside managed preview origin".into(),
+                ));
+            }
+            match ssrf::validate_url_with_pinned(url_str, &core_policy).await {
+                Err(ssrf::SsrfError::BlockedAddress(ip)) if ip == "127.0.0.1" => (url, None),
+                result => result.map_err(PolicyViolation::from)?,
+            }
+        } else {
+            ssrf::validate_url_with_pinned(url_str, &core_policy)
+                .await
+                .map_err(PolicyViolation::from)?
+        };
 
         // Additional browser-specific: allowlist-only mode
         // (when allowed_domains is non-empty, ONLY those domains are permitted)
@@ -302,6 +339,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn worktree_preview_ownership_only_grants_one_http_origin() {
+        let ordinary = BrowserSsrfGuard::default();
+        let preview = ordinary.for_preview(4100);
+        let url = "http://127.0.0.1:4100/app";
+        assert!(preview.check_navigation(url).await.is_ok());
+        assert!(ordinary.check_navigation(url).await.is_err());
+        assert!(!preview.allows_private_network());
+        for other in [
+            "http://127.0.0.1:4101/",
+            "https://127.0.0.1:4100/",
+            "http://localhost:4100/",
+            "http://127.0.0.2:4100/",
+            "http://user@127.0.0.1:4100/",
+        ] {
+            assert!(preview.check_url(other).await.is_err(), "{other}");
+        }
+        let mut policy = SsrfConfig::default();
+        policy.blocked_domains.push("127.0.0.1".into());
+        assert!(matches!(
+            BrowserSsrfGuard::new(policy)
+                .for_preview(4100)
+                .check_navigation(url)
+                .await,
+            Err(PolicyViolation::BlockedDomain(_))
+        ));
+        let mut policy = SsrfConfig::default();
+        policy.allowed_domains.push("example.com".into());
+        assert!(matches!(
+            BrowserSsrfGuard::new(policy)
+                .for_preview(4100)
+                .check_navigation(url)
+                .await,
+            Err(PolicyViolation::NotInAllowlist(_))
+        ));
+    }
 
     #[tokio::test]
     async fn test_blocks_localhost() {

@@ -190,6 +190,7 @@ export type PanelEvent = { topic: string; data: unknown };
 export type Intent = Record<string, unknown>;
 export type ProjectRoom = Readonly<{
   room_project_id: string;
+  worktree_id?: string;
   session_key: string;
   roomGeneration: number;
   current(): boolean;
@@ -457,6 +458,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     workspaceViews() {
       if (!current()) return [];
       const views = shell.workspaceViews?.() ?? [];
+      if (room?.worktree_id) return [];
       if (!room) return views;
       // A room claim scopes built-ins only. It never selects a project for community modules.
       const scope = { projectId: room.room_project_id, sessionKey: room.session_key,
@@ -776,7 +778,8 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       if (current()) shell.navigateSection(section, key);
     },
     intent: () => !current() ? null : room
-      ? { room_project_id: room.room_project_id, session_key: room.session_key }
+      ? room.worktree_id ? { session_key: room.session_key, worktree_id: room.worktree_id }
+        : { room_project_id: room.room_project_id, session_key: room.session_key }
       : shell.intent(key),
     rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
     dropSheets: sessionKey => { if (ownsChatSession(sessionKey)) shell.dropSheets?.(sessionKey); },
@@ -820,7 +823,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       let acknowledgedKey: string | undefined;
       try {
         if (!ownsChat()) throw new Error("disposed");
-        if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
+        if (room && (params.session_key !== room.session_key || (room.worktree_id
+          ? params.worktree_id !== room.worktree_id || params.project_id !== undefined
+          : params.project_id !== room.room_project_id))) {
           outcome = "refused";
           throw new Error("Chat send does not match the selected project room");
         }

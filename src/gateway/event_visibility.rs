@@ -753,6 +753,17 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             affected_user: str_field(data, "affected_user"),
         },
 
+        aleph_protocol::worktrees::WORKTREES_CHANGED => {
+            let owner = str_field(data, "worktree_id").and_then(|id| {
+                let store = crate::projects::ProjectStore::opened()?;
+                let tree = store.worktree(&aleph_protocol::worktrees::WorktreeId(id)).ok()?;
+                crate::projects::authz::authorize_worktree(&tree.creator_id, &tree,
+                    crate::projects::authz::WorktreeAction::Read, store).ok()?;
+                Some(tree.creator_id)
+            });
+            owner.map(SessionIdentity::ByUserId).unwrap_or(SessionIdentity::Withheld)
+        }
+
         // --- TopicEvent-form frames with no session concept at all ---
         "channel.message"
         | "channel.typing"
@@ -1565,6 +1576,46 @@ mod tests {
     use crate::gateway::{ChannelId, ChannelStatus};
     use crate::providers::health::ModelInfo;
     use tempfile::TempDir;
+
+    #[test]
+    fn worktree_event_rechecks_creator_membership_before_delivery() {
+        use crate::projects::{ProjectStore, Reservation};
+        use aleph_protocol::worktrees::{OperationId, ProjectId, WorktreeState, WORKTREES_CHANGED};
+
+        let _guard = crate::projects::roster::TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = TempDir::new().unwrap();
+        let store = ProjectStore::shared();
+        let room = store
+            .create("delivery", Some("owner"), Some(dir.path()))
+            .unwrap();
+        store.add_member(&room.id, "creator").unwrap();
+        let reservation = store
+            .reserve_worktree(&Reservation {
+                project_id: ProjectId(room.id.clone()),
+                creator_id: "creator".into(),
+                operation_id: OperationId("delivery".into()),
+                title: "private".into(),
+                description: None,
+                repository: dir.path().join(".git").display().to_string(),
+                path: dir.path().join("private").display().to_string(),
+                branch: "refs/heads/task/private".into(),
+                base_ref: "HEAD".into(),
+                base_commit: "a".repeat(40),
+                merge_target: None,
+            })
+            .unwrap();
+        let tree = reservation.snapshot();
+        let frame = serde_json::json!({"worktree_id": tree.id, "revision": tree.revision});
+        let audience = || session_identity_of(WORKTREES_CHANGED, Some(&frame));
+        assert_eq!(audience(), SessionIdentity::ByUserId("creator".into()));
+        store.remove_member(&room.id, "creator").unwrap();
+        assert_eq!(audience(), SessionIdentity::Withheld);
+        store
+            .update_worktree_state(tree, WorktreeState::Removed, None)
+            .unwrap();
+    }
 
     fn test_store() -> (FileSessionStore, TempDir) {
         let temp = TempDir::new().unwrap();

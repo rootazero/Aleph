@@ -265,9 +265,8 @@ impl ProfileManager {
         engine: Engine,
     ) -> Result<super::cdp_backend::CdpBackend, BrowserError> {
         let (profile, owner) = Self::workspace_profile(principal, engine);
-        self.profiles
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut profiles = self.profiles.write().unwrap_or_else(|e| e.into_inner());
+        let entry = profiles
             .entry(profile.clone())
             .or_insert_with(|| ManagedProfile {
                 config: ProfileConfig {
@@ -280,8 +279,18 @@ impl ProfileManager {
                 },
                 adopted_engine: None,
                 last_activity: std::time::Instant::now(),
-                materialized_for: Some(owner),
+                materialized_for: Some(owner.clone()),
             });
+        if entry.materialized_for.as_ref() != Some(&owner)
+            || entry.config.user_data_dir.is_some()
+            || entry.config.driver != BrowserDriver::Cdp
+            || entry.config.engine != Some(engine)
+        {
+            return Err(BrowserError::ActionFailed(
+                "isolated workspace profile unavailable".into(),
+            ));
+        }
+        drop(profiles);
         self.cdp_backend(&profile)
     }
 

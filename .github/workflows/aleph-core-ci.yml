@@ -56,6 +56,12 @@ on:
       - 'qa/auto_mode_*.py'
       - 'qa/*workbench*.py'
       - 'qa/workbench/**'
+      - 'qa/worktrees/**'
+      - 'qa/project_cwd/**'
+      - 'qa/terminal/provider_lifecycle.py'
+      - 'qa/subagents/provider_lifecycle.py'
+      - 'crates/aleph-terminal-provider*/**'
+      - 'crates/aleph-subagents-provider*/**'
       - 'docs/reference/**'
       - 'docs/superpowers/runs/2026-12-17-workbench.md'
       - 'qa/gateway_network_*.py'
@@ -131,6 +137,12 @@ on:
       - 'qa/auto_mode_*.py'
       - 'qa/*workbench*.py'
       - 'qa/workbench/**'
+      - 'qa/worktrees/**'
+      - 'qa/project_cwd/**'
+      - 'qa/terminal/provider_lifecycle.py'
+      - 'qa/subagents/provider_lifecycle.py'
+      - 'crates/aleph-terminal-provider*/**'
+      - 'crates/aleph-subagents-provider*/**'
       - 'docs/reference/**'
       - 'docs/superpowers/runs/2026-12-17-workbench.md'
       - 'qa/gateway_network_*.py'
@@ -917,6 +929,52 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
         timeout-minutes: 30
+
+  worktrees:
+    name: Worktree IPC and Gateway
+    # Native NSH and the Web renderer must exercise the same Core revision on one host.
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install worktree test dependencies
+        run: |
+          brew install protobuf ffmpeg
+          test -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' || brew install --cask google-chrome
+          python3 -m pip install 'websockets>=15' Pillow 'tree-sitter>=0.25' tree-sitter-rust tree-sitter-typescript
+          rustup target add wasm32-unknown-unknown
+          rustup component add llvm-tools-preview
+          echo "$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin" >> "$GITHUB_PATH"
+          bindgen_version=$(awk '/^name = "wasm-bindgen"$/ { getline; print $3; exit }' Cargo.lock | tr -d '"')
+          cargo install --locked wasm-bindgen-cli --version "${bindgen_version:?}"
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" -o "$RUNNER_TEMP/install-nsh.sh"
+          bash "$RUNNER_TEMP/install-nsh.sh"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          read -r _ nsh_version _ <<< "$("$HOME/.nsh/bin/nsh" --version)"
+          test "$nsh_version" = "${NSH_VERSION#v}"
+      - name: Check worktree evidence and exercise both transports
+        run: |
+          python3 -m unittest discover -s qa/worktrees
+          python3 qa/worktrees/check.py --both --samples 30 --evidence "$RUNNER_TEMP/worktrees"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: worktree-summary
+          path: ${{ runner.temp }}/worktrees/summary.json
+          if-no-files-found: error
 
   panel-tsx:
     name: TSX Panel

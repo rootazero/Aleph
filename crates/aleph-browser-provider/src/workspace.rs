@@ -1,9 +1,10 @@
 //! Owner-scoped desktop tabs. Agent profiles and viewer grants have their own entry points.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
+use aleph_browser_provider_ipc::ManagedPreview;
 use aleph_cdp::methods::page;
 use aleph_protocol::browser_live::{HumanInputEvent, ViewportCssPx};
 use aleph_protocol::browser_workspace::{
@@ -33,10 +34,15 @@ const MAX_TABS: usize = 16;
 #[derive(Default)]
 pub(crate) struct Workspace {
     tabs: Mutex<HashMap<Uuid, Arc<Tab>>>,
+    // IPC cancellation does not cancel a dispatched open. Keep the fence for
+    // this provider lifetime, including opens still waiting to be scheduled.
+    revoked: Mutex<HashSet<(String, [u8; 16])>>,
     stopped: std::sync::atomic::AtomicBool,
 }
 
 struct Tab {
+    manual_group: Option<[u8; 16]>,
+    managed: Option<ManagedPreview>,
     principal: String,
     operation: OperationGate<()>,
     state: Mutex<Option<Binding>>,
@@ -98,6 +104,97 @@ impl Workspace {
         Ok(())
     }
 
+    pub(crate) async fn revoke_preview(
+        &self,
+        manager: &ProfileManager,
+        scope: [u8; 32],
+        process_id: [u8; 16],
+    ) -> Result<WorkspaceReply, BrowserError> {
+        let principal = format!("\0worktree:{}", BASE64_STANDARD.encode(scope));
+        let bound = {
+            let tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
+            self.revoked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((principal.clone(), process_id));
+            tabs.iter()
+                .filter(|(_, t)| {
+                    t.principal == principal
+                        && t.managed.map(|m| m.process_id).or(t.manual_group) == Some(process_id)
+                })
+                .map(|(&id, t)| (id, t.clone()))
+                .collect::<Vec<_>>()
+        };
+        for (id, tab) in bound {
+            // An in-flight open publishes or removes its reservation under this gate.
+            let permit = tab.operation.lock().await;
+            if !self
+                .tabs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&id)
+            {
+                continue;
+            }
+            let generation = tab
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .ok_or_else(|| missing(id))?
+                .generation;
+            drop(permit);
+            self.command(
+                manager,
+                &principal,
+                id,
+                generation,
+                TabCommand::Close,
+                tab.managed,
+            )
+            .await?;
+        }
+        Ok(WorkspaceReply::Closed)
+    }
+
+    pub(crate) async fn execute_preview(
+        &self,
+        manager: &ProfileManager,
+        scope: [u8; 32],
+        managed: Option<ManagedPreview>,
+        manual_group: Option<[u8; 16]>,
+        operation: WorkspaceRequest,
+    ) -> Result<WorkspaceReply, BrowserError> {
+        // A desktop principal cannot contain NUL. Never adopt an existing session.
+        let principal = format!("\0worktree:{}", BASE64_STANDARD.encode(scope));
+        self.ensure_running()?;
+        match operation {
+            WorkspaceRequest::Open { url } => {
+                if managed.is_some() == manual_group.is_some() {
+                    return Err(BrowserError::ActionFailed("invalid preview owner".into()));
+                }
+                self.open(
+                    manager,
+                    &principal,
+                    &url,
+                    Engine::Chromium,
+                    managed,
+                    manual_group,
+                )
+                .await
+            }
+            WorkspaceRequest::Tab {
+                tab,
+                generation,
+                command,
+            } => {
+                self.command(manager, &principal, tab, generation, command, managed)
+                    .await
+            }
+            WorkspaceRequest::List => self.execute(manager, &principal, operation).await,
+        }
+    }
+
     pub(crate) async fn execute(
         &self,
         manager: &ProfileManager,
@@ -122,13 +219,16 @@ impl Workspace {
                 visible.sort_by_key(|tab| tab.id);
                 Ok(WorkspaceReply::Tabs { tabs: visible })
             }
-            WorkspaceRequest::Open { url } => self.open(manager, principal, &url).await,
+            WorkspaceRequest::Open { url } => {
+                self.open(manager, principal, &url, Engine::Obscura, None, None)
+                    .await
+            }
             WorkspaceRequest::Tab {
                 tab,
                 generation,
                 command,
             } => {
-                self.command(manager, principal, tab, generation, command)
+                self.command(manager, principal, tab, generation, command, None)
                     .await
             }
         }
@@ -139,16 +239,40 @@ impl Workspace {
         manager: &ProfileManager,
         principal: &str,
         url: &str,
+        engine: Engine,
+        managed: Option<ManagedPreview>,
+        manual_group: Option<[u8; 16]>,
     ) -> Result<WorkspaceReply, BrowserError> {
-        let url = checked_url(manager, url).await?;
+        let revoked = || {
+            managed
+                .map(|m| m.process_id)
+                .or(manual_group)
+                .is_some_and(|group| {
+                    self.revoked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&(principal.to_owned(), group))
+                })
+        };
+        if revoked() {
+            return Err(BrowserError::ActionFailed("preview revoked".into()));
+        }
+        let backend = workspace_backend(manager, principal, engine, managed)?;
+        let url = checked_url(&backend, url).await?;
         let id = Uuid::new_v4();
         let tab = Arc::new(Tab {
+            manual_group,
+            managed,
             principal: principal.into(),
             operation: OperationGate::new(()),
             state: Mutex::new(None),
         });
+        let _opening = tab.operation.lock().await;
         {
             let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
+            if revoked() {
+                return Err(BrowserError::ActionFailed("preview revoked".into()));
+            }
             if tabs
                 .values()
                 .filter(|tab| tab.principal == principal)
@@ -162,11 +286,10 @@ impl Workspace {
             tabs.insert(id, tab.clone());
         }
         let prepare = async {
-            let backend = manager.workspace_backend(principal, Engine::Obscura)?;
             let target = create_target(&backend).await?;
             let mut binding = Binding {
                 target,
-                engine: Engine::Obscura,
+                engine,
                 generation: 1,
                 entry_url: url.clone(),
                 url: url.clone(),
@@ -201,23 +324,27 @@ impl Workspace {
         id: Uuid,
         generation: u64,
         command: TabCommand,
+        managed: Option<ManagedPreview>,
     ) -> Result<WorkspaceReply, BrowserError> {
         let tab = self
             .tabs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
-            .filter(|tab| tab.principal == principal)
+            .filter(|tab| {
+                tab.principal == principal
+                    && (tab.managed == managed || matches!(command, TabCommand::Close))
+            })
             .cloned()
             .ok_or_else(|| missing(id))?;
         if matches!(command, TabCommand::Close) {
-            let old = {
+            let (old, backend) = {
                 let mut state = tab.state.lock().unwrap_or_else(|e| e.into_inner());
-                current(&state, id, generation)?;
-                state.take().expect("current binding")
+                let binding = current(&state, id, generation)?;
+                let backend = manager.workspace_backend(principal, binding.engine)?;
+                (state.take().expect("current binding"), backend)
             };
             let _permit = tab.operation.lock().await;
-            let backend = manager.workspace_backend(principal, old.engine)?;
             if let Err(error) = backend.close_tab(&old.target).await {
                 let mut restored = old;
                 restored.generation += 1;
@@ -235,11 +362,11 @@ impl Workspace {
 
         let _permit = tab.operation.lock().await;
         let mut binding = tab.binding(id, generation)?;
-        let backend = manager.workspace_backend(principal, binding.engine)?;
+        let backend = workspace_backend(manager, principal, binding.engine, managed)?;
         manager.touch_tab(backend.profile_name(), &binding.target);
         match command {
             TabCommand::Frame => {
-                let result = capture(manager, &backend, &mut binding, false).await;
+                let result = capture(&backend, &mut binding, false).await;
                 if let Err(error) = &result {
                     let eligible =
                         binding.reopen_epoch.take().is_some() && unsupported_render(error);
@@ -257,13 +384,16 @@ impl Workspace {
                 });
             }
             TabCommand::Navigate { url } => {
-                let url = checked_url(manager, &url).await?;
+                let url = checked_url(&backend, &url).await?;
                 binding.generation += 1;
                 binding.reopen_epoch = None;
                 tab.publish(id, generation, binding.clone())?;
                 navigate(&backend, &mut binding, url).await;
             }
             TabCommand::Reload => {
+                if managed.is_some() {
+                    checked_url(&backend, &landed_url(&backend, &binding.target).await?).await?;
+                }
                 binding.generation += 1;
                 binding.reopen_epoch = None;
                 tab.publish(id, generation, binding.clone())?;
@@ -288,7 +418,7 @@ impl Workspace {
                 binding.reopen_epoch = None;
                 tab.publish(id, generation, binding.clone())?;
                 let current_url = landed_url(&backend, &binding.target).await?;
-                checked_url(manager, &current_url).await?;
+                checked_url(&backend, &current_url).await?;
                 backend
                     .handle()
                     .await?
@@ -315,9 +445,9 @@ impl Workspace {
                 "Chromium is already in use".into(),
             ));
         }
-        let url = checked_url(manager, &source.entry_url).await?;
         self.ensure_running()?;
         let candidate = manager.workspace_backend(&tab.principal, Engine::Chromium)?;
+        let url = checked_url(&candidate, &source.entry_url).await?;
         let target = create_target(&candidate).await?;
         let prepare = async {
             candidate.navigate(&target, &url).await?;
@@ -330,7 +460,7 @@ impl Workspace {
                 reopen_epoch: None,
                 warning: None,
             };
-            let frame = capture(manager, &candidate, &mut binding, true).await?;
+            let frame = capture(&candidate, &mut binding, true).await?;
             let summary = binding.summary(id);
             let mut state = tab.state.lock().unwrap_or_else(|e| e.into_inner());
             self.ensure_running()?;
@@ -380,7 +510,20 @@ fn missing(id: Uuid) -> BrowserError {
     BrowserError::TabNotFound(id.to_string())
 }
 
-async fn checked_url(manager: &ProfileManager, text: &str) -> Result<String, BrowserError> {
+fn workspace_backend(
+    manager: &ProfileManager,
+    principal: &str,
+    engine: Engine,
+    managed: Option<ManagedPreview>,
+) -> Result<CdpBackend, BrowserError> {
+    let backend = manager.workspace_backend(principal, engine)?;
+    Ok(match managed {
+        Some(binding) => backend.with_preview_port(binding.port),
+        None => backend,
+    })
+}
+
+async fn checked_url(backend: &CdpBackend, text: &str) -> Result<String, BrowserError> {
     let url =
         url::Url::parse(text).map_err(|error| BrowserError::NavigationFailed(error.to_string()))?;
     if !matches!(url.scheme(), "http" | "https") || url.as_str().len() > 4096 {
@@ -388,7 +531,8 @@ async fn checked_url(manager: &ProfileManager, text: &str) -> Result<String, Bro
             "desktop tabs require a bounded HTTP(S) URL".into(),
         ));
     }
-    manager
+    backend
+        .guard()
         .check_navigation(url.as_str())
         .await
         .map_err(|error| BrowserError::NavigationFailed(error.to_string()))?;
@@ -445,7 +589,6 @@ async fn navigate(backend: &CdpBackend, binding: &mut Binding, url: String) {
 }
 
 async fn capture(
-    manager: &ProfileManager,
     backend: &CdpBackend,
     binding: &mut Binding,
     validate_pixels: bool,
@@ -453,7 +596,7 @@ async fn capture(
     let owner = backend.handle().await?.live_owner();
     let document_epoch = owner.document_epoch(&binding.target);
     let url = landed_url(backend, &binding.target).await?;
-    checked_url(manager, &url).await?;
+    checked_url(backend, &url).await?;
     binding.reopen_epoch = binding
         .reopen_epoch
         .filter(|epoch| *epoch == document_epoch && url == binding.entry_url);
@@ -678,5 +821,186 @@ mod tests {
                 .await,
             Ok(WorkspaceReply::Closed)
         ));
+    }
+    #[tokio::test]
+    async fn worktree_preview_ownership_rejects_foreign_tab_and_profile_collision() {
+        let mut config = crate::browser::profile::BrowserSystemConfig::default();
+        let principal = format!("\0worktree:{}", BASE64_STANDARD.encode([42; 32]));
+        let (name, _) = ProfileManager::workspace_profile(&principal, Engine::Chromium);
+        config.profiles.insert(name, Default::default());
+        let manager = ProfileManager::new(config);
+        assert!(manager
+            .workspace_backend(&principal, Engine::Chromium)
+            .is_err());
+        let workspace = Workspace::default();
+        let id = Uuid::new_v4();
+        workspace.tabs.lock().unwrap().insert(
+            id,
+            Arc::new(Tab {
+                manual_group: None,
+                managed: Some(ManagedPreview {
+                    process_id: [5; 16],
+                    port: 4100,
+                }),
+                principal,
+                operation: OperationGate::new(()),
+                state: Mutex::new(Some(Binding {
+                    target: "preview".into(),
+                    engine: Engine::Chromium,
+                    generation: 1,
+                    entry_url: URL.into(),
+                    url: URL.into(),
+                    reopen_epoch: None,
+                    warning: None,
+                })),
+            }),
+        );
+        let WorkspaceReply::Tabs { tabs } = workspace
+            .execute_preview(&manager, [42; 32], None, None, WorkspaceRequest::List)
+            .await
+            .unwrap()
+        else {
+            panic!("missing tab")
+        };
+        for proof in [
+            None,
+            Some(ManagedPreview {
+                process_id: [6; 16],
+                port: 4100,
+            }),
+            Some(ManagedPreview {
+                process_id: [5; 16],
+                port: 4101,
+            }),
+        ] {
+            assert!(matches!(
+                workspace
+                    .execute_preview(
+                        &manager,
+                        [42; 32],
+                        proof,
+                        None,
+                        request(&tabs[0], TabCommand::Reload)
+                    )
+                    .await,
+                Err(BrowserError::TabNotFound(_))
+            ));
+        }
+        assert_eq!(tabs[0].id, id);
+        assert!(workspace
+            .execute_preview(
+                &manager,
+                [41; 32],
+                None,
+                None,
+                request(&tabs[0], TabCommand::Frame)
+            )
+            .await
+            .is_err());
+        assert!(workspace
+            .execute_preview(
+                &manager,
+                [41; 32],
+                None,
+                None,
+                request(&tabs[0], TabCommand::Close)
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn worktree_preview_revocation_fences_late_dispatch_and_waits_for_open() {
+        let workspace = Workspace::default();
+        let manager = ProfileManager::new(Default::default());
+        let scope = [51; 32];
+        let managed = ManagedPreview {
+            process_id: [42; 16],
+            port: 4100,
+        };
+        let id = Uuid::new_v4();
+        let tab = Arc::new(Tab {
+            principal: format!("\0worktree:{}", BASE64_STANDARD.encode(scope)),
+            managed: Some(managed),
+            manual_group: None,
+            operation: OperationGate::new(()),
+            state: Mutex::new(None),
+        });
+        let opening = tab.operation.lock().await;
+        workspace.tabs.lock().unwrap().insert(id, tab.clone());
+        workspace
+            .revoke_preview(&manager, [52; 32], managed.process_id)
+            .await
+            .unwrap();
+        assert!(workspace.tabs.lock().unwrap().contains_key(&id));
+        let revoke = workspace.revoke_preview(&manager, scope, managed.process_id);
+        tokio::pin!(revoke);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut revoke)
+                .await
+                .is_err()
+        );
+        // A failed open removes its reservation before releasing the gate.
+        workspace.tabs.lock().unwrap().remove(&id);
+        drop(opening);
+        assert!(matches!(revoke.await.unwrap(), WorkspaceReply::Closed));
+        assert!(workspace
+            .execute_preview(
+                &manager,
+                scope,
+                Some(managed),
+                None,
+                WorkspaceRequest::Open {
+                    url: "http://127.0.0.1:4100/".into()
+                }
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("revoked"));
+    }
+
+    #[tokio::test]
+    async fn worktree_lifecycle_guards_manual_group_revoke_is_scoped() {
+        let workspace = Workspace::default();
+        let manager = ProfileManager::new(Default::default());
+        let group = [7; 16];
+        let mut tabs = Vec::new();
+        for scope in [[1; 32], [2; 32]] {
+            let id = Uuid::new_v4();
+            let tab = Arc::new(Tab {
+                principal: format!("\0worktree:{}", BASE64_STANDARD.encode(scope)),
+                managed: None,
+                manual_group: Some(group),
+                operation: OperationGate::new(()),
+                state: Mutex::new(None),
+            });
+            workspace.tabs.lock().unwrap().insert(id, tab.clone());
+            tabs.push((id, tab));
+        }
+        let opening = tabs[0].1.operation.lock().await;
+        let revoke = workspace.revoke_preview(&manager, [1; 32], group);
+        tokio::pin!(revoke);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut revoke)
+                .await
+                .is_err()
+        );
+        workspace.tabs.lock().unwrap().remove(&tabs[0].0);
+        drop(opening);
+        assert!(matches!(revoke.await.unwrap(), WorkspaceReply::Closed));
+        assert!(workspace.tabs.lock().unwrap().contains_key(&tabs[1].0));
+        let late = workspace
+            .execute_preview(
+                &manager,
+                [1; 32],
+                None,
+                Some(group),
+                WorkspaceRequest::Open {
+                    url: "https://example.org/".into(),
+                },
+            )
+            .await;
+        assert!(late.unwrap_err().to_string().contains("revoked"));
     }
 }

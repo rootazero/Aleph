@@ -479,14 +479,86 @@ pub(super) fn run_workspace(request: &RunRequest, agent: &AgentInstance) -> std:
         .to_path_buf()
 }
 
+/// The executing request may have crossed a queue or a process restart. A
+/// saved directory is evidence to compare, never authority to select a tree.
+pub(crate) async fn bind_worktree_run(request: &mut RunRequest) -> Result<(), ExecutionError> {
+    use crate::projects::binding::{worktree_session, WORKTREE_SESSION};
+    use crate::sandbox::context::ExecWorkspace;
+    let origin = worktree_session(&request.session_key);
+    let saved_key = request.metadata.get(WORKTREE_SESSION).cloned();
+    let carried = saved_key.as_ref();
+    let Some(key) = origin.as_ref().or(carried) else {
+        return Ok(());
+    };
+    let refused = || ExecutionError::Failed("Invalid worktree session binding".into());
+    if carried.is_some_and(|saved| saved != key) {
+        return Err(refused());
+    }
+    let attr = request_scope(request).ok_or_else(refused)?;
+    if attr != crate::scope::ScopeAttribution::personal(&attr.owner_user_id)
+        || request
+            .metadata
+            .get(super::AUTHOR_USER_KEY)
+            .is_some_and(|author| author != &attr.owner_user_id)
+    {
+        return Err(refused());
+    }
+    let run = crate::projects::resolve_worktree_origin(
+        key,
+        &attr.owner_user_id,
+        request.metadata.get("caller_role").map(String::as_str),
+        request
+            .metadata
+            .get("caller_is_loopback")
+            .is_some_and(|value| value == "true"),
+    )
+    .await
+    .map_err(|reason| ExecutionError::Failed(reason.into()))?;
+    let cwd = &run.selection.cwd;
+    match &request.workspace_override {
+        Some(ExecWorkspace::OwnedWorktree(handle))
+            if handle.repo_root() == run.selection.project_root
+                && handle.source_directory() == cwd
+                && handle.checked_directories().is_ok() =>
+        {
+            request.metadata.remove(crate::projects::DIRECTORY_KEY);
+        }
+        Some(ExecWorkspace::OwnedWorktree(_)) => return Err(refused()),
+        _ => {
+            if request.workspace_path().is_some_and(|path| path != cwd)
+                || crate::gateway::busy_queue::directory_binding(&request.metadata)
+                    .map_err(|_| refused())?
+                    .is_some_and(|binding| binding.selection.as_ref() != Some(&run.selection))
+            {
+                return Err(refused());
+            }
+            request.workspace_override = Some(ExecWorkspace::Directory(cwd.clone()));
+            request.metadata.insert(
+                crate::projects::DIRECTORY_KEY.into(),
+                serde_json::to_string(&run).map_err(|_| refused())?,
+            );
+        }
+    }
+    request
+        .metadata
+        .insert(WORKTREE_SESSION.into(), key.clone());
+    let root = request
+        .workspace_path()
+        .ok_or_else(refused)?
+        .display()
+        .to_string();
+    request.metadata.insert("project_root".into(), root);
+    Ok(())
+}
+
 /// Publish one checked workspace to shell, file tools, memory and child runs.
 /// A nested run also shadows the parent's task-locals when it has no project.
-pub(super) async fn with_workspace_context<F: std::future::Future>(
+pub(crate) async fn with_workspace_context<F: std::future::Future>(
     request: &RunRequest,
     workspace: std::path::PathBuf,
     directory: Option<crate::projects::DirectoryBinding>,
     future: F,
-) -> F::Output {
+) -> Result<F::Output, ExecutionError> {
     use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
     use crate::tools::fs_scope::{with_fs_scope, FsScope};
     let exec = request
@@ -496,14 +568,10 @@ pub(super) async fn with_workspace_context<F: std::future::Future>(
     // Rebase only from the trusted checkout handle, never from metadata.
     let files = match &exec {
         ExecWorkspace::OwnedWorktree(handle) => {
-            let root = handle.path();
-            let source = handle.repo_root();
-            FsScope::worktree(
-                root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
-                source
-                    .canonicalize()
-                    .unwrap_or_else(|_| source.to_path_buf()),
-            )
+            let (root, source) = handle
+                .checked_directories()
+                .map_err(|e| ExecutionError::Failed(e.to_string()))?;
+            FsScope::worktree(root, source)
         }
         ExecWorkspace::Directory(root) | ExecWorkspace::UnverifiedDirectory(root) => {
             FsScope::for_run(
@@ -514,12 +582,19 @@ pub(super) async fn with_workspace_context<F: std::future::Future>(
             )
         }
     };
-    crate::projects::with_directory_binding(
+    let files = match request
+        .metadata
+        .get(crate::projects::binding::WORKTREE_SESSION)
+    {
+        Some(key) => files.for_task(key.clone()),
+        None => files,
+    };
+    Ok(crate::projects::with_directory_binding(
         request.workspace_path().map(std::path::Path::to_path_buf),
         directory,
         with_exec_workspace_binding(Some(exec), with_fs_scope(Some(files), future)),
     )
-    .await
+    .await)
 }
 
 /// §5.4: what a pre-seed hook stop leaves on the log — a **closed** run with
@@ -852,7 +927,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 )),
             ),
         )
-        .await;
+        .await?;
 
         // AgentEnd — observers witness the end. Interceptor-kind hooks may
         // NOT rewrite the final assistant text here: the harness already

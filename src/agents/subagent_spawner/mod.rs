@@ -341,13 +341,35 @@ fn child_environment_context(
 fn worktree_source(
     parent: Option<&crate::sandbox::context::ExecWorkspace>,
     project_root: Option<std::path::PathBuf>,
-) -> Result<std::path::PathBuf, String> {
-    parent
-        .filter(|binding| binding.is_owned_worktree())
-        .map(|binding| binding.root().to_path_buf())
-        .or(project_root)
+    selection: Option<crate::projects::SelectedDirectory>,
+    authorized_task: Option<&crate::projects::SelectedDirectory>,
+) -> Result<crate::projects::SelectedDirectory, String> {
+    use crate::projects::SelectedDirectory;
+    if let Some(crate::sandbox::context::ExecWorkspace::OwnedWorktree(handle)) = parent {
+        let (cwd, _) = handle
+            .checked_directories()
+            .map_err(|e| format!("sub-agent failed: worktree directory: {e}"))?;
+        return Ok(SelectedDirectory {
+            project_root: handle.path().to_path_buf(),
+            cwd,
+        });
+    }
+    let cwd = project_root
         .or_else(|| parent.map(|binding| binding.root().to_path_buf()))
-        .ok_or_else(|| "sub-agent failed: worktree requires a trusted checkout".into())
+        .ok_or_else(|| "sub-agent failed: worktree requires a trusted checkout".to_string())?;
+    let source = selection.unwrap_or_else(|| SelectedDirectory {
+        project_root: cwd.clone(),
+        cwd: cwd.clone(),
+    });
+    if source.cwd != cwd || authorized_task.is_some_and(|task| task != &source) {
+        return Err("sub-agent failed: worktree source changed".into());
+    }
+    // Ordinary directory selection discovers Git ancestors without
+    // authorizing a checkout of them. Only a bound task may use one.
+    if source.project_root != cwd && authorized_task.is_none() {
+        return Err("sub-agent failed: worktree requires repository authorization".into());
+    }
+    Ok(source)
 }
 
 /// Build a child ephemeral session, run the harness, and synthesize the
@@ -459,13 +481,38 @@ pub(crate) async fn spawn_with_provider(
     let worktree_handle = match req.isolation {
         Some(crate::agents::IsolationMode::Worktree) => {
             let parent = crate::sandbox::context::current_exec_workspace_binding();
-            let repo_root =
-                worktree_source(parent.as_ref(), crate::projects::current_project_root())?;
+            let selection = crate::projects::current_directory().map(|run| run.selection);
+            let task = match crate::tools::fs_scope::current().and_then(|files| files.task_session)
+            {
+                Some(key) => Some(
+                    crate::projects::resolve_current_worktree_origin(&key)
+                        .await
+                        .map_err(|e| format!("sub-agent failed: {e}"))?,
+                ),
+                None => None,
+            };
+            let source = worktree_source(
+                parent.as_ref(),
+                crate::projects::current_project_root(),
+                selection,
+                task.as_ref().map(|run| &run.selection),
+            )?;
+            let repo_root = source.project_root;
             let label = &req.agent_def.id;
-            let mut handle =
-                crate::sandbox::worktree::create(&repo_root, label, base.trace_sink.clone())
-                    .await
-                    .map_err(|e| format!("sub-agent failed: worktree create: {e}"))?;
+            let commit = crate::sandbox::worktree::resolve_commit(&repo_root, "HEAD")
+                .await
+                .map_err(|e| format!("sub-agent failed: worktree commit: {e}"))?;
+            let mut handle = crate::sandbox::worktree::create_at(
+                &repo_root,
+                &commit,
+                label,
+                base.trace_sink.clone(),
+            )
+            .await
+            .map_err(|e| format!("sub-agent failed: worktree create: {e}"))?;
+            handle
+                .bind_directory(&source.cwd)
+                .map_err(|e| format!("sub-agent failed: worktree directory: {e}"))?;
             if let Some(crate::sandbox::context::ExecWorkspace::OwnedWorktree(parent)) = parent {
                 handle.retain_parent(parent);
             }
@@ -486,23 +533,15 @@ pub(crate) async fn spawn_with_provider(
         .or_else(crate::sandbox::context::current_exec_workspace_binding);
     let fs_scope = match exec_workspace.as_ref() {
         Some(crate::sandbox::context::ExecWorkspace::OwnedWorktree(handle)) => {
-            // `canonicalize()` can block on the filesystem; move it off the
-            // async runtime thread. Failure to canonicalize is non-fatal — we
-            // fall back to the raw worktree/repo paths.
-            let wt = handle.path().to_path_buf();
-            let repo = handle.repo_root().to_path_buf();
-            let wt_for_blocking = wt.clone();
-            let repo_for_blocking = repo.clone();
-            let (wt, repo) = tokio::task::spawn_blocking(move || {
-                let wt = wt_for_blocking.canonicalize().unwrap_or(wt_for_blocking);
-                let repo = repo_for_blocking
-                    .canonicalize()
-                    .unwrap_or(repo_for_blocking);
-                (wt, repo)
-            })
-            .await
-            .unwrap_or((wt, repo));
-            Some(crate::tools::fs_scope::FsScope::worktree(wt, repo))
+            let checkout = Arc::clone(handle);
+            let (wt, repo) = tokio::task::spawn_blocking(move || checkout.checked_directories())
+                .await
+                .map_err(|e| format!("sub-agent failed: worktree directory check: {e}"))?
+                .map_err(|e| format!("sub-agent failed: worktree directory: {e}"))?;
+            let mut files = crate::tools::fs_scope::FsScope::worktree(wt, repo);
+            files.task_session =
+                crate::tools::fs_scope::current().and_then(|scope| scope.task_session);
+            Some(files)
         }
         _ => None,
     };
@@ -606,7 +645,7 @@ pub(crate) async fn spawn_with_provider(
         };
         let mut environment = child_environment_context(
             resolved_model.as_deref().unwrap_or(base.provider.name()),
-            worktree_handle.as_ref().map(|h| h.path()),
+            worktree_handle.as_ref().map(|h| h.execution_root()),
             base.parent_session_id.as_deref(),
             req.request_id,
             base.parent_tools.enforced_exec_tier(),
@@ -1161,6 +1200,14 @@ pub(crate) async fn spawn_with_provider(
     };
     let body = crate::sandbox::context::with_exec_workspace_binding(exec_workspace, run_body);
     let result = match fs_scope {
+        Some(scope) if scope.task_session.is_some() => {
+            // Keep the child future out of the nested project scope's layout.
+            crate::projects::with_project_root(
+                Some(scope.base.clone()),
+                Box::pin(crate::tools::fs_scope::with_fs_scope(Some(scope), body)),
+            )
+            .await
+        }
         Some(scope) => crate::tools::fs_scope::with_fs_scope(Some(scope), body).await,
         None => body.await,
     };

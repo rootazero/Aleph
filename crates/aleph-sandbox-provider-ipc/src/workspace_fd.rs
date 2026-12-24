@@ -68,6 +68,9 @@ pub fn git_pipe() -> io::Result<(File, File)> {
     Ok((reader, writer))
 }
 
+/// Shared upper bound for the live launch decision, including Core queueing.
+pub const SPAWN_CONFIRMATION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Called once before taking the cancellation fence. The caller also checks
 /// the same deadline and endpoint after acquiring the fence.
 pub fn request_spawn(

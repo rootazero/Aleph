@@ -292,9 +292,22 @@ impl WasmRuntime {
         let limits = manifest.wasm_resource_limits.clone().unwrap_or_default();
         let (pages, fuel) = Self::checked_vm_limits(&limits)?;
         let extism_manifest = ExtismManifest::new([Wasm::data(wasm_bytes)]).with_memory_max(pages);
-        extism::CompiledPlugin::new(PluginBuilder::new(extism_manifest).with_fuel_limit(fuel))
+        extism::CompiledPlugin::new(Self::plugin_builder(extism_manifest, fuel))
             .map(|_| ())
             .map_err(|e| ExtensionError::Runtime(format!("Failed to compile WASM: {e}")))
+    }
+
+    fn plugin_builder(manifest: ExtismManifest, fuel: u64) -> PluginBuilder<'static> {
+        let builder = PluginBuilder::new(manifest).with_fuel_limit(fuel);
+        // On macOS, interrupted Mach receives can abort the host during Git
+        // subprocess activity. Use Wasmtime's Unix trap handler for both paths.
+        #[cfg(target_os = "macos")]
+        let builder = {
+            let mut config = wasmtime::Config::new();
+            config.macos_use_mach_ports(false);
+            builder.with_wasmtime_config(config)
+        };
+        builder
     }
 
     fn read_guest_module(manifest: &PluginManifest) -> Result<Vec<u8>, ExtensionError> {
@@ -418,9 +431,8 @@ impl WasmRuntime {
             }
         }
 
-        let mut builder = PluginBuilder::new(extism_manifest)
+        let mut builder = Self::plugin_builder(extism_manifest, fuel)
             .with_wasi(!has_contexts)
-            .with_fuel_limit(fuel)
             .with_function(
                 "log",
                 [PTR, PTR],

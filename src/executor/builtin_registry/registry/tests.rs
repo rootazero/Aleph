@@ -246,3 +246,143 @@ async fn grep_and_find_dispatch_end_to_end_and_respect_gitignore() {
     assert_eq!(find["total"], serde_json::json!(1), "{find}");
     assert_eq!(find["paths"], serde_json::json!("keep.rs"), "{find}");
 }
+
+#[tokio::test]
+async fn worktree_file_tools_follow_creation_actor_and_revocation() {
+    use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+    use crate::executor::tool_registry::ToolRegistry;
+    use crate::projects::{ProjectStore, Reservation};
+    use aleph_protocol::worktrees::{OperationId, ProjectId};
+    use serde_json::json;
+    use std::fs;
+
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let registry = BuiltinToolRegistry::with_config(BuiltinToolConfig::default())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let tree = root.join("private");
+    let file = tree.join("secret.txt");
+    fs::create_dir(&tree).unwrap();
+    fs::write(&file, "needle").unwrap();
+    fs::write(root.join("public.txt"), "public").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&tree, root.join("alias")).unwrap();
+    let read = || registry.execute_tool("file_read", json!({"path":file}));
+    let list = || registry.execute_tool("file_ops", json!({"operation":"list", "path":root}));
+    assert!(read().await.is_ok());
+
+    let _guard = crate::projects::roster::TEST_GUARD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let store = ProjectStore::shared();
+    let project = store
+        .create("file tools", Some("project-owner"), Some(&root))
+        .unwrap();
+    store.add_member(&project.id, "creator").unwrap();
+    let reservation = store
+        .reserve_worktree(&Reservation {
+            project_id: ProjectId(project.id.clone()),
+            creator_id: "creator".into(),
+            operation_id: OperationId("registry-test".into()),
+            title: "private".into(),
+            description: None,
+            repository: root.join(".git").display().to_string(),
+            path: tree.display().to_string(),
+            branch: "refs/heads/task/private".into(),
+            base_ref: "HEAD".into(),
+            base_commit: "a".repeat(40),
+            merge_target: None,
+        })
+        .unwrap();
+    assert!(read().await.is_err());
+    for (actor, allowed) in [
+        ("creator", true),
+        ("project-owner", false),
+        ("creator", true),
+        ("creator", false),
+    ] {
+        if actor == "creator" && !allowed {
+            store.remove_member(&project.id, actor).unwrap();
+        }
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal(actor)),
+            async {
+                assert_eq!(read().await.is_ok(), allowed);
+                let entries = list().await.unwrap();
+                let names = entries["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["name"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                assert!(names.contains(&"public.txt"));
+                assert_eq!(names.contains(&"private"), allowed);
+                #[cfg(unix)]
+                assert_eq!(names.contains(&"alias"), allowed);
+                for (tool, pattern, field) in [
+                    ("find", "secret.txt", "total"),
+                    ("grep", "needle", "total_matches"),
+                ] {
+                    // A project scan never descends into managed trees, even for the creator.
+                    for no_ignore in [false, true] {
+                        let result = registry
+                            .execute_tool(
+                                tool,
+                                json!({"path":root, "pattern":pattern, "no_ignore":no_ignore}),
+                            )
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            result[field],
+                            json!(0),
+                            "{actor} {tool} no_ignore={no_ignore}: {result}"
+                        );
+                    }
+                    let direct = registry
+                        .execute_tool(tool, json!({"path":tree, "pattern":pattern}))
+                        .await;
+                    if allowed {
+                        let result = direct.unwrap();
+                        assert_eq!(result[field], json!(1), "{actor} {tool}: {result}");
+                    } else {
+                        assert!(direct.is_err(), "{actor} {tool}: {direct:?}");
+                    }
+                }
+                if !allowed {
+                    assert!(registry
+                        .execute_tool("file_write", json!({"file_path":file,"content":"changed"}))
+                        .await
+                        .is_err());
+                    assert!(registry
+                        .execute_tool(
+                            "file_edit",
+                            json!({"file_path":file,"old_string":"needle","new_string":"changed"})
+                        )
+                        .await
+                        .is_err());
+                    let patch = format!(
+                        "*** Begin Patch\n*** Add File: {}\n+changed\n*** End Patch\n",
+                        tree.join("new").display()
+                    );
+                    let result = registry
+                        .execute_tool("apply_patch", json!({"patch":patch}))
+                        .await
+                        .unwrap();
+                    assert_eq!(result["success"], false);
+                    assert!(!tree.join("new").exists());
+                    assert_eq!(fs::read_to_string(&file).unwrap(), "needle");
+                }
+            },
+        )
+        .await;
+    }
+    store
+        .update_worktree_state(
+            reservation.snapshot(),
+            aleph_protocol::worktrees::WorktreeState::Removed,
+            None,
+        )
+        .unwrap();
+}

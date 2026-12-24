@@ -25,6 +25,7 @@ pub mod binding;
 mod directory;
 pub mod events;
 pub mod roster;
+pub mod worktrees;
 pub use directory::{
     resolve_directory, DirectoryBinding, DirectoryError, RunDirectory, SelectedDirectory,
     DIRECTORY_KEY,
@@ -37,7 +38,11 @@ pub use binding::ChannelBinding;
 pub use run_context::{
     current as current_project_root, current_directory, with_project_root, with_run_directory,
 };
-pub(crate) use run_context::{current_binding, with_directory_binding};
+pub(crate) use run_context::{
+    current_binding, resolve_current_worktree_origin, resolve_worktree_origin,
+    with_directory_binding,
+};
+pub use store::worktrees::{Reservation, ReservationOutcome};
 pub use store::{Project, ProjectError, ProjectStatus, ProjectStore};
 
 #[cfg(test)]

@@ -234,15 +234,21 @@ impl Recovery {
             && (request.kind != RequestKind::Attach
                 || request.session_id.as_deref() == self.selected_id())
     }
-    pub fn complete(&mut self, request: Request, result: Result<Value, String>, now: u64) {
+    pub fn accepts_current_list(&self, request: &Request) -> bool {
+        request.kind == RequestKind::List
+            && request.mutation_revision == self.mutation_revision
+            && self.accepts(request)
+    }
+    /// Returns true only when this response reconciled the session list.
+    pub fn complete(&mut self, request: Request, result: Result<Value, String>, now: u64) -> bool {
         if !self.accepts(&request) {
-            return;
+            return false;
         }
         self.pending = None;
         if request.kind == RequestKind::List && request.mutation_revision != self.mutation_revision
         {
             self.list_dirty = true;
-            return;
+            return false;
         }
         let result = match request.kind {
             RequestKind::Subscribe => result.map(|_| {
@@ -287,6 +293,7 @@ impl Recovery {
                 }),
             _ => unreachable!(),
         };
+        let list_applied = request.kind == RequestKind::List && result.is_ok();
         if let Err(error) = result {
             if let Some(screen) = &mut self.screen {
                 screen.abort_attach();
@@ -297,6 +304,7 @@ impl Recovery {
             self.error = None;
             self.reset_budget();
         }
+        list_applied
     }
     pub fn frame(&mut self, frame: PtyScreenFrame, now: u64) {
         if !self.covered
@@ -440,7 +448,8 @@ mod tests {
             if timing == "during-list" {
                 c.mutation_settled();
             }
-            c.complete(list, Ok(json!({"sessions":[]})), 0);
+            let applied = c.complete(list, Ok(json!({"sessions":[]})), 0);
+            assert_eq!(applied, timing != "during-list");
             if timing == "after-list" {
                 c.mutation_settled();
             }

@@ -376,7 +376,9 @@ impl BrowserProviderRuntime {
         }
         let cleanup = matches!(
             request,
-            Request::ReleaseViewer { .. } | Request::RevokeViewer { .. }
+            Request::ReleaseViewer { .. }
+                | Request::RevokeViewer { .. }
+                | Request::RevokeWorktreePreview { .. }
         );
         let _demand = (!cleanup).then(|| self.hold(lease)).transpose()?;
         let response = {
@@ -390,6 +392,39 @@ impl BrowserProviderRuntime {
             lease.client.submit(request)?
         };
         response.wait().await
+    }
+
+    /// Only the generation that received the open can still own its page.
+    /// A stopped worker is removed from the slot after confirmed cleanup.
+    pub(crate) async fn revoke_worktree_preview(
+        &self,
+        generation: u64,
+        scope: [u8; 32],
+        process_id: [u8; 16],
+    ) -> bool {
+        let lease = {
+            let state = self.0.lock();
+            let Some(slot) = state.slot.as_ref() else {
+                return !state.cleanup_unconfirmed;
+            };
+            if slot.id != generation {
+                return true;
+            }
+            if state.cleanup_unconfirmed || self.0.provider.state() == ProviderState::Stopping {
+                return false;
+            }
+            let Some(lease) = state.lease() else {
+                return false;
+            };
+            lease
+        };
+        matches!(
+            self.execute(&lease, Request::RevokeWorktreePreview { scope, process_id })
+                .await,
+            Ok(Reply::Workspace {
+                result: aleph_protocol::browser_workspace::WorkspaceReply::Closed
+            })
+        )
     }
 
     pub fn hold(

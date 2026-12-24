@@ -352,9 +352,10 @@ impl Connection {
             Direct(tokio::sync::MutexGuard<'a, Wire>),
         }
         let admission_started = Instant::now();
+        let source = crate::sandbox::context::shell_submission();
         // Admission can wait for capacity without holding the sequence lock or
         // reserving transport queue space needed by Cancel and Stop.
-        let reserve = async {
+        let reserve = || async {
             let capacity = self
                 .capacity
                 .clone()
@@ -363,7 +364,7 @@ impl Connection {
                 .map_err(|_| closed())?;
             let sequence = self.sequence.lock().await;
             #[cfg(unix)]
-            if crate::sandbox::context::shell_submission().is_some() {
+            if source.is_some() {
                 if let Some(writer) = &self.writer {
                     // Earlier queued launches must reach the wire in sequence order.
                     loop {
@@ -382,14 +383,49 @@ impl Connection {
             let send = self.out.control.reserve().await.map_err(|_| closed())?;
             Ok::<_, io::Error>((capacity, sequence, Dispatch::Queued(send)))
         };
-        let (capacity, mut sequence, send) = tokio::select! {
+        let admission = async {
+            use futures::FutureExt;
+            let Some(panel) = source
+                .as_deref()
+                .filter(|source| source.is_panel_submission())
+            else {
+                return reserve()
+                    .await
+                    .map(|slot| (slot, None))
+                    .map_err(execution_error);
+            };
+            // Neither the account queue nor the wire may be held while waiting for
+            // the other. Only reservations can be retried, before live submission.
+            let turn = || async {
+                crate::sandbox::context::panel_shell_turn(Some(panel), deadline, &self.closed)
+                    .await
+                    .map_err(|_| {
+                        if self.closed.is_cancelled() {
+                            execution_error(closed())
+                        } else {
+                            admission_timeout(admission_started)
+                        }
+                    })
+            };
+            loop {
+                let mut slot = std::pin::pin!(reserve());
+                let permit = turn().await?;
+                if let Some(result) = slot.as_mut().now_or_never() {
+                    return Ok((result.map_err(execution_error)?, permit));
+                }
+                drop(permit);
+                let ready = slot.await.map_err(execution_error)?;
+                if let Some(result) = turn().now_or_never() {
+                    return Ok((ready, result?));
+                }
+            }
+        };
+        let ((capacity, mut sequence, send), _turn) = tokio::select! {
             biased;
             _ = self.closed.cancelled() => return Err(execution_error(closed())),
-            result = time::timeout_at(deadline, reserve) => result
-                .map_err(|_| admission_timeout(admission_started))?
-                .map_err(execution_error)?,
+            result = time::timeout_at(deadline, admission) => result
+                .map_err(|_| admission_timeout(admission_started))??,
         };
-        let source = crate::sandbox::context::shell_submission();
         // Windows Panel commands commit at queue admission under the live guard.
         // Messaging channels additionally require a native spawn acknowledgement.
         let guarded = source
@@ -1461,7 +1497,7 @@ mod tests {
         }
     }
 
-    async fn submit(
+    pub(super) async fn submit(
         connection: &Arc<Connection>,
         deadline: Instant,
         admit: impl FnOnce() -> Result<(), SandboxError>,
@@ -1510,7 +1546,7 @@ mod tests {
         )
     }
 
-    async fn assert_pending<F: Future>(mut future: std::pin::Pin<&mut F>) {
+    pub(super) async fn assert_pending<F: Future>(mut future: std::pin::Pin<&mut F>) {
         poll_fn(|cx| {
             assert!(future.as_mut().poll(cx).is_pending());
             Poll::Ready(())

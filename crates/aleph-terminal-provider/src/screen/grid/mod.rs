@@ -11,16 +11,7 @@
 //! the shared primitives (`idx`, the fields) live here, and each sub-module's
 //! own repair helpers stay where their only callers are.
 
-/// A single cell's colour. `Default` means "whatever the client's theme
-/// says", which is why it is a variant rather than a concrete RGB — the
-/// server does not know the client's palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Color {
-    #[default]
-    Default,
-    Indexed(u8),
-    Rgb(u8, u8, u8),
-}
+pub use aleph_protocol::pty::PtyColor as Color;
 
 /// Bitflags for the SGR attributes we render. Kept to one byte so a `Cell`
 /// stays small — a 1000-line scrollback at 200 columns is 200k cells.

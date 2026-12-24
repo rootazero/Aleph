@@ -50,6 +50,7 @@
     "mode_wait": "当前轮次结束后可切换模式。",
     "stop_reply": "停止回复",
     "toggle_tool_groups": "切换工具组",
+    "task_conversation": "任务对话",
     "new_conversation": "新会话",
     "configure_font": "设置字体",
     "configure_theme": "设置主题",

@@ -203,6 +203,8 @@ pub struct PtySpawnResponse {
 /// `cd`'d is not tracked here. The live one rides `PtyScreenPatch::cwd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtySessionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<crate::worktrees::WorktreeId>,
     pub session_id: String,
     pub shell: String,
     /// Deserialisation-only relaxation, for the Panel shell app talking to a
@@ -228,9 +230,12 @@ pub struct PtyAppearance {
 }
 
 /// Sessions already filtered to this caller by Core.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtyListResponse {
     pub sessions: Vec<PtySessionInfo>,
+    /// Only for a private scope with a retained exit and no live sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<PtyAppearance>,
 }
@@ -289,10 +294,67 @@ mod tests {
     /// on parsing happily while the wire told each operator who owns which
     /// shell.
     #[test]
+    fn worktree_pty_ownership_is_optional_on_the_wire() {
+        use crate::capability::{PtyInvokeParams, PtySpawnParams, PtyToolParams};
+        use serde_json::json;
+        let tree = crate::worktrees::WorktreeId("a".into());
+        let spawn: PtySpawnParams = serde_json::from_value(json!({"worktree_id":"a"})).unwrap();
+        assert_eq!(spawn.worktree_id.as_ref(), Some(&tree));
+        let mut provider = json!(crate::terminal_provider::TerminalSpawn {
+            session_id: "s".into(),
+            params: spawn,
+            scrollback_lines: 100,
+        });
+        assert!(provider["params"].get("worktree_id").is_none());
+        provider["params"]["worktree_id"] = json!("a");
+        assert!(
+            serde_json::from_value::<crate::terminal_provider::TerminalSpawn>(provider).is_err()
+        );
+        assert!(serde_json::to_value(PtySpawnParams::default())
+            .unwrap()
+            .get("worktree_id")
+            .is_none());
+        let list: PtyToolParams =
+            serde_json::from_value(json!({"operation":"list", "worktree_id":"a"})).unwrap();
+        assert_eq!(
+            list,
+            PtyToolParams::List {
+                worktree_id: Some(tree.clone())
+            }
+        );
+        let invoke: PtyInvokeParams = serde_json::from_value(json!({
+            "session_id":"s", "operation":{"operation":"attach"}, "worktree_id":"a"
+        }))
+        .unwrap();
+        assert_eq!(invoke.worktree_id.as_ref(), Some(&tree));
+        let row: PtySessionInfo = serde_json::from_value(json!({
+            "session_id":"s", "shell":"sh", "created_at":0, "closed":false, "worktree_id":"a"
+        }))
+        .unwrap();
+        assert_eq!(row.worktree_id, Some(tree));
+        assert_eq!(json!(row)["worktree_id"], "a");
+    }
+
+    #[test]
+    fn worktree_pty_ownership_exit_hint_is_optional() {
+        use serde_json::json;
+        let legacy: PtyListResponse = serde_json::from_value(json!({"sessions":[]})).unwrap();
+        assert!(!legacy.exited);
+        assert_eq!(json!(legacy), json!({"sessions":[]}));
+        let exited = PtyListResponse {
+            exited: true,
+            ..legacy
+        };
+        assert_eq!(json!(exited), json!({"sessions":[], "exited":true}));
+    }
+
+    #[test]
     fn pty_list_response_round_trips_and_pins_its_key_set() {
         let resp = PtyListResponse {
+            exited: false,
             appearance: None,
             sessions: vec![PtySessionInfo {
+                worktree_id: None,
                 session_id: "s1".into(),
                 shell: "zsh".into(),
                 cwd: "/tmp/work".into(),

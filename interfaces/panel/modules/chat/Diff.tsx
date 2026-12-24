@@ -1,5 +1,5 @@
 import type { Translator } from "../../i18n";
-import { computed, effect, signal, Text, token, View } from "nsh";
+import { computed, effect, List, signal, Text, token, View } from "nsh";
 import { PanelAction, PanelSection } from "../../ui";
 
 type Span = { text: string; emphasis: boolean };
@@ -96,4 +96,36 @@ export function Diff(props: { t: Translator; source: DiffSource; callKey: () => 
       </If>
     </View>
   );
+}
+
+/** Keep Git headers, rename and mode information alongside the shared line renderer. */
+export function GitPatch(props: { patch: () => string; virtualized?: boolean }) {
+  const rows = computed(() => {
+    let old = 0, next = 0;
+    const lines = props.patch().split("\n");
+    if (lines[lines.length - 1] === "") lines.pop();
+    return lines.map((text): Line | string => {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+      if (hunk) {
+        old = Number(hunk[1]);
+        next = Number(hunk[2]);
+        return text;
+      }
+      if (text.startsWith("diff --git ")) old = next = 0;
+      if ((!old && !next && (text.startsWith("--- ") || text.startsWith("+++ "))) || !/^[+ -]/.test(text)) return text;
+      const tag = text[0] === "+" ? "add" : text[0] === "-" ? "del" : "ctx";
+      return { tag, old_no: tag === "add" || !old ? null : old++, new_no: tag === "del" || !next ? null : next++,
+        spans: [{ text: text.slice(1), emphasis: false }] };
+    });
+  });
+  const line = (row: () => string | Line) => <If when={typeof row() === "string"} else={<DiffLine line={row() as Line} />}>
+    <Text class="font-mono text-muted-foreground">{row() as string}</Text>
+  </If>;
+  if (props.virtualized) {
+    const items = computed(() => rows().map((row, index) => ({ row, key: String(index) })));
+    return <List class="min-h-0 flex-1" each={items()} keyExtractor={item => item.key}>
+      {item => <View class="mb-1" selectable>{line(() => item().row)}</View>}
+    </List>;
+  }
+  return <View class="gap-1" selectable><Each of={rows()}>{line}</Each></View>;
 }

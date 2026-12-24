@@ -12,6 +12,7 @@
     "retry_resize": "Retry resize",
     "retry": "Retry",
     "reconnecting": "Reconnecting…",
+    "terminal_exited": "Terminal exited",
     "no_terminal_sessions": "No terminal sessions",
     "terminal_screen": "Terminal screen",
     "terminal_input": "Terminal input",

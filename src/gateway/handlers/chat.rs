@@ -838,6 +838,9 @@ pub async fn handle_send(
     request: JsonRpcRequest,
     run_manager: Arc<AgentRunManager>,
 ) -> JsonRpcResponse {
+    if !super::agent::valid_worktree_hint(&request) {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid worktree session");
+    }
     if request
         .params
         .as_ref()

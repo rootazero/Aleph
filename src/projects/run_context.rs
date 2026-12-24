@@ -73,6 +73,52 @@ pub fn current() -> Option<PathBuf> {
     CURRENT_PROJECT_ROOT.try_with(|p| p.clone()).ok().flatten()
 }
 
+/// Recheck the active tool caller before using a task's repository authority.
+pub(crate) async fn resolve_current_worktree_origin(
+    key: &str,
+) -> Result<super::RunDirectory, &'static str> {
+    let actor =
+        crate::gateway::visibility::ambient_principal().ok_or("Missing worktree principal")?;
+    let role = crate::tools::turn_context::current_turn_context().and_then(|turn| turn.caller_role);
+    resolve_worktree_origin(
+        key,
+        &actor,
+        role.as_deref(),
+        crate::tools::turn_context::turn_caller_is_loopback(),
+    )
+    .await
+}
+
+/// Reconstruct the directory from the durable owner at asynchronous run boundaries.
+/// The transport grant alone must not revive a removed user or a stale checkout.
+pub(crate) async fn resolve_worktree_origin(
+    key: &str,
+    actor: &str,
+    role: Option<&str>,
+    loopback: bool,
+) -> Result<super::RunDirectory, &'static str> {
+    use crate::scope::authority::{resolve, FireAuthority, FireSubject};
+    let FireAuthority::Granted(grant) = resolve(&FireSubject {
+        owner: Some(actor),
+        carried_role: role,
+        ..Default::default()
+    }) else {
+        return Err("Worktree principal is unavailable");
+    };
+    let role = grant.role_ceiling.or(role).unwrap_or("operator");
+    let service = super::worktrees::WorktreeService::new(super::ProjectStore::shared());
+    crate::gateway::caller_identity::with_caller_identity(
+        Some(role.to_owned()),
+        Some(actor.to_owned()),
+        loopback,
+        None,
+        service.session_root(actor, key),
+    )
+    .await
+    .map_err(|_| "Worktree session is unavailable")?
+    .ok_or("Missing worktree session")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

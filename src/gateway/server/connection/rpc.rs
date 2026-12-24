@@ -102,7 +102,7 @@ pub(super) fn prepare(
             .is_some_and(|p| p.get("catalog_submission").is_some());
     let requires_stable_key =
         is_note_mutation || is_roster_creation || is_queue_mutation || catalog;
-    // Core receipts require fresh ownership and lease checks on every replay.
+    // Core receipts and review pages require fresh ownership and snapshot checks on every replay.
     let uses_core_receipt = matches!(
         req.method.as_str(),
         DESKTOP_ACT_METHOD
@@ -112,6 +112,23 @@ pub(super) fn prepare(
             | "swarm.confirm"
             | "swarm.control"
             | "research.update"
+            | "worktrees.archive"
+            | "worktrees.changes"
+            | "worktrees.diff"
+            | "worktrees.merge"
+            | "worktrees.preview.list"
+            | "worktrees.preview.start"
+            | "worktrees.preview.stop"
+            | "worktrees.preview.viewer"
+            | "worktrees.create"
+            | "worktrees.reconcile"
+            | "worktrees.refresh"
+            | "worktrees.rename"
+            | "worktrees.remove"
+            | "worktrees.restore"
+            | "worktrees.reviews"
+            | "worktrees.sessions.create"
+            | "worktrees.settings.set"
             | "workbench.apply"
             | "workbench.create"
             | "workbench.import"

@@ -1803,7 +1803,35 @@ pub async fn build_run_request_with_services(
         &mut existing,
     )
     .await?;
-    let personal = super::session::personal_key(session_key)
+    let task = if let Some(key) = crate::projects::binding::worktree_session(session_key) {
+        if params.project_id.is_some()
+            || params.project_root.is_some()
+            || params.initial_directory.is_some()
+        {
+            return Err("worktree session directory is fixed".to_string().into());
+        }
+        let actor = crate::gateway::caller_identity::current_session_control_user()
+            .ok_or_else(|| "worktree session requires a verified caller".to_owned())?;
+        if attribution.as_ref().is_some_and(|attr| {
+            attr.owner_user_id != actor || matches!(&attr.scope, crate::scope::ScopeId::Project(_))
+        }) {
+            return Err("worktree session owner mismatch".to_owned().into());
+        }
+        let service = crate::projects::worktrees::WorktreeService::new(
+            crate::projects::ProjectStore::shared(),
+        );
+        let directory = service
+            .session_root(&actor, &key)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| "worktree session unavailable".to_owned())?;
+        Some((key, actor, directory))
+    } else {
+        None
+    };
+    let personal = task.is_none()
+        && super::session::personal_key(session_key)
         && !matches!(
             attribution.as_ref().map(|a| &a.scope),
             Some(crate::scope::ScopeId::Project(_))
@@ -1906,6 +1934,10 @@ pub async fn build_run_request_with_services(
     if let Some(role) = crate::gateway::caller_identity::current_caller_role() {
         metadata.insert("caller_role".to_string(), role);
     }
+    // This flag is stamped only from the accepted connection, never from tool input.
+    if crate::gateway::caller_identity::current_caller_is_loopback() {
+        metadata.insert("caller_is_loopback".into(), "true".into());
+    }
 
     // P1 data isolation + P2 project rooms: stamp the run's owner/scope
     // attribution. Two paths, and writing only the second is the silent bug
@@ -1948,8 +1980,23 @@ pub async fn build_run_request_with_services(
     // and the Panel only sends `project_id` on the turn that opens the room.
     // Reading the param would give the first message a workspace and every
     // later one the agent default — silently, mid-conversation.
-    let workspace_override = match params.project_root.as_deref() {
-        Some(raw) => {
+    let workspace_override = match (task, params.project_root.as_deref()) {
+        (Some((key, actor, directory)), _) => {
+            crate::scope::stamp_metadata(
+                &mut metadata,
+                &crate::scope::ScopeAttribution::personal(&actor),
+            );
+            metadata.insert(crate::projects::binding::WORKTREE_SESSION.into(), key);
+            let cwd = directory.selection.cwd.clone();
+            metadata.insert("project_root".into(), cwd.display().to_string());
+            metadata.insert(
+                crate::projects::DIRECTORY_KEY.into(),
+                serde_json::to_string(&directory)
+                    .map_err(|_| "invalid worktree directory".to_owned())?,
+            );
+            Some(crate::sandbox::context::ExecWorkspace::Directory(cwd))
+        }
+        (None, Some(raw)) => {
             if !crate::gateway::caller_identity::caller_may_choose_directory() {
                 return Err(format!(
                     "choosing a working directory requires config-tier authorization \
@@ -1980,7 +2027,7 @@ pub async fn build_run_request_with_services(
             metadata.insert("project_root".to_string(), path.display().to_string());
             Some(crate::sandbox::context::ExecWorkspace::Directory(path))
         }
-        None if personal => {
+        (None, None) if personal => {
             if let Some(raw) = initial {
                 let selected = super::session::checked_selection(raw)?;
                 if binding.selection.as_ref() != Some(&selected) {
@@ -2044,7 +2091,7 @@ pub async fn build_run_request_with_services(
                 })
                 .transpose()?
         }
-        None => bound_workspace_of(attribution.as_ref())
+        (None, None) => bound_workspace_of(attribution.as_ref())
             .map(|binding| {
                 let path = binding.root();
                 // Fail loud rather than falling back to the agent's default
@@ -2230,11 +2277,42 @@ pub async fn build_run_request_with_telecom(
     .await
 }
 
+/// A client may echo its expected tree as a consistency check only.
+pub fn valid_worktree_hint(request: &JsonRpcRequest) -> bool {
+    let Some(params) = request.params.as_ref() else {
+        return true;
+    };
+    if params.get("worktree_session").is_some() || params.get("worktree_root").is_some() {
+        return false;
+    }
+    let Some(id) = params.get("worktree_id").filter(|id| !id.is_null()) else {
+        return true;
+    };
+    let Some(key) = params
+        .get("session_key")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    let Some(origin) = SessionKey::from_key_string(key)
+        .as_ref()
+        .and_then(crate::projects::binding::worktree_session)
+    else {
+        return false;
+    };
+    crate::projects::ProjectStore::shared()
+        .session_worktree(&origin)
+        .is_ok_and(|bound| bound.is_some_and(|tree| Some(tree.0.as_str()) == id.as_str()))
+}
+
 /// Handle agent.run RPC request
 pub async fn handle_run(
     request: JsonRpcRequest,
     run_manager: Arc<AgentRunManager>,
 ) -> JsonRpcResponse {
+    if !valid_worktree_hint(&request) {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid worktree session");
+    }
     // Parse params
     let params: AgentRunParams = match parse_params(&request) {
         Ok(p) => p,
@@ -3253,19 +3331,29 @@ mod tests {
             Some(snapshot),
             crate::gateway::caller_identity::CALLER_ROLE.scope(
                 Some("guest".to_string()),
-                build_run_request(
-                    "run-1".to_string(),
-                    &session_key,
-                    params,
-                    None,
-                    None,
-                    &crate::gateway::agent_instance::AgentInstanceConfig::default(),
+                crate::gateway::caller_identity::CALLER_IS_LOOPBACK.scope(
+                    true,
+                    build_run_request(
+                        "run-1".to_string(),
+                        &session_key,
+                        params,
+                        None,
+                        None,
+                        &crate::gateway::agent_instance::AgentInstanceConfig::default(),
+                    ),
                 ),
             ),
         )
         .await
         .expect("build_run_request");
 
+        assert_eq!(
+            request
+                .metadata
+                .get("caller_is_loopback")
+                .map(String::as_str),
+            Some("true")
+        );
         assert_eq!(request.attachments.len(), 1);
         assert_eq!(
             request.attachments[0].data.as_deref(),

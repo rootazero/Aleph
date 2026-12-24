@@ -296,7 +296,7 @@ impl PtySession {
             seq: *seq,
             rows,
             cols,
-            patch: screen::convert::patch(&patch),
+            patch,
         }
     }
 
@@ -320,7 +320,7 @@ impl PtySession {
             seq: *seq,
             rows,
             cols,
-            patch: screen::convert::patch(&screen.full_patch()),
+            patch: screen.full_patch(),
             scrollback_len: screen.grid.scrollback_len(),
         }
     }

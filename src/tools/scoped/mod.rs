@@ -148,6 +148,7 @@ pub struct ScopedToolService {
     /// prompt back to the originating channel.
     pub(super) workflow_parent: Option<crate::workflow::launch::ParentTurn>,
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
+    pub(super) caller_is_loopback: bool,
     pub(super) user_grant: Option<crate::tools::turn_context::UserGrant>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
@@ -248,6 +249,8 @@ pub(crate) fn is_pinned_worker_launch() -> bool {
 
 impl ScopedToolService {
     async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let handler = crate::tools::turn_context::TURN_CALLER_IS_LOOPBACK
+            .scope(self.caller_is_loopback, handler);
         let handler =
             crate::tools::turn_context::USER_GRANT.scope(self.user_grant.clone(), handler);
         let Some(turn) = self.turn_context.clone() else {

@@ -2047,7 +2047,7 @@ pub(super) mod tests {
                 .unwrap();
         }
         assert!(engine.orchestrator_cell().set(orchestrator).is_ok());
-        engine.concurrency.reconfigure(1, 1);
+        engine.concurrency.reconfigure(1, Some(1));
         let _permit = engine.concurrency.try_acquire("second").unwrap();
         let emitter = Arc::new(crate::gateway::event_emitter::CollectingEventEmitter::new());
         let mode = Default::default();

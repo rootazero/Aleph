@@ -25,6 +25,62 @@
 //! here to be reached for later.
 
 use super::{Project, ProjectStore};
+use aleph_protocol::worktrees::{WorktreeError, WorktreeSnapshot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeAction {
+    Read,
+    Reconcile,
+    Terminal,
+}
+
+/// A run carries its own authority across the RPC task boundary.
+pub(crate) fn may_choose_worktree_directory() -> bool {
+    crate::tools::turn_context::current_turn_context().map_or_else(
+        crate::gateway::caller_identity::caller_may_choose_directory,
+        |turn| {
+            crate::gateway::caller_identity::caller_may_choose_directory_as(
+                turn.caller_role.as_deref(),
+                crate::tools::turn_context::turn_caller_is_loopback(),
+            )
+        },
+    )
+}
+
+pub(crate) fn require_worktree_execution() -> Result<(), WorktreeError> {
+    use crate::config::types::policies::ExecTier;
+    // The scoped tool dispatcher already obtains Ask-tier approval. Plan is
+    // read-only even if a caller manages to enter through another adapter.
+    if !may_choose_worktree_directory()
+        || matches!(
+            crate::tools::turn_context::current_exec_tier(),
+            Some(ExecTier::Plan)
+        )
+    {
+        return Err(WorktreeError::Forbidden);
+    }
+    Ok(())
+}
+
+/// Project administration never transfers private session or terminal ownership.
+pub fn authorize_worktree(
+    actor: &str,
+    snapshot: &WorktreeSnapshot,
+    action: WorktreeAction,
+    store: &ProjectStore,
+) -> Result<(), WorktreeError> {
+    if actor.trim().is_empty()
+        || actor != snapshot.creator_id
+        || !project_for(store, &snapshot.project_id.0, Some(actor))
+            .is_some_and(|room| room.status == super::ProjectStatus::Active)
+    {
+        return Err(WorktreeError::Forbidden);
+    }
+    if action != WorktreeAction::Read {
+        require_worktree_execution()?;
+    }
+    Ok(())
+}
 
 /// The project `actor` may address by `id`, or `None`.
 ///
@@ -369,6 +425,58 @@ mod tests {
         let project = store.create("room", Some("u-alice"), None).unwrap();
         store.add_member(&project.id, "u-bob").unwrap();
         (store, project, guard)
+    }
+
+    #[test]
+    fn worktree_authz_matrix() {
+        use aleph_protocol::worktrees::{OperationId, ProjectId, WorktreeError};
+        use WorktreeAction::*;
+        let (store, room, _guard) = store_with_room();
+        let users = directory();
+        users
+            .create_user(
+                "u-admin",
+                "Admin",
+                crate::gateway::security::store::UserRole::Admin,
+            )
+            .unwrap();
+        store.add_member(&room.id, "u-admin").unwrap();
+        assert!(manageable(&room, Some("u-admin"), Some(&users)));
+        let tree = store
+            .reserve_worktree(&crate::projects::Reservation {
+                project_id: ProjectId(room.id.clone()),
+                creator_id: "u-bob".into(),
+                operation_id: OperationId("operation".into()),
+                title: "private".into(),
+                description: None,
+                repository: "/repo/.git".into(),
+                path: "/repo/.worktrees/private".into(),
+                branch: "refs/heads/task/private".into(),
+                base_ref: "HEAD".into(),
+                base_commit: "a".repeat(40),
+                merge_target: None,
+            })
+            .unwrap()
+            .snapshot()
+            .clone();
+        let check = |actor, action| authorize_worktree(actor, &tree, action, &store);
+        assert_eq!(check("u-bob", Read), Ok(()));
+        for action in [Read, Reconcile, Terminal] {
+            for stranger in ["u-alice", "u-admin", "u-mallory", ""] {
+                assert_eq!(check(stranger, action), Err(WorktreeError::Forbidden));
+            }
+        }
+        assert_eq!(check("u-bob", Reconcile), Err(WorktreeError::Forbidden));
+        crate::gateway::caller_identity::CALLER_ROLE.sync_scope(Some("operator".into()), || {
+            assert_eq!(check("u-bob", Reconcile), Ok(()));
+            assert_eq!(check("u-admin", Terminal), Err(WorktreeError::Forbidden));
+            crate::tools::turn_context::TURN_EXEC_TIER
+                .sync_scope(crate::config::types::policies::ExecTier::Plan, || {
+                    assert_eq!(check("u-bob", Reconcile), Err(WorktreeError::Forbidden))
+                });
+        });
+        store.remove_member(&room.id, "u-bob").unwrap();
+        assert_eq!(check("u-bob", Read), Err(WorktreeError::Forbidden));
     }
 
     #[test]

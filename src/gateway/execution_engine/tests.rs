@@ -698,6 +698,74 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
     assert_eq!(origin, Some(expect_paired), "exact Chat worker provenance");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn worktree_session_scope_rejects_redirect_before_scope_publication() {
+    use crate::sandbox::WorktreeHandle;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("source");
+    let checkout = root.join("checkout");
+    let cwd = checkout.join("client");
+    std::fs::create_dir_all(source.join("client")).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut handle = WorktreeHandle::fixture(checkout, source.clone());
+    handle.bind_directory(&source.join("client")).unwrap();
+    let mut request = gate_test_request(&SessionKey::main("main"), "redirect");
+    request.workspace_override = Some(Arc::new(handle).exec_workspace());
+    std::fs::remove_dir(&cwd).unwrap();
+    std::os::unix::fs::symlink(&source, &cwd).unwrap();
+    let mut entered = false;
+    let result = with_workspace_context(&request, cwd, None, async {
+        entered = true;
+        Ok::<(), ExecutionError>(())
+    })
+    .await;
+    assert!(!entered);
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn worktree_session_scope_gate_holds_five_default_task_permits() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = gate_test_agent(&temp, "main").await;
+    let engine = test_engine();
+    let mut slots = Vec::new();
+    for n in 0..5 {
+        let key = format!("agent:main:wt-{n:064x}");
+        let session = SessionKey::from_key_string(&key).unwrap();
+        let mut req = gate_test_request(&session, &format!("task-{n}"));
+        req.metadata
+            .insert(crate::projects::binding::WORKTREE_SESSION.into(), key);
+        req.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            temp.path().join(format!("task-{n}")),
+        ));
+        let (tx, mut rx) = mpsc::channel(1);
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            engine.admit_run(
+                &req,
+                None,
+                &agent,
+                tx,
+                &mut rx,
+                tokio_util::sync::CancellationToken::new(),
+                None,
+            ),
+        )
+        .await
+        .expect("independent task queued behind unrelated checkouts")
+        .unwrap();
+        let GateOutcome::Admitted(slot) = outcome else {
+            panic!("task session busy")
+        };
+        slots.push(slot);
+    }
+    assert_eq!(engine.concurrency.snapshot().global_in_use, 5);
+    drop(slots);
+    assert_eq!(engine.concurrency.snapshot().global_in_use, 0);
+}
+
 /// Task 6 regression: the OLD gate (`agent.try_start_run`, flipping a single
 /// `AgentState` flag shared by the whole `AgentInstance`) rejected a second
 /// run of the SAME agent even on a completely different session — the two
@@ -716,7 +784,7 @@ async fn two_sessions_same_agent_run_in_parallel() {
     // HANG instead of failing cleanly.
     let engine = test_engine_with_config(ExecutionEngineConfig {
         max_runs_global: 8,
-        max_runs_per_agent: 3,
+        max_runs_per_agent: Some(3),
         ..Default::default()
     });
 
@@ -789,7 +857,7 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
     // One permit for the whole agent, so the second admission must park.
     let engine = Arc::new(test_engine_with_config(ExecutionEngineConfig {
         max_runs_global: 8,
-        max_runs_per_agent: 1,
+        max_runs_per_agent: Some(1),
         ..Default::default()
     }));
 
@@ -892,7 +960,7 @@ async fn clear_cancels_ordinary_permit_waiter_with_one_scoped_terminal() {
     let agent_id = "clear-capped-agent";
     let agent = gate_test_agent(&temp, agent_id).await;
     let engine = test_engine_with_config(ExecutionEngineConfig {
-        max_runs_per_agent: 1,
+        max_runs_per_agent: Some(1),
         ..Default::default()
     });
     let _permit = engine.concurrency.try_acquire(agent_id).unwrap();
@@ -1002,7 +1070,7 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
     let agent = gate_test_agent(&temp, agent_id).await;
     let engine = Arc::new(test_engine_with_config(ExecutionEngineConfig {
         max_runs_global: 8,
-        max_runs_per_agent: 1,
+        max_runs_per_agent: Some(1),
         ..Default::default()
     }));
     // Keep this permit for both attempts. Neither cancellation may need it to be released.
@@ -1320,6 +1388,43 @@ async fn cancel_session_cancels_in_flight_delegated_child() {
     // Keep the member's RunSlot alive until here, mirroring the neighbouring
     // busy-path tests.
     drop(member_outcome);
+}
+
+#[tokio::test]
+async fn worktree_lifecycle_guards_cancelled_child_must_unregister_before_stop() {
+    use crate::agents::background_tracker::{RunningRegistration, SpawnMeta};
+    use crate::gateway::execution_adapter::ExecutionAdapter;
+    let engine = test_engine();
+    let root = SessionKey::main("tree-child");
+    let token = tokio_util::sync::CancellationToken::new();
+    let child = RunningRegistration::register(
+        engine.subagents.tracker().clone(),
+        "tree-child-id".into(),
+        token.clone(),
+        "worker".into(),
+        SpawnMeta {
+            parent_id: None,
+            depth: 1,
+            root_session: root.to_key_string(),
+            model: None,
+            child_session: None,
+        },
+    );
+    engine.cancel_session(&root).await.unwrap();
+    assert!(token.is_cancelled());
+    let keys = std::collections::HashSet::from([root.to_key_string()]);
+    let wait = engine.wait_for_worktree_runs(&keys);
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(110), &mut wait)
+            .await
+            .is_err()
+    );
+    drop(child);
+    tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 /// Companion to `cancel_session_cancels_in_flight_delegated_child` (which covers
@@ -1643,7 +1748,7 @@ fn test_cascade_matches_engine_default() {
 fn engine_config_default_concurrency_caps() {
     let c = ExecutionEngineConfig::default();
     assert_eq!(c.max_runs_global, 8);
-    assert_eq!(c.max_runs_per_agent, 3);
+    assert_eq!(c.max_runs_per_agent, None);
 }
 
 // =============================================================================

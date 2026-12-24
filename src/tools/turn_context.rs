@@ -221,6 +221,14 @@ pub fn current_turn_context() -> Option<TurnContext> {
     TURN_CONTEXT.try_with(|t| t.clone()).ok()
 }
 
+tokio::task_local! { pub(crate) static TURN_CALLER_IS_LOOPBACK: bool; }
+
+pub(crate) fn turn_caller_is_loopback() -> bool {
+    TURN_CALLER_IS_LOOPBACK
+        .try_with(|local| *local)
+        .unwrap_or(false)
+}
+
 // A child can share the parent's routing context. Only the root service
 // receives the additional grant. A dropped engine guard revokes it.
 pub(crate) type UserGrant = std::sync::Weak<crate::workflow::admission::UserTurn>;
@@ -235,6 +243,7 @@ where
     use crate::gateway::handoff::AdmittedTurn;
 
     let grant = current_user_turn().as_ref().map(std::sync::Arc::downgrade);
+    let future = TURN_CALLER_IS_LOOPBACK.scope(turn_caller_is_loopback(), future);
     let future = USER_GRANT.scope(grant, future);
     let admitted = TURN_CONTEXT.try_with(|turn| {
         AdmittedTurn::capture_tool(&turn.run_id, &turn.session_key)
@@ -331,6 +340,38 @@ mod caller_tier_tests {
             plan_gate: None,
             side_question: false,
             telecom_authority: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn worktree_directory_grant_survives_tool_dispatch_without_elevating_role() {
+        for (role, local, expected) in [
+            ("member", true, true),
+            ("member", false, false),
+            ("operator", false, true),
+        ] {
+            let turn = ctx(Some(role));
+            let allowed = TURN_CONTEXT
+                .scope(
+                    turn,
+                    TURN_CALLER_IS_LOOPBACK.scope(local, async move {
+                        tokio::spawn(carry_tool_invocation(async move {
+                            assert_eq!(
+                                current_turn_context().unwrap().caller_is_operator(),
+                                role == "operator"
+                            );
+                            crate::projects::authz::may_choose_worktree_directory()
+                        }))
+                        .await
+                        .unwrap()
+                    }),
+                )
+                .await;
+            assert_eq!(allowed, expected);
+            assert_eq!(
+                allowed,
+                crate::gateway::caller_identity::caller_may_choose_directory_as(Some(role), local)
+            );
         }
     }
 

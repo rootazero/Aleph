@@ -191,6 +191,16 @@ pub(super) fn walk(req: &WalkRequest<'_>) -> Result<(PathBuf, WalkReport), ToolE
     let floor_skipped = Arc::new(AtomicUsize::new(0));
     let respect_ignore = req.respect_ignore;
     let root_for_filter = root.clone();
+    // Even a no-ignore search of the main project must not traverse linked tasks.
+    let managed = crate::projects::ProjectStore::opened()
+        .map(|store| store.private_worktree_records(None))
+        .transpose()
+        .map_err(|_| ToolError::Execution("Worktree inventory unavailable".into()))?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|[_, path, _, _]| PathBuf::from(path))
+        .filter(|path| path != &root && path.starts_with(&root))
+        .collect::<std::collections::HashSet<_>>();
     let skipped_for_filter = Arc::clone(&floor_skipped);
     builder.filter_entry(move |entry| {
         if !entry.file_type().is_some_and(|t| t.is_dir()) {
@@ -199,7 +209,7 @@ pub(super) fn walk(req: &WalkRequest<'_>) -> Result<(PathBuf, WalkReport), ToolE
         // Never the repository's own object store. `.git` survives
         // `hidden(false)` and holds more files than the tree it describes.
         let name = entry.file_name().to_string_lossy();
-        if name == ".git" {
+        if name == ".git" || managed.contains(entry.path()) {
             skipped_for_filter.fetch_add(1, Ordering::Relaxed);
             return false;
         }

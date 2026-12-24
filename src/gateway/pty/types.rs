@@ -1,32 +1,39 @@
-/// The answer to "who created this session" — the input to the ONE ownership
-/// predicate every `pty.*` face shares ([`owner_admits`]).
-///
-/// Two variants rather than `Option<Option<String>>` because the outer layer
-/// is a different question from the inner one: `Unknown` is "there is no
-/// record of this id" (never existed, or aged out of `OWNER_RETENTION`),
-/// while `Known(None)` is "this session exists and was spawned through a face
-/// that resolved no caller". Folding them together is how a fail-closed answer
-/// gets consumed as a value — `CLAUDE.md` §0 rules on exactly that shape.
+use aleph_protocol::worktrees::WorktreeId;
+
+/// A known session may have no actor only on legacy, unscoped paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionOwner {
-    /// The session is (or recently was) on record; this is its `created_by`.
-    Known(Option<String>),
-    /// No record at all.
+    Known {
+        created_by: Option<String>,
+        worktree_id: Option<WorktreeId>,
+    },
     Unknown,
 }
 
 impl SessionOwner {
-    /// Whether `actor` may address — or be delivered frames for — the session
-    /// this stamp describes.
+    /// Events carry the server's session stamp. Addressed RPCs also require
+    /// the caller's explicit scope via `matches_scope`.
     #[must_use]
     pub fn admits(&self, actor: Option<&str>) -> bool {
         match self {
-            Self::Known(created_by) => owner_admits(created_by.as_deref(), actor),
-            // Never existed, or aged out: fail closed for anyone who has an
-            // identity to compare against, unrestricted for an unscoped caller
-            // on the same reasoning as `owner_admits`.
+            Self::Known {
+                created_by,
+                worktree_id,
+            } => {
+                (worktree_id.is_none() || actor.is_some())
+                    && owner_admits(created_by.as_deref(), actor)
+            }
             Self::Unknown => actor.is_none(),
         }
+    }
+
+    pub(super) fn matches_scope(
+        &self,
+        actor: Option<&str>,
+        requested: Option<&WorktreeId>,
+    ) -> bool {
+        matches!(self, Self::Known { worktree_id, .. } if worktree_id.as_ref() == requested)
+            && self.admits(actor)
     }
 }
 
@@ -62,4 +69,33 @@ pub fn owner_admits(created_by: Option<&str>, actor: Option<&str>) -> bool {
 pub struct TerminalResidual {
     pub generation: u64,
     pub detail: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worktree_pty_ownership_requires_exact_tree_and_person() {
+        let a = WorktreeId("a".into());
+        let b = WorktreeId("b".into());
+        let owner = SessionOwner::Known {
+            created_by: Some("alice".into()),
+            worktree_id: Some(a.clone()),
+        };
+        assert!(owner.matches_scope(Some("alice"), Some(&a)));
+        assert!(!owner.matches_scope(Some("alice"), Some(&b)));
+        assert!(!owner.matches_scope(Some("alice"), None));
+        assert!(!owner.matches_scope(Some("bob"), Some(&a)));
+        assert!(!owner.matches_scope(None, Some(&a)));
+        let legacy = SessionOwner::Known {
+            created_by: Some("alice".into()),
+            worktree_id: None,
+        };
+        assert!(legacy.matches_scope(None, None));
+        assert!(legacy.matches_scope(Some("alice"), None));
+        assert!(!legacy.matches_scope(Some("bob"), None));
+        assert!(!legacy.matches_scope(Some("alice"), Some(&a)));
+        assert!(!SessionOwner::Unknown.matches_scope(None, None));
+    }
 }

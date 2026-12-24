@@ -1362,6 +1362,13 @@ impl ProjectionHost {
         Ok(ids)
     }
 
+    pub fn mount_worktrees(
+        &self,
+        source: Arc<super::worktrees::WorktreeCapabilitySource>,
+    ) -> Result<(), String> {
+        self.mount_runtime_specials(vec![source.registration()?])
+    }
+
     /// Mount a host-owned group of special providers with runtime ownership.
     pub(crate) fn mount_runtime_specials(
         &self,

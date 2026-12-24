@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use super::ops::execute_write;
-use super::path_utils::{get_denied_paths, DeniedPath};
+use super::path_utils::{current_denied_paths, static_denied_paths, DeniedPath};
 use crate::builtin_tools::{notify_tool_result, notify_tool_start};
 use crate::error::Result;
 use crate::tools::AlephTool;
@@ -81,7 +81,7 @@ pub struct FileWriteTool {
 impl FileWriteTool {
     /// Create a new `FileWriteTool` with default denied paths.
     pub fn new() -> Self {
-        let denied_paths = get_denied_paths();
+        let denied_paths = static_denied_paths();
         info!(
             denied_paths_count = denied_paths.len(),
             "FileWriteTool: initialized"
@@ -192,7 +192,7 @@ impl AlephTool for FileWriteTool {
             path,
             &args.content,
             args.create_parents,
-            &self.denied_paths,
+            &current_denied_paths(&self.denied_paths),
             output_dir_ref,
         )
         .await;

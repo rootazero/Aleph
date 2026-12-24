@@ -418,6 +418,7 @@ where
         let run_id = request.run_id.clone();
         // Scope only a freshly accepted live delivery, never a recovered run,
         // nested execution, continuation, or a metadata-only user marker.
+        super::run_loop::bind_worktree_run(&mut request).await?;
         let _user_turn = super::LiveUserTurn::bind(&request);
         let owned_worktree = request.owns_worktree();
         // Only Team has an authoritative restart path for gateway-owned checkouts.
@@ -1630,6 +1631,7 @@ pub(super) fn carry_policy_metadata(
         crate::scope::SCOPE_META_KEY,
         super::AUTHOR_USER_KEY,
         crate::projects::DIRECTORY_KEY,
+        crate::projects::binding::WORKTREE_SESSION,
     ]
     .iter()
     .filter_map(|k| src.get(*k).map(|v| ((*k).to_string(), v.clone())))

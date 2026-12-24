@@ -72,6 +72,12 @@ impl SubscriptionManager {
         0
     }
 
+    pub(crate) async fn revoke_worktrees(&self, conn_id: &str, ids: &[String]) {
+        if let Some(filter) = self.subscriptions.write().await.get_mut(conn_id) {
+            filter.remove_worktree_filters(ids);
+        }
+    }
+
     /// Remove a connection's subscriptions entirely
     pub async fn remove_connection(&self, conn_id: &str) {
         let mut subs = self.subscriptions.write().await;
@@ -329,6 +335,30 @@ mod tests {
                 .should_receive("conn1", "session.created", None)
                 .await
         );
+    }
+
+    #[tokio::test]
+    async fn worktree_revocation_drops_only_targeted_subscriptions() {
+        let manager = SubscriptionManager::new();
+        let topic = aleph_protocol::worktrees::WORKTREES_CHANGED;
+        let entries = ["first", "second"].map(|id| {
+            let mut entry = TopicSubscription::pattern_only(topic);
+            entry
+                .where_clause
+                .push(crate::gateway::event_bus::FieldPredicate {
+                    field: "worktree_id".into(),
+                    equals: json!(id),
+                });
+            entry
+        });
+        manager.add_subscriptions("member", entries.to_vec()).await;
+        manager.revoke_worktrees("member", &["first".into()]).await;
+        assert_eq!(
+            manager.get_subscriptions("member").await,
+            vec![entries[1].clone()]
+        );
+        manager.revoke_worktrees("member", &["second".into()]).await;
+        assert!(!manager.should_receive("member", topic, None).await);
     }
 
     #[tokio::test]

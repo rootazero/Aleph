@@ -139,6 +139,12 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
+        let worktree = topic == aleph_protocol::worktrees::WORKTREES_CHANGED;
+        // The terminal manager validates this stamp against the live session or exit record.
+        let private_pty = matches!(
+            topic,
+            aleph_protocol::pty::PTY_SCREEN_TOPIC | aleph_protocol::pty::PTY_EXIT_TOPIC
+        ) && event_data.is_some_and(|data| data.get("worktree_id").is_some());
         let workspace = topic == crate::gateway::event_emitter::workbench::TOPIC;
         let admits_workspace = |state: &super::ConnectionState| {
             use aleph_protocol::system_hello::Feature;
@@ -240,7 +246,7 @@ async fn admit_with_presentation(
             }
         };
 
-        if topic == "sessions.directory.changed"
+        if (topic == "sessions.directory.changed" || worktree || private_pty)
             && (ctx.session_store.is_none()
                 || !crate::gateway::caller_identity::caller_may_choose_directory_as(
                     Some(&event_caller_role),
@@ -250,6 +256,27 @@ async fn admit_with_presentation(
             return EventVerdict::Skip;
         }
         let visibility_payload = visibility_payload(event_obj, event_data);
+        // The removed member may have subscribed only to worktrees.changed. Purge
+        // their targeted filters before considering the project event's audience.
+        if topic == "projects.changed" {
+            if let (Some(actor), Some(data), Some(store)) = (
+                event_caller_user.as_deref(),
+                visibility_payload,
+                crate::projects::ProjectStore::opened(),
+            ) {
+                if let Some(project) = data.get("project_id").and_then(Value::as_str) {
+                    if data.get("affected_user").and_then(Value::as_str) == Some(actor)
+                        && !crate::gateway::visibility::project_visible_to(project, Some(actor))
+                    {
+                        if let Ok(ids) = store.worktree_ids_for(actor, project) {
+                            ctx.subscription_manager
+                                .revoke_worktrees(conn_id, &ids)
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
 
         // `note_frame` runs unconditionally, before the filter —
         // every connection's loop keeps the shared, process-wide
@@ -321,6 +348,8 @@ async fn admit_with_presentation(
             };
         if admits
             && (receipt
+                || worktree
+                || private_pty
                 || deleted_ownership.is_some()
                 || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
                 || topic == crate::gateway::event_emitter::workbench::TOPIC
@@ -344,6 +373,29 @@ async fn admit_with_presentation(
                 .is_some_and(|state| {
                     !state.first_message
                         && (!workspace || admits_workspace(state))
+                        && (!(worktree || private_pty) || {
+                            let verified = if desktop_ipc {
+                                Some(crate::gateway::security::store::OWNER_USER_ID)
+                            } else {
+                                state.verified_user.as_deref()
+                            };
+                            crate::gateway::caller_identity::verified_caller_user(
+                                Some(&state.caller_role),
+                                state.caller_user.as_deref(),
+                                verified,
+                            )
+                            .is_some_and(|user| {
+                                // ByPtySession already checked the owner for this same caller.
+                                ctx.security_store.as_ref().is_some_and(|users| {
+                                    crate::projects::authz::is_active_principal(users, &user)
+                                }) && (private_pty || crate::gateway::event_visibility::session_identity_of(
+                                    topic, event_data,
+                                )
+                                    == crate::gateway::event_visibility::SessionIdentity::ByUserId(
+                                        user,
+                                    ))
+                            })
+                        })
                         && (!receipt || {
                             let verified = if desktop_ipc {
                                 Some(crate::gateway::security::store::OWNER_USER_ID)

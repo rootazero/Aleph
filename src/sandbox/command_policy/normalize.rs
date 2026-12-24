@@ -167,7 +167,6 @@ pub(super) fn admission_view(text: &str) -> Option<Cow<'_, str>> {
 
 /// A fixed data profile may reject records requiring the bounded shell
 /// decoder. It must never approve a prefix after silently dropping a view.
-#[cfg(target_os = "linux")]
 pub(crate) fn normalize_complete(text: &str) -> Option<Cow<'_, str>> {
     if text.len() > MAX_VIEW_BYTES {
         return None;

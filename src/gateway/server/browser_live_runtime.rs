@@ -151,6 +151,56 @@ impl BrowserLiveRuntime {
     }
 }
 
+impl crate::gateway::browser_provider::BrowserProviderRuntime {
+    /// Reuse the provider's tab owner, generation and document-epoch checks.
+    /// A worktree frame travels only on the authorized caller's RPC connection.
+    pub(crate) async fn worktree_viewer(
+        &self,
+        request: aleph_browser_provider_ipc::Request,
+        provider_generation: &mut Option<u64>,
+    ) -> Result<
+        aleph_protocol::browser_workspace::WorkspaceReply,
+        aleph_protocol::worktrees::WorktreeError,
+    > {
+        use aleph_browser_provider_ipc::{Reply, Request};
+        use aleph_protocol::worktrees::WorktreeError;
+        let lease = self
+            .ensure_ready()
+            .await
+            .map_err(|_| WorktreeError::IsolationUnavailable)?;
+        let opening_managed = matches!(
+            &request,
+            Request::WorktreePreview {
+                managed: Some(_),
+                operation: aleph_protocol::browser_workspace::WorkspaceRequest::Open { .. },
+                ..
+            }
+        );
+        *provider_generation = Some(lease.generation());
+        let reply = self.execute(&lease, request).await;
+        if !self
+            .ready_lease_if_available()
+            .is_some_and(|current| current.generation() == lease.generation())
+        {
+            return Err(WorktreeError::IsolationUnavailable);
+        }
+        match reply {
+            Ok(Reply::Workspace { result }) => Ok(result),
+            Ok(Reply::Failed { error, .. })
+                if opening_managed
+                    && !matches!(
+                        error.browser_class,
+                        Some(aleph_slot_api::browser::BrowserFailureClass::NavigateBlocked)
+                    ) =>
+            {
+                Err(WorktreeError::IsolationUnavailable)
+            }
+            Ok(Reply::Failed { .. }) => Err(WorktreeError::Conflict),
+            _ => Err(WorktreeError::IsolationUnavailable),
+        }
+    }
+}
+
 impl GatewayServer {
     pub fn install_browser_provider_live_runtime(
         &mut self,

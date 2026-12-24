@@ -172,6 +172,26 @@ impl Lane {
             // without this line it lands in Mutate and gets idempotency-guarded
             // for nothing. Its `.list` sibling passes on the suffix heuristic.
             "projects.workspace.read" => Some(Self::Query),
+            "worktrees.list"
+            | "worktrees.get"
+            | "worktrees.changes"
+            | "worktrees.diff"
+            | "worktrees.reviews"
+            | "worktrees.preview.list"
+            | "worktrees.settings.get" => Some(Self::Query),
+            "worktrees.create"
+            | "worktrees.archive"
+            | "worktrees.merge"
+            | "worktrees.remove"
+            | "worktrees.restore"
+            | "worktrees.reconcile"
+            | "worktrees.refresh"
+            | "worktrees.rename"
+            | "worktrees.preview.start"
+            | "worktrees.preview.stop"
+            | "worktrees.preview.viewer"
+            | "worktrees.sessions.create"
+            | "worktrees.settings.set" => Some(Self::Mutate),
             // These team reads use historical method names outside the suffix heuristic.
             "teams.chat.thread"
             | "workbench.receipt"

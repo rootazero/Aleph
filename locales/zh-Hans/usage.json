@@ -44,6 +44,7 @@
     "desktop_reserve": "桌面保留",
     "run_slot_concurrency": "运行槽位并发",
     "run_metrics_are_unavailable": "运行指标不可用。",
+    "used_slots_in_use": "已占用 {used} 个槽位",
     "used_capacity_slots_in_use": "已占用 {used} / {capacity} 个槽位",
     "this_gateway_does_not_report_run_slot_limits": "此 Gateway 未报告运行槽位上限。",
     "global_run_slots": "全局运行槽位",

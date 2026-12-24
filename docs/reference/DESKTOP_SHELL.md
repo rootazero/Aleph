@@ -2,6 +2,26 @@
 
 `desktop/nsh-shell`（`aleph-nsh-shell`）使用 NSH 0.10.0。macOS、Linux 和 Windows 的原生宿主支持 Local 与 Remote。Core 决定授权、会话历史、群组和实时运行状态。 / The native NSH host supports Local and Remote on macOS, Linux and Windows. Core owns authorization and business state.
 
+## 开发任务与双端验证
+
+在 `interfaces/panel/modules/Projects.tsx` 打开 Git 项目，选择开发任务并新建。`interfaces/panel/modules/worktrees/Workbench.tsx` 按任务切换会话、终端、Git 变更和预览。草稿和布局由当前客户端记忆，撤权时清除。桌面本机使用 Desktop IPC，Web 经配对 WSS 连接 Gateway。任务路径、进程、运行授权和快照均由 Core 决定。关闭视图保留工作树，归档与移除另行确认。
+
+在“管理任务”中可以修改标题，分支、路径和会话保持原样。重连与“刷新任务”会请求 Core 核对检出状态。若创建回执丢失，同一账号在同一连接目标和项目内可以找回未确认请求，按原参数重试会沿用原操作标识。退出登录、切换身份或撤权会清除这份内存记录。后台提醒可返回对应任务和会话，打开前重新校验权限。变更列表在重新加载时按原始路径对应的标识找回已选文件，并用新代次重新读取补丁。
+
+合并时，管理者需逐页审查补丁。移除时，先归档，再申请移除。管理者从“审查请求”核对最新票据的路径、分支、提交和清理风险后手动确认。Core 在执行前再次检查权限、修订和文件状态。未提交、未跟踪或忽略的文件均会阻止移除。保留需要的内容，核对状态后重新申请。成功移除会保留分支和会话历史。
+
+受管预览当前依赖 Unix 进程隔离和 `lsof`。在非 Unix 平台或无法核实进程及端口归属时，Core 拒绝启动或连接预览。普通交互终端不提供全盘隔离保证。
+
+在 macOS 上准备完整 Git 历史、仓库 Rust 工具链与 wasm32-unknown-unknown 目标、对应 Cargo.lock 的 wasm-bindgen、NSH 0.10.0、Google Chrome、Python 3.11 以上及 `qa/worktrees/baseline.py` 头部列出的依赖。先运行 `python3 -m unittest discover -s qa/worktrees` 和 `nsh test interfaces/panel --filter Worktree`，再运行 `python3 qa/worktrees/check.py --both --samples 30`。脚本串行测量主线历史重写后的集成基线 `9908d56957` 与当前提交，在临时配置中启动真实 Core。`qa/worktrees/panel.py` 通过测试宿主驱动共享 Shell 的 macOS 和 Web 渲染。只验证 Panel 时可执行 `python3 qa/worktrees/panel.py --both --server target/debug/aleph-server`。
+
+默认检查从各自的 Git 归档构建旧版和当前版，使用对应版本的浏览器 Provider 安装脚本和协议。若设置 `CARGO_TARGET_DIR`，脚本在其下按 `worktree-archives/<提交哈希>` 隔离归档构建，防止归档保留的文件时间戳造成跨版本依赖复用。NSH 先准备两个渲染目标，再启动业务连接。Desktop 关闭 Gateway 监听，Web 通过独立 Gateway 与配对 WSS 运行。两端分别验证创建、运行、终端、变更、预览与生命周期。默认额度下单独验证分页恢复和外部检出变动，高频采样使用独立配置。跨端并发证据单列在 `mixed`。原始日志、截图及临时配对资料不得上传到公开 CI 附件。
+
+`--baseline` 可指定本机、相同工具版本与采样配置的旧版完整 JSON。脚本核对硬件型号和本机标识摘要，CI 摘要不发布本机标识。仅当旧报告没有这两项且已人工核实同机时，才可附加 `--confirm-legacy-same-machine`。复测结果将标为人工核实，旧报告保持原样。
+
+仅在已核对当前提交源码和调试产物时使用 `--server target/debug/aleph-server`，需同时具备匹配的终端、沙箱、浏览器和子代理 Provider，并已通过 `bash scripts/stage_dev_provider.sh debug sandbox` 安装沙箱。默认输出在 `.superpowers/worktree-checks/` 的独立目录，内含原始耗时、两通道日志和截图。CI 仅保留脱敏的 `summary.json`。检查器用原始样本复核旧路径加速比（旧耗时除以新耗时），新增路径仅报绝对值。生产代码按任务 1 的原模块和 `qa/worktrees/migration-files.txt` 中的迁移文件统计。`current.production.net_lines` 按当前提交的变更范围重算基线后给出净变化，含终端 Provider 和按原口径计入的 Panel `.fixture.tsx` 文件。`baseline.production.all_measured_files` 仅含原模块，不能与当前总数直接相减。检查失败时按同一命令复跑，保留原目录定位失败步骤。
+
+如需复核负载波动对项目重开和终端附着延迟的影响，先设置绝对路径 `CARGO_TARGET_DIR` 并完成默认归档检查。在同一提交上运行 `python3 qa/worktrees/paired.py "$CARGO_TARGET_DIR/worktree-archives" .superpowers/paired-01`，输出目录须尚未创建。默认按旧、新、新、旧顺序重复三组。每次用新配置启动服务，两端各记录一次冷启动后的首次调用与 30 次暖调用。`paired.json` 只汇总暖调用，每版每端每项 180 次。每轮原始样本和二进制摘要保留在同一目录。
+
 ## 首次接入 AI
 
 本机 NSH 桌面从 Core 的 `system.hello` 取得 `first_ai_required`。`Config::load_for_desktop` 复用启动时的读取结果。默认 `~/.aleph/config.toml` 不存在时，`interfaces/panel/App.tsx` 先挂载 `FirstAIWizard`。已有配置直接进入 Panel。读取失败或内容损坏时，修复文件和权限后重启。退出向导不会创建默认配置，删除配置后重启会重新引导。

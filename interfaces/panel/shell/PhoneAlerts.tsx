@@ -9,6 +9,8 @@ export type SystemAlert = { key: string; level: "info" | "warning" | "critical";
 
 export function PhoneAlerts(props: { t: Translator;
   alerts: () => SystemAlert[];
+  tasks?: () => { tree: string; session: string; phase: string }[];
+  openTask?: (session: string) => void;
   dismiss: (key: string) => void;
   dismissAll: () => void;
   approvals: ReturnType<typeof createExecutionApprovals>;
@@ -16,6 +18,14 @@ export function PhoneAlerts(props: { t: Translator;
   back?: () => void;
   close: () => void;
 }) {
+  function taskPhase(phase: string) {
+    switch (phase) {
+      case "complete": return props.t("chat.panel.completed");
+      case "failed": return props.t("chat.panel.failed");
+      case "approval": return props.t("chat.panel.waiting_for_approval");
+      default: return phase;
+    }
+  }
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
       {/* NSH's outside press excludes the entire overlay, including its scrim. */}
@@ -50,6 +60,11 @@ export function PhoneAlerts(props: { t: Translator;
               <PanelAction class="self-start" label={props.t("approval.panel.dismiss_all_system_alerts")} onPress={props.dismissAll} />
             </If>
           </View>
+          <Each of={props.tasks?.() ?? []} key={item => item.session}>{item =>
+            <PanelAction label={props.t("teams.panel.board_open_task_subject", {
+              subject: `· ${item().tree.slice(0, 8)} · ${taskPhase(item().phase)}`,
+            })} onPress={() => props.openTask?.(item().session)} />
+          }</Each>
           <View accessibilityLabel={props.t("approval.panel.phone_execution_approvals")}>
             <ExecutionApprovalList t={props.t} state={props.approvals} />
           </View>

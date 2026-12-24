@@ -2494,6 +2494,22 @@ async fn start_server_body(
 
     // Taken before the mutable borrow below: `handle_bind` needs it to
     // invalidate the ownership cache for every session row it rescopes.
+    let worktrees = Arc::new(
+        alephcore::capability::worktrees::WorktreeCapabilitySource::new(
+            project_store.clone(),
+            auth_bundle.security_store.clone(),
+            event_bus.clone(),
+            browser_source.clone(),
+            exec_approval_manager.clone(),
+            app_config.clone(),
+            session_store.clone(),
+            terminal_source.clone(),
+            agent_result.execution_adapter.clone(),
+        ),
+    );
+    projection_host.mount_worktrees(worktrees.clone())?;
+    worktrees.reconcile_startup().await;
+    alephcore::gateway::handlers::worktrees::register(server.handlers_mut());
     let event_visibility = server.event_visibility().clone();
     register_projects_handlers(
         &mut server,

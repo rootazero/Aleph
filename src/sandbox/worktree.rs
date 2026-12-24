@@ -39,6 +39,8 @@ pub struct WorktreeHandle {
     cleaned_up: Arc<AtomicBool>,
     trace_sink: Option<Arc<dyn TraceSink>>,
     parent: Option<Arc<Self>>,
+    // (source cwd, checkout cwd). Git operations always use the full roots.
+    execution: Option<(PathBuf, PathBuf)>,
 }
 
 impl std::fmt::Debug for WorktreeHandle {
@@ -62,6 +64,55 @@ impl WorktreeHandle {
         &self.repo_root
     }
 
+    pub(crate) fn execution_root(&self) -> &Path {
+        self.execution.as_ref().map_or(self.path(), |(_, cwd)| cwd)
+    }
+
+    pub(crate) fn source_directory(&self) -> &Path {
+        self.execution
+            .as_ref()
+            .map_or(self.repo_root(), |(cwd, _)| cwd)
+    }
+
+    /// Return the original checkout and source paths only while both still
+    /// resolve to their bound directories. Never adopt a redirected target.
+    pub(crate) fn checked_directories(&self) -> Result<(PathBuf, PathBuf), WorktreeError> {
+        let checked = |path: &Path| {
+            let invalid = || WorktreeError::Create("checkout working directory changed".into());
+            let canonical = path.canonicalize().map_err(|_| invalid())?;
+            if !canonical.is_dir() || (self.execution.is_some() && canonical != path) {
+                return Err(invalid());
+            }
+            Ok(canonical)
+        };
+        Ok((
+            checked(self.execution_root())?,
+            checked(self.source_directory())?,
+        ))
+    }
+
+    /// Keep the selected subdirectory in the pinned checkout. A missing or
+    /// redirected directory at that commit must never widen the run to root.
+    pub(crate) fn bind_directory(&mut self, cwd: &Path) -> Result<(), WorktreeError> {
+        let invalid = || WorktreeError::Create("invalid checkout working directory".into());
+        let source = self.repo_root.canonicalize().map_err(|_| invalid())?;
+        let checkout = self.path.canonicalize().map_err(|_| invalid())?;
+        // A nested source can be an OS temp path with a canonicalized cwd.
+        let relative = cwd
+            .strip_prefix(&self.repo_root)
+            .or_else(|_| cwd.strip_prefix(&source))
+            .map_err(|_| invalid())?;
+        let checked = |base: &Path| {
+            let path = base.join(relative);
+            if !path.is_dir() || path.canonicalize().as_deref().ok() != Some(path.as_path()) {
+                return Err(invalid());
+            }
+            Ok(path)
+        };
+        self.execution = Some((checked(&source)?, checked(&checkout)?));
+        Ok(())
+    }
+
     pub(crate) fn exec_workspace(self: &Arc<Self>) -> super::context::ExecWorkspace {
         super::context::ExecWorkspace::OwnedWorktree(Arc::clone(self))
     }
@@ -79,6 +130,7 @@ impl WorktreeHandle {
             cleaned_up: Arc::new(AtomicBool::new(true)),
             trace_sink: None,
             parent: None,
+            execution: None,
         }
     }
 
@@ -176,6 +228,49 @@ impl Drop for WorktreeHandle {
     }
 }
 
+pub(crate) fn git_command(repo_root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.arg("-C").arg(repo_root).no_window();
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_NAMESPACE",
+    ] {
+        git.env_remove(key);
+    }
+    git
+}
+
+fn full_commit_id(value: &str) -> Result<&str, WorktreeError> {
+    if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WorktreeError::Create("expected a full commit ID".into()));
+    }
+    Ok(value)
+}
+
+pub(crate) async fn resolve_commit(
+    repo_root: &Path,
+    revision: &str,
+) -> Result<String, WorktreeError> {
+    let output = git_command(repo_root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ])
+        .output()
+        .await
+        .map_err(|e| WorktreeError::Create(format!("spawn git: {e}")))?;
+    if !output.status.success() {
+        return Err(WorktreeError::Create("invalid Git commit".into()));
+    }
+    full_commit_id(String::from_utf8_lossy(&output.stdout).trim_end()).map(str::to_owned)
+}
+
 /// Create a fresh detached-HEAD worktree under `$TMPDIR/aleph-subagent-<label>-<uuid>/`.
 ///
 /// Performance contract: one `git worktree add`, nothing on top — see
@@ -196,10 +291,7 @@ pub async fn create_at(
     label: &str,
     trace_sink: Option<Arc<dyn TraceSink>>,
 ) -> Result<WorktreeHandle, WorktreeError> {
-    if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(WorktreeError::Create("expected a full commit ID".into()));
-    }
-    create_detached(repo_root, base, label, trace_sink).await
+    create_detached(repo_root, full_commit_id(base)?, label, trace_sink).await
 }
 
 async fn create_detached(
@@ -225,16 +317,13 @@ async fn create_detached(
         .collect();
     let path = std::env::temp_dir().join(format!("aleph-subagent-{safe_label}-{id}"));
 
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
+    let output = git_command(repo_root)
         .arg("worktree")
         .arg("add")
         .arg("--detach")
         .arg("--")
         .arg(&path)
         .arg(revision)
-        .no_window()
         .output()
         .await
         .map_err(|e| WorktreeError::Create(format!("spawn git: {e}")))?;
@@ -257,18 +346,16 @@ async fn create_detached(
         cleaned_up: Arc::new(AtomicBool::new(false)),
         trace_sink,
         parent: None,
+        execution: None,
     })
 }
 
 async fn remove_worktree(repo_root: &Path, path: &Path) -> Result<(), WorktreeError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
+    let output = git_command(repo_root)
         .arg("worktree")
         .arg("remove")
         .arg("--force")
         .arg(path)
-        .no_window()
         .output()
         .await
         .map_err(|e| WorktreeError::Cleanup {

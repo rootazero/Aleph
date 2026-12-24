@@ -14,8 +14,8 @@ mod image_read;
 mod ops;
 mod path_utils;
 pub(crate) use path_utils::{
-    check_and_resolve_path, get_denied_paths, is_blocked_proc_path, path_is_denied,
-    protected_read_paths, DeniedPath,
+    check_and_resolve_path, current_denied_paths, denied_paths_for, get_denied_paths,
+    is_blocked_proc_path, path_is_denied, protected_read_paths, static_denied_paths, DeniedPath,
 };
 pub(crate) mod read;
 mod read_cache;

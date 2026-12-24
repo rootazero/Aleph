@@ -49,6 +49,8 @@ pub struct ProviderStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PtySpawnParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<crate::worktrees::WorktreeId>,
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
@@ -76,7 +78,10 @@ pub enum PtyToolParams {
         params: PtySpawnParams,
     },
     // A struct variant makes serde enforce deny_unknown_fields on this tag.
-    List {},
+    List {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_id: Option<crate::worktrees::WorktreeId>,
+    },
     Input {
         session_id: String,
         data: String,
@@ -104,9 +109,24 @@ pub enum PtyToolParams {
     },
 }
 
+impl PtyToolParams {
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Input { session_id, .. }
+            | Self::Attach { session_id }
+            | Self::History { session_id, .. }
+            | Self::Resize { session_id, .. }
+            | Self::Close { session_id } => Some(session_id),
+            Self::Spawn { .. } | Self::List { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PtyInvokeParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<crate::worktrees::WorktreeId>,
     pub session_id: String,
     pub operation: PtyOperation,
 }

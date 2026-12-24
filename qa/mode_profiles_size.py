@@ -16,7 +16,7 @@ ITEMS = Query(RUST, '[(attribute_item) (line_comment) (block_comment)] @item')
 TEST = re.compile(rb'#\[(?:cfg\(test\)|(?:\w+::)?test(?:\(.*\))?)\]$')
 
 
-def production_lines(source):
+def production_line_numbers(source: bytes) -> set[int]:
     root = PARSER.parse(source).root_node
     code = bytearray(source)
     for item in QueryCursor(ITEMS).captures(root).get('item', []):
@@ -30,7 +30,11 @@ def production_lines(source):
                     break
         start, stop = item.start_byte, end.end_byte
         code[start:stop] = re.sub(rb'[^\n]', b' ', source[start:stop])
-    return sum(bool(line.strip()) for line in code.splitlines())
+    return {number for number, line in enumerate(code.split(b'\n'), 1) if line.strip()}
+
+
+def production_lines(source):
+    return len(production_line_numbers(source))
 
 
 def sources(revision):

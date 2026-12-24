@@ -1,13 +1,16 @@
 //! Core-owned terminal metadata and submission settlement.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Mutex, Weak};
+use std::sync::{mpsc, Mutex, Weak};
 
-use aleph_protocol::pty::{PtySessionInfo, PtySpawnResponse, PTY_EXIT_TOPIC, PTY_SCREEN_TOPIC};
+use aleph_protocol::pty::{
+    PtyListResponse, PtySessionInfo, PtySpawnResponse, PTY_EXIT_TOPIC, PTY_SCREEN_TOPIC,
+};
 use aleph_protocol::terminal_provider::{
     ProviderEvent, ProviderReply, ProviderRequest, TerminalSpawn,
 };
+use aleph_protocol::worktrees::WorktreeId;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -16,20 +19,43 @@ use super::provider::{
     CleanupEvidence, GenerationWork, TerminalProviderError, TerminalProviderNotification,
     TerminalProviderRuntime, TerminalRequestTicket,
 };
-use super::{owner_admits, SessionOwner, TerminalResidual};
+use super::{SessionOwner, TerminalResidual};
 use crate::builtin_tools::process_journal::{self, Verdict};
 use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
 };
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::gateway::event_bus::{GatewayEventBus, TopicEvent};
+use crate::projects::authz::WorktreeAction;
 use crate::sync_primitives::Arc;
 
 const RETAINED_EXITS: usize = 4096;
+// Legacy journal rows have no worktree stamp. Never disclose a private
+// tombstone through the legacy lookup, even after the exit cache ages out.
+pub(crate) const PRIVATE_PTY_PREFIX: &str = "wt-";
+
+pub(crate) fn worktree_authorized(
+    actor: Option<&str>,
+    id: Option<&WorktreeId>,
+    action: WorktreeAction,
+) -> bool {
+    use crate::gateway::security::store::slot::{users_authority, UsersAuthority};
+    use crate::projects::{authz, ProjectStore};
+    let Some(id) = id else { return true };
+    let Some(actor) = actor else { return false };
+    let UsersAuthority::Durable(users) = users_authority() else {
+        return false;
+    };
+    let Some(store) = ProjectStore::opened() else {
+        return false;
+    };
+    authz::is_active_principal(users, actor)
+        && crate::projects::worktrees::terminal_workspace(store, actor, id, action).is_ok()
+}
 
 struct Session {
     work: GenerationWork,
-    owner: Option<String>,
+    owner: SessionOwner,
     info: Option<PtySessionInfo>,
     cwd: String,
     natural_exit: Option<NaturalExit>,
@@ -101,20 +127,66 @@ struct NaturalExit {
 
 struct ExitNotice {
     code: Option<u32>,
+    marker: Option<ExitMarkerWrite>,
+}
+
+struct ExitMarkerWrite {
+    actor: String,
+    tree: WorktreeId,
+    exited: bool,
+    previous: Option<mpsc::Receiver<()>>,
+    done: mpsc::Sender<()>,
 }
 
 #[derive(Default)]
 struct Sessions {
     active: HashMap<String, Session>,
     order: VecDeque<String>,
-    exits: VecDeque<(String, u64, Option<String>)>,
+    evictions: HashSet<String>,
+    exits: VecDeque<(String, u64, SessionOwner)>,
+    marker_writes: HashMap<WorktreeId, mpsc::Receiver<()>>,
 }
 
 impl Sessions {
+    // Reserve the write order at the same point as the session change. Neither
+    // the preceding write nor SQLite may be waited on while holding sessions.
+    fn marker_write(&mut self, owner: &SessionOwner, exited: bool) -> Option<ExitMarkerWrite> {
+        let SessionOwner::Known {
+            created_by: Some(actor),
+            worktree_id: Some(tree),
+        } = owner
+        else {
+            return None;
+        };
+        self.marker_writes
+            .retain(|_, tail| matches!(tail.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let (done, tail) = mpsc::channel();
+        Some(ExitMarkerWrite {
+            actor: actor.clone(),
+            tree: tree.clone(),
+            exited,
+            previous: self.marker_writes.insert(tree.clone(), tail),
+            done,
+        })
+    }
+
     fn viewport(&mut self, id: &str, generation: u64) -> Option<&mut Viewport> {
         let session = self.active.get_mut(id)?;
         (session.work.generation() == generation && session.info.is_some() && !session.revoked)
             .then_some(&mut session.viewport)
+    }
+}
+
+// The victim occupies its slot until retirement. Its replacement owns that slot
+// through directory revalidation, even if the caller drops the close future.
+struct Eviction {
+    manager: Arc<PtyManager>,
+    id: String,
+}
+
+impl Drop for Eviction {
+    fn drop(&mut self) {
+        self.manager.sessions().evictions.remove(&self.id);
     }
 }
 
@@ -124,7 +196,6 @@ pub struct PtyManager {
     runtime: TerminalProviderRuntime,
     bus: Arc<GatewayEventBus>,
     sessions: Mutex<Sessions>,
-    spawn_gate: Arc<tokio::sync::Mutex<()>>,
     resize_slots: Arc<Semaphore>,
 }
 
@@ -154,7 +225,6 @@ impl PtyManager {
                 runtime,
                 bus,
                 sessions: Mutex::new(Sessions::default()),
-                spawn_gate: Default::default(),
                 resize_slots: Arc::new(Semaphore::new(aleph_terminal_provider_ipc::MAX_IN_FLIGHT)),
             }
         })
@@ -204,12 +274,17 @@ impl PtyManager {
             .count()
     }
 
-    pub(crate) fn owned_generation(&self, id: &str, actor: Option<&str>) -> Option<u64> {
+    pub(crate) fn owned_generation(
+        &self,
+        id: &str,
+        actor: Option<&str>,
+        worktree_id: Option<&WorktreeId>,
+    ) -> Option<u64> {
         let sessions = self.sessions();
         let session = sessions.active.get(id)?;
         if session.info.is_none()
             || session.revoked
-            || !owner_admits(session.owner.as_deref(), actor)
+            || !session.owner.matches_scope(actor, worktree_id)
         {
             return None;
         }
@@ -218,20 +293,51 @@ impl PtyManager {
         Some(generation)
     }
 
-    pub(crate) fn list(&self, actor: Option<&str>) -> Vec<PtySessionInfo> {
+    pub(crate) fn list(
+        &self,
+        actor: Option<&str>,
+        worktree_id: Option<&WorktreeId>,
+    ) -> PtyListResponse {
         let sessions = self.sessions();
-        sessions
+        let rows: Vec<_> = sessions
             .order
             .iter()
             .filter_map(|id| {
                 let session = sessions.active.get(id)?;
-                if session.revoked || !owner_admits(session.owner.as_deref(), actor) {
+                if session.revoked || !session.owner.matches_scope(actor, worktree_id) {
                     return None;
                 }
                 self.provider.acquire_call(session.work.generation()).ok()?;
                 session.info.clone()
             })
-            .collect()
+            .collect();
+        let cached_exit = worktree_id.is_some()
+            && rows.is_empty()
+            && sessions
+                .exits
+                .iter()
+                .rev()
+                .any(|(_, _, owner)| owner.matches_scope(actor, worktree_id));
+        drop(sessions);
+        // The caller has already authorized this scope. A persisted marker never
+        // supplies a session, a provider generation, or ownership of a frame.
+        let exited = cached_exit
+            || (rows.is_empty()
+                && match (actor, worktree_id) {
+                    (Some(actor), Some(tree)) => crate::projects::ProjectStore::opened()
+                        .is_some_and(|store| {
+                            store.terminal_exited(actor, tree).unwrap_or_else(|error| {
+                                tracing::warn!(?error, "could not read worktree terminal exit");
+                                false
+                            })
+                        }),
+                    _ => false,
+                });
+        PtyListResponse {
+            sessions: rows,
+            exited,
+            appearance: None,
+        }
     }
 
     pub(crate) fn owner_of(&self, id: &str) -> SessionOwner {
@@ -241,15 +347,13 @@ impl PtyManager {
             .get(id)
             .filter(|session| session.info.is_some())
         {
-            return SessionOwner::Known(session.owner.clone());
+            return session.owner.clone();
         }
         sessions
             .exits
             .iter()
             .find(|(session_id, _, _)| session_id == id)
-            .map_or(SessionOwner::Unknown, |(_, _, owner)| {
-                SessionOwner::Known(owner.clone())
-            })
+            .map_or(SessionOwner::Unknown, |(_, _, owner)| owner.clone())
     }
 
     pub(crate) fn frame_admits(&self, topic: &str, data: Option<&Value>) -> bool {
@@ -264,24 +368,49 @@ impl PtyManager {
         }) else {
             return false;
         };
-        let sessions = self.sessions();
-        if topic == PTY_EXIT_TOPIC {
-            return sessions
-                .exits
-                .iter()
-                .any(|(exited, stamp, _)| exited == id && *stamp == generation);
+        let owner = {
+            let sessions = self.sessions();
+            if topic == PTY_EXIT_TOPIC {
+                sessions
+                    .exits
+                    .iter()
+                    .find(|(exited, stamp, _)| exited == id && *stamp == generation)
+                    .map(|(_, _, owner)| owner.clone())
+            } else {
+                sessions
+                    .active
+                    .get(id)
+                    .filter(|session| {
+                        session.work.generation() == generation
+                            && !session.revoked
+                            && session.info.is_some()
+                            && self.provider.acquire_call(generation).is_ok()
+                    })
+                    .map(|session| session.owner.clone())
+            }
+        };
+        match owner {
+            Some(SessionOwner::Known {
+                created_by,
+                worktree_id,
+            }) => {
+                let stamp = data
+                    .and_then(|v| v.get("worktree_id"))
+                    .and_then(Value::as_str);
+                stamp == worktree_id.as_ref().map(|tree| tree.0.as_str())
+                    && worktree_authorized(
+                        created_by.as_deref(),
+                        worktree_id.as_ref(),
+                        WorktreeAction::Read,
+                    )
+            }
+            _ => false,
         }
-        sessions.active.get(id).is_some_and(|session| {
-            session.work.generation() == generation
-                && !session.revoked
-                && session.info.is_some()
-                && self.provider.acquire_call(generation).is_ok()
-        })
     }
 
     pub(crate) async fn spawn(
         self: &Arc<Self>,
-        params: aleph_protocol::capability::PtySpawnParams,
+        mut params: aleph_protocol::capability::PtySpawnParams,
         owner: Option<String>,
         config: crate::config::types::policies::TerminalConfig,
         cancel: CancellationToken,
@@ -293,46 +422,131 @@ impl PtyManager {
             ready = self.runtime.ensure_spawn_ready() => ready?,
         };
         let generation = work.generation();
-        let slot = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(TerminalProviderError::Cancelled),
-            slot = self.spawn_gate.clone().lock_owned() => slot,
-        };
+        let worktree_id = params.worktree_id.take();
+        let mut id = uuid::Uuid::new_v4().to_string();
+        if worktree_id.is_some() {
+            id.insert_str(0, PRIVATE_PTY_PREFIX);
+        }
+        let mut directory = None;
+        let mut eviction: Option<Arc<Eviction>> = None;
         loop {
+            // Eviction awaits a provider reply. Resolve again on every pass so no
+            // checkout path or grant can survive that wait without validation.
+            if let Some(tree) = &worktree_id {
+                let actor = owner
+                    .as_deref()
+                    .ok_or(TerminalProviderError::Unavailable(generation))?;
+                let service = crate::projects::worktrees::WorktreeService::new(
+                    crate::projects::ProjectStore::shared(),
+                )
+                .with_events(self.bus.clone());
+                let selected = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(TerminalProviderError::Cancelled),
+                    result = service.task_directory(actor, tree) => result.map_err(|_| {
+                        TerminalProviderError::Connection("worktree directory unavailable".into())
+                    })?,
+                };
+                if directory
+                    .as_ref()
+                    .is_some_and(|previous| previous != &selected)
+                {
+                    return Err(TerminalProviderError::Connection(
+                        "worktree directory changed".into(),
+                    ));
+                }
+                params.cwd = Some(crate::utils::paths::display_string(&selected.cwd));
+                directory = Some(selected);
+                aleph_protocol::terminal_provider::validate_spawn_params(&params)
+                    .map_err(|message| TerminalProviderError::Connection(message.into()))?;
+            }
+            if cancel.is_cancelled() {
+                return Err(TerminalProviderError::Cancelled);
+            }
             let oldest = {
-                let sessions = self.sessions();
-                (sessions.order.len() >= config.max_sessions.max(1))
-                    .then(|| sessions.order.front().cloned())
-                    .flatten()
+                // Reserve capacity atomically, including launches still awaiting publication.
+                let mut sessions = self.sessions();
+                // Serialize the final admission check with lifecycle shutdown's census.
+                if !worktree_authorized(
+                    owner.as_deref(),
+                    worktree_id.as_ref(),
+                    WorktreeAction::Terminal,
+                ) {
+                    return Err(TerminalProviderError::Unavailable(generation));
+                }
+                if let Some(previous) = &eviction {
+                    sessions.evictions.remove(&previous.id);
+                }
+                let reserved = sessions
+                    .evictions
+                    .iter()
+                    .filter(|id| !sessions.active.contains_key(*id))
+                    .count();
+                if sessions.active.len() + reserved < config.max_sessions.max(1) {
+                    sessions.active.insert(
+                        id.clone(),
+                        Session {
+                            work: work.clone(),
+                            owner: SessionOwner::Known {
+                                created_by: owner.clone(),
+                                worktree_id,
+                            },
+                            info: None,
+                            cwd: params.cwd.clone().unwrap_or_default(),
+                            natural_exit: None,
+                            viewport: Viewport::default(),
+                            revoked: false,
+                            spawn_pending: true,
+                            cleanup: None,
+                        },
+                    );
+                    break;
+                }
+                let id = sessions
+                    .order
+                    .iter()
+                    .find(|id| {
+                        !sessions.evictions.contains(*id)
+                            && sessions.active.get(*id).is_some_and(|session| {
+                                !session.revoked
+                                    && session
+                                        .owner
+                                        .matches_scope(owner.as_deref(), worktree_id.as_ref())
+                            })
+                    })
+                    .cloned()
+                    .ok_or_else(|| {
+                        TerminalProviderError::Connection(
+                            "terminal session limit reached outside this scope".into(),
+                        )
+                    })?;
+                sessions.evictions.insert(id.clone());
+                Arc::new(Eviction {
+                    manager: self.clone(),
+                    id,
+                })
             };
-            let Some(oldest) = oldest else { break };
-            self.close(generation, oldest, cancel.clone()).await?;
+            self.close(
+                generation,
+                oldest.id.clone(),
+                cancel.clone(),
+                Some(oldest.clone()),
+            )
+            .await?;
+            eviction = Some(oldest);
         }
-        if cancel.is_cancelled() {
-            return Err(TerminalProviderError::Cancelled);
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        let cwd = params.cwd.clone().unwrap_or_default();
         process_journal::record_pty_spawn(
             &id,
             params.command.as_deref().unwrap_or(""),
-            &cwd,
+            params.cwd.as_deref().unwrap_or_default(),
             owner.as_deref(),
         );
-        self.sessions().active.insert(
-            id.clone(),
-            Session {
-                work: work.clone(),
-                owner,
-                info: None,
-                cwd,
-                natural_exit: None,
-                viewport: Viewport::default(),
-                revoked: false,
-                spawn_pending: true,
-                cleanup: None,
-            },
-        );
+        // The journal write can block. Check the canonical path once more at submission.
+        if directory.is_some_and(|selected| !selected.available()) {
+            let error = TerminalProviderError::Connection("worktree directory changed".into());
+            self.abort_spawn(&id, &error);
+            return Err(error);
+        }
         let ticket = self.runtime.submit(
             generation,
             ProviderRequest::Spawn(TerminalSpawn {
@@ -353,7 +567,7 @@ impl PtyManager {
         let (complete, result) = oneshot::channel();
         let settlement_work = work.clone();
         tokio::spawn(async move {
-            let (_slot, _work) = (slot, settlement_work);
+            let _work = settlement_work;
             let outcome = ticket.wait().await;
             let settled = manager.settle_spawn(generation, id, outcome, call).await;
             let _ = complete.send(settled);
@@ -413,23 +627,48 @@ impl PtyManager {
             Some(source) => Some(source.admission_config().await),
             None => None,
         };
-        let (publication, notice, needs_close) = {
+        // Do not hold the session table while rechecking project grants.
+        let owner = self
+            .sessions()
+            .active
+            .get(&id)
+            .ok_or_else(unavailable)?
+            .owner
+            .clone();
+        let SessionOwner::Known {
+            created_by,
+            worktree_id,
+        } = &owner
+        else {
+            return Err(unavailable());
+        };
+        let authorized = worktree_authorized(
+            created_by.as_deref(),
+            worktree_id.as_ref(),
+            WorktreeAction::Read,
+        );
+        let (publication, notice, needs_close, marker) = {
             let mut sessions = self.sessions();
             let session = sessions.active.get_mut(&id).ok_or_else(unavailable)?;
             process_journal::record_pty_launch(&id, pid, &terminal.shell, &session.cwd);
             session.spawn_pending = false;
             let cleanup = session.cleanup.take();
             let publication = if let (Some(source), Some(policy)) = (&source, &terminal_policy) {
-                if policy.effective_terminal().enabled && !session.revoked && cleanup.is_none() {
+                if authorized
+                    && policy.effective_terminal().enabled
+                    && !session.revoked
+                    && cleanup.is_none()
+                {
                     source
                         .register_session_for_call(
                             &id,
-                            session.owner.as_deref(),
+                            created_by.as_deref(),
                             Some(call.context().clone()),
                         )
                         .map_err(|error| TerminalProviderError::Connection(error.to_string()))
                         .and_then(|()| {
                             let info = PtySessionInfo {
+                                worktree_id: worktree_id.clone(),
                                 session_id: id.clone(),
                                 shell: terminal.shell.clone(),
                                 cwd: session.cwd.clone(),
@@ -458,15 +697,24 @@ impl PtyManager {
             if publication.is_ok() {
                 sessions.order.push_back(id.clone());
             }
+            // An exit received before the spawn reply queues only the exit marker.
+            let marker = if publication.is_ok() && !has_exit {
+                sessions.marker_write(&owner, false)
+            } else {
+                None
+            };
             let notice = if has_exit || cleanup.is_some() {
                 Self::retire_locked(&mut sessions, generation, &id, cleanup)
             } else {
                 None
             };
             let needs_close = publication.is_err() && sessions.active.contains_key(&id);
-            (publication, notice, needs_close)
+            (publication, notice, needs_close, marker)
         };
         drop(terminal_policy);
+        if let Some(marker) = marker {
+            marker.persist(crate::projects::ProjectStore::opened());
+        }
         match publication {
             Ok(receipt) => {
                 receipt.flush();
@@ -507,6 +755,36 @@ impl PtyManager {
         }
     }
 
+    pub(crate) async fn stop_worktree(self: &Arc<Self>, actor: &str, tree: &WorktreeId) -> bool {
+        let targets = {
+            let sessions = self.sessions();
+            let mut targets = Vec::new();
+            for (id, session) in &sessions.active {
+                if session.owner.matches_scope(Some(actor), Some(tree)) {
+                    if session.spawn_pending {
+                        return false;
+                    }
+                    targets.push((session.work.generation(), id.clone()));
+                }
+            }
+            targets
+        };
+        for (generation, id) in targets {
+            if self
+                .close(generation, id, CancellationToken::new(), None)
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+        !self
+            .sessions()
+            .active
+            .values()
+            .any(|s| s.owner.matches_scope(Some(actor), Some(tree)))
+    }
+
     pub(crate) async fn invoke(
         self: &Arc<Self>,
         generation: u64,
@@ -516,7 +794,7 @@ impl PtyManager {
     ) -> Result<ProviderReply, TerminalProviderError> {
         if matches!(request, ProviderRequest::Close { .. }) {
             return self
-                .close(generation, id, cancel)
+                .close(generation, id, cancel, None)
                 .await
                 .map(|screen| ProviderReply::Close { screen });
         }
@@ -528,6 +806,7 @@ impl PtyManager {
         generation: u64,
         id: String,
         cancel: CancellationToken,
+        eviction: Option<Arc<Eviction>>,
     ) -> Result<String, TerminalProviderError> {
         if cancel.is_cancelled() {
             return Err(TerminalProviderError::Cancelled);
@@ -546,6 +825,8 @@ impl PtyManager {
         tokio::spawn(async move {
             let _work = settlement_work;
             let outcome = manager.settle_close(generation, &id, ticket).await;
+            // A dropped caller must not make an in-flight victim eligible again.
+            drop(eviction);
             let _ = complete.send(outcome);
         });
         let screen = result
@@ -606,6 +887,19 @@ impl PtyManager {
             _ = cancel.cancelled() => return Err(TerminalProviderError::Cancelled),
             ordered = gate.lock_owned() => ordered,
         };
+        if let SessionOwner::Known {
+            created_by,
+            worktree_id,
+        } = self.owner_of(&id)
+        {
+            if !worktree_authorized(
+                created_by.as_deref(),
+                worktree_id.as_ref(),
+                WorktreeAction::Terminal,
+            ) {
+                return Err(unavailable());
+            }
+        }
         let ticket = {
             let mut sessions = self.sessions();
             let viewport = sessions.viewport(&id, generation).ok_or_else(unavailable)?;
@@ -726,11 +1020,7 @@ impl PtyManager {
                             Err(_) => return,
                         };
                         data["provider_generation"] = generation.into();
-                        if self.frame_admits(PTY_SCREEN_TOPIC, Some(&data)) {
-                            let _ = self
-                                .bus
-                                .publish_json(&TopicEvent::new(PTY_SCREEN_TOPIC, data));
-                        }
+                        self.publish_frame(PTY_SCREEN_TOPIC, &session_id, data);
                     }
                     ProviderEvent::Exit { exit_code, screen } => {
                         self.exit(generation, &session_id, exit_code, screen)
@@ -837,6 +1127,11 @@ impl PtyManager {
             .then(|| session.natural_exit.take())
             .flatten();
         let code = natural.as_ref().and_then(|exit| exit.code);
+        let marker = if published && natural.is_some() {
+            sessions.marker_write(&owner, true)
+        } else {
+            None
+        };
         if let Some(exit) = natural {
             record_natural_exit(id, &exit);
             sessions.active.remove(id);
@@ -852,20 +1147,48 @@ impl PtyManager {
             sessions.exits.pop_front();
         }
         sessions.exits.push_back((id.to_owned(), generation, owner));
-        Some(ExitNotice { code })
+        Some(ExitNotice { code, marker })
     }
 
     fn publish_exit(&self, generation: u64, id: &str, notice: Option<ExitNotice>) {
-        let Some(ExitNotice { code }) = notice else {
+        let Some(ExitNotice { code, marker }) = notice else {
             return;
         };
+        if let Some(marker) = marker {
+            marker.persist(crate::projects::ProjectStore::opened());
+        }
         if let Some(source) = self.source.upgrade() {
             source.withdraw_session_deferred(id).flush();
         }
-        let _ = self.bus.publish_json(&TopicEvent::new(
-            PTY_EXIT_TOPIC,
-            json!({"session_id": id, "exit_code": code.unwrap_or(0), "provider_generation": generation}),
-        ));
+        let data = json!({"session_id": id, "exit_code": code.unwrap_or(0), "provider_generation": generation});
+        self.publish_frame(PTY_EXIT_TOPIC, id, data);
+    }
+
+    fn publish_frame(&self, topic: &'static str, id: &str, mut data: Value) {
+        if let SessionOwner::Known {
+            worktree_id: Some(tree),
+            ..
+        } = self.owner_of(id)
+        {
+            data["worktree_id"] = tree.0.into();
+        }
+        if self.frame_admits(topic, Some(&data)) {
+            let _ = self.bus.publish_json(&TopicEvent::new(topic, data));
+        }
+    }
+}
+
+impl ExitMarkerWrite {
+    fn persist(self, store: Option<&crate::projects::ProjectStore>) {
+        if let Some(previous) = self.previous {
+            let _ = previous.recv();
+        }
+        if let Some(store) = store {
+            if let Err(error) = store.set_terminal_exited(&self.actor, &self.tree, self.exited) {
+                tracing::warn!(?error, "could not persist worktree terminal exit");
+            }
+        }
+        let _ = self.done.send(());
     }
 }
 

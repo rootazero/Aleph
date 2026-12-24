@@ -140,7 +140,7 @@ impl ExecWorkspace {
     pub fn root(&self) -> &std::path::Path {
         match self {
             Self::Directory(root) | Self::UnverifiedDirectory(root) => root,
-            Self::OwnedWorktree(handle) => handle.path(),
+            Self::OwnedWorktree(handle) => handle.execution_root(),
         }
     }
 
@@ -236,6 +236,27 @@ where
 
 pub(crate) fn shell_submission() -> Option<Arc<dyn ShellSubmission>> {
     SHELL_SUBMISSION.try_with(Clone::clone).ok().flatten()
+}
+
+/// Queue before taking any live guard. A turn confers no authority.
+pub(crate) async fn panel_shell_turn(
+    source: Option<&dyn ShellSubmission>,
+    deadline: tokio::time::Instant,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, &'static str> {
+    let Some(queue) = source.and_then(ShellSubmission::panel_shell_queue) else {
+        return Ok(None);
+    };
+    let turn = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("cancelled"),
+        _ = tokio::time::sleep_until(deadline) => return Err("account busy"),
+        turn = queue.clone().lock_owned() => turn,
+    };
+    if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+        return Err("cancelled or expired");
+    }
+    Ok(Some(turn))
 }
 
 pub(crate) fn with_shell_submission<T>(send: impl FnOnce() -> T) -> Option<T> {

@@ -298,6 +298,7 @@ rayon = "1.10"
 cap-std = "4.0.3"
 walkdir = "2.5"
 same-file = "1.0"
+unicode-normalization = "0.1"
 # `.gitignore`-aware recursive walker (the ripgrep family's own crate).
 # Owns ONE question — "which files does this repository consider its own" —
 # whose real answer (negation, dir-only rules, anchoring, nested
@@ -403,6 +404,8 @@ aleph-client = { path = "shared/client" }
 open = "5.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Configure the same engine used by Extism without enabling extra features.
+wasmtime = { version = "49", default-features = false }
 aleph-desktop-macos = { path = "desktop/macos" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

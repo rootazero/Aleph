@@ -105,7 +105,7 @@ impl PanelRefusal {
     }
 }
 
-// Only a read-only preflight can wait. Never retain a guard across an await
+// Only a read-only preflight can retry. Never retain a guard across an await
 // or retry a submission or a publication, even if its delivery is uncertain.
 async fn check_panel_authority(
     mut check: impl FnMut() -> Result<(), PanelRefusal>,
@@ -154,7 +154,16 @@ impl PanelShellSubmission {
     }
 
     pub(crate) async fn preflight(&self) -> Result<(), &'static str> {
-        check_panel_authority(|| self.try_admit(|| ())).await
+        // Use the same queue without extending the read-only backoff budget.
+        check_panel_authority(|| {
+            let _turn = self
+                .origin
+                .shell_queue()
+                .try_lock()
+                .map_err(|_| PanelRefusal::Busy)?;
+            self.try_admit(|| ())
+        })
+        .await
     }
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Result<T, &'static str> {
@@ -186,8 +195,8 @@ impl PanelShellSubmission {
 }
 
 impl crate::sandbox::context::ShellSubmission for PanelShellSubmission {
-    fn is_panel_submission(&self) -> bool {
-        true
+    fn panel_shell_queue(&self) -> Option<&Arc<tokio::sync::Mutex<()>>> {
+        Some(self.origin.shell_queue())
     }
 
     fn submit(&self, send: Box<dyn FnOnce() + '_>) {

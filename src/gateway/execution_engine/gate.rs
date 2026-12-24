@@ -556,13 +556,27 @@ where
         // that a `/stop` request is honoured without waiting for an unrelated
         // run to release its permit.
         let agent_id = agent.id().to_string();
-        slot._permit = match self.concurrency.try_acquire(&agent_id) {
+        // bind_worktree_run has already verified the session and installed its
+        // canonical cwd. Multiple sessions of one task share the same slots.
+        // Team and nested runs keep their existing agent-wide admission.
+        let checkout = match &request.session_key {
+            SessionKey::Subagent { .. } => None,
+            key if crate::projects::binding::worktree_session(key).is_some()
+                && request
+                    .metadata
+                    .contains_key(crate::projects::binding::WORKTREE_SESSION) =>
+            {
+                request.workspace_path()
+            }
+            _ => None,
+        };
+        slot._permit = match self.concurrency.try_acquire_for(&agent_id, checkout) {
             Some(permit) => Some(permit),
             None => tokio::select! {
                 biased;
                 _ = cancel_rx.recv() => None,
                 _ = cancel_token.cancelled() => None,
-                permit = self.concurrency.acquire(&agent_id) => Some(permit),
+                permit = self.concurrency.acquire_for(&agent_id, checkout) => Some(permit),
             },
         };
         if slot._permit.is_none() || cancel_token.is_cancelled() {

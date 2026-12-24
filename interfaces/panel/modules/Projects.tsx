@@ -7,6 +7,8 @@ import { type PanelSdk, type ProjectRoom, RpcError } from "../shell/sdk";
 import { ProjectChannels } from "./ProjectChannels";
 import { ProjectMembers } from "./ProjectMembers";
 import { ProjectMemory } from "./ProjectMemory";
+import type { TaskMemory } from "./worktrees/memory";
+import { Workbench } from "./worktrees/Workbench";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectWorkspace } from "./ProjectWorkspace";
 import { ProjectWorkspaceSettings } from "./ProjectWorkspaceSettings";
@@ -26,6 +28,8 @@ export function Projects(props: {
   sdk: PanelSdk;
   t: Translator;
   chatAvailable: () => boolean;
+  terminalAvailable?: () => boolean;
+  taskMemory?: (project: string) => TaskMemory;
   setSidebarContent?: SetWorkbenchSidebarContent;
   renderRoom: (room: ProjectRoom, draft: Signal<string>, back: () => void, unavailable: () => void) => JSX.Element;
 }) {
@@ -33,7 +37,7 @@ export function Projects(props: {
   const projects = signal<Project[] | null>(null);
   const projectId = signal<string | null>(null);
   const overview = signal<Project | null>(null);
-  const section = signal<"room" | "workspace" | "members" | "workspace-settings" | "channels" | "memory" | "board" | null>(null);
+  const section = signal<"room" | "tasks" | "workspace" | "members" | "workspace-settings" | "channels" | "memory" | "board" | null>(null);
   const room = signal<ProjectRoom | null>(null);
   const roomDraft = signal("");
   let draftRoomKey: string | null = null;
@@ -230,16 +234,21 @@ export function Projects(props: {
   }
 
   function projectUnavailable() {
+    if (projectId()) props.taskMemory?.(projectId()!).revoke();
     overview.set(null);
     resetRoom();
     section.set(null);
     error.set({ key: "projects.panel.this_project_is_unavailable", args: undefined });
   }
 
-  const requestedProject = sdk.intent()?.project_id;
+  const intent = sdk.intent(), requestedProject = intent?.project_id;
+  const taskTarget = typeof intent?.worktree_id === "string" && typeof intent.session_key === "string"
+    ? { id: intent.worktree_id, session: intent.session_key } : undefined;
   const requestedId = typeof requestedProject === "string" && requestedProject ? requestedProject : null;
   if (requestedId && props.setSidebarContent) void loadDirectory();
-  void show(requestedId);
+  void show(requestedId).then(() => {
+    if (sdk.active() && requestedId && taskTarget && overview()?.id === requestedId && !section()) section.set("tasks");
+  });
   cleanup(sdk.on("projects.changed", ({ topic, data }) => {
     const changed = (data as { project_id?: unknown } | null)?.project_id;
     if (topic === "projects.changed" && typeof changed === "string") {
@@ -327,6 +336,9 @@ export function Projects(props: {
                 <PanelRow>
                   <PanelAction tone="primary" disabled={writing() || openingRoom() || !props.chatAvailable()} busy={openingRoom()}
                     onPress={() => void openRoom(project())} label={props.t("projects.panel.open_project_chat")} />
+                  <If when={project().workspace_path && project().status === "active"}>
+                    <PanelAction disabled={writing()} onPress={() => section.set("tasks")} label={props.t("projects.panel.development_tasks")} />
+                  </If>
                   <PanelAction disabled={writing()} onPress={() => section.set("workspace")} label={props.t("projects.panel.open_workspace")} />
                   <PanelAction disabled={writing()} onPress={() => section.set("members")} label={props.t("projects.panel.open_project_members")} />
                   <PanelAction disabled={writing()} onPress={() => section.set("channels")} label={props.t("projects.panel.open_project_channels")} />
@@ -378,6 +390,11 @@ export function Projects(props: {
           }>
             {(target) => props.renderRoom(target(), roomDraft, closeRoom, projectUnavailable)}
           </If>
+        </If>
+        <If when={section() === "tasks" && !props.taskMemory?.(project().id).isolated()}>
+          <Workbench target={project().id === requestedId ? taskTarget : undefined} projectId={project().id} sdk={sdk} t={props.t} manageable={project().manageable}
+            memory={props.taskMemory?.(project().id)} terminalAvailable={props.terminalAvailable}
+            renderRoom={props.renderRoom} chatAvailable={props.chatAvailable} />
         </If>
         <If when={section() === "workspace"}><ProjectWorkspace sdk={sdk} projectId={project().id} t={props.t} /></If>
         <If when={section() === "members"}>

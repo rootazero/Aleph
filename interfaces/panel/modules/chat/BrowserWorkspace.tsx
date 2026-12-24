@@ -16,6 +16,8 @@ type Reply =
 
 const METHOD = "browser.workspace";
 const FRAME_INTERVAL = 500;
+// Task frames share the principal's 100 RPC/minute window with other controls.
+const PREVIEW_FRAME_INTERVAL = 1250;
 
 function modifierBits(modifiers: Modifiers) {
   return (modifiers.alt ? 1 : 0) | (modifiers.control ? 2 : 0) |
@@ -25,6 +27,7 @@ function modifierBits(modifiers: Modifiers) {
 export function BrowserWorkspace(props: {
   t: Translator;
   sdk: PanelSdk;
+  worktreeId?: string;
   beginFeedback?: () => ((capture: DesignCapture) => boolean) | null;
   selectedTab: string | null;
   onSelectTab: (id: string | null) => void;
@@ -56,7 +59,9 @@ export function BrowserWorkspace(props: {
     if (timer !== undefined) clearTimeout(timer);
   });
 
-  const rpc = (params: Record<string, unknown>) => props.sdk.invokeOnConnection(METHOD, params) as Promise<Reply>;
+  const rpc = (params: Record<string, unknown>) => (props.worktreeId === undefined
+    ? props.sdk.invokeOnConnection(METHOD, params)
+    : props.sdk.invokeOnConnection("worktrees.preview.viewer", { id: props.worktreeId, operation: params })) as Promise<Reply>;
   const command = (tab: Tab, action: string, args: Record<string, unknown> = {}) =>
     rpc({ action: "tab", tab: tab.id, generation: tab.generation, command: { action, ...args } });
   const showError = (error: unknown) => problem.set(error instanceof Error ? error.message : String(error));
@@ -136,6 +141,14 @@ export function BrowserWorkspace(props: {
     }
   }
 
+  async function reconcileFailure(epoch: number) {
+    try {
+      await reconcile(epoch);
+    } catch {
+      if (props.worktreeId !== undefined && !disposed && epoch === selection) reportBinding(false);
+    }
+  }
+
   async function refreshFrame() {
     const epoch = selection;
     try {
@@ -146,11 +159,12 @@ export function BrowserWorkspace(props: {
       }
     } catch (error) {
       if (!disposed && epoch === selection && !busy()) {
+        if (props.worktreeId !== undefined) frame.set(null);
         showError(error);
-        await reconcile(epoch).catch(() => {});
+        await reconcileFailure(epoch);
       }
     } finally {
-      if (!disposed) timer = setTimeout(() => void refreshFrame(), FRAME_INTERVAL);
+      if (!disposed) timer = setTimeout(() => void refreshFrame(), props.worktreeId === undefined ? FRAME_INTERVAL : PREVIEW_FRAME_INTERVAL);
     }
   }
 
@@ -164,8 +178,8 @@ export function BrowserWorkspace(props: {
     } catch (error) {
       if (!disposed) {
         showError(error);
-        reportBinding(false);
-        await reconcile(epoch).catch(() => {});
+        if (props.worktreeId === undefined) reportBinding(false);
+        await reconcileFailure(epoch);
       }
     } finally {
       if (!disposed) busy.set(false);
@@ -205,7 +219,7 @@ export function BrowserWorkspace(props: {
         const remaining = tabs().filter(item => item.id !== tab.id);
         tabs.set(remaining);
         select(remaining[0]);
-        reportBinding(remaining.length > 0, remaining);
+        reportBinding(props.worktreeId !== undefined || remaining.length > 0, remaining);
       } else {
         if (reply.type === "frame" || reply.type === "tab") select(reply.tab);
         publish(reply);

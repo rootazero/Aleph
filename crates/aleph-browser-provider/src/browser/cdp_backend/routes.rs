@@ -514,7 +514,7 @@ impl CdpBackend {
         &self.routes
     }
 
-    /// Arm interception on `tab_id` iff a rule applies to it — idempotent, and
+    /// Arm interception for a managed preview or a matching rule — idempotent, and
     /// free when no rule applies (spec §2's zero-overhead clause: no
     /// `Fetch.enable`, no task).
     ///
@@ -538,7 +538,7 @@ impl CdpBackend {
         if self.routes.loop_running(&profile, tab_id) {
             return Ok(());
         }
-        if !self.routes.has_rules_for(&profile, tab_id) {
+        if !self.guard().is_preview() && !self.routes.has_rules_for(&profile, tab_id) {
             return Ok(());
         }
         let handle = self.handle().await?;

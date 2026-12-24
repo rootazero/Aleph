@@ -71,13 +71,10 @@ impl Fixture {
             .await;
     }
 
-    async fn begin_spawn(
-        &mut self,
-    ) -> (
-        JoinHandle<Result<PtySpawnResponse, TerminalProviderError>>,
-        RequestId,
-        String,
-    ) {
+    fn start_spawn(
+        &self,
+        config: crate::config::TerminalConfig,
+    ) -> JoinHandle<Result<PtySpawnResponse, TerminalProviderError>> {
         let manager = self.manager.clone();
         let call = Arc::new(CapabilityHandlerCall::new(
             CapabilityCallContext::from_trusted_parts(
@@ -90,17 +87,27 @@ impl Fixture {
             ),
             Vec::new(),
         ));
-        let task = tokio::spawn(async move {
+        tokio::spawn(async move {
             manager
                 .spawn(
                     Default::default(),
                     Some("owner".into()),
-                    Default::default(),
+                    config,
                     CancellationToken::new(),
                     call,
                 )
                 .await
-        });
+        })
+    }
+
+    async fn begin_spawn(
+        &mut self,
+    ) -> (
+        JoinHandle<Result<PtySpawnResponse, TerminalProviderError>>,
+        RequestId,
+        String,
+    ) {
+        let task = self.start_spawn(Default::default());
         let (id, request) = self.request().await;
         let ProviderRequest::Spawn(spawn) = request else {
             panic!("expected spawn: {request:?}")
@@ -366,7 +373,11 @@ async fn terminal_unpublished_spawn_waits_for_capacity_and_settles_its_only_clos
         .record
         .outcome
         .is_none());
-    assert!(fixture.manager.list(Some("owner")).is_empty());
+    assert!(fixture
+        .manager
+        .list(Some("owner"), None)
+        .sessions
+        .is_empty());
     drop(capacity);
     let (request, frame) = fixture.request().await;
     assert_eq!(
@@ -562,4 +573,253 @@ async fn terminal_resize_orders_disconnect_and_commits_only_acknowledged_viewpor
         sessions.active[&second].viewport.committed["independent"],
         (50, 110)
     );
+}
+
+#[tokio::test]
+async fn worktree_pty_ownership_concurrent_full_scope_replaces_each_session_once() {
+    let mut fixture = Fixture::new();
+    let first = fixture.spawn().await;
+    let second = fixture.spawn().await;
+    let config = crate::config::TerminalConfig {
+        max_sessions: 2,
+        ..Default::default()
+    };
+    let a = fixture.start_spawn(config.clone());
+    let (close_a, request) = fixture.request().await;
+    assert!(matches!(request, ProviderRequest::Close { session_id } if session_id == first));
+    let b = fixture.start_spawn(config);
+    let (close_b, request) = fixture.request().await;
+    assert!(matches!(request, ProviderRequest::Close { session_id } if session_id == second));
+    for close in [close_b, close_a] {
+        fixture
+            .reply(
+                close,
+                Ok(ProviderReply::Close {
+                    screen: String::new(),
+                }),
+            )
+            .await;
+        let (request, ProviderRequest::Spawn(spawn)) = fixture.request().await else {
+            panic!("expected one launch per eviction");
+        };
+        fixture.launched(request, &spawn.session_id).await;
+    }
+    let ids = [
+        complete(a).await.unwrap().session_id,
+        complete(b).await.unwrap().session_id,
+    ];
+    let sessions = fixture.manager.sessions();
+    assert_eq!(sessions.active.len(), 2);
+    assert!(ids.iter().all(|id| sessions.active.contains_key(id)));
+}
+
+#[tokio::test]
+async fn worktree_pty_ownership_dropped_eviction_holds_slot_until_close_failure() {
+    let mut fixture = Fixture::new();
+    let original = fixture.spawn().await;
+    let config = crate::config::TerminalConfig {
+        max_sessions: 1,
+        ..Default::default()
+    };
+    let task = fixture.start_spawn(config.clone());
+    let (close, request) = fixture.request().await;
+    assert!(matches!(request, ProviderRequest::Close { session_id } if session_id == original));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(complete(fixture.start_spawn(config.clone())).await.is_err());
+    fixture
+        .reply(
+            close,
+            Err(
+                aleph_protocol::terminal_provider::ProviderFailure::NativeFailure {
+                    message: "close failed".into(),
+                },
+            ),
+        )
+        .await;
+    until(|| fixture.manager.sessions().evictions.is_empty()).await;
+    let retry = fixture.start_spawn(config);
+    let (close, request) = fixture.request().await;
+    assert!(matches!(request, ProviderRequest::Close { session_id } if session_id == original));
+    fixture
+        .reply(
+            close,
+            Ok(ProviderReply::Close {
+                screen: String::new(),
+            }),
+        )
+        .await;
+    let (request, ProviderRequest::Spawn(spawn)) = fixture.request().await else {
+        panic!("expected replacement after retry");
+    };
+    fixture.launched(request, &spawn.session_id).await;
+    complete(retry).await.unwrap();
+}
+
+#[tokio::test]
+async fn worktree_pty_ownership_independent_launches_do_not_wait_for_settlement() {
+    let mut fixture = Fixture::new();
+    let (first, request, id) = fixture.begin_spawn().await;
+    let (second, next, other) = time::timeout(Duration::from_secs(2), fixture.begin_spawn())
+        .await
+        .expect("an outstanding spawn must not hold a global gate");
+    fixture.launched(next, &other).await;
+    assert_eq!(complete(second).await.unwrap().session_id, other);
+    fixture.launched(request, &id).await;
+    assert_eq!(complete(first).await.unwrap().session_id, id);
+}
+
+#[tokio::test]
+async fn worktree_lifecycle_guards_close_only_matching_terminal_after_provider_ack() {
+    let mut fixture = Fixture::new();
+    let id = fixture.spawn().await;
+    let legacy = fixture.spawn().await;
+    let tree = WorktreeId("a".into());
+    let manager = fixture.manager.clone();
+    {
+        let mut sessions = manager.sessions();
+        let session = sessions.active.get_mut(&id).unwrap();
+        session.owner = SessionOwner::Known {
+            created_by: Some("owner".into()),
+            worktree_id: Some(tree.clone()),
+        };
+        session.info.as_mut().unwrap().worktree_id = Some(tree.clone());
+        session.spawn_pending = true;
+    }
+    assert!(!manager.stop_worktree("owner", &tree).await);
+    manager
+        .sessions()
+        .active
+        .get_mut(&id)
+        .unwrap()
+        .spawn_pending = false;
+    let stop = tokio::spawn(async move { manager.stop_worktree("owner", &tree).await });
+    let (request, frame) = fixture.request().await;
+    assert_eq!(
+        frame,
+        ProviderRequest::Close {
+            session_id: id.clone()
+        }
+    );
+    assert!(!stop.is_finished());
+    fixture
+        .reply(
+            request,
+            Ok(ProviderReply::Close {
+                screen: String::new(),
+            }),
+        )
+        .await;
+    assert!(complete(stop).await);
+    let sessions = fixture.manager.sessions();
+    assert!(!sessions.active.contains_key(&id));
+    assert!(sessions.active.contains_key(&legacy));
+}
+
+#[tokio::test]
+async fn worktree_pty_ownership_filters_generation_list_and_exit_cache() {
+    let mut fixture = Fixture::new();
+    let id = fixture.spawn().await;
+    let legacy = fixture.spawn().await;
+    let tree = WorktreeId("a".into());
+    let other = WorktreeId("b".into());
+    let manager = &fixture.manager;
+    // Exercise the lookup boundary independently of the project database.
+    {
+        let mut sessions = manager.sessions();
+        let session = sessions.active.get_mut(&id).unwrap();
+        session.owner = SessionOwner::Known {
+            created_by: Some("owner".into()),
+            worktree_id: Some(tree.clone()),
+        };
+        session.info.as_mut().unwrap().worktree_id = Some(tree.clone());
+    }
+    let owner = Some("owner");
+    let ids = |tree| {
+        manager
+            .list(owner, tree)
+            .sessions
+            .into_iter()
+            .map(|row| row.session_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(None), vec![legacy]);
+    assert_eq!(ids(Some(&tree)), vec![id.clone()]);
+    assert!(ids(Some(&other)).is_empty());
+    assert!(manager.list(Some("other"), Some(&tree)).sessions.is_empty());
+    assert_eq!(
+        manager.owned_generation(&id, owner, Some(&tree)),
+        Some(fixture.peer.generation)
+    );
+    assert_eq!(manager.owned_generation(&id, owner, Some(&other)), None);
+    assert_eq!(manager.owned_generation(&id, owner, None), None);
+    fixture.natural_exit(&id, 0, "done").await;
+    until(|| {
+        fixture
+            .manager
+            .owned_generation(&id, owner, Some(&tree))
+            .is_none()
+    })
+    .await;
+    assert!(fixture
+        .manager
+        .owner_of(&id)
+        .matches_scope(owner, Some(&tree)));
+    assert!(!fixture.manager.owner_of(&id).matches_scope(owner, None));
+    let manager = &fixture.manager;
+    assert!(manager.list(owner, Some(&tree)).exited);
+    assert!(!manager.list(owner, None).exited);
+    assert!(!manager.list(owner, Some(&other)).exited);
+    assert!(!manager.list(Some("other"), Some(&tree)).exited);
+}
+
+#[test]
+fn worktree_pty_ownership_marker_writes_follow_session_order_per_tree() {
+    use crate::projects::ProjectStore;
+    use rusqlite::Connection;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("projects.sqlite");
+    let store = ProjectStore::new(Connection::open(&db).unwrap());
+    store.create_schema().unwrap();
+    Connection::open(&db).unwrap().execute_batch(
+        "INSERT INTO projects(id,name,created_at,updated_at,last_used_at) VALUES('p','test',1,1,1);
+         INSERT INTO worktrees(id,project_id,creator_id,title,repository,path,branch,base_ref,base_commit,state,revision)
+         VALUES('a','p','owner','A','/repo','/a','a','main','commit','ready',1);",
+    ).unwrap();
+    let owner = |id: &str| SessionOwner::Known {
+        created_by: Some("owner".into()),
+        worktree_id: Some(WorktreeId(id.into())),
+    };
+    let mut sessions = Sessions::default();
+    for exited in [true, false] {
+        let first = sessions.marker_write(&owner("a"), exited).unwrap();
+        let second = sessions.marker_write(&owner("a"), !exited).unwrap();
+        let other = sessions.marker_write(&owner("b"), true).unwrap();
+        assert!(other.previous.is_none());
+        assert!(first.previous.is_none());
+        assert!(second.previous.is_some());
+        let (tx, rx) = mpsc::channel();
+        let store = &store;
+        std::thread::scope(|scope| {
+            // Start the later write first, as if the earlier thread had been
+            // descheduled just after releasing the session table.
+            scope.spawn(move || {
+                second.persist(Some(store));
+                tx.send(()).unwrap();
+            });
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(50)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            first.persist(Some(store));
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        assert_eq!(
+            store
+                .terminal_exited("owner", &WorktreeId("a".into()))
+                .unwrap(),
+            !exited
+        );
+    }
 }

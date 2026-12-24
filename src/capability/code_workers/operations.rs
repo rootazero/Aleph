@@ -178,6 +178,18 @@ fn worker_context() -> Result<(Invocation, Ledger, String, &'static ArtifactStor
     }
     let turn =
         turn_context::current_turn_context().ok_or_else(|| tool_error("no active session turn"))?;
+    if let Some(files) =
+        crate::tools::fs_scope::current().filter(|scope| scope.task_session.is_some())
+    {
+        if files.outside_task(&files.base)
+            || crate::sandbox::context::current_exec_workspace().as_deref()
+                != Some(files.base.as_path())
+        {
+            return Err(tool_error(
+                "Code worker workspace differs from worktree session",
+            ));
+        }
+    }
     let root = crate::utils::paths::get_data_dir()
         .map_err(tool_error)?
         .join("code-workers");

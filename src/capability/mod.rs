@@ -73,6 +73,7 @@ pub mod ui_surface;
 mod ui_surface_tests;
 pub(crate) mod versioned_registry;
 pub(crate) mod workbench;
+pub mod worktrees;
 pub mod zahir_facade;
 
 /// The membership rule that decides what belongs in this module's roster.

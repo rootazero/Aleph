@@ -696,7 +696,7 @@ mod tests {
         let bus = Arc::new(GatewayEventBus::new());
         let mut changes = bus.subscribe_typed();
         registry.set_event_bus(bus);
-        let limiter = ConcurrencyLimiter::new(1, 1);
+        let limiter = ConcurrencyLimiter::new(1, Some(1));
         let held = limiter.try_acquire("main").unwrap();
         let key = sk("main", "activity");
         let session = key.to_key_string();

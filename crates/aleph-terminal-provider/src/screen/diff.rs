@@ -5,64 +5,34 @@
 //! is only ~200 cells. Whole-row re-send has the property that every frame is
 //! self-healing.
 
-use super::grid::{Attrs, Cell, Color, Grid};
+use aleph_protocol::pty::PtyAttrs;
+pub use aleph_protocol::pty::{
+    PtyRowPatch as RowPatch, PtyScreenPatch as ScreenPatch, PtyStyleRun as StyleRun,
+};
 
-/// A run of consecutive cells sharing one style.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StyleRun {
-    pub text: String,
-    pub fg: Color,
-    pub bg: Color,
-    pub attrs: Attrs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowPatch {
-    pub row: u16,
-    pub runs: Vec<StyleRun>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScreenPatch {
-    pub rows: Vec<RowPatch>,
-    pub cursor: Option<(u16, u16)>,
-    pub alt_screen: Option<bool>,
-    pub title: Option<String>,
-    /// DECTCEM. `None` means "unchanged since the last patch", never
-    /// "hidden" -- the same convention `alt_screen` and `title` follow, and
-    /// the reason a quiet terminal still costs nothing.
-    pub cursor_visible: Option<bool>,
-    /// Mode 2004, same convention. The client needs it to decide whether a
-    /// paste is wrapped; it cannot derive it, because the sequence that sets
-    /// it never leaves the server.
-    pub bracketed_paste: Option<bool>,
-    /// The live working directory from `OSC 7`, same convention. `None` on a
-    /// full snapshot means the program has never reported one, which is not
-    /// the same as "the process has no cwd".
-    pub cwd: Option<String>,
-    pub bell: bool,
-}
+use super::grid::{Cell, Grid};
 
 /// Fold one row's cells into style runs. Spacer cells (the right half of a
 /// wide glyph) carry no character and are dropped: the client re-derives the
 /// width from the glyph itself.
 pub(crate) fn row_runs(cells: &[Cell]) -> Vec<StyleRun> {
-    let mut runs: Vec<StyleRun> = Vec::new();
-    for cell in cells {
-        if cell.is_spacer() {
-            continue;
+    let mut runs = Vec::new();
+    let mut visible = cells.iter().filter(|cell| !cell.is_spacer()).peekable();
+    while let Some(first) = visible.next() {
+        // Most rows have one style. Start later runs at the usual small String capacity.
+        let mut text = String::with_capacity(if runs.is_empty() { cells.len() } else { 8 });
+        text.push(first.ch);
+        while let Some(cell) = visible
+            .next_if(|cell| cell.fg == first.fg && cell.bg == first.bg && cell.attrs == first.attrs)
+        {
+            text.push(cell.ch);
         }
-        match runs.last_mut() {
-            Some(last) if last.fg == cell.fg && last.bg == cell.bg && last.attrs == cell.attrs => {
-                last.text.push(cell.ch);
-            }
-            _ => runs.push(StyleRun {
-                text: cell.ch.to_string(),
-                fg: cell.fg,
-                bg: cell.bg,
-                attrs: cell.attrs,
-            }),
-        }
+        runs.push(StyleRun {
+            text,
+            fg: first.fg,
+            bg: first.bg,
+            attrs: PtyAttrs(first.attrs.0),
+        });
     }
     runs
 }
@@ -78,7 +48,9 @@ pub(crate) fn patch_rows(grid: &Grid, rows: impl IntoIterator<Item = u16>) -> Ve
 
 #[cfg(test)]
 mod tests {
-    use crate::screen::grid::{Attrs, Color};
+    use aleph_protocol::pty::PtyAttrs;
+
+    use crate::screen::grid::Color;
     use crate::screen::Screen;
 
     #[test]
@@ -113,7 +85,7 @@ mod tests {
         assert_eq!(runs[0].fg, Color::Indexed(1));
         assert_eq!(runs[1].text.trim_end(), "plain");
         assert_eq!(runs[1].fg, Color::Default);
-        assert_eq!(runs[1].attrs, Attrs::NONE);
+        assert_eq!(runs[1].attrs, PtyAttrs::default());
     }
 
     #[test]
@@ -138,6 +110,26 @@ mod tests {
         let full = s.full_patch();
         assert_eq!(full.rows.len(), 4);
         assert_eq!(full.cursor, Some(s.grid.cursor()));
+    }
+
+    #[test]
+    fn repeated_full_patches_preserve_styled_wide_text_and_pending_diff() {
+        let mut s = Screen::new(2, 6);
+        s.feed("\x1b[1;38;2;1;2;3;44m界a\x1b[0mb\x07".as_bytes());
+        let full = s.full_patch();
+        assert_eq!(s.full_patch(), full);
+        assert!(!full.bell);
+        let runs = &full.rows[0].runs;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "界a");
+        assert_eq!(runs[0].fg, Color::Rgb(1, 2, 3));
+        assert_eq!(runs[0].bg, Color::Indexed(4));
+        assert_eq!(runs[0].attrs, PtyAttrs(PtyAttrs::BOLD));
+        assert_eq!(runs[1].text, "b  ");
+        let diff = s.take_patch().unwrap();
+        assert_eq!(diff.rows, full.rows[..1]);
+        assert!(diff.bell);
+        assert!(s.take_patch().is_none());
     }
 
     /// A resize changes what every coordinate on the wire means (new width,

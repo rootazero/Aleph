@@ -32,6 +32,9 @@
 //! about who may reach a surface has a copy on every face that surface has;
 //! closing one face and leaving the sentence is how the other face stays open.**
 
+use crate::capability::tool_adapters::TerminalCapabilitySource;
+use aleph_protocol::capability::PtyToolParams;
+use aleph_protocol::worktrees::WorktreeId;
 use serde::Deserialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -142,6 +145,7 @@ pub enum PtyCapabilityError {
 /// lease from wire data or reuse a prior provider incarnation.
 #[derive(Clone)]
 pub(crate) struct OwnedPtySession {
+    worktree_id: Option<WorktreeId>,
     session_id: String,
     provider_generation: u64,
     provider: crate::capability::provider::ProviderHandle,
@@ -149,6 +153,10 @@ pub(crate) struct OwnedPtySession {
 }
 
 impl OwnedPtySession {
+    pub(crate) fn worktree_id(&self) -> Option<&WorktreeId> {
+        self.worktree_id.as_ref()
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.provider_generation
     }
@@ -180,8 +188,29 @@ impl OwnedPtySession {
     }
 }
 
+pub(crate) fn terminal_actor(
+    worktree_id: Option<&WorktreeId>,
+) -> Result<Option<String>, PtyCapabilityError> {
+    if let Some(id) = worktree_id {
+        let actor = crate::gateway::caller_identity::current_session_control_user()
+            .ok_or(PtyCapabilityError::NotFound)?;
+        if !crate::gateway::pty::manager::worktree_authorized(
+            Some(&actor),
+            Some(id),
+            crate::projects::authz::WorktreeAction::Terminal,
+        ) {
+            return Err(PtyCapabilityError::NotFound);
+        }
+        return Ok(Some(actor));
+    }
+    Ok(crate::capability::special_dispatch::DOMAIN_TOOL_CALL
+        .try_with(|call| call.owner_actor.clone())
+        .unwrap_or_else(|_| crate::gateway::visibility::ambient_actor()))
+}
+
 pub(crate) fn capture_owned_session(
     session_id: &str,
+    worktree_id: Option<&WorktreeId>,
     source: &crate::capability::tool_adapters::TerminalCapabilitySource,
 ) -> Result<OwnedPtySession, PtyCapabilityError> {
     if session_id.trim().is_empty() {
@@ -189,14 +218,13 @@ pub(crate) fn capture_owned_session(
             "session_id must not be empty".into(),
         ));
     }
-    let actor = crate::capability::special_dispatch::DOMAIN_TOOL_CALL
-        .try_with(|call| call.owner_actor.clone())
-        .unwrap_or_else(|_| crate::gateway::visibility::ambient_actor());
+    let actor = terminal_actor(worktree_id)?;
     let manager = source.manager().ok_or(PtyCapabilityError::Unavailable)?;
     let provider_generation = manager
-        .owned_generation(session_id, actor.as_deref())
+        .owned_generation(session_id, actor.as_deref(), worktree_id)
         .ok_or(PtyCapabilityError::NotFound)?;
     Ok(OwnedPtySession {
+        worktree_id: worktree_id.cloned(),
         session_id: session_id.to_owned(),
         provider_generation,
         provider: manager.provider_handle(),
@@ -265,8 +293,22 @@ pub(crate) const TERMINAL_DISABLED_HINT: &str =
      in config.toml to turn it on";
 
 #[derive(Debug, Deserialize)]
+struct ListParams {
+    worktree_id: Option<WorktreeId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryParams {
+    worktree_id: Option<WorktreeId>,
+    #[serde(flatten)]
+    request: aleph_protocol::pty::PtyHistoryRequest,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct InputParams {
     pub session_id: String,
+    pub worktree_id: Option<WorktreeId>,
     /// Bytes to send to the child's stdin.
     pub data: String,
     /// When true, `data` is base64-decoded before writing (binary-safe paste);
@@ -278,6 +320,7 @@ pub struct InputParams {
 #[derive(Debug, Deserialize)]
 pub struct ResizeParams {
     pub session_id: String,
+    pub worktree_id: Option<WorktreeId>,
     pub rows: u16,
     pub cols: u16,
 }
@@ -285,11 +328,13 @@ pub struct ResizeParams {
 #[derive(Debug, Deserialize)]
 pub struct CloseParams {
     pub session_id: String,
+    pub worktree_id: Option<WorktreeId>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct AttachParams {
     pub session_id: String,
+    pub worktree_id: Option<WorktreeId>,
 }
 
 /// `pty.spawn` — open a new terminal session, returning its id.
@@ -385,201 +430,160 @@ fn gateway_response(
     }
 }
 
-pub async fn handle_input_with_source(
+async fn session_request<T: serde::de::DeserializeOwned>(
     request: JsonRpcRequest,
-    source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
+    source: Arc<TerminalCapabilitySource>,
+    method: &str,
+    convert: impl FnOnce(T) -> (Option<WorktreeId>, PtyToolParams),
 ) -> JsonRpcResponse {
-    let id = request.id.clone();
-    let params: InputParams = match parse(&request) {
-        Ok(value) => value,
+    let (tree, params) = match parse(request.params, &request.id) {
+        Ok(value) => convert(value),
         Err(response) => return response,
     };
-    let owned = match capture_owned_session(&params.session_id, &source)
-        .map(|owned| owned.with_source(Arc::clone(&source)))
-    {
-        Ok(owned) => owned,
-        Err(error) => return addressed_error(id, &params.session_id, &source, error),
+    let id = request.id;
+    let Some(session_id) = params.session_id() else {
+        return JsonRpcResponse::error(id, INVALID_PARAMS, "expected a terminal session");
     };
-    gateway_response(
-        id.clone(),
-        source
-            .invoke_legacy_gateway(
-                aleph_protocol::capability::PtyToolParams::Input {
-                    session_id: params.session_id,
-                    data: params.data,
-                    base64: params.base64,
-                },
-                format!(
-                    "pty.input:{}",
-                    id.as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| "notification".into())
-                ),
-                CancellationToken::new(),
-                Some(owned),
-            )
-            .await,
-    )
+    let owned = match capture_gateway_session(&id, session_id, tree.as_ref(), &source) {
+        Ok(owned) => owned,
+        Err(response) => return response,
+    };
+    #[cfg(test)]
+    let reads = matches!(
+        params,
+        PtyToolParams::History { .. } | PtyToolParams::Attach { .. }
+    );
+    #[cfg(test)]
+    if reads {
+        wait_for_handler_handoff().await;
+    }
+    let call_id = id
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "notification".into());
+    let result = source
+        .invoke_legacy_gateway(
+            params,
+            format!("{method}:{call_id}"),
+            CancellationToken::new(),
+            Some(owned),
+        )
+        .await;
+    #[cfg(test)]
+    if reads {
+        observe_stale_provider(&result);
+    }
+    gateway_response(id, result)
+}
+
+pub async fn handle_input_with_source(
+    request: JsonRpcRequest,
+    source: Arc<TerminalCapabilitySource>,
+) -> JsonRpcResponse {
+    session_request(request, source, "pty.input", |params: InputParams| {
+        (
+            params.worktree_id,
+            PtyToolParams::Input {
+                session_id: params.session_id,
+                data: params.data,
+                base64: params.base64,
+            },
+        )
+    })
+    .await
 }
 
 pub async fn handle_history_with_source(
     request: JsonRpcRequest,
-    source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
+    source: Arc<TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
-    let id = request.id.clone();
-    let params: aleph_protocol::pty::PtyHistoryRequest = match parse(&request) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let owned = match capture_owned_session(&params.session_id, &source)
-        .map(|owned| owned.with_source(Arc::clone(&source)))
-    {
-        Ok(owned) => owned,
-        Err(error) => return addressed_error(id, &params.session_id, &source, error),
-    };
-    #[cfg(test)]
-    wait_for_handler_handoff().await;
-    let result = source
-        .invoke_legacy_gateway(
-            aleph_protocol::capability::PtyToolParams::History {
-                session_id: params.session_id,
-                before: params.before,
-                limit: params.limit,
-            },
-            format!(
-                "pty.history:{}",
-                id.as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "notification".into())
-            ),
-            CancellationToken::new(),
-            Some(owned),
-        )
-        .await;
-    #[cfg(test)]
-    observe_stale_provider(&result);
-    gateway_response(id, result)
+    session_request(
+        request,
+        source,
+        "pty.history",
+        |HistoryParams {
+             worktree_id,
+             request,
+         }| {
+            (
+                worktree_id,
+                PtyToolParams::History {
+                    session_id: request.session_id,
+                    before: request.before,
+                    limit: request.limit,
+                },
+            )
+        },
+    )
+    .await
 }
 
 pub async fn handle_attach_with_source(
     request: JsonRpcRequest,
-    source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
+    source: Arc<TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
-    let id = request.id.clone();
-    let params: AttachParams = match parse(&request) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let owned = match capture_owned_session(&params.session_id, &source)
-        .map(|owned| owned.with_source(Arc::clone(&source)))
-    {
-        Ok(owned) => owned,
-        Err(error) => return addressed_error(id, &params.session_id, &source, error),
-    };
-    #[cfg(test)]
-    wait_for_handler_handoff().await;
-    let result = source
-        .invoke_legacy_gateway(
-            aleph_protocol::capability::PtyToolParams::Attach {
-                session_id: params.session_id,
-            },
-            format!(
-                "pty.attach:{}",
-                id.as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "notification".into())
-            ),
-            CancellationToken::new(),
-            Some(owned),
-        )
-        .await;
-    #[cfg(test)]
-    observe_stale_provider(&result);
-    gateway_response(id, result)
+    session_request(
+        request,
+        source,
+        "pty.attach",
+        |AttachParams {
+             worktree_id,
+             session_id,
+         }| { (worktree_id, PtyToolParams::Attach { session_id }) },
+    )
+    .await
 }
 
 pub async fn handle_resize_with_source(
     request: JsonRpcRequest,
-    source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
+    source: Arc<TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
-    let id = request.id.clone();
-    let params: ResizeParams = match parse(&request) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let owned = match capture_owned_session(&params.session_id, &source)
-        .map(|owned| owned.with_source(Arc::clone(&source)))
-    {
-        Ok(owned) => owned,
-        Err(error) => return addressed_error(id, &params.session_id, &source, error),
-    };
-    gateway_response(
-        id.clone(),
-        source
-            .invoke_legacy_gateway(
-                aleph_protocol::capability::PtyToolParams::Resize {
-                    session_id: params.session_id,
-                    rows: params.rows,
-                    cols: params.cols,
-                },
-                format!(
-                    "pty.resize:{}",
-                    id.as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| "notification".into())
-                ),
-                CancellationToken::new(),
-                Some(owned),
-            )
-            .await,
-    )
+    session_request(request, source, "pty.resize", |params: ResizeParams| {
+        (
+            params.worktree_id,
+            PtyToolParams::Resize {
+                session_id: params.session_id,
+                rows: params.rows,
+                cols: params.cols,
+            },
+        )
+    })
+    .await
 }
 
 pub async fn handle_close_with_source(
     request: JsonRpcRequest,
-    source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
+    source: Arc<TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
-    let id = request.id.clone();
-    let params: CloseParams = match parse(&request) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let owned = match capture_owned_session(&params.session_id, &source)
-        .map(|owned| owned.with_source(Arc::clone(&source)))
-    {
-        Ok(owned) => owned,
-        Err(error) => return addressed_error(id, &params.session_id, &source, error),
-    };
-    gateway_response(
-        id.clone(),
-        source
-            .invoke_legacy_gateway(
-                aleph_protocol::capability::PtyToolParams::Close {
-                    session_id: params.session_id,
-                },
-                format!(
-                    "pty.close:{}",
-                    id.as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| "notification".into())
-                ),
-                CancellationToken::new(),
-                Some(owned),
-            )
-            .await,
+    session_request(
+        request,
+        source,
+        "pty.close",
+        |CloseParams {
+             worktree_id,
+             session_id,
+         }| { (worktree_id, PtyToolParams::Close { session_id }) },
     )
+    .await
 }
 
 pub async fn handle_list_with_source(
     request: JsonRpcRequest,
     source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
+    let worktree_id = match request.params {
+        None | Some(serde_json::Value::Null) => None,
+        params => match parse::<ListParams>(params, &request.id) {
+            Ok(params) => params.worktree_id,
+            Err(response) => return response,
+        },
+    };
     let id = request.id;
     let mut response = gateway_response(
         id.clone(),
         source
             .invoke_legacy_gateway(
-                aleph_protocol::capability::PtyToolParams::List {},
+                aleph_protocol::capability::PtyToolParams::List { worktree_id },
                 format!(
                     "pty.list:{}",
                     id.as_ref()
@@ -604,43 +608,66 @@ pub async fn handle_list_with_source(
     response
 }
 
-fn addressed_error(
-    id: Option<serde_json::Value>,
+#[allow(clippy::result_large_err)]
+fn capture_gateway_session(
+    id: &Option<serde_json::Value>,
     session_id: &str,
-    source: &crate::capability::tool_adapters::TerminalCapabilitySource,
-    error: PtyCapabilityError,
-) -> JsonRpcResponse {
+    worktree_id: Option<&WorktreeId>,
+    source: &Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
+) -> Result<OwnedPtySession, JsonRpcResponse> {
     use crate::builtin_tools::process_journal;
     use crate::gateway::pty::{owner_admits, SessionOwner};
 
+    let error = match capture_owned_session(session_id, worktree_id, source) {
+        Ok(owned) => return Ok(owned.with_source(Arc::clone(source))),
+        Err(error) => error,
+    };
     let owner_unknown = source
         .manager()
         .is_none_or(|manager| matches!(manager.owner_of(session_id), SessionOwner::Unknown));
     let actor = crate::gateway::visibility::ambient_actor();
-    let tombstone = (error == PtyCapabilityError::NotFound && owner_unknown)
-        .then(|| process_journal::lookup_pty(session_id))
-        .flatten()
-        .filter(|job| owner_admits(Some(job.record.owner.as_str()), actor.as_deref()))
-        .and_then(|job| process_journal::tombstone_report(&job));
+    let tombstone = (error == PtyCapabilityError::NotFound
+        && worktree_id.is_none()
+        && owner_unknown
+        && !session_id.starts_with(crate::gateway::pty::manager::PRIVATE_PTY_PREFIX))
+    .then(|| process_journal::lookup_pty(session_id))
+    .flatten()
+    .filter(|job| owner_admits(Some(job.record.owner.as_str()), actor.as_deref()))
+    .and_then(|job| process_journal::tombstone_report(&job));
     let message = tombstone.map_or_else(|| error.to_string(), |report| report.text_with_output());
-    JsonRpcResponse::error(id, INVALID_PARAMS, message)
+    Err(JsonRpcResponse::error(id.clone(), INVALID_PARAMS, message))
 }
 
 /// Parse typed params, mapping a missing/invalid body to `INVALID_PARAMS`.
 #[allow(clippy::result_large_err)]
-fn parse<T: serde::de::DeserializeOwned>(request: &JsonRpcRequest) -> Result<T, JsonRpcResponse> {
-    match &request.params {
-        Some(p) => serde_json::from_value(p.clone()).map_err(|e| {
-            JsonRpcResponse::error(
-                request.id.clone(),
-                INVALID_PARAMS,
-                format!("invalid params: {e}"),
-            )
-        }),
-        None => Err(JsonRpcResponse::error(
-            request.id.clone(),
+fn parse<T: serde::de::DeserializeOwned>(
+    params: Option<serde_json::Value>,
+    id: &Option<serde_json::Value>,
+) -> Result<T, JsonRpcResponse> {
+    let params = params
+        .ok_or_else(|| JsonRpcResponse::error(id.clone(), INVALID_PARAMS, "missing params"))?;
+    serde_json::from_value(params).map_err(|error| {
+        JsonRpcResponse::error(
+            id.clone(),
             INVALID_PARAMS,
-            "missing params",
-        )),
-    }
+            format!("invalid params: {error}"),
+        )
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_pty_ownership_history_keeps_the_provider_request_strict() {
+    use serde_json::json;
+    let legacy = serde_json::from_value::<HistoryParams>(json!({"session_id":"s"})).unwrap();
+    let scoped =
+        serde_json::from_value::<HistoryParams>(json!({"session_id":"s","worktree_id":"a"}))
+            .unwrap();
+    assert_eq!(legacy.worktree_id, None);
+    assert_eq!(scoped.worktree_id, Some(WorktreeId("a".into())));
+    assert_eq!(legacy.request, scoped.request);
+    assert!(serde_json::from_value::<HistoryParams>(
+        json!({"session_id":"s","creator_id":"alice"})
+    )
+    .is_err());
 }

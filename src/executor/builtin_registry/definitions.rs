@@ -267,6 +267,10 @@ pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
         name: "context_plugin",
         description: <crate::builtin_tools::context_plugin::ContextPluginTool as crate::tools::AlephTool>::DESCRIPTION,
     },
+    BuiltinToolDefinition {
+        name: "worktree_manage",
+        description: crate::capability::worktrees::DESCRIPTION,
+    },
     // The model's face of project rooms (R8 twin of `projects.*`). Shares the
     // one process-global `ProjectStore` and the same `authz` predicates the
     // RPC handlers use, so a room renamed in words and one renamed by a click
@@ -3165,7 +3169,8 @@ mod tests {
     #[allow(clippy::doc_markdown)]
     // Research contributes 318 bytes for the evidence and approval boundary.
     // workspace_document adds 199 bytes for optimistic writes and retries.
-    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_835;
+    // worktree_manage adds 472 measured bytes for the thirteen authenticated actions.
+    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 121_307;
     #[test]
     fn catalog_description_bytes_ratchet() {
         let catalog: usize = BUILTIN_TOOL_DEFINITIONS
@@ -3714,7 +3719,8 @@ mod tests {
     // 67 registered tools. Before surfaces: 112,769 B (workspace_document +5,138 B,
     // twelve other tools net -1,826 B). Surface schemas add 4,028 B to workspace_document.
     // Explicit same-source revision refresh adds 209 B to workspace_document.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 117_006;
+    // worktree_manage adds 4,822 measured bytes for the shared typed commands.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 121_828;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3810,6 +3816,7 @@ mod tests {
         ("voice_mode_set", 717),
         ("web_fetch", 791),
         ("workspace_document", 12047),
+        ("worktree_manage", 4822),
     ];
 
     /// The tool map with nothing wired — the deterministic half of what the

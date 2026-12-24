@@ -695,7 +695,30 @@ impl ResumeDispatch {
         Ok(())
     }
 
-    async fn replay_scope<F: std::future::Future>(&self, future: F) -> F::Output {
+    async fn replay_scope<F: std::future::Future>(&self, future: F) -> Option<F::Output> {
+        let future = async {
+            if self
+                .request
+                .metadata
+                .contains_key(crate::projects::binding::WORKTREE_SESSION)
+            {
+                let root = self.request.workspace_path()?;
+                crate::gateway::execution_engine::with_workspace_context(
+                    &self.request,
+                    root.to_owned(),
+                    crate::gateway::busy_queue::workspace_evidence(&self.request)
+                        .directory_binding(),
+                    future,
+                )
+                .await
+                .inspect_err(
+                    |error| tracing::warn!(%error, "Refusing replay in a changed workspace"),
+                )
+                .ok()
+            } else {
+                Some(future.await)
+            }
+        };
         AdmittedTurn::scope(
             self.turn.clone(),
             self.request.run_id.clone(),
@@ -2373,7 +2396,10 @@ impl ResumeCoordinator {
                         else {
                             continue;
                         };
-                        dispatch.replay_scope(prepared).await
+                        let Some(prepared) = dispatch.replay_scope(prepared).await else {
+                            continue;
+                        };
+                        prepared
                     }
                     #[cfg(test)]
                     ReplayRunContext::Fixture => prepared.await,
@@ -2423,6 +2449,7 @@ impl ResumeCoordinator {
                                         permit.invoke(self.event_store.as_ref(), &mut claim),
                                     ))
                                     .await
+                                    .unwrap_or(Ok(ReplayInvocation::Refused))
                             }
                             None => Ok(ReplayInvocation::Refused),
                         }
@@ -2520,7 +2547,7 @@ impl ResumeCoordinator {
                     &dispatch.agent,
                     &candidate.tool_name,
                 ))
-                .await
+                .await?
         {
             return None;
         }
@@ -3349,7 +3376,7 @@ impl ResumeCoordinator {
         // Fire-time authority (round 11, N8), resolved LAST so its stamp is
         // the final word on scope / author / role: the session owner's
         // CURRENT status and role, not whatever was true when the run crashed.
-        let request = admit_resume(
+        let mut request = admit_resume(
             |subject| crate::scope::authority::resolve(&subject),
             crate::gateway::security::store::slot::multi_user,
             row.as_ref(),
@@ -3359,6 +3386,9 @@ impl ResumeCoordinator {
             plan.model_override.clone(),
             plan,
         )?;
+        crate::gateway::execution_engine::bind_worktree_run(&mut request)
+            .await
+            .map_err(|e| ResumeRefusal::WorkspaceUnverified(e.to_string()))?;
         // A fresh row or a project-room redirect must not retarget a personal admission.
         if let Some(turn) = &turn {
             if crate::gateway::execution_engine::request_scope(&request)

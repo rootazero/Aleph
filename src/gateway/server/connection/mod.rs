@@ -356,6 +356,26 @@ pub(super) const V1_METHODS: &[&str] = &[
     "projects.create",
     "projects.workspace.list",
     "projects.workspace.read",
+    "worktrees.archive",
+    "worktrees.changes",
+    "worktrees.create",
+    "worktrees.diff",
+    "worktrees.get",
+    "worktrees.list",
+    "worktrees.merge",
+    "worktrees.preview.list",
+    "worktrees.preview.start",
+    "worktrees.preview.stop",
+    "worktrees.preview.viewer",
+    "worktrees.reconcile",
+    "worktrees.refresh",
+    "worktrees.rename",
+    "worktrees.remove",
+    "worktrees.restore",
+    "worktrees.reviews",
+    "worktrees.sessions.create",
+    "worktrees.settings.get",
+    "worktrees.settings.set",
     "workspace.list",
     "workspace.get",
     "workspace.create",
@@ -980,12 +1000,14 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     crate::gateway::event_emitter::research::TOPIC,
     aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",
+    "stream.run_queued",
     "stream.response_chunk",
     "stream.context_gauge",
     "stream.session_updated",
     "stream.running_set_changed",
     "stream.session_receipt_changed",
     "sessions.directory.changed",
+    "worktrees.changed",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into
@@ -1020,6 +1042,55 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "memory.reembed.completed",
     "connection.warning",
 ];
+
+#[cfg(test)]
+#[test]
+fn worktree_v1_methods_match_both_transports() {
+    let mut registry = crate::gateway::handlers::HandlerRegistry::empty();
+    crate::gateway::handlers::worktrees::register(&mut registry);
+    let mut expected = registry.methods();
+    expected.sort();
+    let mut advertised: Vec<_> = V1_METHODS
+        .iter()
+        .copied()
+        .filter(|method| method.starts_with("worktrees."))
+        .collect();
+    advertised.sort();
+    assert_eq!(advertised, expected);
+    // A method removed from both transports must still fail the v1 contract.
+    for required in [
+        "worktrees.archive",
+        "worktrees.changes",
+        "worktrees.create",
+        "worktrees.diff",
+        "worktrees.get",
+        "worktrees.list",
+        "worktrees.merge",
+        "worktrees.preview.list",
+        "worktrees.preview.start",
+        "worktrees.preview.stop",
+        "worktrees.preview.viewer",
+        "worktrees.reconcile",
+        "worktrees.refresh",
+        "worktrees.rename",
+        "worktrees.remove",
+        "worktrees.restore",
+        "worktrees.reviews",
+        "worktrees.sessions.create",
+        "worktrees.settings.get",
+        "worktrees.settings.set",
+    ] {
+        assert!(advertised.contains(&required), "missing {required}");
+    }
+    assert!(V1_EVENT_TOPICS.contains(&aleph_protocol::worktrees::WORKTREES_CHANGED));
+    for topic in [
+        "stream.run_accepted",
+        "stream.run_queued",
+        "stream.run_joined",
+    ] {
+        assert!(V1_EVENT_TOPICS.contains(&topic), "missing {topic}");
+    }
+}
 
 fn visibility_payload<'a>(
     frame: &'a serde_json::Value,

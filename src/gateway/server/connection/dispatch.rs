@@ -228,6 +228,10 @@ impl PanelShellGuard<'_> {
 }
 
 impl PanelShellOrigin {
+    pub(crate) fn shell_queue(&self) -> &Arc<tokio::sync::Mutex<()>> {
+        &self.store.shell_queue
+    }
+
     pub(crate) fn connection_id(&self) -> &str {
         &self.conn_id
     }

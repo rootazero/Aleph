@@ -131,9 +131,28 @@ pub struct RequestEnvelope {
     pub request: Request,
 }
 
+/// Only Core can attach this binding to a verified worktree request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedPreview {
+    pub process_id: [u8; 16],
+    pub port: u16,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    RevokeWorktreePreview {
+        scope: [u8; 32],
+        process_id: [u8; 16],
+    },
+    WorktreePreview {
+        scope: [u8; 32],
+        managed: Option<ManagedPreview>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manual_group: Option<[u8; 16]>,
+        operation: aleph_protocol::browser_workspace::WorkspaceRequest,
+    },
     Workspace {
         principal: String,
         operation: aleph_protocol::browser_workspace::WorkspaceRequest,
@@ -529,7 +548,7 @@ impl RequestEnvelope {
             }
             Request::ListProfiles { scope } => scope.validate(),
             Request::Workspace { principal, .. }
-                if principal.is_empty() || principal.len() > 256 =>
+                if principal.is_empty() || principal.len() > 256 || principal.contains('\0') =>
             {
                 Err(ValidationError::Operation)
             }

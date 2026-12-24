@@ -153,6 +153,45 @@ async fn disable_fences_a_worker_before_ready_and_reenable_is_passive() {
 }
 
 #[tokio::test]
+async fn worktree_preview_ownership_disable_requires_confirmed_generation_cleanup() {
+    let fixture = Fixture::new("normal");
+    let runtime = &fixture.runtime;
+    let generation = runtime.ensure_ready().await.unwrap().generation();
+    let revoke = || runtime.revoke_worktree_preview(generation, [1; 32], [2; 16]);
+    let mut desired = runtime.desired();
+    desired.policy.enabled = false;
+    let apply = runtime.submit_reconcile(desired.clone());
+    assert_eq!(runtime.snapshot().state, ProviderState::Stopping);
+    assert!(!revoke().await);
+    let receipt = apply.wait().await.unwrap();
+    assert!(receipt.applied);
+    assert_eq!(receipt.snapshot.state, ProviderState::Disabled);
+    runtime.0.lock().cleanup_unconfirmed = true;
+    assert!(!revoke().await);
+    runtime.0.lock().cleanup_unconfirmed = false;
+    assert!(revoke().await);
+    assert_eq!(runtime.snapshot().state, ProviderState::Disabled);
+    desired.policy.enabled = true;
+    assert!(runtime.reconcile(desired).await.applied);
+    let next = runtime.ensure_ready().await.unwrap();
+    assert_ne!(next.generation(), generation);
+    assert!(revoke().await);
+    runtime.0.lock().cleanup_unconfirmed = true;
+    assert!(revoke().await);
+    assert!(
+        !runtime
+            .revoke_worktree_preview(next.generation(), [1; 32], [2; 16])
+            .await
+    );
+    runtime.0.lock().cleanup_unconfirmed = false;
+    assert_eq!(
+        runtime.ready_lease_if_available().unwrap().generation(),
+        next.generation()
+    );
+    fixture.stopped().await;
+}
+
+#[tokio::test]
 async fn invalid_bulk_proof_and_lost_reply_never_publish_or_replay() {
     let invalid = Fixture::new("bad_proof");
     assert!(matches!(

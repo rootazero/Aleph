@@ -1937,6 +1937,20 @@ test("Dashboard usage restores lane, slot and team details in historical order",
   expect(app.accessibility("label:Reasoning share of reported token categories")?.role).toBe("progressbar");
 });
 
+test("Dashboard usage shows aggregate worktree slots without a per-group denominator", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "gateway.metrics.run_concurrency": () => ({
+      run_concurrency: { global_total: 8, global_in_use: 5, waiting: 0, per_agent_cap: 0, per_group_cap: 3,
+        per_agent: [{ agent_id: "task-agent", in_use: 5 }] },
+    }),
+  }) } });
+  await app.press("label:Open usage");
+  await app.waitFor("task-agent");
+  expect(app.shows("5 / 8 slots in use")).toBe(true);
+  expect(app.shows("5 slots in use")).toBe(true);
+  expect(app.accessibility("label:task-agent run slot occupancy")).toBeNull();
+});
+
 test("Dashboard usage keeps compact rows readable when lane metrics are denied", async () => {
   const agent = "wide-agent-identifier-without-natural-line-breaks-0123456789";
   const zero = { call_count: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,

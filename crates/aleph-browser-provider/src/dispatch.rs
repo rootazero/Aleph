@@ -282,6 +282,23 @@ impl Dispatch {
 
     pub async fn request(&self, request: Request) -> Result<Reply> {
         match request {
+            Request::RevokeWorktreePreview { scope, process_id } => self
+                .workspace
+                .revoke_preview(&self.manager, scope, process_id)
+                .await
+                .map(|result| Reply::Workspace { result })
+                .map_err(Into::into),
+            Request::WorktreePreview {
+                scope,
+                managed,
+                manual_group,
+                operation,
+            } => self
+                .workspace
+                .execute_preview(&self.manager, scope, managed, manual_group, operation)
+                .await
+                .map(|result| Reply::Workspace { result })
+                .map_err(Into::into),
             Request::Workspace {
                 principal,
                 operation,

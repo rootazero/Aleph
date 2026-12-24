@@ -314,16 +314,157 @@ mod tests {
         let parent = Arc::new(create(repo.path(), "parent-head", None).await.unwrap());
         commit(parent.path(), "parent head");
         let binding = parent.exec_workspace();
-        let source = worktree_source(Some(&binding), Some(repo.path().to_path_buf())).unwrap();
-        assert_eq!(source, parent.path());
+        let source =
+            worktree_source(Some(&binding), Some(repo.path().to_path_buf()), None, None).unwrap();
+        assert_eq!(source.project_root, parent.path());
 
-        let child = create(&source, "child-head", None).await.unwrap();
+        let child = create(&source.project_root, "child-head", None)
+            .await
+            .unwrap();
         let head = |root: &Path| git(root, &["rev-parse", "HEAD"]);
         assert_eq!(head(child.path()), head(parent.path()));
         assert_ne!(head(child.path()), head(repo.path()));
         child.cleanup().await.unwrap();
         drop(binding);
         Arc::try_unwrap(parent).unwrap().cleanup().await.unwrap();
+    }
+
+    #[test]
+    fn worktree_session_scope_ordinary_subdirectory_cannot_checkout_ancestor() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let cwd = root.join("client");
+        std::fs::create_dir(&cwd).unwrap();
+        let selected = crate::projects::resolve_directory(&cwd).unwrap();
+        assert_eq!(selected.project_root, root);
+        let parent = crate::sandbox::context::ExecWorkspace::Directory(cwd.clone());
+        let root_selection = crate::projects::resolve_directory(&root).unwrap();
+        assert!(worktree_source(
+            Some(&parent),
+            Some(cwd.clone()),
+            Some(selected.clone()),
+            None
+        )
+        .is_err());
+        assert!(worktree_source(
+            Some(&parent),
+            Some(cwd),
+            Some(selected.clone()),
+            Some(&root_selection),
+        )
+        .is_err());
+        assert!(worktree_source(
+            None,
+            Some(root.clone()),
+            Some(root_selection.clone()),
+            Some(&selected)
+        )
+        .is_err());
+        assert!(worktree_source(None, Some(root), Some(root_selection), None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn worktree_session_scope_subagent_keeps_project_subdirectory() {
+        use crate::sandbox::worktree::{create_at, resolve_commit};
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        let cwd = root.join("apps/client");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("file"), "selected").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=QA",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        ] {
+            assert!(std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let selected = crate::projects::resolve_directory(&cwd).unwrap();
+        let parent = crate::sandbox::context::ExecWorkspace::Directory(cwd.clone());
+        let source = worktree_source(
+            Some(&parent),
+            Some(cwd.clone()),
+            Some(selected.clone()),
+            Some(&selected),
+        )
+        .unwrap();
+        assert_eq!(source.project_root, root);
+        let commit = resolve_commit(&source.project_root, "HEAD").await.unwrap();
+        let mut child = create_at(&source.project_root, &commit, "subdir", None)
+            .await
+            .unwrap();
+        assert!(child.bind_directory(&root.join("missing")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, child.path().join("redirect")).unwrap();
+            std::fs::create_dir(root.join("redirect")).unwrap();
+            assert!(child.bind_directory(&root.join("redirect")).is_err());
+        }
+        child.bind_directory(&source.cwd).unwrap();
+        let child = Arc::new(child);
+        let binding = child.exec_workspace();
+        let checkout = child.path().canonicalize().unwrap();
+        assert_eq!(binding.root(), checkout.join("apps/client"));
+        assert_eq!(
+            std::fs::read_to_string(binding.root().join("file")).unwrap(),
+            "selected"
+        );
+        let scope = crate::tools::fs_scope::FsScope::worktree(
+            binding.root().into(),
+            child.source_directory().into(),
+        )
+        .for_task("task".into());
+        assert_eq!(
+            scope.rebase_path(&cwd.join("file")).unwrap(),
+            binding.root().join("file")
+        );
+        assert!(scope.outside_task(&checkout));
+        assert!(scope.outside_task(&cwd));
+        assert!(!scope.outside_task(binding.root()));
+        let nested_source = worktree_source(Some(&binding), Some(cwd), None, None).unwrap();
+        let mut nested = create_at(&nested_source.project_root, &commit, "nested", None)
+            .await
+            .unwrap();
+        nested.bind_directory(&nested_source.cwd).unwrap();
+        assert_eq!(
+            nested.execution_root(),
+            nested.path().canonicalize().unwrap().join("apps/client")
+        );
+        nested.cleanup().await.unwrap();
+        #[cfg(unix)]
+        {
+            let original = checkout.join("original-client");
+            std::fs::rename(binding.root(), &original).unwrap();
+            std::os::unix::fs::symlink(&root, binding.root()).unwrap();
+            assert!(binding.root().is_dir());
+            assert!(worktree_source(Some(&binding), None, None, None).is_err());
+            assert!(scope.outside_task(binding.root()));
+            std::fs::remove_file(binding.root()).unwrap();
+            std::fs::rename(original, binding.root()).unwrap();
+        }
+        drop(binding);
+        Arc::try_unwrap(child).unwrap().cleanup().await.unwrap();
+        assert!(!checkout.exists());
     }
 
     // -- Context management ------------------------------------------------
@@ -2027,6 +2168,41 @@ mod tests {
             self.0.lock().unwrap().push(event.clone());
         }
         fn flush(&self) {}
+    }
+
+    #[tokio::test]
+    async fn worktree_mcp_cleanup_once_on_finish_failure_and_cancel() {
+        use crate::extension::registrar::mcp_registrar::McpScope;
+        use crate::harness::trace::LoopTraceEvent;
+        for mode in ["finish", "early-return", "cancel"] {
+            let sink = Arc::new(CapturingSink(std::sync::Mutex::new(Vec::new())));
+            let agent = agent_with_allowed("scoped", vec!["*"]);
+            let registry = Arc::new(tokio::sync::RwLock::new(
+                crate::extension::registry::PluginRegistry::new(),
+            ));
+            let scope = McpScope::provision(&agent, registry, Some(sink.clone()))
+                .await
+                .unwrap();
+            match mode {
+                "finish" => scope.finish(),
+                "cancel" => {
+                    let task = tokio::spawn(async move {
+                        std::future::pending::<()>().await;
+                        scope.finish();
+                    });
+                    task.abort();
+                    assert!(task.await.unwrap_err().is_cancelled());
+                }
+                _ => drop(scope),
+            }
+            assert!(matches!(
+                sink.0.lock().unwrap().as_slice(),
+                [
+                    LoopTraceEvent::McpScopeAttached { .. },
+                    LoopTraceEvent::McpScopeCleaned { leaked: false, .. }
+                ]
+            ));
+        }
     }
 
     /// The child's metered usage lands on the ACCOUNTING sink, labelled with

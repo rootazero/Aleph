@@ -167,7 +167,8 @@ pub(crate) async fn assert_selected_run(
             );
         },
     )
-    .await;
+    .await
+    .unwrap();
 }
 
 #[derive(Clone)]

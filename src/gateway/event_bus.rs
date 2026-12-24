@@ -386,6 +386,19 @@ impl TopicFilter {
     pub fn subscriptions(&self) -> &[TopicSubscription] {
         &self.subscriptions
     }
+
+    pub(crate) fn remove_worktree_filters(&mut self, ids: &[String]) {
+        self.subscriptions.retain(|entry| {
+            !topic_matches(aleph_protocol::worktrees::WORKTREES_CHANGED, &entry.pattern)
+                || !entry.where_clause.iter().any(|predicate| {
+                    predicate.field == "worktree_id"
+                        && predicate
+                            .equals
+                            .as_str()
+                            .is_some_and(|id| ids.iter().any(|item| item == id))
+                })
+        });
+    }
 }
 
 /// Event bus for broadcasting events to all connected clients

@@ -1888,13 +1888,6 @@ fn osc7_with_a_foreign_host_is_dropped() {
 /// A client attaching after the changes have already been shipped to a
 /// live client gets them from `full_patch`, not from the diff stream it
 /// was not there for.
-///
-/// This is exactly the pair of calls `PtySession::attach_snapshot` makes
-/// (`convert::patch(&screen.full_patch())`), so the whole snapshot path
-/// for these three fields lives inside `screen/` and needs no wiring
-/// elsewhere. The wire half is asserted below for that reason: a
-/// `full_patch` that carried the values into a `convert::patch` that
-/// dropped them would pass the first three assertions.
 #[test]
 fn attach_snapshot_carries_the_current_mode_bits() {
     let mut s = Screen::new(3, 10);
@@ -1911,11 +1904,6 @@ fn attach_snapshot_carries_the_current_mode_bits() {
     assert_eq!(snapshot.cursor_visible, Some(false));
     assert_eq!(snapshot.bracketed_paste, Some(true));
     assert_eq!(snapshot.cwd.as_deref(), Some("/srv"));
-
-    let wire = crate::screen::convert::patch(&snapshot);
-    assert_eq!(wire.cursor_visible, Some(false));
-    assert_eq!(wire.bracketed_paste, Some(true));
-    assert_eq!(wire.cwd.as_deref(), Some("/srv"));
 }
 
 // ----------------------------------------------------------------
@@ -2112,8 +2100,7 @@ fn a_title_cleared_by_ris_reaches_the_wire_as_an_empty_string() {
         "and the patch says so with a value, not with an absence"
     );
 
-    let wire = crate::screen::convert::patch(&after);
-    let json = serde_json::to_value(&wire).expect("the patch is serialisable");
+    let json = serde_json::to_value(&after).expect("the patch is serialisable");
     assert_eq!(
         json.get("title").and_then(serde_json::Value::as_str),
         Some(""),

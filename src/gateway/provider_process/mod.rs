@@ -7,7 +7,7 @@ use tokio::time::{timeout_at, Instant};
 
 #[cfg(windows)]
 use crate::gateway::pty::provider::windows_job::ManagedJob;
-#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[cfg(any(windows, unix))]
 use {std::time::Duration, tokio::time::sleep};
 
 #[cfg(target_os = "linux")]
@@ -169,27 +169,7 @@ impl ManagedProviderProcess {
     pub(super) fn leader_exited(&mut self) -> io::Result<bool> {
         #[cfg(unix)]
         {
-            let Some(pid) = self.child.id() else {
-                return Ok(true);
-            };
-            let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-            // waitid writes siginfo on success. WNOWAIT preserves the child for Tokio.
-            let result = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    status.as_mut_ptr(),
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            if result == 0 {
-                return Ok(unsafe { status.assume_init().si_pid() } != 0);
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                return Ok(false);
-            }
-            Err(error)
+            unix_leader_exited(&self.child)
         }
         #[cfg(not(unix))]
         self.child.try_wait().map(|status| status.is_some())
@@ -227,9 +207,7 @@ impl ManagedProviderProcess {
             tokio::task::spawn_blocking(move || evidence.settle(deadline.into_std())).await??;
         }
         #[cfg(all(unix, not(target_os = "linux")))]
-        while group_has_processes(self.process_group)? {
-            wait_for_poll(deadline).await?;
-        }
+        wait_group_exit(self.process_group, deadline).await?;
         #[cfg(windows)]
         while self.job.active_processes()? != 0 {
             wait_for_poll(deadline).await?;
@@ -238,10 +216,10 @@ impl ManagedProviderProcess {
     }
 }
 
-#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[cfg(any(windows, unix))]
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
-#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[cfg(any(windows, unix))]
 async fn wait_for_poll(deadline: Instant) -> Result<(), io::Error> {
     if Instant::now() >= deadline {
         return Err(io::Error::other("descendant exit is unconfirmed"));
@@ -273,7 +251,34 @@ async fn stop_macos_group(
     Ok(())
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(unix)]
+pub(crate) async fn stop_preview_group(
+    child: &mut Child,
+    group: u32,
+    deadline: Instant,
+) -> io::Result<()> {
+    // Once reaped, the leader no longer pins the PGID. Retries may only poll.
+    if child.id() == Some(group) {
+        #[cfg(target_os = "macos")]
+        stop_macos_group(child, group, deadline).await?;
+        #[cfg(not(target_os = "macos"))]
+        signal_group(group, libc::SIGKILL)?;
+    }
+    timeout_at(deadline, child.wait())
+        .await
+        .map_err(|_| io::Error::other("preview leader exit is unconfirmed"))??;
+    wait_group_exit(group, deadline).await
+}
+
+#[cfg(unix)]
+async fn wait_group_exit(group: u32, deadline: Instant) -> io::Result<()> {
+    while group_has_processes(group)? {
+        wait_for_poll(deadline).await?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn group_has_processes(group: u32) -> Result<bool, io::Error> {
     match signal_group(group, 0) {
         // A zombie or inaccessible group is still present. Only ESRCH
@@ -285,7 +290,32 @@ fn group_has_processes(group: u32) -> Result<bool, io::Error> {
 }
 
 #[cfg(unix)]
-fn signal_group(group: u32, signal: i32) -> io::Result<bool> {
+pub(crate) fn unix_leader_exited(child: &tokio::process::Child) -> io::Result<bool> {
+    let Some(pid) = child.id() else {
+        return Ok(true);
+    };
+    let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    // waitid writes siginfo on success. WNOWAIT preserves the child for Tokio.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            status.as_mut_ptr(),
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result == 0 {
+        return Ok(unsafe { status.assume_init().si_pid() } != 0);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::Interrupted {
+        return Ok(false);
+    }
+    Err(error)
+}
+
+#[cfg(unix)]
+pub(crate) fn signal_group(group: u32, signal: i32) -> io::Result<bool> {
     let group = i32::try_from(group).map_err(io::Error::other)?;
     // The worker is the leader of a private group created at spawn.
     if unsafe { libc::kill(-group, signal) } == 0 {
@@ -301,6 +331,25 @@ fn signal_group(group: u32, signal: i32) -> io::Result<bool> {
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn worktree_preview_ownership_waits_for_descendants_after_leader_exit() {
+        let mut command = Command::new("python3");
+        command
+            .args(["-c", "import subprocess; subprocess.Popen(['sleep', '1'])"])
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut leader = command.spawn().unwrap();
+        let group = leader.id().unwrap();
+        leader.wait().await.unwrap();
+        assert!(stop_preview_group(&mut leader, group, Instant::now())
+            .await
+            .is_err());
+        stop_preview_group(&mut leader, group, Instant::now() + Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert!(!group_has_processes(group).unwrap());
+    }
 
     #[tokio::test]
     async fn reaps_a_gracefully_exited_group_leader() {

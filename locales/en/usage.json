@@ -44,6 +44,7 @@
     "desktop_reserve": "Desktop reserve",
     "run_slot_concurrency": "Run-Slot Concurrency",
     "run_metrics_are_unavailable": "Run metrics are unavailable.",
+    "used_slots_in_use": "{used} slots in use",
     "used_capacity_slots_in_use": "{used} / {capacity} slots in use",
     "this_gateway_does_not_report_run_slot_limits": "This Gateway does not report run-slot limits.",
     "global_run_slots": "Global run slots",

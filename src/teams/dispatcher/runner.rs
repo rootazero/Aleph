@@ -305,7 +305,7 @@ pub(crate) async fn execute_member_task(
     task_text: String,
     run_id: String,
     timeout_secs: u64,
-    worktree_projects: Option<&crate::projects::ProjectStore>,
+    scheduled: Option<(&crate::projects::ProjectStore, Option<String>)>,
     model_override: Option<crate::gateway::model_override::ModelOverride>,
     think_level: Option<String>,
     task_mode: TaskMode,
@@ -316,6 +316,39 @@ pub(crate) async fn execute_member_task(
     // Note: teams-r2 WIP's legacy `agent_id="acp:<harness>"` prefix path
     // is intentionally retired here — main's structured
     // `MemberDispatchTarget::AcpSession` is the single source of truth.
+    let worktree_projects = scheduled.as_ref().map(|(projects, _)| *projects);
+    let origin = match scheduled {
+        Some((_, key)) => key
+            .as_deref()
+            .and_then(SessionKey::from_key_string)
+            .as_ref()
+            .and_then(crate::projects::binding::worktree_session),
+        None => crate::tools::fs_scope::current().and_then(|scope| scope.task_session),
+    };
+    let failed = |reason: &str| MemberRunOutcome {
+        status: MemberRunStatus::Failed,
+        reply: None,
+        error: Some(reason.to_owned()),
+    };
+    let task_directory = if let Some(key) = &origin {
+        let Some(actor) = crate::gateway::visibility::ambient_principal() else {
+            return failed("Missing worktree owner");
+        };
+        let role = crate::gateway::caller_identity::current_caller_role();
+        match crate::projects::resolve_worktree_origin(
+            key,
+            &actor,
+            role.as_deref(),
+            crate::tools::turn_context::turn_caller_is_loopback(),
+        )
+        .await
+        {
+            Ok(run) => Some(run.selection),
+            Err(error) => return failed(error),
+        }
+    } else {
+        None
+    };
     if let MemberDispatchTarget::AcpSession {
         agent_id,
         harness_id,
@@ -365,6 +398,12 @@ pub(crate) async fn execute_member_task(
                     mode.id()
                 )),
             };
+        }
+        if task_directory
+            .as_ref()
+            .is_some_and(|dir| dir.cwd != std::path::Path::new(cwd))
+        {
+            return failed("ACP workspace differs from worktree session");
         }
         return execute_acp_member_task(
             context,
@@ -445,7 +484,16 @@ pub(crate) async fn execute_member_task(
         Some(projects) => {
             let scope = crate::scope::current_scope();
             let enabled = std::env::var("ALEPH_TEAM_MEMBER_WORKTREE").ok().as_deref() != Some("0");
-            match provision_worktree(projects, scope.as_ref(), enabled, team_id, task_id).await {
+            match provision_worktree(
+                projects,
+                scope.as_ref(),
+                enabled,
+                team_id,
+                task_id,
+                task_directory.as_ref(),
+            )
+            .await
+            {
                 Ok(handle) => handle,
                 Err(error) => {
                     return MemberRunOutcome {
@@ -464,12 +512,23 @@ pub(crate) async fn execute_member_task(
         crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
         task_id,
     );
-    let metadata = task_run_metadata(team_id, task_id, think_level.as_deref(), task_mode);
+    let mut metadata = task_run_metadata(team_id, task_id, think_level.as_deref(), task_mode);
+    if let Some(key) = origin {
+        metadata.insert(crate::projects::binding::WORKTREE_SESSION.into(), key);
+        if crate::tools::turn_context::turn_caller_is_loopback() {
+            metadata.insert("caller_is_loopback".into(), "true".into());
+        }
+    }
 
     let worktree_handle = worktree_handle.map(Arc::new);
 
     let inherited_workspace =
-        member_workspace_binding(worktree_handle.as_ref(), worktree_projects.is_none());
+        match member_workspace_binding(worktree_handle.as_ref(), worktree_projects.is_none()) {
+            Some(owned @ ExecWorkspace::OwnedWorktree(_)) => Some(owned),
+            other => task_directory
+                .map(|task| ExecWorkspace::Directory(task.cwd))
+                .or(other),
+        };
 
     let request = RunRequest {
         run_id,
@@ -721,12 +780,17 @@ async fn provision_worktree(
     enabled: bool,
     team_id: &str,
     task_id: &str,
+    task: Option<&crate::projects::SelectedDirectory>,
 ) -> Result<Option<WorktreeHandle>, String> {
     if !enabled {
         return Ok(None);
     }
-    let Some(repo_root) = team_worktree_source(projects, scope)? else {
-        return Ok(None);
+    let repo_root = match task {
+        Some(directory) => directory.project_root.clone(),
+        None => match team_worktree_source(projects, scope)? {
+            Some(root) => root,
+            None => return Ok(None),
+        },
     };
     let safe_team = team_id
         .chars()
@@ -741,10 +805,18 @@ async fn provision_worktree(
     } else {
         format!("team-{safe_team}-{safe_task}")
     };
-    worktree_mod::create(&repo_root, &label, None)
+    let commit = worktree_mod::resolve_commit(&repo_root, "HEAD")
         .await
-        .map(Some)
-        .map_err(|e| format!("team worktree: creation failed: {e}"))
+        .map_err(|e| format!("team worktree: resolve commit: {e}"))?;
+    let mut handle = worktree_mod::create_at(&repo_root, &commit, &label, None)
+        .await
+        .map_err(|e| format!("team worktree: creation failed: {e}"))?;
+    if let Some(directory) = task {
+        handle
+            .bind_directory(&directory.cwd)
+            .map_err(|e| format!("team worktree: invalid working directory: {e}"))?;
+    }
+    Ok(Some(handle))
 }
 
 /// Dispatch a task to an ACP-backed external coding CLI session.
@@ -1081,7 +1153,7 @@ mod tests {
         };
         let missing = scope("unknown".into());
         assert!(
-            provision_worktree(&projects, Some(&missing), false, "team-1", "task-1")
+            provision_worktree(&projects, Some(&missing), false, "team-1", "task-1", None)
                 .await
                 .unwrap()
                 .is_none()
@@ -1094,6 +1166,9 @@ mod tests {
         assert!(team_worktree_source(&projects, Some(&missing))
             .unwrap_err()
             .contains("not found"));
+        let roster_guard = crate::projects::roster::TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let unbound = projects.create("unbound", None, None).unwrap();
         assert!(team_worktree_source(&projects, Some(&scope(unbound.id)))
             .unwrap()
@@ -1114,15 +1189,21 @@ mod tests {
         let nested = projects
             .create("nested", None, Some(&subdirectory))
             .unwrap();
+        drop(roster_guard);
         assert!(team_worktree_source(&projects, Some(&scope(nested.id)))
             .unwrap_err()
             .contains("bind the checkout root"));
-        assert!(
-            provision_worktree(&projects, Some(&bound_scope), true, "team-1", "task-1")
-                .await
-                .unwrap_err()
-                .contains("creation failed")
-        );
+        assert!(provision_worktree(
+            &projects,
+            Some(&bound_scope),
+            true,
+            "team-1",
+            "task-1",
+            None
+        )
+        .await
+        .unwrap_err()
+        .contains("team worktree: resolve commit: "));
         directory.close().unwrap();
         assert!(team_worktree_source(&projects, Some(&bound_scope))
             .unwrap_err()

@@ -1617,6 +1617,7 @@ export type Args = {
   "chat.panel.subagent_unavailable": undefined;
   "chat.panel.subagents_running": { "running": string, "total": string };
   "chat.panel.system": undefined;
+  "chat.panel.task_conversation": undefined;
   "chat.panel.task_current": { "task": string };
   "chat.panel.task_pending": undefined;
   "chat.panel.task_row": { "number": string, "status": string, "text": string };
@@ -2951,6 +2952,7 @@ export type Args = {
   "operations.panel.runtime_settings_require_administrator_permission": undefined;
   "operations.panel.runtimes": undefined;
   "operations.panel.server_logs": undefined;
+  "operations.panel.terminal_exited": undefined;
   "operations.panel.terminal_history": undefined;
   "operations.panel.terminal_input": undefined;
   "operations.panel.terminal_input_could_not_be_sent": undefined;
@@ -3089,6 +3091,7 @@ export type Args = {
   "projects.panel.could_not_load_the_project_board": undefined;
   "projects.panel.could_not_load_this_teams_tasks": undefined;
   "projects.panel.create_project": undefined;
+  "projects.panel.development_tasks": undefined;
   "projects.panel.empty_file": undefined;
   "projects.panel.existing_conversation_history_may_move_to_this_project": undefined;
   "projects.panel.existing_conversation_history_moved_to_the_project": undefined;
@@ -4621,6 +4624,7 @@ export type Args = {
   "usage.panel.usage_saturation": undefined;
   "usage.panel.usage_scope": undefined;
   "usage.panel.used_capacity_slots_in_use": { "capacity": string, "used": string };
+  "usage.panel.used_slots_in_use": { "used": string };
   "usage.panel.value1_cpu_count_logical_cores": { "cpu_count": string, "value1": string };
   "usage.panel.value1_partially_priced": { "value1": string };
   "usage.panel.value1_priced": { "value1": string };
@@ -4859,6 +4863,141 @@ export type Args = {
   "workbench.panel.wait_for_the_page_to_finish_handling_input_before_attaching": undefined;
   "workbench.panel.website_feedback": undefined;
   "workbench.panel.workspace_views": undefined;
+  "worktrees.panel.access_denied": undefined;
+  "worktrees.panel.access_expired": undefined;
+  "worktrees.panel.advanced": undefined;
+  "worktrees.panel.allow_once": undefined;
+  "worktrees.panel.approval": undefined;
+  "worktrees.panel.approval_expired": undefined;
+  "worktrees.panel.approval_retry": undefined;
+  "worktrees.panel.approval_unconfirmed": undefined;
+  "worktrees.panel.archive": undefined;
+  "worktrees.panel.archive_warning": undefined;
+  "worktrees.panel.archived": undefined;
+  "worktrees.panel.argument": undefined;
+  "worktrees.panel.base_ref": undefined;
+  "worktrees.panel.binary_file": undefined;
+  "worktrees.panel.browser_unavailable": undefined;
+  "worktrees.panel.cancel": undefined;
+  "worktrees.panel.cancel_archive": undefined;
+  "worktrees.panel.changed_file": { "path": string, "status": string };
+  "worktrees.panel.changes_unavailable": undefined;
+  "worktrees.panel.chat": undefined;
+  "worktrees.panel.chat_unavailable": undefined;
+  "worktrees.panel.committed": undefined;
+  "worktrees.panel.complete": undefined;
+  "worktrees.panel.completed": undefined;
+  "worktrees.panel.confirm_archive": undefined;
+  "worktrees.panel.confirm_merge": undefined;
+  "worktrees.panel.confirm_removal": undefined;
+  "worktrees.panel.conflict": undefined;
+  "worktrees.panel.create_task": undefined;
+  "worktrees.panel.creating": undefined;
+  "worktrees.panel.creation_hint": undefined;
+  "worktrees.panel.creation_unconfirmed": undefined;
+  "worktrees.panel.cumulative": undefined;
+  "worktrees.panel.default_parent": undefined;
+  "worktrees.panel.deny": undefined;
+  "worktrees.panel.description": undefined;
+  "worktrees.panel.deselect": undefined;
+  "worktrees.panel.development_tasks": undefined;
+  "worktrees.panel.diff": undefined;
+  "worktrees.panel.environment": undefined;
+  "worktrees.panel.executable": undefined;
+  "worktrees.panel.exited": undefined;
+  "worktrees.panel.failed": undefined;
+  "worktrees.panel.fixed_port": undefined;
+  "worktrees.panel.hide_workspace": undefined;
+  "worktrees.panel.invalid_directory": undefined;
+  "worktrees.panel.json_arguments": undefined;
+  "worktrees.panel.loading_changes": undefined;
+  "worktrees.panel.loading_patch": undefined;
+  "worktrees.panel.local_merge_target": undefined;
+  "worktrees.panel.manage_task": undefined;
+  "worktrees.panel.merge": undefined;
+  "worktrees.panel.more_files": undefined;
+  "worktrees.panel.more_patch": undefined;
+  "worktrees.panel.needs_attention": undefined;
+  "worktrees.panel.new_session": undefined;
+  "worktrees.panel.new_task": undefined;
+  "worktrees.panel.next_patch": undefined;
+  "worktrees.panel.no_changes": undefined;
+  "worktrees.panel.no_requests": undefined;
+  "worktrees.panel.no_tasks": undefined;
+  "worktrees.panel.parent_directory": undefined;
+  "worktrees.panel.patch_truncated": undefined;
+  "worktrees.panel.patch_unavailable": undefined;
+  "worktrees.panel.patch_warning": undefined;
+  "worktrees.panel.port_conflict": undefined;
+  "worktrees.panel.port_setting": undefined;
+  "worktrees.panel.port_unavailable": undefined;
+  "worktrees.panel.preset": { "name": string };
+  "worktrees.panel.preset_not_saved": undefined;
+  "worktrees.panel.preset_saved": undefined;
+  "worktrees.panel.preview": undefined;
+  "worktrees.panel.preview_expired": undefined;
+  "worktrees.panel.preview_failed": undefined;
+  "worktrees.panel.preview_failed_reason": { "reason": string };
+  "worktrees.panel.process_isolation_unavailable": undefined;
+  "worktrees.panel.project_preset": undefined;
+  "worktrees.panel.proxy_unavailable": undefined;
+  "worktrees.panel.queued": undefined;
+  "worktrees.panel.rate_limited": { "seconds": string };
+  "worktrees.panel.readiness_path": undefined;
+  "worktrees.panel.readiness_unconfirmed": undefined;
+  "worktrees.panel.ready": undefined;
+  "worktrees.panel.reconcile": undefined;
+  "worktrees.panel.recover_creation": undefined;
+  "worktrees.panel.recovered": undefined;
+  "worktrees.panel.refresh": undefined;
+  "worktrees.panel.refresh_preview": undefined;
+  "worktrees.panel.refresh_tasks": undefined;
+  "worktrees.panel.relative_directory": undefined;
+  "worktrees.panel.reload_settings": undefined;
+  "worktrees.panel.reload_title": undefined;
+  "worktrees.panel.removal_warning": undefined;
+  "worktrees.panel.remove": undefined;
+  "worktrees.panel.removing": undefined;
+  "worktrees.panel.renamed_file": { "path": string, "previous": string, "status": string };
+  "worktrees.panel.request_merge": undefined;
+  "worktrees.panel.request_removal": undefined;
+  "worktrees.panel.requested": undefined;
+  "worktrees.panel.resize_diff": undefined;
+  "worktrees.panel.resize_terminal": undefined;
+  "worktrees.panel.restore": undefined;
+  "worktrees.panel.retry": undefined;
+  "worktrees.panel.review_requests": undefined;
+  "worktrees.panel.run_first_turn": undefined;
+  "worktrees.panel.run_unavailable": undefined;
+  "worktrees.panel.running": undefined;
+  "worktrees.panel.save_location": undefined;
+  "worktrees.panel.save_preset": undefined;
+  "worktrees.panel.save_title": undefined;
+  "worktrees.panel.saved": undefined;
+  "worktrees.panel.select": undefined;
+  "worktrees.panel.select_task": { "title": string };
+  "worktrees.panel.session": { "index": string };
+  "worktrees.panel.show_workspace": undefined;
+  "worktrees.panel.spawn_failed": undefined;
+  "worktrees.panel.staged": undefined;
+  "worktrees.panel.start_denied": undefined;
+  "worktrees.panel.start_preview": undefined;
+  "worktrees.panel.start_selected": { "count": string };
+  "worktrees.panel.start_unconfirmed": undefined;
+  "worktrees.panel.starting": undefined;
+  "worktrees.panel.stop_preview": undefined;
+  "worktrees.panel.stop_unconfirmed": undefined;
+  "worktrees.panel.task_branch": undefined;
+  "worktrees.panel.task_title": undefined;
+  "worktrees.panel.task_unavailable": undefined;
+  "worktrees.panel.tasks": undefined;
+  "worktrees.panel.terminal": undefined;
+  "worktrees.panel.terminal_unavailable": undefined;
+  "worktrees.panel.title_conflict": undefined;
+  "worktrees.panel.unconfirmed": undefined;
+  "worktrees.panel.unstaged": undefined;
+  "worktrees.panel.untracked": undefined;
+  "worktrees.panel.workspace": undefined;
 };
 type StaticKey = { [K in keyof Args]: Args[K] extends undefined ? K : never }[keyof Args];
 type ParameterKey = Exclude<keyof Args, StaticKey>;
@@ -16212,6 +16351,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "系统";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.task_conversation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task conversation";
+          case "zh-Hans": return "任务对话";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.task_current":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "task") || typeof args["task"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -25550,6 +25696,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "服务器日志";
         }
         throw new RangeError("Unknown locale");
+      case "operations.panel.terminal_exited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal exited";
+          case "zh-Hans": return "终端已退出";
+        }
+        throw new RangeError("Unknown locale");
       case "operations.panel.terminal_history":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -26514,6 +26667,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Create project";
           case "zh-Hans": return "创建项目";
+        }
+        throw new RangeError("Unknown locale");
+      case "projects.panel.development_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Development tasks";
+          case "zh-Hans": return "开发任务";
         }
         throw new RangeError("Unknown locale");
       case "projects.panel.empty_file":
@@ -37240,6 +37400,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "已占用 " + String(args["used"]) + " / " + String(args["capacity"]) + " 个槽位";
         }
         throw new RangeError("Unknown locale");
+      case "usage.panel.used_slots_in_use":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "used") || typeof args["used"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["used"]) + " slots in use";
+          case "zh-Hans": return "已占用 " + String(args["used"]) + " 个槽位";
+        }
+        throw new RangeError("Unknown locale");
       case "usage.panel.value1_cpu_count_logical_cores":
         if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "cpu_count") || typeof args["cpu_count"] !== "string" || !Object.hasOwn(args, "value1") || typeof args["value1"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -38904,6 +39071,951 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Workspace views";
           case "zh-Hans": return "工作区视图";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.access_denied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project access denied";
+          case "zh-Hans": return "没有项目访问权限";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.access_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task access expired. Reload tasks.";
+          case "zh-Hans": return "任务访问已失效，请重新读取。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.advanced":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Advanced";
+          case "zh-Hans": return "高级设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.allow_once":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Allow once";
+          case "zh-Hans": return "允许一次";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.approval":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Awaiting approval";
+          case "zh-Hans": return "等待批准";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.approval_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval expired or resolved. Request again.";
+          case "zh-Hans": return "审批已过期或已处理，请重新申请";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.approval_retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval unconfirmed. Retry or refresh.";
+          case "zh-Hans": return "审批结果尚未确认，请重试或刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.approval_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Approval unconfirmed. Refresh.";
+          case "zh-Hans": return "审批结果尚未确认，请刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.archive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archive";
+          case "zh-Hans": return "归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.archive_warning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archiving cancels runs and stops terminals and previews. Files, branches and session history are kept.";
+          case "zh-Hans": return "归档将取消运行并停止终端和预览，保留文件、分支和会话历史。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.archived":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Archived";
+          case "zh-Hans": return "已归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.argument":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Argument";
+          case "zh-Hans": return "参数下标";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.base_ref":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Base ref";
+          case "zh-Hans": return "基线";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.binary_file":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Binary file";
+          case "zh-Hans": return "二进制文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.browser_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Isolated browser unavailable. Built-in preview disabled.";
+          case "zh-Hans": return "隔离浏览器不可用，已禁用内置预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.cancel":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel";
+          case "zh-Hans": return "取消";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.cancel_archive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel archive";
+          case "zh-Hans": return "取消归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.changed_file":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "path") || typeof args["path"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["status"]) + " " + String(args["path"]);
+          case "zh-Hans": return String(args["status"]) + " " + String(args["path"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.changes_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read changes. Refresh to retry.";
+          case "zh-Hans": return "无法读取变更，请刷新后重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.chat":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat";
+          case "zh-Hans": return "对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.chat_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat unavailable";
+          case "zh-Hans": return "会话不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.committed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Committed";
+          case "zh-Hans": return "已提交";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.complete":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Complete";
+          case "zh-Hans": return "完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Operation completed";
+          case "zh-Hans": return "操作已完成";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.confirm_archive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm archive";
+          case "zh-Hans": return "确认归档";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.confirm_merge":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm local merge";
+          case "zh-Hans": return "确认本地合并";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.confirm_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm removal";
+          case "zh-Hans": return "确认移除工作树";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.conflict":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Conflict. Refresh, check branches and local changes, or merge manually.";
+          case "zh-Hans": return "状态冲突。请刷新，检查分支和未提交文件，必要时手动合并。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.create_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create task";
+          case "zh-Hans": return "创建任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.creating":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Creating";
+          case "zh-Hans": return "创建中";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.creation_hint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Starts at HEAD by default. Uncommitted files stay behind. Paths and ports are on the Core host.";
+          case "zh-Hans": return "默认基于当前 HEAD。未提交的文件不会带入。路径和端口位于 Core 主机。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.creation_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Creation unconfirmed. Retry unchanged to recover without sending. Changed parameters create a new task.";
+          case "zh-Hans": return "创建回执未确认。按原参数重试只找回任务，不会自动发送首轮。更改参数会新建任务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.cumulative":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "All";
+          case "zh-Hans": return "累计";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.default_parent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Default task parent";
+          case "zh-Hans": return "项目默认父目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.deny":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deny";
+          case "zh-Hans": return "拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.description":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Description";
+          case "zh-Hans": return "需求描述";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.deselect":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deselect";
+          case "zh-Hans": return "取消选择";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.development_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Development tasks";
+          case "zh-Hans": return "开发任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.diff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Diff";
+          case "zh-Hans": return "变更";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.environment":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Environment";
+          case "zh-Hans": return "环境变量";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.executable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Executable";
+          case "zh-Hans": return "可执行文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.exited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The preview process exited.";
+          case "zh-Hans": return "预览进程已退出。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.fixed_port":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Fixed port";
+          case "zh-Hans": return "固定端口";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.hide_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide workspace";
+          case "zh-Hans": return "收起工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.invalid_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The preview working directory is invalid.";
+          case "zh-Hans": return "预览工作目录无效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.json_arguments":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "JSON arguments";
+          case "zh-Hans": return "参数 JSON 数组";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.loading_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading changes…";
+          case "zh-Hans": return "正在读取变更…";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.loading_patch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Loading patch…";
+          case "zh-Hans": return "正在读取补丁…";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.local_merge_target":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Local merge target";
+          case "zh-Hans": return "本地合并目标";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.manage_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Manage task";
+          case "zh-Hans": return "管理任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.merge":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Merge";
+          case "zh-Hans": return "合并";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.more_files":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More files";
+          case "zh-Hans": return "加载更多文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.more_patch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More patch";
+          case "zh-Hans": return "加载更多补丁";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.needs_attention":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Needs attention";
+          case "zh-Hans": return "需要处理";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.new_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New session";
+          case "zh-Hans": return "新会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.new_task":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New task";
+          case "zh-Hans": return "新建任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.next_patch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next patch page";
+          case "zh-Hans": return "下一页补丁";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.no_changes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No changes";
+          case "zh-Hans": return "没有变更";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.no_requests":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No pending requests";
+          case "zh-Hans": return "没有待确认请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.no_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No tasks yet";
+          case "zh-Hans": return "暂无任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.parent_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Parent directory";
+          case "zh-Hans": return "本次父目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.patch_truncated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Large patch truncated";
+          case "zh-Hans": return "补丁过大，内容已截断";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.patch_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read patch. Refresh to retry.";
+          case "zh-Hans": return "无法读取补丁，请刷新后重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.patch_warning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Binary, lossy or truncated patch. Verify locally.";
+          case "zh-Hans": return "含二进制、替换字符或截断内容，请在本地核对。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.port_conflict":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The preview port is already in use.";
+          case "zh-Hans": return "预览端口已被占用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.port_setting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Port setting";
+          case "zh-Hans": return "端口配置";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.port_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No preview port is available.";
+          case "zh-Hans": return "没有可用的预览端口。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preset":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preset " + String(args["name"]);
+          case "zh-Hans": return "预设 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preset_not_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preset not saved. Check permissions, settings and revision.";
+          case "zh-Hans": return "未保存预设，请检查管理权限、配置和版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preset_saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project preset saved";
+          case "zh-Hans": return "项目预设已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview";
+          case "zh-Hans": return "预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preview_expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview access expired";
+          case "zh-Hans": return "预览访问已失效";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preview_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview did not start";
+          case "zh-Hans": return "预览未启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.preview_failed_reason":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "reason") || typeof args["reason"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview did not start · " + String(args["reason"]);
+          case "zh-Hans": return "预览未启动 · " + String(args["reason"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.process_isolation_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview process isolation is unavailable.";
+          case "zh-Hans": return "无法隔离预览进程。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.project_preset":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Project preset";
+          case "zh-Hans": return "项目预设名";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.proxy_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The preview proxy is unavailable.";
+          case "zh-Hans": return "预览代理不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.queued":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Queued";
+          case "zh-Hans": return "排队中";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.rate_limited":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "seconds") || typeof args["seconds"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rate limited. Automatic retry in " + String(args["seconds"]) + "s";
+          case "zh-Hans": return "请求过于频繁，稍后自动刷新 " + String(args["seconds"]) + "s";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.readiness_path":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Readiness path";
+          case "zh-Hans": return "就绪路径";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.readiness_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not confirm that the preview service is ready.";
+          case "zh-Hans": return "无法确认预览服务是否就绪。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.ready":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Ready";
+          case "zh-Hans": return "已就绪";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.reconcile":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reconcile";
+          case "zh-Hans": return "核对状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.recover_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recover unconfirmed creation";
+          case "zh-Hans": return "找回未确认的创建请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.recovered":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task recovered. Check history and drafts before sending manually.";
+          case "zh-Hans": return "任务已找回。请核对会话记录和草稿，确认需要后再手动发送。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh";
+          case "zh-Hans": return "刷新";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.refresh_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh preview";
+          case "zh-Hans": return "刷新预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.refresh_tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh tasks";
+          case "zh-Hans": return "刷新任务";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.relative_directory":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Relative directory";
+          case "zh-Hans": return "相对工作目录";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.reload_settings":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload settings";
+          case "zh-Hans": return "重新读取设置";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.reload_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reload title";
+          case "zh-Hans": return "重新载入标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.removal_warning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Removes the checkout directory. The branch and session history are kept. Local, untracked or ignored files block removal.";
+          case "zh-Hans": return "将移除工作树目录，保留分支和会话历史。未提交、未跟踪或忽略的文件会阻止移除。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.remove":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Remove";
+          case "zh-Hans": return "移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.removing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Removing";
+          case "zh-Hans": return "移除中";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.renamed_file":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "path") || typeof args["path"] !== "string" || !Object.hasOwn(args, "previous") || typeof args["previous"] !== "string" || !Object.hasOwn(args, "status") || typeof args["status"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return String(args["status"]) + " " + String(args["previous"]) + " → " + String(args["path"]);
+          case "zh-Hans": return String(args["status"]) + " " + String(args["previous"]) + " → " + String(args["path"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.request_merge":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Request merge";
+          case "zh-Hans": return "申请合并";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.request_removal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Request removal";
+          case "zh-Hans": return "申请移除";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.requested":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Requested. Awaiting manager confirmation.";
+          case "zh-Hans": return "已提交，等待管理者明确确认。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.resize_diff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resize diff";
+          case "zh-Hans": return "调整变更高度";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.resize_terminal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Resize terminal";
+          case "zh-Hans": return "调整终端高度";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.restore":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Restore";
+          case "zh-Hans": return "恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.retry":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Retry";
+          case "zh-Hans": return "重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.review_requests":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review requests";
+          case "zh-Hans": return "审查请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.run_first_turn":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run first turn after creation";
+          case "zh-Hans": return "创建后运行首轮";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.run_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Run status unavailable. Refresh tasks.";
+          case "zh-Hans": return "运行状态未确认，请刷新。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.save_location":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save default location";
+          case "zh-Hans": return "保存默认位置";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.save_preset":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save preset";
+          case "zh-Hans": return "保存项目预设";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.save_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Save title";
+          case "zh-Hans": return "保存标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.saved":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Saved";
+          case "zh-Hans": return "已保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.select":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select";
+          case "zh-Hans": return "选择";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.select_task":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "title") || typeof args["title"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select task " + String(args["title"]);
+          case "zh-Hans": return "选择任务 " + String(args["title"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.session":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session " + String(args["index"]);
+          case "zh-Hans": return "会话 " + String(args["index"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.show_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show workspace";
+          case "zh-Hans": return "显示工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.spawn_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not start the preview process.";
+          case "zh-Hans": return "无法启动预览进程。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.staged":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Staged";
+          case "zh-Hans": return "已暂存";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.start_denied":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start denied";
+          case "zh-Hans": return "已拒绝启动";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.start_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start preview";
+          case "zh-Hans": return "启动预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.start_selected":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start selected (" + String(args["count"]) + ")";
+          case "zh-Hans": return "启动所选 (" + String(args["count"]) + ")";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.start_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start unconfirmed. Check command, approval and preview list.";
+          case "zh-Hans": return "未确认启动，请检查命令、审批和预览列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.starting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Starting";
+          case "zh-Hans": return "启动中";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.stop_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop preview";
+          case "zh-Hans": return "停止预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.stop_unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop unconfirmed";
+          case "zh-Hans": return "未确认停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.task_branch":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task branch";
+          case "zh-Hans": return "任务分支";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.task_title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task title";
+          case "zh-Hans": return "任务标题";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.task_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The task or session is no longer available.";
+          case "zh-Hans": return "提醒对应的任务或会话已不可用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.tasks":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tasks";
+          case "zh-Hans": return "任务列表";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.terminal":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal";
+          case "zh-Hans": return "终端";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.terminal_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Terminal unavailable. Operator access and terminal service required.";
+          case "zh-Hans": return "终端不可用，需要操作员权限和终端服务。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.title_conflict":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Task changed. Reloading the latest title replaces your draft.";
+          case "zh-Hans": return "任务已更新。重新载入最新标题会替换当前草稿。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.unconfirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unconfirmed. Check the Git repository, path, permissions and revision, then retry.";
+          case "zh-Hans": return "操作未确认。请检查 Git 仓库、路径、权限和版本后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.unstaged":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unstaged";
+          case "zh-Hans": return "未暂存";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.untracked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Untracked";
+          case "zh-Hans": return "未跟踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "worktrees.panel.workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Diff and preview";
+          case "zh-Hans": return "变更与预览";
         }
         throw new RangeError("Unknown locale");
       default: throw new RangeError("Unknown translation " + key);

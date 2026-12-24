@@ -792,12 +792,19 @@ pub async fn handle_room_session(
         Ok(p) => p,
         Err(denial) => return denial,
     };
-    let candidate = crate::gateway::router::SessionKey::project_room(
-        params.agent_id.unwrap_or_default(),
-        &project.id,
-    )
-    .to_key_string();
-    match store.claim_session_key(&project.id, &candidate) {
+    // The authorized snapshot already contains the immutable claim. Only the
+    // first opener needs the conditional write to arbitrate racing candidates.
+    let session = project.current_session_key.map_or_else(
+        || {
+            let candidate = crate::gateway::router::SessionKey::project_room(
+                params.agent_id.unwrap_or_default(),
+                &project.id,
+            );
+            store.claim_session_key(&project.id, &candidate.to_key_string())
+        },
+        Ok,
+    );
+    match session {
         Ok(session_key) => JsonRpcResponse::success(
             request.id,
             json!({ "id": project.id, "session_key": session_key }),
@@ -1052,7 +1059,11 @@ enum PathRefusal {
 ///
 /// `canonicalize` is a pure lookup: it never creates the directory it is
 /// asked about, which is what makes it safe on a diagnostic surface.
-fn resolve_in_workspace(root: &std::path::Path, rel: &str) -> Result<PathBuf, PathRefusal> {
+fn resolve_in_workspace(
+    root: &std::path::Path,
+    rel: &str,
+    denied: &[crate::builtin_tools::file_ops::DeniedPath],
+) -> Result<PathBuf, PathRefusal> {
     let canonical_root = root.canonicalize().map_err(|_| PathRefusal::Missing)?;
 
     let trimmed = rel.trim();
@@ -1081,8 +1092,7 @@ fn resolve_in_workspace(root: &std::path::Path, rel: &str) -> Result<PathBuf, Pa
     // own credential surface plus the operator `[sandbox] deny_read_globs`.
     // Reusing that reader is the point — a second denial list here would be a
     // second answer to "may this be read", and the two would drift.
-    let denied = crate::builtin_tools::file_ops::get_denied_paths();
-    if crate::builtin_tools::file_ops::path_is_denied(&canonical, &denied) {
+    if crate::builtin_tools::file_ops::path_is_denied(&canonical, denied) {
         return Err(PathRefusal::Missing);
     }
     Ok(canonical)
@@ -1131,18 +1141,19 @@ pub async fn handle_workspace_list(
     };
 
     let rel = params.rel_path.unwrap_or_default();
+    let actor = crate::gateway::caller_identity::current_session_control_user();
+    let denied = crate::builtin_tools::file_ops::denied_paths_for(Some(&store), actor.as_deref());
     let result = tokio::task::spawn_blocking({
         let root = root.clone();
         let rel = rel.clone();
         move || {
-            let dir = match resolve_in_workspace(&root, &rel) {
+            let dir = match resolve_in_workspace(&root, &rel, &denied) {
                 Ok(p) => p,
                 Err(refusal) => return Err(refusal),
             };
             let Ok(reader) = std::fs::read_dir(&dir) else {
                 return Err(PathRefusal::Missing);
             };
-            let denied = crate::builtin_tools::file_ops::get_denied_paths();
             let mut entries: Vec<WorkspaceEntry> = Vec::new();
             for item in reader.flatten() {
                 // Per-entry, and on the canonical form: a denied file must not appear
@@ -1172,6 +1183,9 @@ pub async fn handle_workspace_list(
         }
     })
     .await;
+    if let Err(denial) = gate_project(&store, request.id.clone(), &params.project_id) {
+        return denial;
+    }
     let entries = match result {
         Ok(Ok(entries)) => entries,
         Ok(Err(refusal)) => return workspace_refusal(request.id, &refusal, &rel),
@@ -1206,7 +1220,9 @@ pub async fn handle_workspace_read(
         return workspace_refusal(request.id, &PathRefusal::Missing, &params.rel_path);
     };
 
-    let file = match resolve_in_workspace(root, &params.rel_path) {
+    let actor = crate::gateway::caller_identity::current_session_control_user();
+    let denied = crate::builtin_tools::file_ops::denied_paths_for(Some(&store), actor.as_deref());
+    let file = match resolve_in_workspace(root, &params.rel_path, &denied) {
         Ok(p) => p,
         Err(refusal) => return workspace_refusal(request.id, &refusal, &params.rel_path),
     };
@@ -1236,6 +1252,9 @@ pub async fn handle_workspace_read(
         Ok(b) => b,
         Err(_) => return workspace_refusal(request.id, &PathRefusal::Missing, &params.rel_path),
     };
+    if let Err(denial) = gate_project(&store, request.id.clone(), &params.project_id) {
+        return denial;
+    }
     let sniff = bytes.len().min(WORKSPACE_BINARY_SNIFF_BYTES);
     if bytes[..sniff].contains(&0) {
         return JsonRpcResponse::error(
@@ -2190,6 +2209,29 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("expected a session_key, got {:?}", resp.error))
             .to_string()
+    }
+
+    #[tokio::test]
+    async fn claimed_room_reopens_on_a_read_only_connection() {
+        let _guard = ROSTER_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = ProjectStore::new(Connection::open(file.path()).unwrap());
+        store.create_schema().unwrap();
+        let project = store.create("room", Some("u-alice"), None).unwrap();
+        store.claim_session_key(&project.id, "original").unwrap();
+        let reader = Connection::open(file.path()).unwrap();
+        reader.execute_batch("PRAGMA query_only = ON").unwrap();
+        let response = as_caller(
+            "u-alice",
+            Some("member"),
+            true,
+            handle_room_session(
+                rpc("projects.room_session", json!({ "id": project.id })),
+                Arc::new(ProjectStore::new(reader)),
+            ),
+        )
+        .await;
+        assert_eq!(session_key_of(&response), "original");
     }
 
     /// The whole point of C1: two members of one room resolve to ONE session,

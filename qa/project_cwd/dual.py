@@ -326,16 +326,19 @@ def rss(process):
 
 
 @asynccontextmanager
-async def panel(port, tls, name, *, remote_frames=None, **credential):
+async def panel(port, tls, name, *, remote_frames=None, local_frames=None, **credential):
     import websockets
     from gateway_network_access import Rpc
+
+    assert local_frames is None or remote_frames is None
+    frames = local_frames if local_frames is not None else remote_frames
 
     class Observed(websockets.ClientConnection):
         async def recv(self, *args, **kwargs):
             data = await super().recv(*args, **kwargs)
             frame = json.loads(data)
-            if remote_frames is not None and frame.get('method'):
-                remote_frames.append(frame)
+            if frames is not None and frame.get('method'):
+                frames.append(frame)
             return data
 
     local_addr = None

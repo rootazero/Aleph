@@ -1,11 +1,12 @@
 //! On-disk project catalogue. See [`crate::projects`] for the module-level
 //! contract.
 //!
-//! Storage is `~/.aleph/data/projects.db` (SQLite). Two tables:
+//! Storage is `~/.aleph/data/projects.db` (SQLite). The catalogue includes:
 //!
 //! - `projects` — the entity: id, name, owner, bound workspace, status.
 //! - `project_members` — the roster. **Membership IS the authorization**
 //!   (spec §6.1); there are no per-resource grants in v1.
+//! - `worktrees`, `worktree_operations`, `worktree_sessions` — persistent task identity and replay.
 //!
 //! One table, two views (human ruling 2026-08-06): the Panel's
 //! "recent working directory" picker is this same table filtered to rows that
@@ -17,6 +18,8 @@
 //! [`add`]: ProjectStore::add
 //! [`create_blank`]: ProjectStore::create_blank
 //! [`find_by_path`]: ProjectStore::find_by_path
+
+pub mod worktrees;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -251,6 +254,16 @@ impl ProjectStore {
         }
     }
 
+    fn shared_cell() -> &'static OnceLock<Arc<ProjectStore>> {
+        static SHARED: OnceLock<Arc<ProjectStore>> = OnceLock::new();
+        &SHARED
+    }
+
+    /// File tools outside the server must not open or migrate a project database.
+    pub(crate) fn opened() -> Option<&'static ProjectStore> {
+        Self::shared_cell().get().map(AsRef::as_ref)
+    }
+
     /// The process-wide handle.
     ///
     /// Every consumer shares one connection. The four historical call sites
@@ -265,8 +278,7 @@ impl ProjectStore {
     /// machine.
     #[must_use]
     pub fn shared() -> Arc<Self> {
-        static SHARED: OnceLock<Arc<ProjectStore>> = OnceLock::new();
-        Arc::clone(SHARED.get_or_init(|| {
+        Arc::clone(Self::shared_cell().get_or_init(|| {
             #[cfg(test)]
             {
                 let conn = Connection::open_in_memory().expect("in-memory sqlite");
@@ -310,6 +322,7 @@ impl ProjectStore {
             conn.execute_batch(&workspace_uniqueness_ddl())
                 .map_err(db_err)?;
             conn.execute_batch(BINDING_DDL).map_err(db_err)?;
+            conn.execute_batch(worktrees::SCHEMA).map_err(db_err)?;
             add_current_session_key_column(conn)?;
             let verified: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'workspace_path_verified'")
                 .and_then(|mut stmt| stmt.exists([])).map_err(db_err)?;
@@ -576,13 +589,13 @@ impl ProjectStore {
 
     pub fn get(&self, id: &str) -> Result<Option<Project>, ProjectError> {
         self.with_conn(|conn| {
-            conn.query_row(
+            conn.prepare_cached(
                 "SELECT id, name, owner_user_id, workspace_path, status,
                         created_at, updated_at, last_used_at, current_session_key
                  FROM projects WHERE id = ?1",
-                [id],
-                row_to_project,
             )
+            .map_err(db_err)?
+            .query_row([id], row_to_project)
             .optional()
             .map_err(db_err)
         })

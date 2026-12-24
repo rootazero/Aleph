@@ -152,6 +152,21 @@ where
         Self::running_sessions(self)
     }
 
+    async fn wait_for_worktree_runs(
+        &self,
+        keys: &std::collections::HashSet<String>,
+    ) -> Result<(), crate::gateway::execution_adapter::SessionBusy> {
+        let tracker = self.subagents.tracker();
+        while self.running_sessions().iter().any(|key| keys.contains(key))
+            || keys
+                .iter()
+                .any(|key| !tracker.running_runs_of_session(key).is_empty())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
     fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {
         let (seq, keys) = Self::running_sessions_snapshot(self);
         (Some(seq), keys)

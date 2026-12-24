@@ -150,7 +150,10 @@ impl TaskScheduler {
             input,
             task.claim_id().as_str().to_owned(),
             timeout_secs,
-            isolate.then_some(self.projects.as_ref()),
+            Some((
+                self.projects.as_ref(),
+                crate::gateway::goal_budget::origin_session_from_metadata(&task.metadata),
+            )),
             model_override,
             think_level,
             task_mode,

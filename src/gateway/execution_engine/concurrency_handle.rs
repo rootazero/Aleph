@@ -38,7 +38,7 @@ pub(crate) const fn concurrency_limiter_slot() -> &'static dyn SlotStatus {
 
 /// Live-resize the global run caps. Returns `false` if no engine is installed
 /// or it has been dropped (the caller reports "no live limiter").
-pub fn reconfigure_global(global_cap: usize, per_agent_cap: usize) -> bool {
+pub fn reconfigure_global(global_cap: usize, per_agent_cap: Option<usize>) -> bool {
     match HANDLE.get().and_then(Weak::upgrade) {
         Some(limiter) => {
             limiter.reconfigure(global_cap, per_agent_cap);

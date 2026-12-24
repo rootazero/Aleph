@@ -104,7 +104,7 @@ impl From<io::Error> for DirectoryError {
     }
 }
 
-fn linked_git_directory(marker: &Path) -> bool {
+pub(super) fn linked_git_admin(marker: &Path, require_backlink: bool) -> Option<PathBuf> {
     fn read_link(path: &Path, prefix: &str) -> Option<PathBuf> {
         let meta = path.symlink_metadata().ok()?;
         if !meta.is_file() || meta.len() > 8192 {
@@ -117,20 +117,16 @@ fn linked_git_directory(marker: &Path) -> bool {
         }
         Some(path.parent()?.join(target))
     }
-    let Some(admin) = read_link(marker, "gitdir: ") else {
-        return false;
-    };
+    let admin = read_link(marker, "gitdir: ")?;
     if !admin.join("HEAD").is_file() {
-        return false;
+        return None;
     }
-    // Linked worktrees point back to their own marker. Submodules and
-    // separate Git directories can legitimately have no backlink.
+    // Submodules and separate Git directories can legitimately have no backlink.
     let backlink = admin.join("gitdir");
     match backlink.symlink_metadata() {
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        Ok(_) => read_link(&backlink, "")
-            .and_then(|p| p.canonicalize().ok())
-            .is_some_and(|p| p == marker),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !require_backlink => Some(admin),
+        Ok(_) if read_link(&backlink, "")?.canonicalize().ok()? == marker => Some(admin),
+        _ => None,
     }
 }
 
@@ -159,7 +155,7 @@ pub fn resolve_directory(path: &Path) -> Result<SelectedDirectory, DirectoryErro
             };
             // Empty sandbox mount points do not establish a new working tree.
             (meta.is_dir() && marker.join("HEAD").is_file())
-                || (meta.is_file() && linked_git_directory(&marker))
+                || (meta.is_file() && linked_git_admin(&marker, false).is_some())
         })
         .unwrap_or(&cwd)
         .to_owned();

@@ -51,6 +51,7 @@
     "mode_wait": "Change mode after the current turn finishes.",
     "stop_reply": "Stop reply",
     "toggle_tool_groups": "Toggle tool groups",
+    "task_conversation": "Task conversation",
     "new_conversation": "New conversation",
     "configure_font": "Configure font",
     "configure_theme": "Configure theme",

@@ -90,6 +90,7 @@ pub mod voice_text;
 pub mod workbench;
 pub mod workspace;
 pub mod workspace_tray;
+pub mod worktrees;
 
 // Re-export commonly used types at crate root
 pub use auth::{GuestScope, IdentityContext, Role};

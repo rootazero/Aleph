@@ -396,6 +396,11 @@ impl CdpBackend {
         self.engine
     }
 
+    pub(crate) fn with_preview_port(mut self, port: u16) -> Self {
+        self.ssrf_guard = Arc::new(self.ssrf_guard.for_preview(port));
+        self
+    }
+
     pub(crate) fn guard(&self) -> &BrowserSsrfGuard {
         &self.ssrf_guard
     }
