@@ -42,6 +42,8 @@
 
 ## 复核与清理
 
+远端重写历史后，复现使用 `79247d4325` 的产品源码和 `22b94669cc` 的探针，与采集时对应文件一致。
+
 [各次采集退出码](exits.txt)只说明采集是否结束，观察结果见表。原始窗口树、两色稳态原帧、时间戳、构建身份见 [snapshots.tar.gz](snapshots.tar.gz)。从仓库根运行以下命令，在空目录复算。需要 Python 3.12+、NumPy、Pillow、FFmpeg 和 FFprobe。
 
 ```bash
@@ -49,7 +51,7 @@ set -eu
 a=docs/superpowers/runs/assets/2026-12-24-desktop-mac/linux
 work=$(mktemp -d)
 python3 -B "$a/unpack.py" "$work/raw"
-git show c8ede1dea2:qa/nsh_s3_chat/desktop_light_linux.py > "$work/desktop_light_linux.py"
+git show 22b94669cc:qa/nsh_s3_chat/desktop_light_linux.py > "$work/desktop_light_linux.py"
 PYTHONPATH="$work:qa/nsh_s3_chat" python3 -B "$a/replay.py" "$work/raw" "$work/check"
 for f in checks.json layout.json trials.csv reduced.csv; do cmp "$a/$f" "$work/check/$f"; done
 python3 -B "$a/unpack.py" "$work/fresh"

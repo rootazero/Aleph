@@ -4,6 +4,8 @@ Mac 双主题稳态各 53/53，Panel 全量 1581/1581。**暂不签署三端验�
 
 ## 来源与重建
 
+以下哈希按采集时记录。远端历史重写后，复验可用 `79247d4325` 作为主线起点，产品代码与原起点一致。`git range-diff` 确认九个补丁逐项等价，原审查终点 `1f32c21f7e` 对应 `8b6eec9adb`，修正后 `80b245af58` 对应 `752d68048a`。
+
 本地 main 与单独获取的 origin/main 均为 `da1862e1cb3af067a6529384dc21da568b98d01d`。新工作树 `.worktrees/mac-chat-1224`，分支 `codex/mac-chat-1224`。skills `eaf2d59234501b91021bd826a0f8a941b7a94da3`、plugins `b35ad47fe8eec3196b2dee70e51eadeacf3a620c` 与 gitlink 一致。两台 VM 使用同源归档和 Mac 原包。历史 [P15 整合](2026-12-22-desktop-integration.md)和 [P16](2026-12-23-desktop-p16.md) 仅供对照。沿用 C 分段历史的持久化取舍，不推断速度排名。
 
 Mac mini M4，16 GiB，macOS 27.2.1 (26B131)，arm64，Rust 1.99.1，NSH 0.10.0 (138a434)。[预检](assets/2026-12-24-desktop-mac/mac/access.log)依次为解锁控制台、辅助功能、事件投递、录屏及可见工作区。仅操作隔离测试身份的本地网关和窗口，未调整系统设置。
@@ -65,7 +67,7 @@ nsh check interfaces/panel
 node --test interfaces/panel/web/host.test.mjs
 (cd qa/nsh_s3_chat && python3 -B -m unittest test_desktop_light test_desktop_light_linux test_desktop_light_macos test_desktop_light_windows test_sidebar_reverse_linux)
 python3 -B -m unittest qa.test_workbench_docs
-git diff --check da1862e1cb
+git diff --check 79247d4325..752d68048a
 ```
 
 五个筛选各通过 1、4、2、1、1 项。全量命令 1749 秒，其中 NSH 28 分 55 秒，类型检查通过，Node 61/61，另跑两项均成功。保留 `TranscriptList.tsx`、`transcriptFollow.ts`、`transcriptFollow.test.ts` 的 196 → 250 → 223 → 196 二次测高和主动上滚反例。桌面 QA 首次 69 项因 P16 英文回放出现一错一失败，明确历史标签后依次通过 70、72、73 项。新旧语言、重复标签、回底键和阅读漂移反例均先验证失败。未改 Web、会话或活动读取，未重跑双窗交接。

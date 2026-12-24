@@ -68,7 +68,7 @@ nsh test interfaces/panel --filter 'first mode saved at completion'
 
 ### 复现实窗
 
-在已解锁的 Windows 测试桌面运行。以源归档根为当前目录，将 `c8ede1dea2` 上述四份探针覆盖到临时源码副本，`$evidence` 指向本目录，`$server`、`$shell`、`$run` 为绝对路径，输出目录须未占用。复现旧入口超时用覆盖前的原探针执行第一条浅色命令。
+在已解锁的 Windows 测试桌面运行。以源归档根为当前目录，复现时使用 `79247d4325` 的产品源码，将 `22b94669cc`（采集时为 `c8ede1dea2`）上述四份探针覆盖到临时源码副本，`$evidence` 指向本目录，`$server`、`$shell`、`$run` 为绝对路径，输出目录须未占用。复现旧入口超时用覆盖前的原探针执行第一条浅色命令。
 
 ```powershell
 $env:PYTHONPATH = "$PWD/qa/nsh_s3_chat"
