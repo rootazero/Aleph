@@ -24,7 +24,7 @@ def snapshot():
     frame = add(None, 'frame', 'Aleph', [-1, -1, 1200, 815])
     panel = add(frame, 'panel', '', [-1, -1, 1198, 813])
     rail = add(panel, 'filler', '', [-1, -1, 230, 813])
-    add(rail, 'button', 'Open chat ' + SCENE['title'], [7, 241, 215, 38])
+    add(rail, 'button', '打开聊天 ' + SCENE['title'], [7, 241, 215, 38])
     main = add(panel, 'filler', '', [229, -1, 968, 813])
     add(main, 'heading', SCENE['title'], [229, -1, 1, 1])
     viewport = add(main, 'panel', '', [229, 19, 968, 793])
