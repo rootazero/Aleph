@@ -55,7 +55,8 @@ guard let windows = attr(ax, kAXWindowsAttribute) as? [AXUIElement],
     fail("No visible Aleph window: \(titles) CG: \(ownedBounds)")
 }
 var result: [String: Any] = ["pid": pid, "id": id, "name": "Aleph", "onscreen": true, "width": frame.width,
-                             "height": frame.height, "origin": [frame.minX, frame.minY], "executable": args[2]]
+                             "height": frame.height, "origin": [frame.minX, frame.minY], "executable": args[2],
+                             "scale": NSScreen.main?.backingScaleFactor ?? 1]
 func visit(_ node: AXUIElement, depth: Int, action: (AXUIElement, [String]) -> Bool) -> Bool {
     if depth > 24 { return false }
     let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXIdentifierAttribute, kAXPlaceholderValueAttribute]
@@ -81,6 +82,13 @@ func post(_ event: CGEvent?) {
           let target, AXUIElementGetPid(target, &owner) == .success, owner == pid else { fail("Point not owned by fixture") }
     event.post(tap: .cghidEventTap)
 }
+func requireForeground() {
+    guard !app.isTerminated, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          NSRunningApplication(processIdentifier: pid)?.executableURL?.path == args[2] else {
+        fail("Lost foreground fixture")
+    }
+}
+if !["window", "activate"].contains(args[3]) { requireForeground() }
 switch args[3] {
 case "window": break
 case "activate":
@@ -111,6 +119,7 @@ case "press", "reverse":
                 guard let box = rect(element) else { break }
                 xs.append(box.minX - frame.minX)
                 if abs(box.minX - start.minX) > 10 {
+                    requireForeground()
                     result["requested"] = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
                     var after = [Double]()
                     for _ in 0..<80 {

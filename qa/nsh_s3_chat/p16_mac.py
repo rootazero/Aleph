@@ -1,4 +1,4 @@
-"""Exercise an isolated release window via AX when screen recording is unavailable."""
+"""Exercise an isolated release window via AX with optional owned-window captures."""
 import argparse
 import json
 import os
@@ -9,7 +9,9 @@ import time
 
 from desktop_light import SCENE
 from desktop_light_fixture import chat_label, save, seed_scene
-from desktop_light_macos import observed_layout
+from desktop_light_macos import observed_layout, screenshot
+from PIL import Image
+import numpy as np
 from run import s2
 
 
@@ -47,8 +49,8 @@ def inspect(snapshot):
     return dict(size=[snapshot['width'], snapshot['height']], field=field, viewport=viewport,
                 first=labels.get(SCENE['messages'][0]['text']), second=labels.get(SCENE['messages'][2]['text']),
                 tools=tools, last=last, last_edge=last_edge, visible_bottom=bottom, last_action=layout.get('last_action'),
-                jump=any('回到底部' in label for label in labels), pinned=prompts,
-                left=labels.get('隐藏侧栏'), right=labels.get('收起工作区'), expand=labels.get('展开工作区'),
+                jump=any(label.startswith('跳到底部') for label in labels), pinned=prompts,
+                show=labels.get('显示侧栏'), left=labels.get('隐藏侧栏'), right=labels.get('收起工作区'), expand=labels.get('展开工作区'),
                 draft=any('12' in row['labels'] for row in rows if row['role'] in ('AXTextField', 'AXTextArea')))
 
 
@@ -74,7 +76,23 @@ def check_cycles(states):
     return cycles
 
 
-def exercise(desktop, pid, out):
+def title_rows(before, after, button, scale):
+    x, y, w, h = button
+    result = {}
+    for row in (34, 35):
+        box = tuple(round(v * scale) for v in (370, row, 1060, row + 1))
+        a, b = (np.asarray(img.crop(box).convert('RGB')) for img in (before, after))
+        yy, xx = np.indices(a.shape[:2])
+        px, py = (xx + box[0] + .5) / scale, (yy + box[1] + .5) / scale
+        inside = (x <= px) & (px < x + w) & (y <= py) & (py < y + h)
+        changed = (a != b).any(axis=2)
+        outside = ((a != a[0, 0]) | (b != b[0, 0])).any(axis=2) & ~inside
+        result[str(row)] = dict(pure=all(bool((v == v[0, 0]).all()) for v in (a, b)),
+                                outside=int(outside.sum()), changed=int(changed.sum()))
+    return result
+
+
+def exercise(desktop, pid, out, pixels=False):
     def act(*args):
         return desktop.perform(pid, *args)
 
@@ -94,11 +112,33 @@ def exercise(desktop, pid, out):
     def scroll(state, amount):
         act('scroll', *center(state['viewport']), amount)
 
+    def compare_scroll(name, state):
+        def capture(key):
+            data = json.loads((out / f'{key}.json').read_text())
+            button, = [r['bounds'] for r in data.pop('rows') if states[key]['pinned'][0] in r['labels']]
+            path = out / f'{key}.png'
+            screenshot(desktop, pid, data, data['scale'], path)
+            return button, Image.open(path).convert('RGB'), data['scale']
+
+        button, before, scale = capture(name)
+        scroll(state, 35)
+        other = snap(name + '-scroll')
+        bounds, after, second_scale = capture(name + '-scroll')
+        if (button != bounds or scale != second_scale or state['pinned'] != other['pinned']
+                or state['second'][1] == other['second'][1] or before.size != after.size):
+            raise RuntimeError('Expected same prompt geometry over different scroll positions')
+        rows = title_rows(before, after, button, scale)
+        save(out / f'{name}-rows.json', dict(button=button, scale=scale, rows=rows))
+        scroll(other, -5000)
+        snap(name + '-return')
+
     states = {}
     act('size', 1200, 815)
     time.sleep(0.7)
     act('press', chat_label(SCENE))
     regular = snap('regular', 2)
+    if pixels:
+        compare_scroll('regular', regular)
     act('press', '展开工作区')
     snap('wide-open')
     act('size', 980, 815)
@@ -112,6 +152,11 @@ def exercise(desktop, pid, out):
     snap('up-reflow')
     act('press', '展开工作区')
     reading = snap('up-reopen')
+    for index in range(2, 5):
+        act('press', '收起工作区')
+        snap(f'up-reflow-{index}')
+        act('press', '展开工作区')
+        reading = snap(f'up-reopen-{index}')
     scroll(reading, 5000)
     top = snap('top')
     scroll(top, -145)
@@ -138,9 +183,15 @@ def exercise(desktop, pid, out):
     act('press', '收起工作区')
     snap('narrow-closed')
     act('size', 1200, 560)
-    snap('short')
+    short = snap('short')
+    if pixels:
+        compare_scroll('short', short)
     act('size', 1200, 815)
     restored = snap('restored')
+    act('press', '隐藏侧栏')
+    snap('left-closed')
+    act('press', '显示侧栏')
+    snap('left-restored')
     for side, label, undo in [('left', '隐藏侧栏', '显示侧栏'), ('right', '展开工作区', '收起工作区')]:
         result = act('reverse', label)
         save(out / f'{side}-events.json', result)
@@ -160,9 +211,14 @@ def exercise(desktop, pid, out):
     act('size', 1200, 815)
     snap('draft-restored')
     validate(out, states, cycles)
+    if pixels:
+        for name in ('regular', 'short'):
+            rows = json.loads((out / f'{name}-rows.json').read_text())['rows']
+            if any(row['outside'] or row['changed'] for row in rows.values()):
+                raise RuntimeError(f'Unexpected title pixels: {name}')
 
 
-def validate(out, states, cycles, *, close_label='关闭提醒'):
+def validate(out, states, cycles, *, close_label='关闭提醒', historical_left_end=None):
     def require(ok, name):
         if not ok:
             raise RuntimeError(f'Failed macOS AX check: {name}')
@@ -184,7 +240,9 @@ def validate(out, states, cycles, *, close_label='关闭提醒'):
     for name in ('notifications', 'dismissed'):
         rows = json.loads((out / f'{name}.json').read_text())['rows']
         require(any(close_label in row['labels'] for row in rows) == (name == 'notifications'), name)
-    for side, end in [('left', 8), ('right', states['wide-open']['right'][0])]:
+    left_end = states['left-closed']['show'][0] if 'left-closed' in states else historical_left_end
+    require(left_end is not None, 'missing left endpoint')
+    for side, end in [('left', left_end), ('right', states['wide-open']['right'][0])]:
         stable = states[f'{side}-reversed']
         baseline = states['restored']
         require(f'{side}-recovered' not in states and baseline['left'] and baseline['expand'] and
@@ -226,7 +284,7 @@ def run(args):
                 desktop.run('initial', ipc, settle=4, capture_screen=False)
                 key, layout = desktop.layout()
                 desktop.write_layout(key, {**layout, 'active': s2.tabs('chat')[0]})
-                desktop.run('chat', ipc, settle=4, action=lambda pid: exercise(desktop, pid, out), capture_screen=False)
+                desktop.run('chat', ipc, settle=4, action=lambda pid: exercise(desktop, pid, out, args.pixels), capture_screen=False)
             finally:
                 if gateway.child is not None:
                     code = gateway.stop()
@@ -238,6 +296,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--pixels', action='store_true')
     parser.add_argument('--theme', choices=['light', 'dark'], required=True)
     for argument in ('server', 'shell', 'out'):
         parser.add_argument('--' + argument, type=Path, required=True)

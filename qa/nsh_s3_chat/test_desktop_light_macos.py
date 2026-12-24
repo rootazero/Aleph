@@ -17,10 +17,31 @@ from desktop_light import SCENE
 
 def validate_p16(out, states, cycles):
     from p16_mac import validate
-    validate(out, states, cycles, close_label='Close alerts')
+    validate(out, states, cycles, close_label='Close alerts', historical_left_end=8)
 
 
 class MacWindowReplay(unittest.TestCase):
+    def test_scrolled_view_exposes_localized_jump_action(self):
+        from p16_mac import inspect
+        button = dict(labels=['跳到底部 Ctrl+End'], role='AXButton', bounds=[400, 450, 100, 28])
+        self.assertTrue(inspect(dict(rows=[button], width=980, height=815))['jump'])
+
+    def test_title_rows_detect_leaks_even_inside_button_at_double_scale(self):
+        from p16_mac import title_rows
+        image = Image.new('RGB', (2400, 1120), 'white')
+        button = [650, 4, 340, 32]
+        image.putpixel((1400, 68), (0, 0, 0))
+        for x, y in [(1450, 69), (1000, 70), (1980, 71)]:
+            other = image.copy()
+            other.putpixel((x, y), (254, 255, 255))
+            row = title_rows(image, other, button, 2)[str(y // 2)]
+            self.assertEqual(row['changed'], 1)
+            self.assertEqual(row['outside'], int(x != 1450))
+        stable = title_rows(image, image, button, 2)['34']
+        self.assertFalse(stable['pure'])
+        self.assertEqual((stable['changed'], stable['outside']), (0, 0))
+
+
     def test_closed_workspace_requires_its_toggle(self):
         from p16_mac import check_cycles
         validate = validate_p16
@@ -43,7 +64,8 @@ class MacWindowReplay(unittest.TestCase):
             validate(out, states, cycles)
             for side in ('left', 'right'):
                 events = json.loads((out / f'{side}-events.json').read_text())
-                endpoint = 8 if side == 'left' else states['wide-open']['right'][0]
+                states['left-closed'] = {'show': [85, 3, 28, 28]}
+                endpoint = 85 if side == 'left' else states['wide-open']['right'][0]
                 events['xs'][-1] = endpoint
                 with tempfile.TemporaryDirectory() as tmp:
                     for file in out.glob('*.json'):
