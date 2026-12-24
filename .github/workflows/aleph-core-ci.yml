@@ -346,6 +346,11 @@ jobs:
           if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
             export RUST_MIN_STACK=33554432
           fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Research fixtures require canonical paths, including the /var parent.
+            TMPDIR="$(cd "${TMPDIR:-$RUNNER_TEMP}" && pwd -P)"
+            export TMPDIR
+          fi
           if [[ "$RUNNER_OS" == Windows ]]; then
             cargo test --locked -p aleph-client --lib local_ipc
           fi

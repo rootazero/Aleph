@@ -14,7 +14,7 @@
 
 独立运行时只提供控制流。实现 `Tools` 的宿主须在每次进入处理器前验证当前授权，按作用域、会话、回合、调用 ID 保存执行凭据。不可确定有无副作用时返回 `OutcomeUnknown`，执行后不能交付时返回 `OutputWithheld`。取消会丢弃正在等待的 Future，外部写入可能仍然完成。`Sequential` 仅在同一实例内按作用域、会话、工具和输入保留未决操作。需要跨进程恢复、幂等协议或批次并发时由宿主实现 `Tools`，不要把内存记录当成持久化保证。
 
-`bash qa/harness/check.sh` 在仓库根目录运行策略检查、SQLite 交付测试、共享库 Clippy、单元测试、子代理协议测试和打包验证。Core 测试使用 `RUST_MIN_STACK=33554432 cargo test --locked -p alephcore --lib`。
+`bash qa/harness/check.sh` 在仓库根目录运行策略检查、SQLite 交付测试、共享库 Clippy、单元测试、子代理协议测试和打包验证。Core 测试使用 `RUST_MIN_STACK=33554432 cargo test --locked -p alephcore --lib`。macOS 全库用例需要 Git 仓库外的可信临时目录和规范化路径。先在工作树构建测试和沙箱提供程序，运行测试二进制时单独指定 `TMPDIR="$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)"`，设置 `ALEPH_TEST_SANDBOX_PROVIDER` 指向工作树的 `target/debug/aleph-sandbox-provider`。测试目录用完清理，Cargo 缓存留在工作树内。
 
 `python3 -B qa/harness/admission.py` 提取 [准入事务的实际查询](../../src/session/store.rs)，使用内存数据库和合成事件，单独测量查询延迟。追加 `--without-indexes` 可在内存中去掉结算、交付两个索引及对应查询提示，其他条件保持一致。每组测量前先验证未结算、成功但未交付、错误、不同回合或调用 ID 均无法解除保护。结果不含授权、落盘、索引建表或真实工具耗时。
 
