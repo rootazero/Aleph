@@ -137,6 +137,8 @@ desktop: process is per-monitor DPI aware; screen geometry is physical pixels
 
 ### 1b. 写坐标的两条轨道：指针与窗口
 
+[桌面对话实窗复验](../superpowers/runs/assets/2026-12-24-desktop-mac/windows/windows.md)保留客户区和系统控制键边界。系统可能裁切请求尺寸，按实际客户区评分。短窗的悬浮提问会伸入 y=34、35，两行纯色与正文透出分开核对。
+
 DPI 只解决了"数字的单位"。还有两处**读写不同源**，各自会把正确的数字送到错的地方：
 
 - **指针**：绝对定位不走 enigo，走 `desktop/shared/src/win_input.rs`

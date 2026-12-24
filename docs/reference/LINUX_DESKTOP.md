@@ -75,6 +75,8 @@ Only live, same-user Desktop IPC can use installed STT, and only when no configu
 
 ### NSH 桌面候选版：安装前检查 / NSH desktop candidate preflight
 
+[西湖会话 X11 实测与回放](../superpowers/runs/assets/2026-12-24-desktop-mac/linux/linux.md)分别记录 AT-SPI 采样、GTK 命中和屏幕分界线。2× 时按实际边框换算注入点，空触发区间单列。悬浮提问子标签与正文相同时，用父按钮完整名称区分。
+
 在 Linux 桌面上，从 Aleph 源码检出的根目录运行以下命令，补齐 NSH 桌面包的系统依赖。/ Run these commands from the Aleph checkout to install the system dependencies of the Linux desktop package.
 
 ```sh
