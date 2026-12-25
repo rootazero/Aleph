@@ -101,11 +101,11 @@
 
 **接口**　消费任务 2 至 5。提供 `Runtime::recover(&self, now: i64) -> Result<()>`、`Runtime::tick(&self, now: i64) -> Result<usize>`、`Runtime::shutdown(&self) -> Result<()>`、`Receiver::submit(&self, attempt: &Attempt, permit: Permit, snapshot: &Snapshot) -> Result<Receipt>`，均异步。`Receipt` 按同一委托、尝试、实例、位置关联 `accepted` 或 `rejected`。`Runtime` 和 `Control` 共用同一委托的最终准入裁决。异步 `Runtime::run(&self, cancel: CancellationToken) -> Result<()>` 启动先恢复，随后按变更或下次到期调用 `tick`，取消时调用 `shutdown`。
 
-- [ ] 写 `stop_at_each_boundary`、`expired_last_read`、`unknown_survives_two_restarts`、`rollback_never_rearms`。分别在事务前、预扣后未交付、服务收到、回执落库前暂停或撤销。断言 `assert_eq!(new_admissions_after_stop, 0)`、`assert!(sink_calls <= 1)`、`assert_eq!(delivery, Delivery::Unknown)`。另测等待暂停期间变化、重复失败、到期前一毫秒、恰好截止、跨截止重启和时钟回拨。
-- [ ] 跑 `"${C[@]}" tasks::pr_delegation::runtime_tests`，验证运行时缺失导致失败。
-- [ ] 先用独占调度权恢复在途，再扫描有界到期批次。使用进程内单调时间防止短间隔重入，持久 UTC 回拨时暂停。每次操作有独立超时。读取和发送各自申请许可并预扣，在不可撤回交付前与控制和依赖失效串行裁决。等待回执期间释放锁和数据库事务。尝试、控制版本或最新快照不符只结算。最后一读命中且未截止可发，跨重启未发候选作废。已预扣但证明未交付时显示未发出，否则未知。接收进程使用有界逐行 JSON、固定事实模板和唯一尝试 ID。超时后仅同一可信管道允许匹配迟到结算，禁止重发或回退。
-- [ ] 执行测试和 `"${C[@]}" tasks::pr_delegation`。验证间隔、退避、限流、慢请求、无补跑、暂停不轮询、显式撤权终止、失联读已扣费、重复回执和未知转明确结果均保留原控制状态。全局模拟限额只能收紧，合成第二领域不能借权。
-- [ ] 提交 `feat: 实现有界调度、停止和未知投递结算`。
+- [x] 写 `stop_at_each_boundary`、`expired_last_read`、`unknown_survives_two_restarts`、`rollback_never_rearms`。分别在事务前、预扣后未交付、服务收到、回执落库前暂停或撤销。断言 `assert_eq!(new_admissions_after_stop, 0)`、`assert!(sink_calls <= 1)`、`assert_eq!(delivery, Delivery::Unknown)`。另测等待暂停期间变化、重复失败、到期前一毫秒、恰好截止、跨截止重启和时钟回拨。
+- [x] 跑 `"${C[@]}" tasks::pr_delegation::runtime_tests`，验证运行时缺失导致失败。
+- [x] 先用独占调度权恢复在途，再扫描有界到期批次。使用进程内单调时间防止短间隔重入，持久 UTC 回拨时暂停。每次操作有独立超时。读取和发送各自申请许可并预扣，在不可撤回交付前与控制和依赖失效串行裁决。等待回执期间释放锁和数据库事务。尝试、控制版本或最新快照不符只结算。最后一读命中且未截止可发，跨重启未发候选作废。已预扣但证明未交付时显示未发出，否则未知。接收进程使用有界逐行 JSON、固定事实模板和唯一尝试 ID。超时后仅同一可信管道允许匹配迟到结算，禁止重发或回退。
+- [x] 执行测试和 `"${C[@]}" tasks::pr_delegation`。验证间隔、退避、限流、慢请求、无补跑、暂停不轮询、显式撤权终止、失联读已扣费、重复回执和未知转明确结果均保留原控制状态。全局模拟限额只能收紧，合成第二领域不能借权。
+- [x] 提交 `feat: 实现有界调度、停止和未知投递结算`。
 
 ### 任务 7　接入 Gateway 生命周期及双通道
 
