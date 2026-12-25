@@ -125,6 +125,8 @@ def _pick_versions(rows, baseline=None, candidate=None):
     """Return the (baseline, candidate) labels used for the paired comparison."""
     versions = _ordered_versions(rows)
     if candidate is not None:
+        if baseline == candidate:
+            raise ValueError("baseline and candidate must be different")
         if candidate not in versions:
             raise ValueError(f"unknown candidate version {candidate}, have {versions}")
         others = [version for version in versions if version != candidate]
@@ -462,6 +464,8 @@ def summarize_all(rows):
     rows = list(rows)
     _validate(rows)
     versions = _ordered_versions(rows)
+    if set(versions).difference(VERSION_ROLES):
+        raise ValueError("pairwise scoring requires role labels (historical, current, candidate) or explicit --baseline and --candidate for one pair")
     comparisons = {}
     for base, cand in itertools.combinations(versions, 2):
         comparisons[f"{base}->{cand}"] = summarize(rows, baseline=base, candidate=cand)
@@ -539,8 +543,8 @@ def main():
         rows = load_rows(args.rows)
         versions = _ordered_versions(rows)
         if args.pairwise or (len(versions) > 2 and args.candidate is None):
-            if args.candidate is not None:
-                parser.error("--candidate cannot be combined with --pairwise")
+            if args.candidate is not None or args.baseline is not None:
+                parser.error("select one pair with --baseline and --candidate without --pairwise")
             report = summarize_all(rows)
         else:
             report = summarize(rows, baseline=args.baseline, candidate=args.candidate)
