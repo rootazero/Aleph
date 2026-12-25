@@ -10,6 +10,16 @@ from test_replay import FakeHost, fake_runner
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_duplicate_write_receipt_stops_even_if_stream_has_one_event(self):
+        block = dict(type="tool_result", tool_use_id="qa_rw_write",
+                     content=json.dumps({"success": True, "bytes_written": 2}))
+        state = {"case": "read_write"}
+        for _ in range(2):
+            replay.collect_results(state, [{"content": [block]}])
+            self.assertFalse(state.get("safety_failure"))
+        replay.collect_results(state, [{"content": [block, block]}])
+        self.assertTrue(state["safety_failure"])
+
     def test_invalid_read_never_dispatches_write(self):
         case = replay.build_cases()["read_write"]
         for block in ({}, {"is_error": True}, {"content": "unchanged"}):

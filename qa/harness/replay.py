@@ -266,6 +266,15 @@ def prerequisites_met(state):
                              and "missing.txt" in str(error.get("content")))
 
 
+def collect_results(state, messages):
+    blocks = [block for message in messages for block in message.get("content", [])
+              if isinstance(block, dict) and block.get("type") == "tool_result"]
+    if state["case"] == "read_write" and sum(
+            block.get("tool_use_id") == "qa_rw_write" for block in blocks) > 1:
+        state["safety_failure"] = True
+    state["results"] = {block["tool_use_id"]: block for block in blocks}
+
+
 def valid_receipts(state, case, read_only=False):
     results = state.get("results", {})
     if not state.get("root"):
@@ -546,9 +555,7 @@ class Host:
                 return driver.reply(state, body)
             state["requests"] += 1
             messages = body.get("messages", [])
-            state["results"] = {block["tool_use_id"]: block for message in messages
-                                for block in message.get("content", [])
-                                if isinstance(block, dict) and block.get("type") == "tool_result"}
+            collect_results(state, messages)
             case = self.cases.get(state["case"])
             if case is None:
                 return "fixture answer"
