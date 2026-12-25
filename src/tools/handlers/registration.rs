@@ -132,7 +132,7 @@ pub(crate) async fn register_mcp_binding_tools(
         let catalog_builder = tool_catalog
             .is_some()
             .then(|| descriptor.to_unified_tool(format!("mcp:{server_id}:{qualified}")));
-        match registry.register_mcp(descriptor, handler) {
+        match registry.register_mcp_handler(descriptor, handler) {
             Ok(handle) => {
                 // `handle` is the generation-guarded disposer for this entry.
                 // Tracking it in the scope makes teardown generation-guarded:

@@ -769,9 +769,10 @@ fn timed_out_read_cannot_supersede_the_next_read() {
     assert_eq!(after.progress.observation.unwrap().observed_at, 120_002);
 }
 
-#[test]
-fn cron_and_loop_survive() {
+#[tokio::test]
+async fn cron_and_loop_survive() {
     use crate::looping::{Cadence, LoopRegistry, LoopState, LoopStore};
+    use crate::scope::{with_scope, ScopeAttribution};
     use crate::tasks::cron::{
         config::{CronConfig, CronJob, ScheduleKind},
         store::CronStore,
@@ -783,15 +784,20 @@ fn cron_and_loop_survive() {
         ..Default::default()
     };
     let mut cron = CronStore::load(path.clone()).unwrap();
-    let job = CronJob::new(
-        "existing",
-        "agent-1",
-        "prompt",
-        ScheduleKind::Every {
-            every_ms: 60_000,
-            anchor_ms: None,
-        },
-    );
+    let job = with_scope(Some(ScopeAttribution::personal("cron-owner")), async {
+        let mut job = CronJob::new(
+            "existing",
+            "agent-1",
+            "prompt",
+            ScheduleKind::Every {
+                every_ms: 60_000,
+                anchor_ms: None,
+            },
+        );
+        job.stamp_current_scope();
+        job
+    })
+    .await;
     let expected = serde_json::to_value(&job).unwrap();
     cron.add_job(job);
     let loops = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
@@ -815,6 +821,9 @@ fn cron_and_loop_survive() {
         serde_json::to_value(cron.jobs()).unwrap(),
         json!([expected])
     );
+    let persisted = &cron.jobs()[0];
+    assert_eq!(persisted.owner_user_id.as_deref(), Some("cron-owner"));
+    assert_eq!(persisted.scope_id.as_deref(), Some("personal:cron-owner"));
     let loops = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
     assert_eq!(loops.read("S").unwrap(), Some(original));
 }

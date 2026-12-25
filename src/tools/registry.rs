@@ -1917,7 +1917,7 @@ impl ToolHandlerRegistry {
         )
     }
 
-    pub(crate) fn register_mcp(
+    pub(crate) fn register_mcp_handler(
         &self,
         descriptor: ToolCapabilityDescriptor,
         handler: Arc<crate::tools::handlers::mcp::McpHandler>,
