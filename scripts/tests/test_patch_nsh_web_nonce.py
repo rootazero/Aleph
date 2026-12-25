@@ -29,7 +29,7 @@ class NshWebNonceTests(unittest.TestCase):
         return index, root, runtime
 
     @unittest.skipUnless(shutil.which("bash") and shutil.which("cargo"), "requires Bash and Cargo")
-    def test_stage_core_from_clean_nsh_010_workspace(self):
+    def test_stage_core_from_clean_nsh_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             scripts = root / "scripts"
@@ -48,8 +48,8 @@ case "$1" in
     check)
         mkdir -p "$workspace/src"
         touch "$workspace/src/lib.rs"
-        printf '[package]\\nname = "panel-web"\\nversion = "0.1.0"\\n' > "$workspace/Cargo.toml" ;;
-    --version) echo 'nsh 0.10.0' ;;
+        printf '[workspace]\\n[package]\\nname = "panel-web"\\nversion = "0.1.0"\\n' > "$workspace/Cargo.toml" ;;
+    --version) echo 'nsh 0.11.0' ;;
     package)
         grep -q 'name = "panel-web"' "$workspace/Cargo.lock"
         mkdir -p "$5"
