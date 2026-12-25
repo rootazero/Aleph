@@ -50,9 +50,13 @@ def verify(server, shell, winlist, out, helper, decision):
                 def press(label):
                     native(helper, "press", pid, label)
 
-                composer = wait("start", "Message", "消息")
-                native(helper, "replace-text", pid, composer, "Approve fixture write")
-                press(wait("send", "Send", "发送"))
+                def send(start, submit, text):
+                    composer = wait(start, "Message", "消息")
+                    native(helper, "replace-text", pid, composer, text)
+                    wait(submit + "-draft", text)
+                    press(wait(submit, "Send", "发送"))
+
+                send("start", "send", "Approve fixture write")
                 opened = wait("request", *ALLOW_ONCE, *WAITING)
                 if opened not in ALLOW_ONCE:
                     press(opened)
@@ -81,8 +85,7 @@ def verify(server, shell, winlist, out, helper, decision):
                     else:
                         raise AssertionError("stale approval was accepted after cancellation")
                     # An interrupted confirmation must not become a standing refusal.
-                    native(helper, "replace-text", pid, wait("again", "Message", "消息"), "Retry fixture write")
-                    press(wait("resend", "Send", "发送"))
+                    send("again", "resend", "Retry fixture write")
                     wait("fresh", *ALLOW_ONCE, *WAITING)
                     fresh = rpc("exec.approvals.pending", {})["pending"]
                     assert len(fresh) == 1 and fresh[0]["record"]["id"] != pending[0]["record"]["id"]
