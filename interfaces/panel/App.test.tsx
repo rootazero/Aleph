@@ -7254,7 +7254,8 @@ test("Skills reconciles changes on the current connection", async () => {
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   writing.resolve({ skill: { ...skill, scope: "standalone" } });
   await change;
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Pump held host replies during the same 20 ms window.
+  await app.wait(20);
   expect(rpcCalls(app, "skills.status")).toBe(2);
   expect(app.shows("Scope: standalone")).toBe(true);
   finishRead({ skills: [{ ...skill, scope: "tool" }], catalog: "ready" });
@@ -14191,7 +14192,7 @@ test("desktop light delivery option order thinking_picker shows session options 
   }
   let retry;
   try {
-    await waitForView("outcome history reload", () => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
+    await app.waitUntil(() => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
     await app.waitUntil(() => app.enabled("Send"));
     expect([app.shows("Mode · Chat"), app.shows("Execution permissions · Auto")]).toEqual([true, true]);
     retry = app.press("Send");
@@ -15036,10 +15037,17 @@ test("inline filter searches Chat across agents and preserves the selected conve
   expect(app.value(filter)).toBe("校准");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.compose(filter, "中文");
   await app.keyboard.press("enter");
   expect(rpcCalls(app, "chat.history")).toBe(0);
+  expect(app.value(filter)).toBe("校准中文");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  await app.clear(filter);
+  await app.type(filter, "校准");
+  await app.compose(filter, "zhongwen");
   await app.compose(filter, "");
   await app.type(filter, "中文");
+  expect(app.value(filter)).toBe("校准中文");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   await app.clear(filter);
   await app.type(filter, " SHARED ");

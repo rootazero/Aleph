@@ -2288,6 +2288,8 @@ export function Chat(props: {
           quit: async () => {
             if (!sdk.quitClient) throw new Error("Disconnect unavailable");
             draft.set("");
+            // Shell checks all drafts before this event's effects have run.
+            rememberComposer(session);
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
               throw failure;
