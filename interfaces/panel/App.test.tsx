@@ -3232,6 +3232,44 @@ test("desktop light floating composer keeps both edges aligned with the assistan
   expectAligned();
 });
 
+test("navigation glass keeps selection while hovering another row", async () => {
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Alpha" }, { key: "s-2", label: "Beta" }] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers }, platform: "macos", width: 1200, height: 815, reducedMotion: true });
+  await app.waitFor("label:Open chat Alpha");
+  await app.press("label:Open chat Alpha");
+  await app.waitFor("Earlier answer");
+  const selected = () => app.viewStyle("id:history-s-1");
+  const other = () => app.viewStyle("id:history-s-2")?.borderColors;
+  const idleBorder = other();
+  const selectedBefore = selected()?.backgroundColor;
+  expect(selectedBefore).toBeDefined();
+  await app.hover("label:Open chat Beta");
+  const hoverBorder = other();
+  expect(hoverBorder).not.toEqual(idleBorder);
+  expect(selected()?.backgroundColor).toBe(selectedBefore);
+  await app.hover("label:Rename Beta");
+  expect(other()).toEqual(hoverBorder);
+  await app.hover("label:Open chat Alpha");
+  expect(selected()?.backgroundColor).toBe(selectedBefore);
+  expect(other()).toEqual(idleBorder);
+  await app.type("label:Search conversations", "Beta");
+  await app.waitUntil(() => !app.shows("label:Open chat Alpha"));
+  await app.clear("label:Search conversations");
+  await app.waitFor("label:Open chat Alpha");
+  expect(other()).toEqual(idleBorder);
+  await app.press("label:Settings");
+  const appearance = "label:Settings page: Appearance";
+  await app.waitFor(appearance);
+  await app.hover("label:Settings page: Overview");
+  const idle = app.viewStyle(appearance)?.borderColors;
+  await app.hover(appearance);
+  expect(app.viewStyle(appearance)?.borderColors).not.toEqual(idle);
+  await app.hover("label:Settings page: Overview");
+  expect(app.viewStyle(appearance)?.borderColors).toEqual(idle);
+});
+
 test("floating chat uses independent glass tools", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
   expect(app.count("id:chat-glass-input")).toBe(1);

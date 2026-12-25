@@ -4,13 +4,15 @@ import type { Translator } from "../i18n";
 // `session_key` intent (Overview's usage queue and subagents do) to show that
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
-import { cleanup, computed, context, effect, keymap, List, signal, Text, token, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, context, effect, keymap, lifecycle, linkedSignal, List, signal, Text, token, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import type { Density } from "../shell/prefs";
 import type { Intent, PanelSdk, SessionRefresh } from "../shell/sdk";
 import {
   EdgeFade, NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
 } from "../ui";
+import { desktopGlass } from "../ui/Glass";
+import { NavigationColumn, navigationHighlight } from "../ui/Surface";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { SessionActivityBadge, type SessionActivity } from "./chat/SessionActivity";
 import { TeamDetails } from "./TeamDetails";
@@ -204,6 +206,8 @@ export function Sessions(props: {
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
   const sidebar = SidebarFocus();
+  const navigation = NavigationColumn();
+  const glass = () => navigation && desktopGlass();
   let stillRequested: (() => boolean) | undefined;
   cleanup(() => { if (stillRequested) props.onFocusHandled?.(); });
   const restoreFocus = () => {
@@ -419,7 +423,7 @@ export function Sessions(props: {
 
   function historyRow(row: () => SessionRow) {
     const key = row().key;
-    const hovered = signal(false);
+    const hovered = linkedSignal(() => { lifecycle(); query(); sidebar?.open(); return false; });
     const focused = signal(false);
     const edit = () => action()?.key === key ? action()?.kind : null;
     const armed = () => edit() === "delete";
@@ -442,13 +446,18 @@ export function Sessions(props: {
     };
     return <View>
       <If when={headings().get(key)}>{day => <Text class="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">{day()}</Text>}</If>
-      <View testID={`history-${key}`} class="relative flex-row items-center rounded-(--radius)" style={{
-        minHeight: navigationRowHeight(props.density?.()), backgroundColor: controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
+      <View testID={`history-${key}`} class={`relative flex-row items-center ${glass()
+        ? navigationHighlight(selected(), hovered() || armed(), actionDisabled() && !armed()) : "rounded-(--radius)"}`} style={{
+        minHeight: navigationRowHeight(props.density?.()),
+        backgroundColor: !glass() && controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
       }} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
         onFocusIn={() => focused.set(true)} onFocusOut={() => {
           focused.set(false);
           if (armed()) cancelAction();
         }}>
+        <If when={glass() && selected()}>
+          <View accessibilityElementsHidden class="pointer-events-none absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-primary" />
+        </If>
         <If when={edit() === "rename"} else={
           <View role="button" ref={node => rowRefs.set(key, node)} onLayout={() => focusRow(key)}
             class={rowActionClass("row")}
