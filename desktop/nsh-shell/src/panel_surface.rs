@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
+use nsh_core::element::host_call;
+use nsh_core::file_dialog::FileDialog;
 use nsh_core::geometry::{Edges, Points};
 use nsh_core::prelude::{native, set_color_scheme, AnyElement, Appearance, IntoElement, Styled};
 use nsh_engine::HostChannel;
@@ -125,13 +127,16 @@ async fn save_panel_export(
     kind: aleph_panel_ui::PanelExport,
     bytes: Vec<u8>,
 ) -> Result<bool, String> {
-    use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
     let binding = host_call(panel_host::artifact_save::BINDING_METHOD, Value::Null)
         .await
         .map_err(|_| "The desktop Panel has stopped")?;
     let binding = binding.as_str().ok_or("The desktop Panel has stopped")?;
     let scope = panel_host::artifact_save::SaveScope::open(binding)?;
-    let Some(path) = pick_save_path(SaveDialog::new().file_name(kind.filename())).await? else {
+    let Some(path) = FileDialog::new()
+        .file_name(kind.filename())
+        .save_file()
+        .await?
+    else {
         return Ok(false);
     };
     scope.save_export(path, bytes).await?;
@@ -143,14 +148,16 @@ async fn save_artifact(
     id: String,
     source: aleph_protocol::artifact::ArtifactSource,
 ) -> Result<bool, String> {
-    use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
-
     let binding = host_call(panel_host::artifact_save::BINDING_METHOD, Value::Null)
         .await
         .map_err(|_| "The desktop Panel has stopped")?;
     let binding = binding.as_str().ok_or("The desktop Panel has stopped")?;
     let save = panel_host::artifact_save::prepare(binding, session_key, id, source).await?;
-    let Some(path) = pick_save_path(SaveDialog::new().file_name(save.filename())).await? else {
+    let Some(path) = FileDialog::new()
+        .file_name(save.filename())
+        .save_file()
+        .await?
+    else {
         return Ok(false);
     };
     save.save(path).await?;
