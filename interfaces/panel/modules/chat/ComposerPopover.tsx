@@ -1,5 +1,5 @@
 import { Text, View, type JSX } from "nsh";
-import { floatingToolClass, PanelAction, PanelPopover } from "../../ui";
+import { chatGlass, floatingToolClass, PanelAction, PanelPopover } from "../../ui";
 import { WorkbenchIcon, type WorkbenchIconName } from "../../shell/WorkbenchIcon";
 
 export type ComposerToolDisplay = "label" | "icon";
@@ -18,7 +18,8 @@ export function ComposerTool(props: {
   const tooltip = () => description() ? `${props.label} · ${description()}` : props.label;
   return <If when={props.display} else={props.children}>
     <PanelAction tone="quiet" icon={iconOnly()} disabled={props.disabled}
-      class={floatingToolClass(iconOnly() ? "icon" : "label")}
+      glass={chatGlass} testID={chatGlass() ? `chat-glass-${props.icon}` : undefined}
+      class={floatingToolClass(iconOnly() ? "icon" : "label", chatGlass())}
       accessibilityLabel={props.label} accessibilityDescription={description()} tooltip={tooltip()}>
       <WorkbenchIcon name={props.icon} color="muted-foreground" />
       <If when={!iconOnly()}>

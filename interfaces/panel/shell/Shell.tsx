@@ -47,7 +47,7 @@ import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./loc
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { SidebarIdentity } from "./SidebarIdentity";
 import { MoreDrawer } from "./MoreDrawer";
-import { bandWorkspace, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
+import { bandWorkspace, chatGlass, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { projectPanelView, localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 import { WorkbenchIcon } from "./WorkbenchIcon";
@@ -1302,6 +1302,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
   watchWindowChrome();
   reportWindowScheme(colorScheme);
+  const titleGlass = () => chatGlass(chatSelected() && !readerMode());
   const sidebarToggleLabel = () => sidebarOpen()
     ? (i18n.t("shell.panel.hide_sidebar")) : (i18n.t("shell.panel.show_sidebar"));
   return (
@@ -1317,10 +1318,12 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           class="flex-1 flex-row text-foreground"
           style={{ backgroundImage: groundGradient() }}
         >
-          <PanelTitleBand rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
+          <PanelTitleBand glass={titleGlass()} rightVisible={(!touchLayout() && !readerMode()) || !!bandWorkspace()}
+            rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
             drag={!bandWorkspace()?.mainHandlesWindowDrag?.()}
             left={<If when={!readerMode()}>
-              <PanelAction tone="quiet" icon accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
+              <PanelAction tone="quiet" icon glass={titleGlass} testID={titleGlass() ? "chat-glass-left" : undefined}
+                class={titleGlass() ? "rounded-full" : undefined} accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
                 expanded={sidebarOpen()} onPress={toggleBandSidebar}>
                 <WorkbenchIcon name="sidebar" />
               </PanelAction>

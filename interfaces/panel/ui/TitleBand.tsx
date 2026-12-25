@@ -1,4 +1,5 @@
 import { computed, effect, platform, signal, Text, token, View, type JSX } from "nsh";
+import { GlassGroup } from "./Glass";
 import { paneBackdrop } from "../shell/prefs";
 import { BAND_EDGE_GAP, bandInset, bandLayout, bandTitle, bandWorkspace, EDGE_FADE_DISTANCE, foldPosition, TITLE_BAND_HEIGHT, windowChrome } from "./titleBandModel";
 
@@ -46,7 +47,7 @@ export function PanelTitleDragMargins(props: { width: number }) {
   </If>;
 }
 
-export function PanelTitleBand(props: { drag?: boolean; rail?: number; pageLeft?: number; left: JSX.Element; right: JSX.Element }) {
+export function PanelTitleBand(props: { glass?: boolean; rightVisible?: boolean; drag?: boolean; rail?: number; pageLeft?: number; left: JSX.Element; right: JSX.Element }) {
   const width = signal(0);
   const leftWidth = signal(0);
   const rightWidth = signal(0);
@@ -85,7 +86,12 @@ export function PanelTitleBand(props: { drag?: boolean; rail?: number; pageLeft?
       <View class="absolute bottom-0 right-0 top-0 flex-row items-center"
         onLayout={({ bounds }) => rightWidth.set(bounds.size.width)}
         style={{ right: layout().right, pointerEvents: "box-none" }}>
-        {props.right}
+        <If when={props.rightVisible !== false}>
+          <GlassGroup enabled={!!props.glass} fallbackColor={null} class="rounded-full"
+            testID={props.glass ? "chat-glass-right" : undefined}>
+            {props.right}
+          </GlassGroup>
+        </If>
       </View>
     </View>
   </If>;

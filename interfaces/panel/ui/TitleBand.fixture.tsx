@@ -15,7 +15,7 @@ function TitleBandFixture() {
     <View class="w-72" testID="title-region">
       <PanelPaneTitle title="这是一个很长的工作区标题 A long workspace title that needs truncation" leftInset={24} rightInset={138} />
     </View>
-    <PanelTitleBand
+    <PanelTitleBand glass rightVisible={rightPresses() === 0}
       left={<PanelAction icon accessibilityLabel="Left button" onPress={() => leftPresses.set(leftPresses() + 1)} />}
       right={<PanelAction class="w-16" accessibilityLabel="Right button" onPress={() => rightPresses.set(rightPresses() + 1)} />}
     />

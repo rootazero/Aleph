@@ -167,6 +167,7 @@ export function claimBandTitle(title: () => string): void {
 }
 
 export type BandWorkspace = {
+  floatingChat?: () => boolean;
   mainHandlesWindowDrag?: () => boolean;
   onMainInsets?: (left: number, right: number) => void;
   onOverlayInsets?: (left: number, right: number) => void;

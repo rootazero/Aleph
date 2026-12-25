@@ -1,5 +1,15 @@
 import { expect, open, test } from "nsh/test";
 
+test("title glass follows its actual controls", async () => {
+  const app = await open("./TitleBand.fixture.tsx", { platform: "macos", width: 1024, height: 480 });
+  expect(app.count("id:chat-glass-right")).toBe(1);
+  await app.press("label:Right button");
+  await app.waitFor("Right presses: 1");
+  expect(app.count("id:chat-glass-right")).toBe(0);
+  await app.press("label:Left button");
+  await app.waitFor("Left presses: 1");
+});
+
 test("PanelTitleBand lets web content receive presses in both cluster gaps", async () => {
   const app = await open("./TitleBand.fixture.tsx", { platform: "web", width: 1024, height: 240 });
   await app.waitFor("Right button");

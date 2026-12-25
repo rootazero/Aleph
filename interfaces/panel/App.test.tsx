@@ -2961,7 +2961,7 @@ for (const page of ["team chat", "thought reader"]) {
 }
 
 function expectComposerActions(app: Awaited<ReturnType<typeof openChat>>, running: boolean) {
-  const capsule = app.layout("id:chat-capsule")!;
+  const capsule = app.layout("id:chat-capsule") ?? app.layout("id:chat-glass-input")!;
   const input = app.layout("label:Message")!;
   const send = app.layout(running ? "label:Stop" : "label:Send")!;
   let edge = input.y + input.height <= send.y ? capsule.x : input.x + input.width;
@@ -3232,11 +3232,60 @@ test("desktop light floating composer keeps both edges aligned with the assistan
   expectAligned();
 });
 
+test("floating chat uses independent glass tools", async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
+  expect(app.count("id:chat-glass-input")).toBe(1);
+  expect(app.count("id:chat-glass-left")).toBe(1);
+  expect(app.count("id:chat-glass-right")).toBe(1);
+  expect(app.count("id:chat-glass-right >> id:panel-workspace-toggle")).toBe(1);
+  expect(app.count("id:chat-glass-right >> label:Alerts")).toBe(1);
+  for (const name of ["attach", "projects", "capabilities", "more"]) {
+    expect(app.count(`id:chat-composer-tools >> id:chat-glass-${name}`)).toBe(1);
+  }
+  expect(app.count("label:Attach files")).toBe(1);
+  await app.press("label:Settings");
+  await app.waitFor("label:Settings page: Appearance");
+  expect(app.count("id:chat-glass-left")).toBe(0);
+  expect(app.count("id:chat-glass-right")).toBe(0);
+  expect(app.count("id:chat-glass-input")).toBe(0);
+});
+
+test("chat glass material follows appearance without replacing input", async () => {
+  let revision = 1;
+  let translucency = "frosted";
+  const host = { ...chatGateway().handlers, "aleph.appearance": () => ({
+    target: "desktop", revision, canEditTui: true, watching: true, appearance: { translucency },
+  }) };
+  const app = await openChat(host, { platform: "macos", width: 1200 });
+  await app.waitFor("id:chat-glass-input");
+  await app.type("label:Message", "保留");
+  await app.compose("label:Message", "zhongwen");
+  for (const mode of ["solid", "clear"]) {
+    translucency = mode;
+    revision++;
+    await app.host.send("aleph.appearance.changed", { target: "desktop" });
+    const active = mode === "solid" ? 0 : 1;
+    await app.waitUntil(() => app.count("id:chat-glass-input") === active);
+    expect(app.count("id:chat-glass-left")).toBe(active);
+    expect(app.count("id:chat-glass-right")).toBe(active);
+    expect(app.count("label:Message")).toBe(1);
+  }
+  await app.keyboard.press("enter");
+  expect(app.value("label:Message")).toBe("保留zhongwen");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("保留zhongwen");
+});
+
 test("desktop light floating composer aligns with the transcript and reflows selected Chinese text", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "windows", width: 1200, height: 815, reducedMotion: true });
   const capsule = () => app.layout("id:chat-capsule")!;
   const tools = app.layout("id:chat-composer-tools")!;
   expect(app.count("id:chat-capsule")).toBe(1);
+  expect(app.count("id:chat-glass-attach")).toBe(0);
+  expect(app.count("id:chat-glass-left")).toBe(0);
+  expect(app.count("id:chat-glass-right")).toBe(0);
   expect(capsule().height).toBe(56);
   expect(Math.abs(capsule().width - 758.4)).toBeLessThan(2);
   expect(Math.abs(capsule().x - app.layout("text:Earlier answer")!.x)).toBeLessThan(1);
@@ -3333,7 +3382,7 @@ test("desktop light floating composer ignores old appearance flags and keeps sen
   await app.press("label:Open workspace");
   await app.type("label:Message", "Still editable");
   const input = app.layout("label:Message")!;
-  const capsule = app.layout("id:chat-capsule")!;
+  const capsule = app.layout("id:chat-capsule") ?? app.layout("id:chat-glass-input")!;
   const send = app.layout("label:Send")!;
   const tools = app.layout("id:chat-composer-tools")!;
   expect(tools.height).toBeLessThan(40);
@@ -3399,7 +3448,7 @@ test("desktop light floating composer keeps the draft when voice is unavailable 
   await app.waitFor("Voice service is unavailable");
   await app.keyboard.press("escape");
   await app.compose("label:Message", "");
-  expect(app.layout("id:chat-capsule")!.height).toBe(56);
+  expect((app.layout("id:chat-capsule") ?? app.layout("id:chat-glass-input"))!.height).toBe(56);
   expect(app.value("label:Message")).toBe("原文");
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });

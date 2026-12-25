@@ -4,8 +4,8 @@ import { Button, type ButtonProps } from "nsh/base";
 interface MaterialProps {
   /** Defaults to native glass on macOS. Turn off for opaque surfaces. */
   enabled?: boolean;
-  /** Background when the host requests an opaque surface. */
-  fallbackColor?: string;
+  /** Background when disabled. Pass null to keep a host-provided background. */
+  fallbackColor?: string | null;
 }
 
 export type SurfaceProps = ViewProps & MaterialProps;
@@ -23,7 +23,7 @@ export function glassStyle(enabled: boolean, interactive: boolean, reduced: bool
 function material(props: MaterialProps, interactive: boolean): ViewStyle {
   const enabled = props.enabled ?? platform.os === "macos";
   const style = glassStyle(enabled, interactive, reduceMotion());
-  if (!enabled) style.backgroundColor = props.fallbackColor ?? (colorScheme() === "dark" ? "#292a30" : "#ffffff");
+  if (!enabled && props.fallbackColor !== null) style.backgroundColor = props.fallbackColor ?? (colorScheme() === "dark" ? "#292a30" : "#ffffff");
   return style;
 }
 

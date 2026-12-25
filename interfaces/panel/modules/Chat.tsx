@@ -9,7 +9,7 @@ import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, p
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
-import { EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
+import { chatGlass, EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
@@ -2428,6 +2428,7 @@ export function Chat(props: {
 
   const windowTop = () => !!props.desktop && !props.desktop.belowHeader();
   const fullTranscript = () => !!props.desktop && !touchLayout() && !roomProjectId() && !fullscreen();
+  const glass = () => chatGlass(fullTranscript());
   const transcriptAtWindowTop = () => fullTranscript() && windowTop();
   const paneWidth = signal(0);
   const paneHeight = signal(0);
@@ -2872,8 +2873,8 @@ export function Chat(props: {
       conversationActionsOpen.set(open);
       confirmingClear.set(false);
     }} trigger={
-      <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
-        accessibilityLabel={props.t("chat.panel.conversation_actions")}>
+      <PanelAction tone="quiet" icon class={composerToolbarIconClass()} glass={glass}
+        testID={glass() ? "chat-glass-more" : undefined} accessibilityLabel={props.t("chat.panel.conversation_actions")}>
         <WorkbenchIcon name="more" color="muted-foreground" />
       </PanelAction>
     }>
@@ -2906,7 +2907,8 @@ export function Chat(props: {
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} t={props.t} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
-  const attach = () => <PanelAction tone="quiet" icon class={fullTranscript() ? floatingToolClass("attachment") : composerToolbarIconClass()}
+  const attach = () => <PanelAction tone="quiet" icon glass={glass} testID={glass() ? "chat-glass-attach" : undefined}
+    class={fullTranscript() ? floatingToolClass("attachment", glass()) : composerToolbarIconClass()}
     disabled={savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={props.t("chat.panel.attach_files")} onPress={() => void attachments.choose()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
@@ -3145,7 +3147,7 @@ export function Chat(props: {
       <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
         windowTop={windowTop()}
         band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, buttonRef: workspaceButtonRef,
-          mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
+          floatingChat: fullTranscript, mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
         preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} t={props.t} main={
       <PanelBleed enabled={transcriptAtWindowTop()}>
       <View onLayout={({ bounds }) => { paneWidth.set(bounds.size.width); paneHeight.set(bounds.size.height); }}
@@ -3272,7 +3274,7 @@ export function Chat(props: {
             </If>
           </If>
         </If>
-        <If when={fullTranscript() && historyReady() && !loading() && !showHero()}>
+        <If when={fullTranscript() && !glass() && historyReady() && !loading() && !showHero()}>
           <EdgeFade edge="bottom" height={dockHeight() + 64} color={edgeColor()} />
         </If>
         <If when={transcriptAtWindowTop()}>

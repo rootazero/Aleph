@@ -1,5 +1,6 @@
 import { Text } from "nsh";
 import { Button, type ButtonProps } from "nsh/base";
+import { GlassButton } from "./Glass";
 import { springTransition } from "./motion";
 import { touchLayout } from "./Surface";
 
@@ -37,6 +38,7 @@ export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "access
   "accessibilityState" | "busy" | "children" | "class" | "disabled" | "expanded" | "onPress" | "ref" |
   "selected" | "testID" | "tooltip"> & {
   tone?: PanelActionTone;
+  glass?: () => boolean;
   /** The button's text, drawn in its tone's colour; or pass children. */
   label?: string;
   /** A square button holding one glyph (pass it as children, and a label). */
@@ -52,18 +54,20 @@ export function rowActionClass(target: "row" | "icon") {
   return `${geometry} rounded-(--radius) border border-transparent ${FOCUS}`;
 }
 
-export function floatingToolClass(display: "attachment" | "icon" | "label") {
+export function floatingToolClass(display: "attachment" | "icon" | "label", glass = false) {
   const geometry = display === "attachment" ? "size-8" : display === "icon" ? "size-7" : "min-h-8 max-w-48 flex-row gap-1 px-2";
-  return `self-center shrink-0 rounded-full border-border bg-(--float) ${geometry}`;
+  return `self-center shrink-0 rounded-full ${glass ? "" : "border-border bg-(--float)"} ${geometry}`;
 }
 
 export function PanelAction(props: ActionProps) {
   const tone = () => props.tone ?? "neutral";
-  return <Button class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
+  const Action = props.glass === undefined ? Button : (button: ButtonProps) =>
+    <GlassButton {...button} enabled={props.glass?.()} fallbackColor={null} />;
+  return <Action class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
     accessibilityDescription={props.accessibilityDescription} accessibilityHint={props.accessibilityHint}
     accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityState={props.accessibilityState}
     busy={props.busy} disabled={props.disabled} expanded={props.expanded} onPress={props.onPress}
     ref={props.ref} selected={props.selected} testID={props.testID} tooltip={props.tooltip}>
     {props.label === undefined ? props.children : <Text class={`text-sm ${TONE_TEXT[tone()]}`}>{props.label}</Text>}
-  </Button>;
+  </Action>;
 }
