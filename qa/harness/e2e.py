@@ -5,10 +5,13 @@ mode, scenario and cache group, then paired by ``pair_id`` so that only
 like-for-like attempts are compared. The scorer reports success rate, paired
 quantiles and an equal-weight speedup; a speedup is withheld whenever the
 comparison is not sound (missing pair, a scenario without a successful pair, or
-a lower candidate success rate).
+a lower candidate success rate). The same gates apply to the overall result,
+to every mode and cache breakdown and to each scenario group, so no section of
+the report can claim a speedup another section refuses.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import platform
@@ -23,9 +26,11 @@ ROW_FIELDS = REQUIRED_FIELDS + (
     "cost_source", "cost_usd", "peak_rss_bytes", "db_bytes", "wal_bytes",
     "index_bytes", "log_bytes")
 COST_SOURCES = ("billed", "list_price", "unknown")
+KNOWN_COST_SOURCES = ("billed", "list_price")
 SUCCESS = "succeeded"
 SEED = 20251225
 RESAMPLES = 2000
+VERSION_ROLES = ("historical", "baseline", "current", "candidate")
 
 
 def new_row(version, scenario, mode, cache, pair_id, status, duration_ms, **metrics):
@@ -69,21 +74,44 @@ def _validate(rows):
         missing = [field for field in REQUIRED_FIELDS if field not in row]
         if missing:
             raise ValueError(f"row {index} misses fields: {', '.join(missing)}")
-        if not isinstance(row["duration_ms"], (int, float)):
+        duration = row["duration_ms"]
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
             raise ValueError(f"row {index} has non-numeric duration_ms")
+        if not math.isfinite(duration):
+            raise ValueError(f"row {index} has non-finite duration_ms")
+        if duration < 0:
+            raise ValueError(f"row {index} has negative duration_ms")
         if row.get("cost_source", "unknown") not in COST_SOURCES:
             raise ValueError(f"row {index} has unknown cost_source {row.get('cost_source')!r}")
+    _reject_duplicate_pairs(rows)
 
 
-def _pick_versions(rows, baseline=None):
-    """Return the (baseline, candidate) labels used for the paired comparison."""
+def _pair_identity(row):
+    """Identity of one paired attempt slot: one version, one pair, one group."""
+    return (row["version"], row["mode"], row["scenario"], row["cache"], row["pair_id"])
+
+
+def _reject_duplicate_pairs(rows):
+    """Reject two rows claiming the same version and pair slot."""
+    seen = {}
+    for index, row in enumerate(rows):
+        identity = _pair_identity(row)
+        if identity in seen:
+            raise ValueError(f"row {index} duplicates pair {row['pair_id']!r} of version "
+                             f"{row['version']!r} already used by row {seen[identity]}")
+        seen[identity] = index
+
+
+def _ordered_versions(rows):
+    """Version labels ordered by role, oldest role first."""
     versions = sorted({row["version"] for row in rows})
-    if len(versions) != 2:
-        raise ValueError(f"expected exactly two versions, got {versions}")
-    if baseline is not None:
-        if baseline not in versions:
-            raise ValueError(f"unknown baseline version {baseline}, have {versions}")
-        return baseline, next(version for version in versions if version != baseline)
+    return sorted(versions, key=lambda version: (VERSION_ROLES.index(version)
+                                                  if version in VERSION_ROLES
+                                                  else len(VERSION_ROLES), version))
+
+
+def _default_pair(versions):
+    """Preferred (baseline, candidate) labels for a two-version set."""
     if "baseline" in versions and "candidate" in versions:
         return "baseline", "candidate"
     if "candidate" in versions:
@@ -91,6 +119,34 @@ def _pick_versions(rows, baseline=None):
     if "historical" in versions:
         return "historical", next(version for version in versions if version != "historical")
     return versions[0], versions[1]
+
+
+def _pick_versions(rows, baseline=None, candidate=None):
+    """Return the (baseline, candidate) labels used for the paired comparison."""
+    versions = _ordered_versions(rows)
+    if candidate is not None:
+        if candidate not in versions:
+            raise ValueError(f"unknown candidate version {candidate}, have {versions}")
+        others = [version for version in versions if version != candidate]
+        if not others:
+            raise ValueError(f"need two versions to compare, have {versions}")
+        if baseline is None:
+            # The role just before the candidate is its direct predecessor.
+            baseline = others[-1]
+        elif baseline not in versions:
+            raise ValueError(f"unknown baseline version {baseline}, have {versions}")
+        return baseline, candidate
+    if baseline is not None:
+        if baseline not in versions:
+            raise ValueError(f"unknown baseline version {baseline}, have {versions}")
+        others = [version for version in versions if version != baseline]
+        if not others:
+            raise ValueError(f"need two versions to compare, have {versions}")
+        return baseline, others[0]
+    if len(versions) != 2:
+        raise ValueError(f"expected exactly two versions, got {versions}; name a "
+                         "candidate version or score every pair")
+    return _default_pair(versions)
 
 
 def _pair_group(rows, baseline, candidate):
@@ -105,18 +161,62 @@ def _pair_group(rows, baseline, candidate):
     return pairs, complete, successful
 
 
-RAW_SUM_FIELDS = ("input_tokens", "output_tokens", "cached_tokens", "cost_usd",
+RAW_SUM_FIELDS = ("input_tokens", "output_tokens", "cached_tokens",
                   "db_bytes", "wal_bytes", "index_bytes", "log_bytes")
 RAW_MAX_FIELDS = ("peak_rss_bytes",)
+
+
+def _cost_metrics(rows):
+    """Fee totals; rows with an unknown fee source make the total unusable."""
+    by_source = {}
+    for row in rows:
+        source = row.get("cost_source", "unknown")
+        amount = row.get("cost_usd") or 0.0
+        by_source[source] = by_source.get(source, 0.0) + float(amount)
+    known = sum(amount for source, amount in by_source.items()
+                if source in KNOWN_COST_SOURCES)
+    unknown_rows = sum(1 for row in rows if row.get("cost_source", "unknown") == "unknown")
+    return dict(cost_usd=None if unknown_rows else known,
+                known_cost_usd=known,
+                unknown_cost_attempts=unknown_rows,
+                cost_sources=sorted(by_source),
+                cost_usd_by_source=by_source)
 
 
 def _raw_metrics(rows):
     totals = {field: sum(row.get(field, 0) for row in rows) for field in RAW_SUM_FIELDS}
     totals.update({field: max((row.get(field, 0) for row in rows), default=0)
                     for field in RAW_MAX_FIELDS})
-    totals["cost_sources"] = sorted({row.get("cost_source", "unknown") for row in rows})
+    totals.update(_cost_metrics(rows))
     totals["retries"] = sum(row.get("retries", 0) for row in rows)
     return totals
+
+
+def _version_summary(rows, version):
+    """Cost and duration totals for one version, failures included."""
+    subset = [row for row in rows if row["version"] == version]
+    successes = [row for row in subset if _status_ok(row)]
+    failures = [row for row in subset if not _status_ok(row)]
+    cost = _cost_metrics(subset)
+    total_duration = sum(row["duration_ms"] for row in subset)
+    return dict(
+        attempts=len(subset),
+        successes=len(successes),
+        failures=len(failures),
+        success_rate=(len(successes) / len(subset)) if subset else None,
+        total_duration_ms=total_duration,
+        success_duration_ms=sum(row["duration_ms"] for row in successes),
+        failure_duration_ms=sum(row["duration_ms"] for row in failures),
+        duration_p50_ms=quantile([row["duration_ms"] for row in successes], 50),
+        duration_p95_ms=quantile([row["duration_ms"] for row in successes], 95),
+        duration_per_success_ms=(total_duration / len(successes)) if successes else None,
+        cost_usd=cost["cost_usd"],
+        known_cost_usd=cost["known_cost_usd"],
+        unknown_cost_attempts=cost["unknown_cost_attempts"],
+        cost_sources=cost["cost_sources"],
+        cost_per_success_usd=(cost["cost_usd"] / len(successes)
+                              if cost["cost_usd"] is not None and successes else None),
+    )
 
 
 def _group_summary(rows, baseline, candidate):
@@ -145,32 +245,33 @@ def _group_summary(rows, baseline, candidate):
         median_candidate_ms=median_cand,
         paired_diff_ms=dict(p50=quantile(diffs, 50), p95=quantile(diffs, 95)),
         speedup=ratio,
+        unsound=[],
+        total_duration_ms=sum(row["duration_ms"] for row in rows),
+        failure_duration_ms=sum(row["duration_ms"] for row in rows if not _status_ok(row)),
+        per_version=_version_summaries(rows),
         raw=_raw_metrics(rows),
     ), successful
 
 
-def _subset_summary(rows, baseline, candidate):
+def _version_summaries(rows):
+    return {version: _version_summary(rows, version)
+            for version in _ordered_versions(rows)}
+
+
+def _subset_groups(rows):
+    """Split rows into the mode/scenario/cache groups used for pairing."""
     groups = {}
     for row in rows:
         groups.setdefault(_group_key(row), []).append(row)
+    return groups
+
+
+def _subset_summary(rows, baseline, candidate):
     per_group = {}
-    for key, group_rows in sorted(groups.items()):
+    for key, group_rows in sorted(_subset_groups(rows).items()):
         summary, _ = _group_summary(group_rows, baseline, candidate)
         per_group[key] = summary
     return per_group
-
-
-def _breakdown(rows, baseline, candidate):
-    """Per-key breakdown; the speedup follows the same soundness rule."""
-    groups = _subset_summary(rows, baseline, candidate)
-    base_rate = successes_of(rows, baseline)
-    cand_rate = successes_of(rows, candidate)
-    speedup = None
-    if base_rate is not None and cand_rate is not None and cand_rate >= base_rate:
-        speedup = _sound_speedup(groups)
-    return dict(speedup=speedup, groups=groups,
-                success_rate=(sum(1 for row in rows if _status_ok(row)) / len(rows)
-                              if rows else None))
 
 
 def _equal_weight_speedup(per_group):
@@ -197,11 +298,51 @@ def _equal_weight_difference(per_group):
     return base - cand
 
 
-def _sound_speedup(per_group):
-    """Speedup only when every scenario in the group has a successful pair."""
-    if any(not summary["successful_pairs"] for summary in per_group.values()):
-        return None
-    return _equal_weight_speedup(per_group)
+def _assess(rows, baseline, candidate, per_group):
+    """Soundness gates shared by the overall report, the breakdowns and groups.
+
+    Returns the speedup allowed by the gates, the reasons it is withheld and
+    the pair identifiers that never got both versions.
+    """
+    unsound = []
+    missing_pairs = sorted({pair for summary in per_group.values()
+                            for pair in summary["missing_pairs"]})
+    if missing_pairs:
+        unsound.append("missing_pairs")
+    for key in sorted(per_group):
+        if not per_group[key]["successful_pairs"]:
+            unsound.append(f"no_successful_pair:{key}")
+    base_rate = successes_of(rows, baseline)
+    cand_rate = successes_of(rows, candidate)
+    if base_rate is not None and cand_rate is not None and cand_rate < base_rate:
+        unsound.append("success_rate_dropped")
+    speedup = None
+    if not unsound:
+        speedup = _equal_weight_speedup(per_group)
+    return speedup, unsound, missing_pairs
+
+
+def _gate(groups, per_group, rows, baseline, candidate):
+    """Apply the shared gates to each group and to the level as a whole."""
+    for key in sorted(per_group):
+        _, group_unsound, _ = _assess(groups[key], baseline, candidate,
+                                      {key: per_group[key]})
+        per_group[key]["unsound"] = group_unsound
+        if group_unsound:
+            per_group[key]["speedup"] = None
+    return _assess(rows, baseline, candidate, per_group)
+
+
+def _breakdown(rows, baseline, candidate):
+    """Per-key breakdown; the same soundness gates apply as at the top level."""
+    groups = _subset_groups(rows)
+    per_group = _subset_summary(rows, baseline, candidate)
+    speedup, unsound, missing_pairs = _gate(groups, per_group, rows, baseline, candidate)
+    return dict(speedup=speedup, unsound=unsound, missing_pairs=missing_pairs,
+                groups=per_group,
+                success_rate=(sum(1 for row in rows if _status_ok(row)) / len(rows)
+                              if rows else None),
+                per_version=_version_summaries(rows))
 
 
 def _resample_draws(groups, seed, resamples):
@@ -247,52 +388,46 @@ def bootstrap_difference(groups, seed=SEED, resamples=RESAMPLES):
     return (quantile(differences, 2.5), quantile(differences, 97.5))
 
 
-def summarize(rows, baseline=None):
+def _empty_summary(baseline=None, candidate=None):
+    return dict(baseline=baseline, candidate=candidate, attempts=0, successes=0,
+                failures=0, success_rate=None, speedup=None, speedup_ci95=None,
+                duration_difference_ms=None, duration_difference_ci95=None,
+                unsound=["no_rows"], scenarios={}, by_mode={}, by_cache={},
+                missing_pairs=[], per_version={}, success_rate_by_version={},
+                total_duration_ms=0, failure_duration_ms=0)
+
+
+def summarize(rows, baseline=None, candidate=None):
     """Summarize paired attempts grouped by mode, scenario and cache group."""
     rows = list(rows)
     _validate(rows)
-    baseline, candidate = _pick_versions(rows, baseline)
+    if not rows:
+        return _empty_summary(baseline, candidate)
+    baseline, candidate = _pick_versions(rows, baseline, candidate)
+    rows = [row for row in rows if row["version"] in (baseline, candidate)]
+    groups = _subset_groups(rows)
     per_group = _subset_summary(rows, baseline, candidate)
-    if not per_group:
-        return dict(baseline=baseline, candidate=candidate, attempts=0, successes=0,
-                    failures=0, success_rate=None, speedup=None, speedup_ci95=None,
-                    duration_difference_ms=None, duration_difference_ci95=None,
-                    scenarios={}, by_mode={}, by_cache={}, missing_pairs=[])
+    speedup, unsound, missing_pairs = _gate(groups, per_group, rows, baseline, candidate)
 
     attempts = len(rows)
     successes = sum(1 for row in rows if _status_ok(row))
-    base_rate = successes_of(rows, baseline)
-    cand_rate = successes_of(rows, candidate)
-    missing_pairs = sorted({pair for summary in per_group.values()
-                            for pair in summary["missing_pairs"]})
-
-    speedup = None
-    ci = None
     difference = None
     difference_ci = None
-    unsound = []
-    if missing_pairs:
-        unsound.append("missing_pairs")
-    for key, summary in per_group.items():
-        if not summary["successful_pairs"]:
-            unsound.append(f"no_successful_pair:{key}")
-    if base_rate is not None and cand_rate is not None and cand_rate < base_rate:
-        unsound.append("success_rate_dropped")
-    if not unsound:
-        speedup = _equal_weight_speedup(per_group)
-        groups = []
-        for key in sorted(per_group):
-            group_rows = [row for row in rows if _group_key(row) == key]
-            _, _, successful = _pair_group(group_rows, baseline, candidate)
-            groups.append(([value[baseline]["duration_ms"] for value in successful.values()],
-                           [value[candidate]["duration_ms"] for value in successful.values()]))
-        if speedup is not None:
-            difference = _equal_weight_difference(per_group)
-        interval = bootstrap_speedup(groups)
-        if interval is not None and speedup is not None:
+    ci = None
+    if speedup is not None:
+        paired_groups = []
+        for key in sorted(groups):
+            _, _, successful = _pair_group(groups[key], baseline, candidate)
+            paired_groups.append(([value[baseline]["duration_ms"]
+                                   for value in successful.values()],
+                                  [value[candidate]["duration_ms"]
+                                   for value in successful.values()]))
+        difference = _equal_weight_difference(per_group)
+        interval = bootstrap_speedup(paired_groups)
+        if interval is not None:
             low, high = interval
             ci = (min(low, speedup), max(high, speedup))
-        diff_interval = bootstrap_difference(groups)
+        diff_interval = bootstrap_difference(paired_groups)
         if diff_interval is not None:
             difference_ci = diff_interval
 
@@ -305,14 +440,32 @@ def summarize(rows, baseline=None):
         subset = [row for row in rows if row["cache"] == cache]
         by_cache[cache] = _breakdown(subset, baseline, candidate)
 
+    per_version = _version_summaries(rows)
     return dict(baseline=baseline, candidate=candidate, attempts=attempts,
                 successes=successes, failures=attempts - successes,
                 success_rate=successes / attempts if attempts else None,
                 speedup=speedup, speedup_ci95=ci,
                 duration_difference_ms=difference, duration_difference_ci95=difference_ci,
                 unsound=unsound,
+                total_duration_ms=sum(row["duration_ms"] for row in rows),
+                failure_duration_ms=sum(row["duration_ms"] for row in rows
+                                        if not _status_ok(row)),
+                success_rate_by_version={version: summary["success_rate"]
+                                         for version, summary in per_version.items()},
+                per_version=per_version,
                 scenarios=per_group, by_mode=by_mode, by_cache=by_cache,
                 missing_pairs=missing_pairs)
+
+
+def summarize_all(rows):
+    """Score every version pair present, so three versions compare pairwise."""
+    rows = list(rows)
+    _validate(rows)
+    versions = _ordered_versions(rows)
+    comparisons = {}
+    for base, cand in itertools.combinations(versions, 2):
+        comparisons[f"{base}->{cand}"] = summarize(rows, baseline=base, candidate=cand)
+    return dict(versions=versions, comparisons=comparisons)
 
 
 def successes_of(rows, version):
@@ -378,10 +531,23 @@ def main():
     parser.add_argument("--out", type=Path, help="optional summary output path")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--baseline", help="baseline version label (default: inferred)")
+    parser.add_argument("--candidate", help="candidate version label (default: inferred)")
+    parser.add_argument("--pairwise", action="store_true",
+                        help="score every version pair present in the rows")
     args = parser.parse_args()
-    summary = summarize(load_rows(args.rows), baseline=args.baseline)
-    summary["environment"] = record_environment(args.root)
-    text = json.dumps(summary, ensure_ascii=False, indent=2)
+    try:
+        rows = load_rows(args.rows)
+        versions = _ordered_versions(rows)
+        if args.pairwise or (len(versions) > 2 and args.candidate is None):
+            if args.candidate is not None:
+                parser.error("--candidate cannot be combined with --pairwise")
+            report = summarize_all(rows)
+        else:
+            report = summarize(rows, baseline=args.baseline, candidate=args.candidate)
+    except ValueError as error:
+        parser.error(str(error))
+    report["environment"] = record_environment(args.root)
+    text = json.dumps(report, ensure_ascii=False, indent=2)
     print(text)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,7 @@
 """Unit tests for the paired end-to-end scorer."""
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,6 +91,29 @@ class SummarizeTest(unittest.TestCase):
         result = e2e.summarize(rows)
         self.assertIsNone(result["by_mode"]["replay"]["speedup"])
 
+    def test_breakdown_withholds_speedup_when_a_pair_is_missing(self):
+        rows = [row("baseline", 1000.0, mode="replay", cache="warm"),
+                row("candidate", 500.0, mode="replay", cache="warm"),
+                row("baseline", 1000.0, mode="replay", cache="warm", pair_id="p2")]
+        result = e2e.summarize(rows)
+        self.assertIsNone(result["speedup"])
+        self.assertIn("missing_pairs", result["unsound"])
+        self.assertIsNone(result["by_mode"]["replay"]["speedup"])
+        self.assertIsNone(result["by_cache"]["warm"]["speedup"])
+        self.assertIn("missing_pairs", result["by_mode"]["replay"]["unsound"])
+        self.assertIsNone(result["scenarios"]["replay/read_write/warm"]["speedup"])
+
+    def test_breakdown_withholds_speedup_when_success_rate_drops(self):
+        rows = [row("baseline", 1000.0, mode="replay", cache="warm"),
+                row("candidate", 500.0, mode="replay", cache="warm"),
+                row("baseline", 900.0, mode="replay", cache="warm", pair_id="p2"),
+                row("candidate", 700.0, mode="replay", cache="warm", pair_id="p2",
+                    status="failed")]
+        result = e2e.summarize(rows)
+        self.assertIn("success_rate_dropped", result["unsound"])
+        self.assertIn("success_rate_dropped", result["by_mode"]["replay"]["unsound"])
+        self.assertIsNone(result["scenarios"]["replay/read_write/warm"]["speedup"])
+
     def test_rejects_incomplete_row(self):
         broken = row("baseline", 1000.0)
         del broken["pair_id"]
@@ -98,6 +123,20 @@ class SummarizeTest(unittest.TestCase):
     def test_rejects_single_version(self):
         with self.assertRaises(ValueError):
             e2e.summarize([row("baseline", 1000.0)])
+
+    def test_rejects_duplicate_pair_for_one_version(self):
+        rows = [row("baseline", 1000.0), row("baseline", 900.0),
+                row("candidate", 500.0)]
+        with self.assertRaises(ValueError):
+            e2e.summarize(rows)
+
+    def test_rejects_negative_duration(self):
+        with self.assertRaises(ValueError):
+            e2e.summarize([row("baseline", -1.0), row("candidate", 500.0)])
+
+    def test_rejects_non_finite_duration(self):
+        with self.assertRaises(ValueError):
+            e2e.summarize([row("baseline", float("nan")), row("candidate", 500.0)])
 
     def test_historical_current_labels(self):
         result = e2e.summarize([row("historical", 1000.0), row("current", 500.0)])
@@ -117,13 +156,100 @@ class SummarizeTest(unittest.TestCase):
             e2e.summarize([broken])
 
     def test_raw_metrics_are_kept(self):
-        rows = [row("baseline", 1000.0, cost_usd=0.25, input_tokens=100),
-                row("candidate", 500.0, cost_usd=0.10, input_tokens=80)]
+        rows = [row("baseline", 1000.0, cost_source="billed", cost_usd=0.25,
+                    input_tokens=100),
+                row("candidate", 500.0, cost_source="billed", cost_usd=0.10,
+                    input_tokens=80)]
         result = e2e.summarize(rows)
         raw = result["scenarios"]["replay/read_write/warm"]["raw"]
         self.assertAlmostEqual(raw["cost_usd"], 0.35, places=6)
         self.assertEqual(raw["input_tokens"], 180)
-        self.assertEqual(raw["cost_sources"], ["unknown"])
+        self.assertEqual(raw["cost_sources"], ["billed"])
+
+
+class PerVersionReportTest(unittest.TestCase):
+    def test_reports_costs_and_durations_per_version_including_failures(self):
+        rows = [row("baseline", 1000.0, cost_source="billed", cost_usd=0.10),
+                row("baseline", 500.0, status="failed", pair_id="p2",
+                    cost_source="billed", cost_usd=0.05),
+                row("candidate", 400.0, cost_source="billed", cost_usd=0.02)]
+        result = e2e.summarize(rows)
+        base = result["per_version"]["baseline"]
+        self.assertEqual(base["attempts"], 2)
+        self.assertEqual(base["successes"], 1)
+        self.assertEqual(base["failures"], 1)
+        self.assertEqual(base["success_rate"], 0.5)
+        self.assertEqual(base["total_duration_ms"], 1500.0)
+        self.assertEqual(base["failure_duration_ms"], 500.0)
+        self.assertAlmostEqual(base["cost_usd"], 0.15, places=6)
+        self.assertAlmostEqual(base["duration_per_success_ms"], 1500.0, places=6)
+        self.assertAlmostEqual(base["cost_per_success_usd"], 0.15, places=6)
+        self.assertEqual(result["success_rate_by_version"]["baseline"], 0.5)
+        self.assertEqual(result["success_rate_by_version"]["candidate"], 1.0)
+
+    def test_unknown_fee_reports_null_cost(self):
+        rows = [row("baseline", 1000.0, cost_usd=0.10),
+                row("candidate", 500.0, cost_source="billed", cost_usd=0.02)]
+        result = e2e.summarize(rows)
+        base = result["per_version"]["baseline"]
+        self.assertIsNone(base["cost_usd"])
+        self.assertIsNone(base["cost_per_success_usd"])
+        self.assertEqual(base["unknown_cost_attempts"], 1)
+        self.assertEqual(base["cost_sources"], ["unknown"])
+        self.assertAlmostEqual(result["per_version"]["candidate"]["cost_usd"], 0.02,
+                               places=6)
+
+    def test_zero_success_marks_cost_per_success_unavailable(self):
+        rows = [row("baseline", 1000.0, status="failed"),
+                row("candidate", 500.0, cost_source="billed", cost_usd=0.02)]
+        result = e2e.summarize(rows)
+        base = result["per_version"]["baseline"]
+        self.assertIsNone(base["duration_per_success_ms"])
+        self.assertIsNone(base["cost_per_success_usd"])
+
+
+class ThreeVersionTest(unittest.TestCase):
+    def _rows(self):
+        rows = []
+        for index, (base, current, cand) in enumerate([(1000, 800, 400),
+                                                        (1200, 900, 500)]):
+            rows.append(row("historical", base, pair_id=f"p{index}"))
+            rows.append(row("current", current, pair_id=f"p{index}"))
+            rows.append(row("candidate", cand, pair_id=f"p{index}"))
+        return rows
+
+    def test_three_versions_need_a_selected_candidate(self):
+        with self.assertRaises(ValueError) as caught:
+            e2e.summarize(self._rows())
+        self.assertIn("candidate", str(caught.exception))
+
+    def test_selected_candidate_compares_two_versions(self):
+        result = e2e.summarize(self._rows(), candidate="candidate")
+        self.assertEqual(result["baseline"], "current")
+        self.assertEqual(result["candidate"], "candidate")
+        self.assertAlmostEqual(result["speedup"], 850.0 / 450.0, places=6)
+
+    def test_pairwise_scores_every_version_pair(self):
+        report = e2e.summarize_all(self._rows())
+        self.assertEqual(report["versions"], ["historical", "current", "candidate"])
+        self.assertEqual(sorted(report["comparisons"]),
+                         ["current->candidate", "historical->candidate",
+                          "historical->current"])
+        historical = report["comparisons"]["historical->current"]
+        self.assertAlmostEqual(historical["speedup"], 1100.0 / 850.0, places=6)
+        self.assertEqual(historical["unsound"], [])
+
+    def test_cli_reports_pairwise_for_three_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rows.jsonl"
+            path.write_text("".join(json.dumps(item) + "\n" for item in self._rows()))
+            out = Path(tmp) / "summary.json"
+            subprocess.run([sys.executable, str(Path(e2e.__file__)), "--rows", str(path),
+                            "--out", str(out)], check=True, capture_output=True, text=True)
+            report = json.loads(out.read_text())
+        self.assertEqual(report["versions"], ["historical", "current", "candidate"])
+        self.assertEqual(len(report["comparisons"]), 3)
+        self.assertIn("environment", report)
 
 
 class RowFormatTest(unittest.TestCase):
