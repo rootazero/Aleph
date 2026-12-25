@@ -25,7 +25,7 @@ nsh run --target android example/Mobile.tsx
 nsh package --target android example/Mobile.tsx
 ```
 
-移动入口已构建出脚本。APK、真机材质、触摸、旋转、软键盘、返回手势与前后台恢复仍需设备验证。请分别检查硬件加速的 API 33 以上设备及 API 32 以下设备。
+移动入口已构建出脚本。无界面测试覆盖 320 至 820 点宽的模拟视口、1.0 至 1.6 倍字号、安全区、旋转和键盘高度变化。横屏键盘占用空间较大时，先收起透镜和工具，保留编辑器与草稿。APK、真机材质、触摸、旋转、软键盘、返回手势与前后台恢复仍需设备验证。请分别检查硬件加速的 API 33 及以上设备和 API 32 及以下设备。
 
 ## 接入
 
@@ -68,4 +68,6 @@ export function ReadButton(props: { open: () => void }) {
 python3 -B qa/nsh_s3_chat/glass_platform.py --platform macos --folder /path/to/copy
 ```
 
-同一滚动轨迹依次采集镜片和裸背景各 16 张。检查上下边缘相对裸背景向内偏移、中心接近原位、镜片外像素匹配，以及悬停和菜单操作。请保留原图。折射结果只适用于该宿主、该设备和该表面。
+Android 竖屏用 `example/MobileCapture.fixture.tsx`，改名为 `example/Capture.test.tsx` 后执行 `nsh test --target android example/Capture.test.tsx > capture.log 2>&1`。这条路径使用真实移动入口，检查按压和选中，不发出鼠标悬停事件。API 33 及以上的采集可用 `--platform android` 分析。旧设备请确认显示 Solid、按钮可操作且保留草稿，分析器会拒绝把实色回退当作折射证据。
+
+同一滚动轨迹依次采集镜片和裸背景各 16 张。检查上下边缘相对裸背景向内偏移、中心接近原位、镜片外像素匹配，以及控件反馈和菜单操作。请保留原图。折射结果只适用于该宿主、该设备和该表面。
