@@ -17,6 +17,12 @@ import replay_approvals as approvals
 
 
 class ApprovalTests(unittest.TestCase):
+    def test_numeric_fixture_ids_cannot_look_like_payment_card_numbers(self):
+        raw = "ab4111111111111111cd000000000000"
+        name = approvals._fixture_name(raw)
+        self.assertNotRegex(name, r"\d{9}")
+        self.assertEqual(name.removesuffix("-approval.txt").replace("_", ""), raw)
+
     def test_same_input_uses_fresh_call_id_despite_old_result(self):
         state = dict(requests=0, tool_calls=0, approval_name="probe.txt",
                      approval_call="qa_s5_approval", approval_prompt="Write probe")

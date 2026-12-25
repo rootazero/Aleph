@@ -36,6 +36,11 @@ def step(state, messages, tools):
     return call, "file_write", {"file_path": state["approval_name"], "content": CONTENT}
 
 
+def _fixture_name(identifier):
+    # Random hexadecimal runs can accidentally match protected financial data.
+    return "_".join(identifier[i:i + 8] for i in range(0, len(identifier), 8)) + "-approval.txt"
+
+
 def _effects(root, name):
     # Metadata also detects a second write of the same bytes.
     files = {}
@@ -102,7 +107,7 @@ def _run(active, script, checks):
     root = active.home.parent / "workspaces"
     revoke = script.id == "revoke"
     # Keep each warm sample independent without deleting evidence of prior writes.
-    name = f"{uuid.uuid4().hex}-approval.txt"
+    name = _fixture_name(uuid.uuid4().hex)
     state.update(approval_name=name, approval_prompt=script.prompt)
 
     def require(label, ok):
