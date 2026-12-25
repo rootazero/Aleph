@@ -70,6 +70,9 @@ func visit(_ node: AXUIElement, depth: Int, action: (AXUIElement, [String]) -> B
 func post(_ event: CGEvent?) {
     guard let event, CGPreflightPostEventAccess(), !app.isTerminated,
           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("No foreground fixture") }
+    if event.type == .mouseMoved || event.type == .leftMouseUp {
+        result["event_ms"] = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+    }
     if event.type == .keyDown || event.type == .keyUp {
         event.postToPid(pid)
         return

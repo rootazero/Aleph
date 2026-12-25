@@ -84,9 +84,13 @@ NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust`
 
 原生 `tsx-panel` 需要先运行 `just panel-tsx-bundle`，再运行 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。[宿主](../../desktop/nsh-shell/src/panel_surface.rs)通过 `include_str!` 嵌入 `interfaces/panel/out-bundle` 下的 `bundle.js` 和 `capabilities.json`。验收时记录这两个文件及实际启动的宿主和网关哈希。[桌面截图](../../qa/nsh_s3_chat/desktop_light.py)只覆盖稳定布局。Linux 的[移动按钮测试](../../qa/nsh_s3_chat/sidebar_reverse_linux.py)在独立 Xvfb 和 D-Bus 会话使用 XTest，分别记录中途折返、到达收起端附近才返回、未返回和未捕获触发区间。仅凭 AT-SPI 位置无法确定事件接收者。
 
-[macOS 聊天玻璃](../../interfaces/panel/ui/Glass.tsx)仅在浮动聊天布局且外观为磨砂或通透时启用。两档都对文字控件使用苹果常规玻璃。macOS 26 起 NSH 优先使用 `NSGlassEffectView`，27 起可加入原生按压反馈。开启减少动态效果时组件只请求静态材质。旧版系统走 NSH 模糊回退。实色、其他平台和普通页面沿用原有样式。消息与侧栏内容不叠加玻璃。
+[macOS 材质判断](../../interfaces/panel/ui/Glass.tsx)分两层。桌面磨砂和通透分别沿用用户偏好，左栏和选择器调用 `desktopGlass()`。聊天输入区、标题工具与悬浮提问还须满足 `chatGlass()` 的浮动聊天条件。两档都对文字控件使用苹果常规玻璃。macOS 26 起 NSH 优先使用 `NSGlassEffectView`，27 起可加入原生按压反馈。开启减少动态效果时组件只请求静态材质。旧版系统走 NSH 模糊回退。实色关闭原生材质与模糊，其他平台沿用原背景。
 
-左侧收起按钮单独占一块静态玻璃，右侧工作区与通知共用另一块。两侧折叠按钮沿用相同的按压反馈，操作和键盘焦点仍然分开。输入框保留细边线，玻璃上的输入提示使用当前前景色的 75% 不透明度。不要在原生材质下重新叠加原浮层底色和底部渐隐，否则滚动内容会被挡住。[组件说明](../../packages/nsh-liquid-glass/README.md) · [实测与复验](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)
+左栏由 `PaneFrame` 的导航列统一承载。选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。回到原文或重启提醒出现时提问消隐。
+
+选择器通过 `popupSurface` 在弹出层应用玻璃。自定义选择器给 `PanelPopover` 传入 `selector`，并提供触发器引用。外点和焦点转移由新目标接管，关闭后立即重开会取消上次的焦点恢复。普通卡片、动作菜单和内嵌补全保持原状。[二期实拍与例外清单](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)
+
+左侧收起按钮单独占一块静态玻璃，右侧工作区与通知共用另一块。两侧折叠按钮沿用相同的按压反馈，操作和键盘焦点仍然分开。输入框保留细边线，macOS 浮动输入框的提示在实色与玻璃上都使用当前前景色的 75% 不透明度。不要在原生材质下重新叠加原浮层底色和底部渐隐，否则滚动内容会被挡住。[组件说明](../../packages/nsh-liquid-glass/README.md) · [实测与复验](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)
 
 [桌面对话复验](../superpowers/runs/2026-12-24-desktop-mac.md)按构建来源、窗口尺寸和主题分别记录结果。macOS 用 [desktop_light.py](../../qa/nsh_s3_chat/desktop_light.py) 检查光标、遮挡和主题，用 [p16_mac.py](../../qa/nsh_s3_chat/p16_mac.py) 检查连续开合。加 `--pixels` 时另采集测试窗口在两种滚动位置的截图。整行纯色、按钮外异色和两帧变化分别记录，辅助功能坐标不能证明像素没有透出。
 

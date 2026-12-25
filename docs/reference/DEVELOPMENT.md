@@ -34,6 +34,7 @@ cargo clippy --workspace --all-targets    # 先 just _stage-shell-placeholders�
 - **`cargo check` 不编译 `#[cfg(test)]`**——删 `pub fn` / 字段的同一笔里必须跑 `cargo test --no-run`；改动 `interfaces/tui/` `interfaces/cli/` `shared/ui_logic/` `shared/protocol/` 的同一笔里跑 `just test-shared`（**上面那条 `--workspace` clippy 会 lint 它们，但 lint 不是测试**；CI 的路径过滤不含 `interfaces/tui/**` `interfaces/cli/**`，只改那两处的提交在 CI 上不触发它）。
 - **`interfaces/webchat/` 有任何改动（哪怕不是你改的）就跑一次 `cargo test -p aleph-panel --lib`**——这个 crate 的**语义合并冲突是常态形状**（一侧的类型 + 另一侧的调用点，git 不报冲突、两边单独看都完整）。修完**先看警告再看错误**：`unused variable` 说明那半边根本没有调用者，正解是 CUT。只改 Panel 时用 `just wasm`——它是唯一编译**出厂形态**的命令。
 - **NSH 玻璃组件**　在仓库根目录运行 `python3 scripts/check_nsh_glass.py`，隔离检查组件依赖、测试和示例构建。使用 `nsh run packages/nsh-liquid-glass/example` 在 macOS 查看[独立示例](../../packages/nsh-liquid-glass/README.md)。[聊天集成实测](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)另需本机桌面、辅助功能与屏幕录制权限。
+- **选择器与导航回归**　运行 `python3 -B scripts/check_nsh_selectors.py --json` 确认每处调用的用途。新入口要在检查脚本中分类并补交互测试。运行 `python3 -B -m unittest discover -s qa/nsh_s3_chat -p 'test_glass_macos.py'` 验证证据判定。实机用 [glass_scenes.py](../../qa/nsh_s3_chat/glass_scenes.py) 检查开合与高亮，追加 `--stress` 复测大字号和长列表。首版九块玻璃用 `--v1`，早期零玻璃宿主才用 `glass_macos.py --baseline`。详见[二期操作和对照](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)。
 - **桌面宿主检查 / Desktop host check**：`cargo check -p aleph-nsh-shell`。Linux 安装 [NSH 系统依赖](LINUX_DESKTOP.md) 后编译。
 - 验证是怎么骗你的（数字 / 仪器 / 扫描边界 / 闸 / 命令陷阱）→ [FEATURE_LOCATOR 附录 C](FEATURE_LOCATOR.md) · 触发器 → 附录 E.10。
 

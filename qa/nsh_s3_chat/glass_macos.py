@@ -12,7 +12,7 @@ from PIL import Image
 
 from desktop_light import SCENE
 from desktop_light_fixture import save
-from desktop_light_macos import capture, screenshot
+from desktop_light_macos import capture, read_snapshot, screenshot
 from motion_native_macos import now, record_window
 
 
@@ -47,12 +47,19 @@ def popup_verified(version, scene, counts, visible, changed_pixels, residual):
 WIDE_CHAT = dict(solid=False, tools=6, composer=True, left=True, right=True,
                  sidebar=True, pinned=True, popup=False)
 
+SOLID_TOOLS = dict(attach='添加附件', projects='选择工作目录', capabilities='选择对话模型',
+                   galaxy='模式 · 自动', check='执行权限 · 默认', more='会话操作')
+
+
+def tool_label(name, solid):
+    return SOLID_TOOLS[name] if solid else 'chat-glass-' + name
+
+
 def chat_scene(snapshot, solid=False):
     rows = snapshot['rows']
     labels = [label for row in rows for label in row['labels']]
-    tools = sum(any(label.startswith('chat-glass-') and label != 'chat-glass-left'
-                    for label in row['labels']) for row in rows
-                if row['role'] == 'AXButton' and row['bounds'][1] > 650)
+    buttons = [label for row in rows if row['role'] == 'AXButton' for label in row['labels']]
+    tools = sum(buttons.count(tool_label(name, solid)) == 1 for name in SOLID_TOOLS)
     return dict(solid=solid, tools=tools,
                 composer=sum(row['role'] == 'AXTextArea' and '消息' in row['labels'] for row in rows) == 1,
                 left='隐藏侧栏' in labels or '显示侧栏' in labels,
@@ -79,15 +86,7 @@ def run(*args):
     command = list(map(str, args))
     if command[-1] != 'snapshot':
         return subprocess.check_output(command, text=True, timeout=60)
-    # AX can report the new bounds before the onscreen window finishes resizing.
-    for attempt in range(6):
-        try:
-            return subprocess.check_output(command, text=True, timeout=60, stderr=subprocess.PIPE)
-        except subprocess.CalledProcessError as error:
-            if attempt == 5 or not error.stderr.startswith('No visible Aleph window:'):
-                error.add_note(error.stderr)
-                raise
-            time.sleep(.1)
+    return read_snapshot(command)
 
 
 def native_views(lines):
@@ -104,10 +103,13 @@ def count_views(out, pid, stage):
 
 
 def placeholder_contrast(path):
-    # Isolate the first glyphs of the empty composer in the fixed desktop scene.
+    return text_contrast(path, (370, 754, 430, 773))
+
+
+def text_contrast(path, bounds):
     with Image.open(path) as image:
         scale = image.width / SCENE['window'][0]
-        rect = tuple(round(n * scale) for n in (370, 754, 430, 773))
+        rect = tuple(round(n * scale) for n in bounds)
         rgb = np.asarray(image.crop(rect).convert('RGB')) / 255
     linear = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
     dark, background, light = np.percentile(linear @ [.2126, .7152, .0722], [1, 50, 99]) + .05
@@ -187,6 +189,11 @@ def key_delays(keys, visible, end):
             if (frame := next((t for t in visible if key <= t < limit), None)) is not None]
 
 
+def cpu_percent(samples):
+    elapsed = samples[-1]['ms'] - samples[0]['ms']
+    return (samples[-1]['cpu_ns'] - samples[0]['cpu_ns']) / (elapsed * 10_000)
+
+
 def analyze(out, report):
     typed = json.loads((out / 'typed.json').read_text())
     report['typed'] = any(r['role'] == 'AXTextArea' and '1' * 20 in r['labels'] for r in typed['rows'])
@@ -197,8 +204,9 @@ def analyze(out, report):
     intervals = np.diff(stamps[(stamps > report['start'] + 100) & (stamps < report['end'] - 50)])
     report['scroll_ms'] = np.percentile(intervals, [50, 95]).tolist()
     report['over_33ms'] = int((intervals > 33.4).sum())
-    report['peak_mib'] = max(r['rss_bytes'] for r in rows(out / 'resources.jsonl')
-                             if r['role'] == 'shell') / 2**20
+    samples = [r for r in rows(out / 'resources.jsonl') if r['role'] == 'shell']
+    report['peak_mib'] = max(r['rss_bytes'] for r in samples) / 2**20
+    report['cpu_percent'] = cpu_percent(samples)
     report['placeholder_contrast'] = placeholder_contrast(out.parent / 'frame-0.png')
     report['changed_pixels'] = changed(out.parent / 'frame-0.png', out / 'scrolled.png', (360, 180, 1050, 550))
     report['under_glass'] = changed(out.parent / 'frame-0.png', out / 'scrolled.png', (390, 746, 910, 781))
