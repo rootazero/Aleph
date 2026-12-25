@@ -3289,7 +3289,9 @@ test("selector glass restores focus only for the current close", async () => {
   await app.press(trigger);
   await app.wait(60);
   expect(app.shows(option)).toBe(true);
-  await app.press(option);
+  // The custom popover contains buttons, in default / chat / work tab order.
+  for (let index = 0; index < 3; index++) await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
   await app.waitFor("Mode · Work");
   await app.waitUntil(() => !app.shows(option));
   await app.keyboard.press("enter");
@@ -3335,7 +3337,7 @@ test("macOS composer action uses one fixed slot for voice and send", async () =>
     await app.type("label:Message", text);
     await app.waitFor(send);
     expect(app.count(voice)).toBe(0);
-    expect(app.layout("id:chat-send-arrow")?.width).toBe(24);
+    expect(app.layout("id:chat-send-arrow")?.width).toBe(36);
     const next = app.layout(send)!;
     expect([next.x, next.y, next.width, next.height]).toEqual([box.x, box.y, 36, 36]);
     expect(app.layout("label:Force insert")!.x).toBe(neighbor);
@@ -20303,7 +20305,7 @@ test("loading an older page without a wheel gesture stops following the tail", a
   const after = app.layout("text:Earlier answer")!.y;
   expect(Math.abs(after - before)).toBeLessThanOrEqual(3);
   await app.host.send("aleph.event", chunk("New reply", 1));
-  await app.waitFor("1 new");
+  await app.waitUntil(() => app.accessibility("label:Jump to bottom")?.description === "1 new");
   expect(Math.abs(app.layout("text:Earlier answer")!.y - before)).toBeLessThanOrEqual(3);
   await app.press("Jump to bottom");
   await app.waitFor("New reply");
@@ -21353,9 +21355,15 @@ test("manual reading counts live arrivals, preserves the anchor and supports Ctr
   await app.waitFor("No earlier messages");
   const anchorY = app.layout("text:History item 0")?.y;
   expect(typeof anchorY).toBe("number");
-  expect(app.shows("1 new")).toBe(false);
+  const jump = "label:Jump to bottom";
+  expect(app.accessibility(jump)?.description).toBe(undefined);
+  expect(app.count("id:chat-bottom-arrow")).toBe(1);
+  expect(app.shows("text:Jump to bottom")).toBe(false);
+  expect(app.layout(jump)?.width).toBe(36);
+  expect(app.layout(jump)?.height).toBe(36);
   await app.host.send("aleph.event", toolEvent(toolStart, 3));
-  await app.waitFor("1 new");
+  await app.waitUntil(() => app.accessibility(jump)?.description === "1 new");
+  expect(app.shows("text:1 new")).toBe(false);
   expect(app.layout("text:History item 0")?.y).toBe(anchorY);
   expect(app.shows("Live tail while reading")).toBe(false);
   await app.keyboard.press("ctrl+end");
@@ -23919,7 +23927,7 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
     "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
     "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
   };
-  const app = await openChat(voiceHandlers);
+  const app = await openChat(voiceHandlers, { platform: "macos" });
   if (activation === "new") await app.press("label:Start new conversation");
   await app.press("label:Choose working directory");
   await app.press("label:Use working directory Composer fixture");
@@ -23945,6 +23953,13 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
   await app.waitFor("A voice message");
   expect(app.value("label:Message")).toBe("");
+  if (activation === "existing") {
+    await app.waitFor("label:Stop");
+    expect(app.shows("label:Voice conversation")).toBe(false);
+    await app.press("label:Stop");
+    await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+    expect(rpcParams(app, "chat.abort")[0].run_id).toBe("r-1");
+  }
   if (activation === "new") {
     await app.keyboard.press("escape");
     await app.waitFor(chatDirectoryProject.workspace_path);

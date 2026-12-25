@@ -15,7 +15,7 @@ import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
 import { ToolCard } from "./ToolCard";
 import { readThoughtBlocks } from "./ThoughtReader";
-import { createTranscriptFollow } from "./transcriptFollow";
+import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
 
 type Reader = ReturnType<typeof outputReader>;
 
@@ -221,6 +221,8 @@ export function TranscriptList(props: {
   const open = signal(new Map<string, Reader>());
   const following = signal(true);
   const newRows = signal(0);
+  const unread = () => newRows() > 0 ? t("chat.panel.new_messages", { count: String(newRows()) }) : undefined;
+  const jumpHint = () => [t("chat.panel.jump_bottom"), unread(), keymap.label(defaultKey("chat.bottom")!)].filter(Boolean).join(" · ");
   const expanded = signal(new Map<string, boolean>());
   const launchers = new Map<string, ViewRef>();
   const groupOpen = (members: string[]) => members.some((key) => expanded().get(key) ?? open().has(key));
@@ -673,22 +675,23 @@ export function TranscriptList(props: {
             class={`max-w-full h-8 rounded-full px-3 ${chatGlass()
               ? "border-transparent hover:bg-primary/10 active:bg-primary/20" : "bg-background/85 hover:bg-background"}`}
             accessibilityLabel={t("chat_controls.jump_to_message") + " · " + prompt().text}
-            onPress={() => {
-              const index = props.keys().indexOf(prompt().key);
-              if (index < 0) return;
-              interrupt();
-              list?.scrollToIndex({ index, animated: false, viewOffset: props.topInset + 44 });
-            }}>
+            onPress={() => jumpToPrompt(props.keys(), prompt().key, props.topInset, interrupt,
+              target => list?.scrollToIndex(target))}>
             <Text class="truncate text-sm text-foreground">{prompt().text}</Text>
           </PanelAction>
         </View>
       }</If>
       <If when={!following() && props.canJump()}>
         <View class="self-end" style={props.dockHeight ? { position: "absolute", bottom: props.dockHeight + 8, right: props.columnInset } : undefined}>
-          <PanelAction onPress={jump} class="self-end flex-row items-center gap-2">
-            <Text class="text-sm text-foreground">{t("chat.panel.jump_bottom")}</Text>
-            <If when={newRows() > 0}><Text class="text-xs tabular-nums text-foreground" accessibilityLiveRegion="polite">{t("chat.panel.new_messages", { count: String(newRows()) })}</Text></If>
-            <Text class="text-xs text-muted-foreground">{keymap.label(defaultKey("chat.bottom")!)}</Text>
+          <PanelAction onPress={jump} icon glass={chatGlass} testID="chat-bottom"
+            class={`self-end size-9 rounded-full ${chatGlass() ? "border-transparent" : "bg-(--float)"}`}
+            accessibilityLabel={t("chat.panel.jump_bottom")} accessibilityDescription={unread()} accessibilityLiveRegion="polite" tooltip={jumpHint()}>
+            <Canvas testID="chat-bottom-arrow" class="size-5 shrink-0" accessibilityElementsHidden draw={cx => {
+              cx.strokeStyle = token("foreground");
+              cx.lineWidth = 2;
+              cx.lineCap = cx.lineJoin = "round";
+              cx.stroke(new Path2D("M10 3v14M4 11l6 6 6-6"));
+            }} />
           </PanelAction>
         </View>
       </If>

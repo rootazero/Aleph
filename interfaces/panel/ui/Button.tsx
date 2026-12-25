@@ -34,7 +34,7 @@ const TONE_TEXT = {
 
 export type PanelActionTone = keyof typeof TONE_CLASSES;
 
-export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "accessibilityHint" | "accessibilityLabel" |
+export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "accessibilityHint" | "accessibilityLabel" | "accessibilityLiveRegion" |
   "accessibilityState" | "busy" | "children" | "class" | "disabled" | "expanded" | "onPress" | "ref" |
   "selected" | "testID" | "tooltip"> & {
   tone?: PanelActionTone;
@@ -66,6 +66,7 @@ export function PanelAction(props: ActionProps) {
     <GlassButton {...button} enabled={props.glass?.()} fallbackColor={null} />;
   return <Action class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
     accessibilityDescription={props.accessibilityDescription} accessibilityHint={props.accessibilityHint}
+    accessibilityLiveRegion={props.accessibilityLiveRegion}
     accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityState={props.accessibilityState}
     busy={props.busy} disabled={props.disabled} expanded={props.expanded} onPress={props.onPress}
     ref={props.ref} selected={props.selected} testID={props.testID} tooltip={props.tooltip}>

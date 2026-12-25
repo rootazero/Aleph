@@ -1,4 +1,5 @@
 import { Text, View, type JSX, type ViewRef } from "nsh";
+import type { OpenChangeReason } from "nsh/base";
 import { chatGlass, floatingToolClass, PanelAction, PanelPopover } from "../../ui";
 import { WorkbenchIcon, type WorkbenchIconName } from "../../shell/WorkbenchIcon";
 
@@ -61,7 +62,7 @@ export function ComposerPopover(props: {
   open: boolean;
   selector?: boolean;
   returnFocus?: () => ViewRef | undefined;
-  change: (open: boolean) => void;
+  change: (open: boolean, reason: OpenChangeReason) => void;
   placement?: "top" | "bottom";
   trigger: JSX.Element;
   children: JSX.Element;

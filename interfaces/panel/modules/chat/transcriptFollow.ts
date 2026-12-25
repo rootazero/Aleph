@@ -1,5 +1,14 @@
 import type { ScrollEvent } from "nsh";
 
+// Resolve against the current history before interrupting automatic follow.
+export function jumpToPrompt(keys: readonly string[], key: string, topInset: number,
+  interrupt: () => void, scroll: (target: { index: number; animated: false; viewOffset: number }) => void) {
+  const index = keys.indexOf(key);
+  if (index < 0) return;
+  interrupt();
+  scroll({ index, animated: false, viewOffset: topInset + 44 });
+}
+
 const TAIL_DISTANCE = 72;
 const POSITION_EPSILON = 1;
 const FOLLOW_TIME_MS = 65;

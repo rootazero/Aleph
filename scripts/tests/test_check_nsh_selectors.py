@@ -38,7 +38,9 @@ class SelectorInventory(unittest.TestCase):
             source = panel / 'modules/AgentManage.tsx'
             original = source.read_text()
             for extra in ['<PanelSelect />', '<NewCandidates />', '<View role="listbox" />',
-                          '<PanelFloat inset />', '<SomePicker />', '<InlineSuggestions />']:
+                          '<PanelFloat inset />', '<SomePicker />', '<InlineSuggestions />',
+                          '<LanguageChoices />', '<View role={"listbox"} />',
+                          'import { PanelSelect as Region } from "../ui";\n<Region />']:
                 with self.subTest(extra=extra):
                     source.write_text(original + '\n' + extra)
                     result = check()

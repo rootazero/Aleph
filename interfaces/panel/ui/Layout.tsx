@@ -251,7 +251,7 @@ const RESTORE_WINDOW_MS = 1_500;
  */
 export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "popupStyle"> & {
   open: boolean;
-  setOpen(open: boolean): void;
+  setOpen(open: boolean, reason: OpenChangeReason): void;
   trigger: JSX.Element;
   selector?: boolean;
   /**
@@ -283,7 +283,7 @@ export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "
     <Popover open={props.open} placement={props.placement ?? "bottom"} align={props.align ?? "start"} offset={4} margin={4}
       onOpenChange={({ open, reason }) => {
         if (!open) closeReason = reason;
-        props.setOpen(open);
+        props.setOpen(open, reason);
       }}
       popupClass={`${popupSurface(!!props.selector).class} ${growOrigin(props.placement ?? "bottom", props.align ?? "start")} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
       popupStartingClass="opacity-0 scale-95"

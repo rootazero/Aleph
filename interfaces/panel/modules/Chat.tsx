@@ -5,7 +5,7 @@ import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, Canvas, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
+import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
@@ -44,7 +44,7 @@ import {
   acceptContextProgress, contextDetail, endContextProgress, interruptContextProgress, pendingContextFrame, restoreContextProgress,
   acceptRequestWindow, windowDetail, type RequestWindow, type ContextState, type PendingContextFrame,
 } from "./chat/contextProgress";
-import { VoiceOrb } from "./chat/VoiceOrb";
+import { SendArrow, VoiceOrb } from "./chat/ComposerIcons";
 import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
@@ -2748,15 +2748,19 @@ export function Chat(props: {
   const sharedButton = floatingToolClass("composer");
   const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} reducedMotion={reduceMotion()} state={voiceIconState()} />;
   const voiceTrigger = composerTrigger();
-  const voice = () => <ComposerPopover selector returnFocus={voiceTrigger.current} open={voiceOpen()} change={(open) => {
-    if (!open) closeVoice();
+  // Keep the live voice session mounted while its trigger doubles as the run's stop control.
+  const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
+  const triggerLabel = () => voiceRun() ? props.t("chat.panel.stop") : voiceLabel();
+  const voice = () => <ComposerPopover selector returnFocus={voiceTrigger.current} open={voiceOpen()} change={(open, reason) => {
+    if (!open && reason === "triggerPress" && voiceRun()) void stop();
+    else if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" ?
-    <View ref={voiceTrigger.ref} role="button" focusable disabled={composersBlocked()}
+    <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
       class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
-      accessibilityLabel={voiceLabel()} tooltip={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
+      accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
-      {voiceIcon}
+      <If when={voiceRun()} else={voiceIcon}><Text class="text-sm text-foreground">■</Text></If>
     </View> :
     <PanelAction ref={voiceTrigger.ref} tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
@@ -2941,25 +2945,13 @@ export function Chat(props: {
   const submitClass = () => sharedAction() ? sharedButton : fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
   const sendButton = () => <If when={activeRun() && !localCommand()} else={
     <If when={localCommand() || !hasQueuedWork()}>
-      <PanelAction tone="primary" icon={iconSubmit()} class={submitClass()}
+      <PanelAction tone={sharedAction() ? "quiet" : "primary"} icon={iconSubmit()}
+        class={sharedAction() ? `${sharedButton} border-transparent hover:opacity-90 active:opacity-80` : submitClass()}
         disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !hasCapture()))}
         onPress={() => void send()} tooltip={props.t("chat.send")}
         accessibilityLabel={props.t("chat.send")}>
         <If when={sharedAction()} else={<Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>}>
-          <Canvas testID="chat-send-arrow" class="size-6 shrink-0" accessibilityElementsHidden draw={(cx) => {
-            cx.lineCap = cx.lineJoin = "round";
-            cx.lineWidth = 3.2;
-            for (const offset of [1, 0]) {
-              cx.strokeStyle = offset ? "rgba(0, 0, 0, 0.32)" : token("primary-foreground");
-              cx.beginPath();
-              cx.moveTo(5, 11 + offset);
-              cx.lineTo(12, 4 + offset);
-              cx.lineTo(19, 11 + offset);
-              cx.moveTo(12, 4 + offset);
-              cx.lineTo(12, 20 + offset);
-              cx.stroke();
-            }
-          }} />
+          <SendArrow />
         </If>
       </PanelAction>
     </If>

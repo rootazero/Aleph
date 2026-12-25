@@ -51,7 +51,11 @@ class GlassEvidence(unittest.TestCase):
         from glass_scenes import verify_stage
         wide = glass_macos.WIDE_CHAT
         verify_stage('rest', 'v2', wide, 11)
-        verify_stage('jump', 'v2', dict(wide, pinned=False), 10)
+        verify_stage('jump', 'v2', dict(wide, pinned=False, bottom=True), 11)
+        verify_stage('moved', 'v2', dict(wide, bottom=True), 12)
+        verify_stage('moved', 'v1', dict(wide, bottom=True), 9)
+        with self.assertRaises(ValueError):
+            verify_stage('moved', 'v2', dict(wide, bottom=True), 11)
         verify_stage('collapsed', 'v2', dict(wide, sidebar=False), 10)
         verify_stage('mode', 'v2', wide, 12)
         verify_stage('mode', 'v1', wide, 9)
@@ -98,20 +102,26 @@ class GlassEvidence(unittest.TestCase):
                 action_coverage(image, send)
             if send:
                 draw.rectangle((16, 9, 20, 27), fill='white')
+                with self.assertRaises(ValueError):
+                    action_coverage(image, True)
+                draw.rectangle((0, 0, 35, 35), fill='#242529')
+                draw.polygon([(18, 8), (27, 27), (18, 23), (9, 27)], fill='white')
             else:
                 draw.ellipse((1, 1, 35, 35), fill='blue')
             self.assertGreater(action_coverage(image, send), 0)
 
     def test_scene_counts(self):
         scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
-                     sidebar=True, pinned=True, popup=False)
+                     sidebar=True, pinned=True, popup=False, bottom=False)
         count = glass_macos.expected_views
         self.assertEqual([count(v, **scene) for v in ('legacy', 'v1', 'v2')], [0, 9, 11])
         self.assertEqual(count('v2', **dict(scene, popup=True)), 12)
         self.assertEqual(count('v2', **dict(scene, solid=True, popup=True)), 0)
         self.assertEqual(count('v2', **dict(scene, tools=0, composer=False, left=False,
                                           right=False, pinned=False, popup=True)), 2)
-        report = dict(self.report, version='v2', views=[11, 11], scenes=[scene, scene])
+        report = dict(self.report, version='v2', views=[11, 12], scenes=[scene, dict(scene, bottom=True)])
+        self.assertFalse(verified(dict(report, views=[11, 11])))
+        self.assertTrue(verified(dict(report, version='v1', views=[9, 9])))
         self.assertTrue(verified(report))
         self.assertFalse(verified(dict(report, scenes=[dict(scene, pinned=False), scene])))
         self.assertFalse(verified(dict(report, under_glass=0)))
@@ -120,6 +130,17 @@ class GlassEvidence(unittest.TestCase):
         rows = [dict(role='AXButton', labels=['chat-glass-' + name], bounds=[330, 501, 32, 32])
                 for name in ('attach', 'projects', 'capabilities', 'galaxy', 'check', 'more', 'left')]
         self.assertEqual(glass_macos.chat_scene(dict(rows=rows))['tools'], 6)
+
+    def test_stress_rejects_wrong_popup_even_with_matching_native_counts(self):
+        from glass_scenes import stress_popup
+        # Existing 2x captures with the directory window replaced by the model popup.
+        with patch("glass_scenes.title_ink", return_value=[28, 1921, 0]):
+            with self.assertRaises(ValueError):
+                stress_popup("directory", None, "v2", False, [11, 12, 11], 4500, 20)
+        with patch("glass_scenes.title_ink", return_value=[2369, 2046, 1192]):
+            stress_popup("directory", None, "v2", False, [11, 12, 11], 4500, 20)
+            with self.assertRaises(ValueError):
+                stress_popup("directory", None, "v2", False, [11, 12, 11], 4500, 4500)
 
     def test_popup_requires_visible_options(self):
         from glass_scenes import option_visible
@@ -139,7 +160,7 @@ class GlassEvidence(unittest.TestCase):
 
     def test_missing_popup_and_leaked_view(self):
         scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
-                     sidebar=True, pinned=True, popup=False)
+                     sidebar=True, pinned=True, popup=False, bottom=False)
         check = glass_macos.popup_verified
         self.assertTrue(check('v2', scene, [11, 12, 11], True, 500, 0))
         for counts, visible, changed, residual in (

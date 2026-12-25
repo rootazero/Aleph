@@ -70,11 +70,29 @@ def title_ink(path, rects):
         return [ink(rect) for rect in rects]
 
 
+# West Lake at the large text setting: distinct choices, error text, and close labels.
+STRESS_TITLES = {
+    'directory': [(400, 448, 504, 468), (399, 584, 496, 602), (400, 654, 468, 673)],
+    'model': [(499, 565, 590, 584), (490, 596, 580, 616), (696, 659, 785, 678)],
+    'permission': [(679, 354, 749, 374), (680, 419, 746, 440), (680, 570, 744, 592)],
+    'theme': [(222, 87, 290, 105), (312, 87, 352, 105), (386, 87, 423, 105)],
+}
+
+
+def stress_popup(name, image, version, solid, counts, change, residual):
+    ink = title_ink(image, STRESS_TITLES[name])
+    scene = dict(glass.WIDE_CHAT, solid=solid)
+    if not glass.popup_verified(version, scene, counts, option_visible(ink), change, residual):
+        raise ValueError(f'Unexpected {name} popup or failed dismissal: {ink}, {change}, {residual}')
+    return ink
+
+
 def verify_stage(name, version, visible, count):
     # The settings and log pages retain the collapse button without chat glass.
     chat = name not in {'archive', 'calendar', 'archive-closed', 'logs', 'level', 'logs-closed'}
     expected = dict(glass.WIDE_CHAT, solid=visible['solid'], sidebar=name != 'collapsed',
-                    tools=6 if chat else 0, composer=chat, right=chat, pinned=chat and name != 'jump')
+                    tools=6 if chat else 0, composer=chat, right=chat, pinned=chat and name != 'jump',
+                    bottom=name in {'moved', 'jump'})
     if visible != expected:
         raise ValueError(f'Unexpected controls at {name}: {visible}')
     popup = name in {'directory', 'model', 'permission', 'theme', 'mode', 'options', 'calendar', 'level'}
@@ -83,12 +101,17 @@ def verify_stage(name, version, visible, count):
         raise ValueError(f'Unexpected native view count at {name}: {count}')
 
 
-def action_coverage(image, send):
-    # Only calibrated for the light, frosted West Lake fixture.
+def action_coverage(image, send, dark=False):
+    # Check the inset between the two wings as well as total ink.
     rgb = np.asarray(image.convert('RGB'))
     if send:
         margin = round(image.width * 7 / 36)
-        mask = rgb[margin:-margin, margin:-margin].min(axis=2) > 230
+        center = rgb[margin:-margin, margin:-margin]
+        mask = center.max(axis=2) < 65 if dark else center.min(axis=2) > 215
+        def ink(x, y):
+            return mask[int(mask.shape[0] * y / 22), int(mask.shape[1] * x / 22)]
+        if not (ink(4, 17) and ink(17, 17) and ink(11, 5) and not ink(11, 19)):
+            raise ValueError('Missing send arrow wings, tip or notch')
     else:
         mask = np.ptp(rgb, axis=2) > 18
     ratio = float(mask.mean())
@@ -138,6 +161,20 @@ def exercise(out, report, desktop, gateway, pid, before, window):
     action('activate')
     action('scroll', 510, 420, 0)
     first = snap('rest')
+    if report.get('bottom'):
+        for _ in range(4):
+            action('scroll', 630, 420, 5)
+        moved = snap('moved')
+        button = next(r for r in moved if r['role'] == 'AXButton' and any(
+            label.startswith('跳到底部') for label in r['labels']))
+        x, y, w, h = report['button'] = button['bounds']
+        if version == 'v2' and ([w, h] != [36, 36] or '跳到底部' not in button['labels']):
+            raise ValueError(f'Unexpected jump control: {button}')
+        action('click', x+w/2, y+h/2)
+        snap('returned')
+        if delta('rest', 'returned', (420, 80, 955, 560)) >= delta('rest', 'moved', (420, 80, 955, 560)):
+            raise ValueError('Transcript did not return to the tail')
+        return
     if report.get('action'):
         slot = report['slot'] = action_slot(first, '语音对话')
         field = row(first, '消息')['bounds']
@@ -149,13 +186,13 @@ def exercise(out, report, desktop, gateway, pid, before, window):
             if (action_slot(rows, label) != slot or len(inputs) != 1 or inputs[0]['bounds'] != field
                     or ('12' in inputs[0]['labels']) != bool(draft)):
                 raise ValueError(f'Composer moved or draft mismatch at {stage}')
-        if report['theme'] == 'light' and report['material'] == 'frosted':
+        if report['material'] == 'frosted':
             x, y, w, h = slot
             box = tuple(round(v * before['scale']) for v in (x, y, x+w, y+h))
             report['coverage'] = {}
             for stage in ('rest', 'send', 'empty'):
                 with Image.open(out / f'{stage}.png') as image:
-                    report['coverage'][stage] = action_coverage(image.crop(box), stage == 'send')
+                    report['coverage'][stage] = action_coverage(image.crop(box), stage == 'send', report['theme'] == 'dark')
         return
     if report.get('stress'):
         action('scroll', 116, 505, -240)
@@ -164,6 +201,7 @@ def exercise(out, report, desktop, gateway, pid, before, window):
             raise ValueError('History did not scroll with a stable view count')
         action('scroll', 116, 505, 5000)
         action('scroll', 510, 420, 0)
+        base = 'rest'
         for name, label in [('directory', glass.tool_label('projects', solid)),
                             ('model', glass.tool_label('capabilities', solid)),
                             ('permission', glass.tool_label('check', solid)), ('theme', 'Panel 主题')]:
@@ -172,8 +210,12 @@ def exercise(out, report, desktop, gateway, pid, before, window):
             snap(name)
             action('click', 1010, 180)
             snap(name + '-closed')
-            if delta(name, name + '-closed', (20, 70, 1060, 690)) < 400:
-                raise ValueError(f'Opening or dismissing {name} failed')
+            closed = name + '-closed'
+            rect = (20, 70, 1060, 690)
+            report[name + '_ink'] = stress_popup(
+                name, out / f'{name}.png', version, solid, [counts[key] for key in (base, name, closed)],
+                delta(base, name, rect), delta(base, closed, rect))
+            base = closed
         action('press', '隐藏侧栏')
         snap('collapsed')
         action('press', '显示侧栏')
@@ -288,6 +330,7 @@ def main():
     parser.add_argument('--v1', action='store_true')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--stress', action='store_true', help='Add 1000 sessions, large text and a narrow layout')
+    scenario.add_argument('--bottom', action='store_true', help='Scroll away and jump to the latest message')
     scenario.add_argument('--action', action='store_true', help='Check the empty, typed and cleared composer slot')
     args = parser.parse_args()
     root = args.out.resolve()
@@ -295,6 +338,8 @@ def main():
     out.mkdir(parents=True)
     report = dict(version='v1' if args.v1 else 'v2', theme=args.theme, material=args.material)
     scene = glass.SCENE
+    if args.bottom:
+        report['bottom'] = True
     if args.action:
         report['action'] = True
     if args.stress:

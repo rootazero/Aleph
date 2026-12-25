@@ -8,8 +8,8 @@ from pathlib import Path
 
 PANEL = Path(__file__).resolve().parents[1] / 'interfaces/panel'
 CANDIDATE = re.compile(
-    r'<((?:[A-Z]\w*?)?(?:Picker|Suggestions|Commands|Select|Popover|Listbox|Float|Candidates|ComboBox|Dropdown|Menu|Overlay))\b'
-    r"""\s*|\brole\s*=\s*["'](listbox|menu|combobox)["']""")
+    r'<((?:[A-Z]\w*?)?(?:Picker|Suggestions|Commands|Select|Popover|Listbox|Float|Candidates|Choices|ComboBox|Dropdown|Menu|Overlay))\b'
+    r"""\s*|\brole\s*=\s*(?:\{\s*)?["'](listbox|menu|combobox)["']""")
 
 # Paths are relative to the Panel. Repeated calls are listed in source order.
 GROUPS = {
@@ -77,8 +77,15 @@ def inventory(root: Path) -> list:
         if set(path.parts) & {'.nsh', 'node_modules', 'fixtures'} or file.name.endswith(('.test.tsx', '.fixture.tsx')):
             continue
         source = file.read_text()
-        for match in CANDIDATE.finditer(source):
-            component = match[1] or match[2]
+        aliases = {alias: name for imports in re.findall(r'import\s*\{([^}]*)\}\s*from\b', source)
+                   for name, alias in re.findall(r'\b(\w+)\s+as\s+(\w+)', imports)
+                   if CANDIDATE.fullmatch('<' + name)}
+        pattern = CANDIDATE
+        if aliases:
+            pattern = re.compile(CANDIDATE.pattern + r'|<(' + '|'.join(map(re.escape, aliases)) + r')\b')
+        for match in pattern.finditer(source):
+            name = match[1] or match[2] or match[3]
+            component = aliases.get(name, name)
             sites = known.get((path.as_posix(), component), [])
             kind, purpose = sites.pop(0) if sites else ('unknown', '')
             result.append(dict(path=path.as_posix(), line=source.count('\n', 0, match.start()) + 1,

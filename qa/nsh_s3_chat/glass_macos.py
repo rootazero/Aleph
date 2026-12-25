@@ -27,12 +27,12 @@ def complete(report: dict) -> bool:
 
 
 def expected_views(version: str, *, solid: bool, tools: int, composer: bool, left: bool,
-                   right: bool, sidebar: bool, pinned: bool, popup: bool) -> int:
+                   right: bool, sidebar: bool, pinned: bool, popup: bool, bottom: bool = False) -> int:
     if version not in ('legacy', 'v1', 'v2'):
         raise ValueError(version)
     if solid or version == 'legacy':
         return 0
-    return tools + composer + left + right + (sidebar + pinned + popup if version == 'v2' else 0)
+    return tools + composer + left + right + (sidebar + pinned + popup + bottom if version == 'v2' else 0)
 
 def pinned_verified(before, after, body_pixels, inside_pixels):
     return (before['labels'] == after['labels'] and 'chat-pinned-prompt' in before['labels']
@@ -45,7 +45,7 @@ def popup_verified(version, scene, counts, visible, changed_pixels, residual):
             and changed_pixels >= 400 and residual < changed_pixels)
 
 WIDE_CHAT = dict(solid=False, tools=6, composer=True, left=True, right=True,
-                 sidebar=True, pinned=True, popup=False)
+                 sidebar=True, pinned=True, popup=False, bottom=False)
 
 SOLID_TOOLS = dict(attach='添加附件', projects='选择工作目录', capabilities='选择对话模型',
                    galaxy='模式 · 自动', check='执行权限 · 默认', more='会话操作')
@@ -65,16 +65,18 @@ def chat_scene(snapshot, solid=False):
                 left='隐藏侧栏' in labels or '显示侧栏' in labels,
                 right='通知' in labels and 'panel-workspace-toggle' in labels,
                 sidebar='desktop-chat-sidebar' in labels, pinned='chat-pinned-prompt' in labels,
-                popup=False)
+                popup=False, bottom=any(label.startswith('跳到底部') for label in buttons))
 
 def verified(report: dict) -> bool:
     # Archived v1 reports predate scene snapshots.
     version = report.get('version', 'v1')
     if version == 'legacy':
         return complete(report) and report.get('views') == [0, 0]
-    expected = expected_views(version, **WIDE_CHAT)
-    return (complete(report) and report.get('tools') == 6 and report.get('views') == [expected] * 2
-            and ('version' not in report or report.get('scenes') == [WIDE_CHAT] * 2)
+    # The scroll run leaves the transcript above the tail after restoring the window.
+    scenes = [WIDE_CHAT, dict(WIDE_CHAT, bottom=True)]
+    expected = [expected_views(version, **scene) for scene in scenes]
+    return (complete(report) and report.get('tools') == 6 and report.get('views') == expected
+            and ('version' not in report or report.get('scenes') == scenes)
             and report.get('under_glass', 0) > 10 and report.get('placeholder_contrast', 0) >= 4.5)
 
 
