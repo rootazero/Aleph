@@ -61,6 +61,47 @@ fn compact_tool_schema<T: schemars::JsonSchema>() -> serde_json::Value {
         .to_value()
 }
 
+// Keep the wire command as the source of truth. Actions with identical payloads
+// can share one branch because the required discriminator keeps them disjoint.
+fn worktree_manage_schema() -> serde_json::Value {
+    use serde_json::{json, Value};
+    let mut schema = compact_tool_schema::<crate::capability::worktrees::WorktreeCommand>();
+    let Some(branches) = schema["oneOf"].as_array() else {
+        return schema;
+    };
+    let mut groups: Vec<(Value, Vec<Value>)> = Vec::new();
+    for mut branch in branches.iter().cloned() {
+        let Some(action) = branch["properties"]["action"]["const"].as_str() else {
+            return schema;
+        };
+        let action = json!(action);
+        let tag = &branch["properties"]["action"];
+        if *tag != json!({"type":"string", "const": action}) && *tag != json!({"const": action}) {
+            return schema;
+        }
+        if branch["type"] != "object" {
+            return schema;
+        }
+        branch.as_object_mut().expect("typed branch").remove("type");
+        branch["properties"]["action"] = Value::Null;
+        if let Some((_, actions)) = groups.iter_mut().find(|(payload, _)| *payload == branch) {
+            actions.push(action);
+        } else {
+            groups.push((branch, vec![action]));
+        }
+    }
+    let compact = groups
+        .into_iter()
+        .map(|(mut branch, actions)| {
+            branch["properties"]["action"] = json!({"enum": actions});
+            branch
+        })
+        .collect();
+    schema["oneOf"] = Value::Array(compact);
+    schema["type"] = json!("object");
+    schema
+}
+
 impl BuiltinToolRegistry {
     /// Register always-available core tool metadata with JSON Schema parameters.
     pub(crate) fn register_core_tools(tools: &mut HashMap<String, UnifiedTool>) {
@@ -92,7 +133,7 @@ impl BuiltinToolRegistry {
             "worktree_manage",
             crate::capability::worktrees::DESCRIPTION,
             None,
-            compact_tool_schema::<crate::capability::worktrees::WorktreeCommand>(),
+            worktree_manage_schema(),
         );
         reg(
             tools,
@@ -462,6 +503,31 @@ mod tests {
     use std::collections::HashMap;
 
     use super::BuiltinToolRegistry;
+
+    #[test]
+    fn worktree_manage_preserves_every_action_payload() {
+        use serde_json::json;
+        let original =
+            super::compact_tool_schema::<crate::capability::worktrees::WorktreeCommand>();
+        let compact = super::worktree_manage_schema();
+        assert_eq!(compact["type"], "object");
+        let mut expected = original["oneOf"].as_array().unwrap().clone();
+        for branch in compact["oneOf"].as_array().unwrap() {
+            for action in branch["properties"]["action"]["enum"].as_array().unwrap() {
+                let index = expected
+                    .iter()
+                    .position(|item| item["properties"]["action"]["const"] == *action)
+                    .unwrap();
+                let payload = expected.remove(index);
+                let mut expanded = branch.clone();
+                expanded["type"] = json!("object");
+                expanded["properties"]["action"] = payload["properties"]["action"].clone();
+                assert_eq!(expanded, payload);
+            }
+        }
+        assert!(expected.is_empty());
+        assert_eq!(compact["$defs"], original["$defs"]);
+    }
 
     #[test]
     fn workspace_document_catalog_matches_surface_schema() {
