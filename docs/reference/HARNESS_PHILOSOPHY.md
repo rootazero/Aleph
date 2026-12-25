@@ -16,6 +16,8 @@ The harness leaves task decomposition and collaboration to the main LLM. Runtime
 
 [共享循环](../../crates/aleph-harness-runtime/src/lib.rs) 负责终态、取消、硬预算和插队。独立接入实现 `Model` 和 `Tools`，按批次校验调用与结果的身份，参见[示例](../../crates/aleph-harness-runtime/examples/minimal.rs)。Aleph 和 companion 用 `TurnDriver` 适配现有事件视图。宿主掌握授权，模型决定任务步骤和失败后的下一步。
 
+共享循环的测量方法见 [Harness 验证指南](../../qa/harness/README.md)。验证 Core 任务结果时，[矩阵](../../qa/harness/matrix.py)按批次和场景分组，在组内轮换版本。冷启动单独启动 Core，预热和热测在组内按版本复用进程。预热样本写入 `warmup.jsonl`，冷启动和热测写入 `rows.jsonl`。这里的冷热描述进程复用方式，不能据此推断模型提示词缓存命中。
+
 
 2026 年初，全球 AI 工程社区正式定义了 **Agent Harness**：包裹大语言模型的一整套操作系统级软件基础设施。它把一个只会输出文本、无状态、容易出错的裸 LLM，变成有目标、会用工具、能纠错、可持久运行的、靠谱的智能体。
 

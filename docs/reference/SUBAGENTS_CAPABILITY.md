@@ -65,6 +65,8 @@ Subagent forks and `/btw` select prompt history from the parent session with the
 
 ## 发行验收 / Release verification
 
+[任务矩阵](../../qa/harness/matrix.py)的 [subagent 场景](../../qa/harness/replay_children.py)通过 Desktop IPC 检查一次批量启动两个后台子代理、两次等待及父会话的合并答案。回放还核对 Core 中的子树、父子三个不同的会话 ID、各子会话的请求、工具范围和历史。运行环境见 [Harness 验证指南](../../qa/harness/README.md)。下方 Gateway 脚本单独验证进程生命周期。
+
 使用同一发行构建产出的 Core 和 companion。验收脚本启动隔离的 Gateway，通过真实聊天工具调用、配置 RPC 和树事件订阅检查停用、首次启动、替换、崩溃恢复及进程回收。
 
 Use the Core and companion from the same release build. The smoke test starts an isolated Gateway and checks disable, first launch, replacement, crash recovery, and process reaping through chat tool calls, config RPCs, and tree subscriptions.

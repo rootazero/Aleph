@@ -1179,11 +1179,18 @@ The dictionary below preserves round-specific implementation evidence and earlie
     - **⑥ 只记录不动**：`ChainContext::max_depth = 5` 这道递归上限**结构上打不着**——真正生效的是 `AgentDef::is_tool_allowed`（SubAgent 模式无条件拒 `subagent`），而 `SubagentTool` 是 run 级单例（`run_loop/inner.rs:1044`）、孩子复用 `base.parent_tools` 里同一个实例，所以 `self.chain` 恒为深度 0、`child()` 恒得深度 1。**不是出厂缺陷**（真闸在，且更早），也**不 CUT**——它是纵深防御，删一道打不着的递归上限换不来任何东西，而"哪天 `is_tool_allowed` 那条豁免被改宽"正是它存在的场景。记在这里是为了下一个扫描者别把它当断线接一遍。
 #### 当前边界 / Current boundaries
 
-- **persist-before-execute（2026-07-04 验证：GUARANTEED）**：hermes flush-before-execute 的对等物——assistant tool-use 轮先经 `emit_event` 落事件日志、才进 Act 执行副作用，崩溃后 resume 只可能看到"已宣告未执行"的 tool_use，不会出现"已执行但未宣告"的反向缺口。锚点（符号相对，抗行漂移）：`think.rs::run_turn_internal` 里 `emit_event(session_id, assistant_event)`（AssistantMessage tool_use 持久化写，当前 ~think.rs:912-915）→ `src/harness/` 全树唯一的 `self.act(...)` 调用点（当前 ~think.rs:1089）→ Act 首次真正轮询工具副作用的 `tools.execute_with_cancel(...).await`：serial 路径（当前 ~act.rs:526）/ parallel-group 路径（当前 ~act.rs:829）。注：Batch 3（2026-07-14）已把 Act 期墙钟下沉到工具层，原文所述 `tokio::time::timeout(budget, exec_fut)` 包裹已不在 `act.rs`（`rg tokio::time::timeout src/harness/agent/act.rs` 返回 0）——首个副作用轮询点即 `execute_with_cancel` 的 `.await`。两处 `.await` 之间同一函数体内无并发任务插入，happens-before 在所有到达 Act 的路径上成立；Halt/Veto/空 tool_calls 分支根本不到达 Act，也不遗留未持久化的 tool_use。
-- **verify-on-stop 软护栏 `MutationEvidenceVerifier`（2026-07-04 新增，hermes `verification_stop.py` parity）**：`src/verification/mutation_evidence_verifier.rs`——纯结构判定（R7 干净：零内容检查、零语义判断、零 LLM 调用）：模型以 `end_turn` 停止 + 最近 8 次工具调用窗口内出现过文件变更工具（`file_write`/`file_edit`/`apply_patch`）+ 变更之后没有执行证据工具（`bash`/`code_exec`/`code_check`）跑过 → 每会话至多一次 `Veto` 式软提示（文案 `MUTATION_EVIDENCE_NUDGE`，`src/thinker/nudges.rs`），不阻止模型下一轮再次停止（nudge 而非硬 gate）。挂在验证器链尾——`StopHookVerifier`→`ToolLoopVerifier`→`ScratchpadGoalVerifier`→本验证器，接线于 `src/bin/aleph-server/commands/start/orchestrator_init.rs`，**零 harness 改动**（走既有 `deps.verifier_chain` 注入路径）。
-- **打磨话术**：「harness 只管调度，**不要往里加推理逻辑**（违 R10）。要改‘循环行为’找 `src/harness/agent/think.rs`/`act.rs`；要改‘轮次状态机’找 `trait_def.rs` 的 TurnState。‘guardrailed 部署没有实时流式’＝看 `think.rs::may_stream_deltas`，只有 output guardrail 才该关流式，input/tool-call guardrail 不影响。‘想加 hermes 式多级重试’＝**别加**（违 R10 第 5 不），有界 provider-failure-mode 恢复已在 `think.rs` 3a/3b。**子代理的上下文管理走 config 不走实例**——想给子代理换压缩策略改 `[context_budget]`，别把父的 `Arc<Mutex<ContextBudget>>` 递下去（校准与断路器计数会串味）；三件套要么全有要么全无，`build_context_triple` 是唯一构造点。**Act 里任何新的终态分支都必须 `push_tool_invocation`**——`tool_timeline` 是权威终态，漏一条就等于给那类调用取消了兜底（guardrail Block 曾是唯一漏的一条）。」
+- **先记录，再执行**　[Think](../../src/harness/agent/think.rs) 的 `run_turn_internal` 等待 `AssistantMessage` 写入成功后才进入 Act。串行和并行路径都经 [execute_call](../../src/harness/agent/act.rs) 调用 `execute_protected_input` 或 `execute_with_cancel_effective`。仅凭工具请求无法判断外部操作是否完成，恢复时还需核对[结算与交付记录](SECURITY.md)。
+- **停止条件**　[服务启动时的验证链](../../src/bin/aleph-server/commands/start/orchestrator_init.rs) 依次接入已配置的 `StopHookVerifier`、`ExtensionStopHookVerifier`、`ToolLoopVerifier::limits_only()` 和 `ScratchpadGoalVerifier`。默认链未注册 `MutationEvidenceVerifier`，评估文件任务要检查实际产物。
+- **循环与子会话**　[TurnState](../../src/harness/trait_def.rs) 描述轮次状态。`may_stream_deltas` 要求提供商支持流式且没有输出护栏。工具被护栏拦截时也要通过 `push_tool_invocation` 记入 `tool_timeline`。[子代理](../../src/agents/subagent_spawner/mod.rs) 的 `build_context_triple` 按配置独立构造预算、压缩器和预检管线。
 
-#### 真机证明 / Real-machine proofs (2026-11-26)
+#### 任务结果验证
+
+环境准备见 [Harness 验证指南](../../qa/harness/README.md)。[版本矩阵](../../qa/harness/matrix.py) 调用 [Desktop IPC 回放](../../qa/harness/replay.py)，用本地脚本模型驱动真实 `aleph-server`。默认八项为直接回答、读写、失败后恢复、长历史、多轮、子代理、取消和撤权。按场景核对答案、文件、历史和执行回执。共享循环微基准无法证明任务完成。回放使用合成模型响应和用量，无法据此推断真实模型成功率或账单成本。
+
+- [文件读取](TOOL_SYSTEM.md#file-operations)按会话隔离重复读取提示。[审批](SECURITY.md)和[子代理](SUBAGENTS_CAPABILITY.md)的权限与会话状态由 Rust Core 裁定。
+- [历史与手动摘要](AGENT_LOOP_CONTEXT_BUDGET.md)分别检查原始记录和模型请求。[上下文插件](CONTEXT_PLUGINS.md)的真实 Wasm guest 与编译缓存隔离另有 Rust 测试，未列入默认八项。
+
+#### 历史记录：线程能力验证 / Real-machine proofs (2026-11-26)
 
 八项线程能力各有一个真机阶段（mock provider + 真 `aleph-server`），证据与缺陷台账见 `docs/superpowers/runs/2026-11-26-harness-e2e-wiring-receipt.md`；每个阶段证明什么见 [`qa/README.md`](../../qa/README.md)。这是 2026-11-26 的时点记录，与代码冲突时以代码为准。 / One real-machine stage per thread capability; a dated record, code wins on conflict.
 
