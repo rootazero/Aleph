@@ -1,6 +1,6 @@
 import { colorScheme, platform, reduceMotion, Shader, shadersAvailable, signal, split, View, type JSX, type ViewProps, type ViewStyle } from "nsh";
 import { Button, type ButtonProps } from "nsh/base";
-import { glassBackend, glassStyle } from "./material";
+import { androidGlassFill, glassBackend, glassStyle } from "./material";
 import { GLASS_SHADER } from "./shader";
 
 export { glassBackend, glassStyle, type GlassBackend } from "./material";
@@ -38,26 +38,27 @@ function material(props: MaterialProps) {
   const route = () => glassBackend(platform.os, requested(), glassShadersAvailable(), platform.version);
   function style(interactive: boolean): ViewStyle {
     const result = glassStyle(route() === "native", interactive, reduced());
+    if (route() === "native" && platform.os === "android") result.backgroundColor = androidGlassFill(dark());
     if (route() === "solid" && (requested() || props.fallbackColor !== null)) result.backgroundColor = base();
     return result;
   }
   // Keep the opaque fallback on the fill itself. An opaque parent would
   // become the backdrop, hiding all motion in the scene below the control.
-  function Fill(state: { pressed?: boolean; hovered?: boolean }) {
+  const radius = () => Math.max(0, props.glassRadius ?? 9999);
+  function Fill(state: { pressed?: boolean }) {
     // GTK may set a fill before its frame clock exists. The first painted
     // frame and subsequent scrolls need a new layer to resample the backdrop.
     const ready = signal(false);
     const version = () => platform.os !== "linux" ? 0 : ready() ? props.backdropVersion ?? 0 : -1;
-    const radius = () => Math.max(0, props.glassRadius ?? 9999);
     return <If when={route() === "shader"}>
       <Shader source={GLASS_SHADER} accessibilityElementsHidden
         class="absolute inset-0" style={{ pointerEvents: "none", backgroundColor: base(), borderRadius: radius() }}
         uniforms={{ version: version(), radius: radius(), dark: Number(dark()), clear: Number(props.glassVariant === "clear"),
-          hovered: Number(!!state.hovered), pressed: Number(!!state.pressed && !reduced()) }}
+          pressed: Number(!!state.pressed && !reduced()) }}
         onReady={() => ready.set(true)} onError={() => shaderFailed.set(true)} />
     </If>;
   }
-  return { style, Fill };
+  return { style, Fill, dark, radius };
 }
 
 /** One material, with the original children mounted across mode changes. */
@@ -72,16 +73,21 @@ export function GlassGroup(props: SurfaceProps): JSX.Element {
 }
 
 export function GlassButton(props: GlassButtonProps): JSX.Element {
-  const [own, rest] = split(props, [...fields, "disabledStyle", "onPressDown", "onPressUp", "onMouseEnter", "onMouseLeave"] as const);
-  const { style, Fill } = material(own);
+  const [own, rest] = split(props, [...fields, "class", "disabledStyle", "onPressDown", "onPressUp"] as const);
+  const { style, Fill, dark, radius } = material(own);
   const pressed = signal(false);
-  const hovered = signal(false);
-  // Button suppresses press events and applies disabledStyle for disabled ancestors too.
-  return <Button {...rest} style={[style(true), own.style]} disabledStyle={[own.disabledStyle, style(false)]}
-    onMouseEnter={e => { hovered.set(true); own.onMouseEnter?.(e); }}
-    onMouseLeave={e => { hovered.set(false); own.onMouseLeave?.(e); }}
+  const feedback = () => !!own.enabled && (platform.os === "windows" || platform.os === "linux");
+  // Group styles see the toolbar's effective disabled state. Mouse events do not.
+  return <Button {...rest} class={feedback() ? `group/glass ${own.class ?? ""}` : own.class}
+    style={[style(true), own.style]} disabledStyle={[own.disabledStyle, style(false)]}
     onPressDown={() => { pressed.set(true); own.onPressDown?.(); }}
     onPressUp={() => { pressed.set(false); own.onPressUp?.(); }}>
-    <Fill pressed={pressed()} hovered={hovered() && !props.disabled} />{own.children}
+    <Fill pressed={pressed()} />
+    <If when={feedback()}>
+      <View testID={props.testID ? `${props.testID}-hover` : undefined} accessibilityElementsHidden
+        class="absolute inset-0 opacity-0 group-hover/glass:opacity-100 group-disabled/glass:opacity-0"
+        style={{ pointerEvents: "none", borderRadius: radius(), backgroundColor: dark() ? "#7dbdff1f" : "#175cc41f" }} />
+    </If>
+    {own.children}
   </Button>;
 }

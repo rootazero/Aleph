@@ -10,6 +10,11 @@ export function glassBackend(os: string, enabled: boolean, available = true, ver
   return available && (os === "linux" || os === "windows") ? "shader" : "solid";
 }
 
+/** Android draws the fill even when the native backdrop has no display list yet. */
+export function androidGlassFill(dark: boolean): string {
+  return dark ? "#101622a0" : "#ffffff90";
+}
+
 /** Native style only. A WGSL fill needs its own view. */
 export function glassStyle(enabled: boolean, interactive: boolean, reduced: boolean): ViewStyle {
   if (!enabled) return { glassEffect: "none" };

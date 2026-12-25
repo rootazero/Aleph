@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -57,9 +58,23 @@ def audit(folder):
     return dict(rim=rim, model=round(label, 2), placeholder=round(placeholder, 2))
 
 
-def summarize(runs):
-    """Pool response times, retaining missing samples and per-run resources."""
+def require_complete_run(run):
+    for key in ('typed', 'draft'):
+        if run.get(key) is not True:
+            raise ValueError(f'{key}: input was not confirmed across the resize')
+    for key, count in (('key_ms', 20), ('scroll_ms', 6), ('popup_ms', 3)):
+        samples = run.get(key)
+        if (not isinstance(samples, list) or len(samples) != count
+                or any(type(x) not in (int, float) or not math.isfinite(x) or x <= 0 for x in samples)):
+            raise ValueError(f'{key}: expected {count} valid response times, got {samples!r}')
+
+
+def summarize(runs, *, diagnostic=False):
+    """Only an explicit diagnostic summary may pool incomplete samples."""
     import numpy as np
+    if not diagnostic:
+        for run in runs:
+            require_complete_run(run)
     result = {}
     for key in ('key_ms', 'scroll_ms', 'popup_ms'):
         samples = [x for run in runs for x in run[key]]
@@ -244,8 +259,8 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
         save(out / 'response.json', report)
         for index, (key, image) in enumerate(frames):
             image.save(out / f'event-{index:02}-{key}.png')
-    if not report['typed'] or not report['draft']:
-        raise ValueError('Draft was not confirmed across the resize')
+    # Keep the failed trace on disk before rejecting the run.
+    require_complete_run(report)
 
 
 def linux(server, shell, out, scene, theme, translucency, renderer, record):

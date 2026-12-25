@@ -7,7 +7,6 @@ struct Uniforms {
   dark: f32,
   clear: f32,
   pressed: f32,
-  hovered: f32,
 }
 
 fn tap(p: vec2f, base: vec3f) -> vec3f {
@@ -43,7 +42,7 @@ fn shade(uv: vec2f) -> vec4f {
   let shine = (0.17 + 0.32 * abs(light) + 0.12 * light) * (1.0 - smoothstep(0.0, 1.5, depth));
   let surface = mix(saturated, base, tint - rim * 0.23);
   let accent = mix(vec3f(0.09, 0.36, 0.77), vec3f(0.49, 0.74, 1.0), uniforms.dark);
-  let body = mix(surface, accent, 0.12 * uniforms.hovered + 0.1 * uniforms.pressed);
+  let body = mix(surface, accent, 0.1 * uniforms.pressed);
   let rgb = mix(body, vec3f(1.0), shine + 0.06 * rim * max(0.0, light) + 0.035 * uniforms.pressed);
   // On white canvas the highlight alone vanishes. A cool refracted edge
   // under the highlight keeps small controls distinct without a hard ring.

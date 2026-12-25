@@ -55,7 +55,7 @@ export function ReadButton(props: { open: () => void }) {
 | --- | --- |
 | macOS | NSH 采用系统材质。26 起支持常规玻璃，27 起支持互动，旧系统由 NSH 回退为背景模糊。 |
 | Windows、Linux | 使用 NSH 的 `sample_backdrop` 和包内 WGSL。自建 Rust 宿主如关闭默认功能，须为对应 `nsh-platform-windows` 或 `nsh-platform-linux` 开启 `shader`。设备不可用时回退实色。独立窗口和另一个合成层里的弹窗可能无法读取底下的内容，应用应提供可读底色。 |
-| Android | API 33 以上尝试 NSH 的 RuntimeShader，旧版本和未知版本显示实色。尚未实机验证。 |
+| Android | API 33 及以上尝试 NSH 的 RuntimeShader，同时保留深浅两种半透明底色，覆盖尚无背景或未加速的首帧。未知或更早的版本使用实色。只验证了示例文字与底色的静态对比度，设备上的折射和动态可读性仍须实测。 |
 | 其他 | 使用实色。 |
 
 本示例使用合成数据。复制本目录即可独立构建。仓库中的 `scripts/check_nsh_glass.py` 在干净副本中检查依赖、交互和两个入口。

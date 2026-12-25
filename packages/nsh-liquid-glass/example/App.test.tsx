@@ -1,6 +1,41 @@
 import { expect, open, test } from "nsh/test";
 import * as kit from "../index";
+import * as policy from "../material";
 const { glassStyle } = kit;
+
+test("Android protects text before the first backdrop without covering glass", () => {
+  expect(typeof policy.androidGlassFill).toBe("function");
+  for (const dark of [false, true]) {
+    const fill = policy.androidGlassFill(dark);
+    const alpha = parseInt(fill.slice(7), 16) / 255;
+    expect(alpha).toBeLessThanOrEqual(0.65);
+    const luminance = (hex: string, opacity = 1) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+      const value = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+      const c = value * opacity + (dark ? 1 : 0) * (1 - opacity);
+      return sum + weight * (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    }, 0);
+    const bg = luminance(fill, alpha) + 0.05;
+    const text = luminance(dark ? "#ffffff" : "#0a1628") + 0.05;
+    expect(dark ? text / bg : bg / text).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("desktop glass hover follows toolbar disable and re-enable", async () => {
+  for (const platform of ["windows", "linux"] as const) {
+    const app = await open("./Toolbar.fixture.tsx", { platform });
+    const feedback = () => app.viewStyle("id:item-hover")?.opacity;
+    await app.hover("id:item");
+    expect(feedback()).toBe(1);
+    await app.press("id:switch");
+    expect(feedback()).toBe(0);
+    await app.hover("id:switch");
+    await app.hover("id:item");
+    expect(feedback()).toBe(0);
+    await app.press("id:switch");
+    await app.hover("id:item");
+    expect(feedback()).toBe(1);
+  }
+});
 
 test("material routes respect opt-out", () => {
   expect(typeof kit.glassBackend).toBe("function");

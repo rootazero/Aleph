@@ -67,11 +67,23 @@ class DesktopInput(unittest.TestCase):
         self.assertFalse(floating_action([voice], [voice, send]))
         self.assertFalse(floating_action([voice], [dict(send, extents=[1050, 742, 36, 36])]))
 
+    def test_acceptance_rejects_missing_trigger_timeouts_and_truncated_runs(self):
+        from glass_desktop import summarize
+        valid = dict(typed=True, draft=True, resources=[dict(stage='open', rss_mib=12)],
+                     key_ms=[15] * 20, scroll_ms=[40] * 6, popup_ms=[120] * 3)
+        self.assertEqual(summarize([valid] * 3)['popup_ms']['count'], 9)
+        for key, samples in [('popup_ms', []), ('key_ms', [20] * 19 + [None]),
+                             ('scroll_ms', [30] * 5), ('popup_ms', [100, float('nan'), 80]),
+                             ('key_ms', [-1] * 20), ('scroll_ms', [False] * 6),
+                             ('typed', False), ('draft', False)]:
+            with self.subTest(key=key, samples=samples), self.assertRaisesRegex(ValueError, key):
+                summarize([valid, dict(valid, **{key: samples}), valid])
+
     def test_idle_cpu_uses_elapsed_wall_time_and_preserves_missed_inputs(self):
         from glass_desktop import summarize
         stages = [dict(stage=f'idle-{s}', ms=t, cpu_ms=c, rss_mib=m)
                   for s, t, c, m in [('start', 20, 90, 50), ('end', 5020, 590, 40)]]
-        data = summarize([dict(resources=stages, key_ms=[2, None, 22], scroll_ms=[], popup_ms=[])])
+        data = summarize([dict(resources=stages, key_ms=[2, None, 22], scroll_ms=[], popup_ms=[])], diagnostic=True)
         self.assertEqual(data['idle_pct'], [10])
         self.assertEqual(data['peak_mib'], [50])
         self.assertEqual(data['key_ms'], dict(p50=12, p95=21, count=2, missing=1))
@@ -131,6 +143,13 @@ class Refraction(unittest.TestCase):
             with redirect_stdout(StringIO()) as source:
                 steps(platform)
             self.assertIn(f'open("./{entry}.tsx")', source.getvalue())
+
+    def test_motion_uses_population_deviation_across_sixteen_frames(self):
+        from glass_platform import compare
+        profiles = np.zeros((16, 96, 3))
+        profiles[-1] = 10
+        # Mean absolute successive change is only 0.667, below the motion gate.
+        self.assertEqual(compare(profiles, profiles, 1)["motion"], 2.421)
 
     def test_static_or_tint_only_is_not_glass(self):
         self.assertFalse(self.check_profile(self.tint))
