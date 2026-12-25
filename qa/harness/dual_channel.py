@@ -30,7 +30,7 @@ def approvals(args, server, out):
                             "--approval-only", "--out", out / "web" / name, *options], check=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(web), pool.submit(run, server, args.shell.resolve(), out / "desktop")]
+        jobs = [pool.submit(web), pool.submit(run, server, args.shell.resolve(), args.winlist.resolve(), out / "desktop")]
         for job in jobs:
             job.result()
 

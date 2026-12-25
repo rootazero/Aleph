@@ -299,6 +299,9 @@ impl WasmRuntime {
 
     fn plugin_builder(manifest: ExtismManifest, fuel: u64) -> PluginBuilder<'static> {
         let builder = PluginBuilder::new(manifest).with_fuel_limit(fuel);
+        // Parallel tests can remove a temporary HOME during cache initialization.
+        #[cfg(test)]
+        let builder = builder.with_cache_disabled();
         // On macOS, interrupted Mach receives can abort the host during Git
         // subprocess activity. Use Wasmtime's Unix trap handler for both paths.
         #[cfg(target_os = "macos")]

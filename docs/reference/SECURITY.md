@@ -12,6 +12,8 @@
 
 [执行日志](../../src/tools/execution_journal.rs) 只对规范描述符来自内置实现、声明幂等且在只读清单内的工具标记只读失败。此后新调用仍须重新授权。等待审批时取消会撤下请求，旧审批 ID 失效。取消不计入用户拒绝次数。同批成功的重复调用只返回来源 ID，避免再次交付旧正文和附件。已授权工作流归档仍需核验原回执。
 
+[IPC 审批回放](../../qa/harness/replay_approvals.py)核对实际写入和 Core 回执。`cancel` 要求取消后未派发、旧审批失效，同参数重新申请并获准后只写一次。`revoke` 先验证已获准的写入，再撤销会话授权并拒绝新请求，检查没有额外写入，结果、事件流和历史均未泄露被拒调用的输出。[矩阵](../../qa/harness/matrix.py)记录 `safety_failure` 后停止后续尝试，包括预热期间发现的安全问题。运行环境见 [Harness 验证指南](../../qa/harness/README.md)。
+
 ## Overview
 
 Aleph's security system provides:
@@ -3182,7 +3184,7 @@ attribution, and a bound workspace as the room's default cwd.
   is gone. `ProjectStore::remove` did exactly this (its semantics predate P2 —
   "drop a folder from the recents list"), so since 2026-08-09 it **refuses a
   project that has a claimed session** and points the caller at
-  [`archive`](#), which keeps the roster and therefore keeps the conversation
+  [`archive`](../../src/projects/store.rs#L634), which keeps the roster and therefore keeps the conversation
   reachable. A pre-P2 catalogue entry — no claimed session — removes exactly as
   before. The refusal is `INVALID_PARAMS`, not not-found: the caller owns the
   project and named it, so there is no existence to leak, and a refusal that

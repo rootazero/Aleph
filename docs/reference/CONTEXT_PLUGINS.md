@@ -132,6 +132,10 @@ Core 只为公共内容完全一致的原始帧恢复协议重放所需的私有
 
 ## Verification and boundaries / 验证与边界
 
+[Harness 验证指南](../../qa/harness/README.md)列出 Core 测试入口。[WasmRuntime::plugin_builder](../../src/extension/runtime/wasm/mod.rs) 仅在 `#[cfg(test)]` 下禁用 Extism 编译缓存。该设置与 `file_read` 的会话缓存相互独立。
+
+[并发 guest 测试](../../src/extension/context_adapter.rs) `concurrent_wasm_tests_do_not_require_a_shared_cache` 在两个子进程中运行 `manifests_discover_and_real_wasm_returns_canonical_json`。两者共用临时 `HOME` 和无效的 `EXTISM_CACHE_CONFIG`，实际加载 guest、显式授权并核对 JSON 响应。父测试先回收两个子进程，再逐一检查退出状态和通过数量。
+
 Implementation tests live in `src/context/fabric/runtime_task3_tests.rs`, `src/context/fabric/lifecycle_tests.rs`, `src/context/compact/directive_tests.rs`, `src/session/projection.rs` and `src/extension/context_adapter.rs`. The real guest fixture in `src/extension/runtime/wasm/tests/guest_fixture.rs` exercises manifest discovery, normal mount, explicit grant, dynamic resolver, actual JSON invocation, revoke/unload and stale incarnation rejection. A test being present is not proof that it has run; final command results belong in the task verification report.
 
 没有对本次实现宣称“减少 98% 输出”或“节省 5 倍 token”：这需要同任务、同模型、同输入的独立基准。本接口也不承诺外部副作用 exactly-once、任意 Pi 插件直接兼容或生产挂载 ZahirFacade。

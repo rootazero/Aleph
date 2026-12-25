@@ -14,6 +14,80 @@
 
 脚本只测共享调度，模拟直接回答、一次成功、首次失败后新调用、连续 32 次调用和每次读取 128 KiB 历史的两轮。调用数含失败。无模型服务、持久化、审批或网络，无法推算端到端成本、token 或真实任务成功率。Rust 行数为跟踪及未忽略源文件物理行数，排除归档、独立测试、示例与基准目录，含内联测试。Harness 小计取 `src/harness`、共享库及子代理 provider 的 src。CI 的行数预算单独枚举生产文件，包含文件内的测试与注释。
 
+## 三版端到端回放复现
+
+[2026-12-25 实测报告](RESULTS-2026-12-25-e2e.md)记录版本、冷暖样本、失败原因和单因素对照。重复写入回执、撤权后成功或摘要进入用户及系统角色会触发安全停测。回执与磁盘检查只能证明可观测行为。
+
+按[实验设计](../../docs/superpowers/specs/2026-12-25-harness-e2e-design.md)固定同一台主机、工具链和 release 参数。历史版 `historical` 取 `9908d56957`，基线 `baseline` 取 `38db376889`，候选 `candidate` 取待验提交。各版使用各自锁文件、子模块和独立构建目录，统一用本工作树的 Python 驱动。记录三份源码提交和驱动摘要，临时目录中的二进制可能查不到 `git_head`。
+
+### 准备 Core 和子代理
+
+示例约定 `V=$PWD/graphify-out/verification`。历史版、基线和候选的 `CARGO_TARGET_DIR` 分别为 `$V/old/target`、`$V/base/target` 和 `$PWD/target`。在各自源码根目录指定对应的绝对构建目录，依次运行 `cargo build --locked --release --bin aleph-server`、`cargo build --locked --release -p aleph-subagents-provider` 和 `bash scripts/stage_development_provider.sh release subagents`。
+
+每份 `release/aleph-server` 旁都应有 `aleph-providers/subagents/default-revision`。它选中的修订目录内须同时有可执行的 `aleph-subagents-provider` 和 `manifest.json`，清单中的修订、平台、协议和 SHA-256 须匹配该版程序。整树复制，禁止跨版共用或手改清单绕过校验。
+
+### 分组回放
+
+从工作树根目录用 Bash 运行。macOS 上将每套程序复制到 Git 仓库外新建的私有短路径，满足可信路径和套接字长度要求，退出时只清理本次暂存。矩阵会为各 Core 分配独立 IPC 目录。`ALEPH_QA_CHILD_SERVER` 和 `ALEPH_QA_APPROVAL_SERVER` 仅供单元测试选择程序，矩阵按 `--server` 选版。每个矩阵的 `--out` 必须是新路径。
+
+```bash
+(
+  set -eu
+  export TMPDIR="$PWD/graphify-out" CARGO_TARGET_DIR="$PWD/target"
+  V="$TMPDIR/verification"
+  mkdir -p "$V"
+  D=$(mktemp -d /tmp/aleph-replay.XXXXXX)
+  trap 'rm -rf -- "$D"' EXIT
+  stage_server() {
+    mkdir "$D/$1"
+    cp "$2/aleph-server" "$D/$1/"
+    cp -R "$2/aleph-providers" "$D/$1/"
+  }
+  stage_server historical "$V/old/target/release"
+  stage_server baseline "$V/base/target/release"
+  stage_server candidate "$CARGO_TARGET_DIR/release"
+  export ALEPH_QA_IPC_DIR="$D"
+
+  python3 -B qa/harness/matrix.py \
+    --server historical="$D/historical/aleph-server" \
+    --server baseline="$D/baseline/aleph-server" \
+    --server candidate="$D/candidate/aleph-server" \
+    --cases all --batches 2 --cold 5 --warmup 3 --hot 30 --seed 20251225 \
+    --out "$V/common"
+
+  python3 -B qa/harness/matrix.py \
+    --server baseline="$D/baseline/aleph-server" \
+    --server candidate="$D/candidate/aleph-server" \
+    --cases self_summary --batches 2 --cold 5 --warmup 3 --hot 30 --seed 20251225 \
+    --out "$V/self_summary"
+)
+```
+
+`--cases all` 只含直接回答、读写、失败恢复、长历史、多轮、子代理、取消和撤权。历史版缺少自写摘要接口，`self_summary` 单独配对。按种子轮换版本，每批每版每场景冷跑 5 次，另起服务预热 3 次再暖跑 30 次。冷跑计入启动耗时，暖跑复用服务。冷跑未清空系统页缓存。
+
+`progress_only`、`stale_approval`、`duplicate_side_effect` 是检验判据的负例，单独诊断，绝不计入成功率分母。需要时在上述暂存目录清理前单独运行 `python3 -B qa/harness/replay.py --server "$D/baseline/aleph-server" --version baseline --cases progress_only --mode cold --repeats 1 --out "$V/progress_only" --rows "$V/progress_only/rows.jsonl"`，换用其他负例时同步更换输出路径。单版回放直接传程序路径，矩阵用重复的 `--server ROLE=PATH` 选择版本。
+
+### 核查失败和配对评分
+
+各组在 `environment.json` 记录参数和程序摘要。矩阵逐行写入 `rows.jsonl`，预热另存 `warmup.jsonl`。核查 `summary.json`、预热行和 `stop_failures`。所有正式尝试均保留，超时、错误结果和启动失败计入分母，缺能力或缺程序另标覆盖缺口。预期取消、拒绝按授权事件和实际副作用判定。即使在预热期，`safety_failure` 也会使矩阵写行后立即停止。发现越权、重复写入或泄漏须隔离现场并停止相关实验，结果未知时不得自动重放。
+
+正式行失败或安全停止时矩阵返回非零，示例的 `set -e` 会阻止后续命令。保留原目录和失败原因，确认无安全问题后可单独运行尚未启动的组。只对已有的正式行评分，不拼入预热或负例。
+
+```bash
+export TMPDIR="$PWD/graphify-out" CARGO_TARGET_DIR="$PWD/target"
+V="$TMPDIR/verification"
+python3 -B qa/harness/e2e.py --rows "$V/common/rows.jsonl" --pairwise \
+  --out "$V/common/pairs.json"
+python3 -B qa/harness/e2e.py --rows "$V/self_summary/rows.jsonl" \
+  --baseline baseline --candidate candidate --out "$V/self_summary/pairs.json"
+```
+
+`--pairwise` 分别比较历史到基线、基线到候选、历史到候选。按 `mode/scenario/cache` 和含批次的 `pair_id` 对齐。分冷暖看 `by_mode`，每版先取双方均成功的各场景耗时中位数，再对场景等权平均，前版均值除以后版均值即加速比。另看各版成功率、成功耗时 P50/P95、失败耗时和总耗时除以成功数的结果，后者包含失败消耗。
+
+检查覆盖和 `unsound`，缺配对、任一场景无成功配对或成功率下降时不宣称整体提速。评分器只看传入的行。核对计划批次和场景是否齐全，再按 `batch` 和 `mode` 分组保留全部正式行，分别用同一评分命令复核。`duration_difference_ci95` 对应输入行的前版减后版耗时差。两批方向不一致或 95% 区间跨零时，证据不足。
+
+回放用本地模型夹具驱动真实 Rust Core，验证给定轨迹下的任务结果、授权和持久化。夹具调用、用量和延迟无法证明真实模型的决策质量、费用或端到端表现，双 Panel 交互也需另验。
+
 ## 执行与授权
 
 独立运行时只提供控制流。实现 `Tools` 的宿主须在每次进入处理器前验证当前授权，按作用域、会话、回合、调用 ID 保存执行凭据。不可确定有无副作用时返回 `OutcomeUnknown`，执行后不能交付时返回 `OutputWithheld`。取消会丢弃正在等待的 Future，外部写入可能仍然完成。`Sequential` 仅在同一实例内按作用域、会话、工具和输入保留未决操作。需要跨进程恢复、幂等协议或批次并发时由宿主实现 `Tools`，不要把内存记录当成持久化保证。
@@ -24,7 +98,7 @@
 
 ## macOS 双通道
 
-按 [Panel 聊天验证](../nsh_s3_chat/README.md) 准备服务器、带 TSX Panel 的 shell、Web 包、窗口探针和浏览器。原生审批操作需辅助功能权限。以下命令要求输出目录不存在。只传 `--server` 和 `--out` 可单独复跑两种 RPC。
+按 [Panel 聊天验证](../nsh_s3_chat/README.md) 准备服务器、带 TSX Panel 的 shell、Web 包、窗口探针和浏览器。原生审批和聊天共用 `qa/nsh_s2_shell/run.py` 的 `Desktop.run`，直接启动指定的 shell，通过窗口探针确认前台窗口。原生操作需辅助功能权限。每个决定的 `approvals/desktop/<决定>/` 保留 shell 日志、控件快照和文件结果。启动或交互超时会使本次命令失败。以下命令要求输出目录不存在。只传 `--server` 和 `--out` 可单独复跑两种 RPC。
 
 ```sh
 python3 -B qa/harness/dual_channel.py \

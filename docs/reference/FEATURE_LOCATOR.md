@@ -652,6 +652,7 @@ The dictionary below preserves round-specific implementation evidence and earlie
 **③ 纠正/教训即时沉淀 (Correction & Lesson Sedimentation)** ✅（2026-07-14 R7 重构 + 时延反转修复）
 - **写入**：`src/builtin_tools/flag_user_correction.rs`（LLM 调的工具，写 `RawMemorySource::Correction` 到 `aleph://correction/{id}`）；注册在 `src/executor/builtin_registry/builder/optional_tools.rs`（descriptor 与 schema 同一处 `reg(...)`，`memory_runtime` 存在即注册，非死代码），prompt 引导在 `src/thinker/layers/special_actions.rs`。
 - **触发边界**：工具与模型提供沉淀信号；不通过扫描用户文本里的固定关键词决定什么值得沉淀。
+- **蒸馏重放后重复归档**。同路径替换先用原创建时间和更新时间重建目标正文，逐字节相同则返回 `Unchanged`，见 [distill_effect.rs](../../src/memory/notes/indexer/distill_effect.rs) 和[跨秒回归](../../src/memory/notes/indexer/distill_effect_tests.rs)。
 - **蒸馏 / Distillation**：[`FeedbackDistill`](../../src/memory/dreaming/stages/feedback_distill.rs) 在 Consolidate 与 Synthesize 挂载，按语料追加序读取 `aleph://correction/`，High/Critical 绕过批次 quorum。模型必须对呈现的 ID 逐条作出决定；保存计划，核验副作用，最后原子推进游标。旧逻辑曾用秒级 `created_at > watermark` 读数；延伸同秒分组只能缓解，仍可能被 SQL 行数上限截断。首次激活保留旧水位已覆盖的历史状态，不猜测哪些旧行该重放。 / The stage uses a per-corpus append cursor; first activation does not replay ambiguous legacy rows.
 - **召回**：`feedback/` note 由 assembler 表面化（`src/memory/assembler/gather.rs` 的 `FeedbackFloorLoader::load` 分支 + `envelope.rs::SlotKind::Feedback`）；goal 教训另有 `GoalLessonsPromoteStage` → `goal-lessons/` note（类别 `goal-lessons`，已补入 indexer `CATEGORY_DIRS`）。
   - **🔴 常开地板会被查询命中项挤掉（2026-08-01 修复）**：`gather` 把检索命中**先**推进 pool、常开 High/Critical 地板**后**推，而 `hydrate` **严格按序**扣槽位预算并把截断成空的项 `retain` 掉——`run_rerank` 收集 Feedback / UserProfile 槽时**不排序**，于是被钉死的地板项永远排在预算队尾，可被查询命中的 feedback 笔记逐出。**上方那句注释还写着它"can never be dropped"**，这正是它活这么久的原因。确定性 fallback 路径没有此 bug（`skeleton_pack` 有排序）；现在比较器抽成 `fallback::sort_by_pinned_relevance` 由两条路共用（别抄第三份）。
@@ -1179,11 +1180,18 @@ The dictionary below preserves round-specific implementation evidence and earlie
     - **⑥ 只记录不动**：`ChainContext::max_depth = 5` 这道递归上限**结构上打不着**——真正生效的是 `AgentDef::is_tool_allowed`（SubAgent 模式无条件拒 `subagent`），而 `SubagentTool` 是 run 级单例（`run_loop/inner.rs:1044`）、孩子复用 `base.parent_tools` 里同一个实例，所以 `self.chain` 恒为深度 0、`child()` 恒得深度 1。**不是出厂缺陷**（真闸在，且更早），也**不 CUT**——它是纵深防御，删一道打不着的递归上限换不来任何东西，而"哪天 `is_tool_allowed` 那条豁免被改宽"正是它存在的场景。记在这里是为了下一个扫描者别把它当断线接一遍。
 #### 当前边界 / Current boundaries
 
-- **persist-before-execute（2026-07-04 验证：GUARANTEED）**：hermes flush-before-execute 的对等物——assistant tool-use 轮先经 `emit_event` 落事件日志、才进 Act 执行副作用，崩溃后 resume 只可能看到"已宣告未执行"的 tool_use，不会出现"已执行但未宣告"的反向缺口。锚点（符号相对，抗行漂移）：`think.rs::run_turn_internal` 里 `emit_event(session_id, assistant_event)`（AssistantMessage tool_use 持久化写，当前 ~think.rs:912-915）→ `src/harness/` 全树唯一的 `self.act(...)` 调用点（当前 ~think.rs:1089）→ Act 首次真正轮询工具副作用的 `tools.execute_with_cancel(...).await`：serial 路径（当前 ~act.rs:526）/ parallel-group 路径（当前 ~act.rs:829）。注：Batch 3（2026-07-14）已把 Act 期墙钟下沉到工具层，原文所述 `tokio::time::timeout(budget, exec_fut)` 包裹已不在 `act.rs`（`rg tokio::time::timeout src/harness/agent/act.rs` 返回 0）——首个副作用轮询点即 `execute_with_cancel` 的 `.await`。两处 `.await` 之间同一函数体内无并发任务插入，happens-before 在所有到达 Act 的路径上成立；Halt/Veto/空 tool_calls 分支根本不到达 Act，也不遗留未持久化的 tool_use。
-- **verify-on-stop 软护栏 `MutationEvidenceVerifier`（2026-07-04 新增，hermes `verification_stop.py` parity）**：`src/verification/mutation_evidence_verifier.rs`——纯结构判定（R7 干净：零内容检查、零语义判断、零 LLM 调用）：模型以 `end_turn` 停止 + 最近 8 次工具调用窗口内出现过文件变更工具（`file_write`/`file_edit`/`apply_patch`）+ 变更之后没有执行证据工具（`bash`/`code_exec`/`code_check`）跑过 → 每会话至多一次 `Veto` 式软提示（文案 `MUTATION_EVIDENCE_NUDGE`，`src/thinker/nudges.rs`），不阻止模型下一轮再次停止（nudge 而非硬 gate）。挂在验证器链尾——`StopHookVerifier`→`ToolLoopVerifier`→`ScratchpadGoalVerifier`→本验证器，接线于 `src/bin/aleph-server/commands/start/orchestrator_init.rs`，**零 harness 改动**（走既有 `deps.verifier_chain` 注入路径）。
-- **打磨话术**：「harness 只管调度，**不要往里加推理逻辑**（违 R10）。要改‘循环行为’找 `src/harness/agent/think.rs`/`act.rs`；要改‘轮次状态机’找 `trait_def.rs` 的 TurnState。‘guardrailed 部署没有实时流式’＝看 `think.rs::may_stream_deltas`，只有 output guardrail 才该关流式，input/tool-call guardrail 不影响。‘想加 hermes 式多级重试’＝**别加**（违 R10 第 5 不），有界 provider-failure-mode 恢复已在 `think.rs` 3a/3b。**子代理的上下文管理走 config 不走实例**——想给子代理换压缩策略改 `[context_budget]`，别把父的 `Arc<Mutex<ContextBudget>>` 递下去（校准与断路器计数会串味）；三件套要么全有要么全无，`build_context_triple` 是唯一构造点。**Act 里任何新的终态分支都必须 `push_tool_invocation`**——`tool_timeline` 是权威终态，漏一条就等于给那类调用取消了兜底（guardrail Block 曾是唯一漏的一条）。」
+- **先记录，再执行**　[Think](../../src/harness/agent/think.rs) 的 `run_turn_internal` 等待 `AssistantMessage` 写入成功后才进入 Act。串行和并行路径都经 [execute_call](../../src/harness/agent/act.rs) 调用 `execute_protected_input` 或 `execute_with_cancel_effective`。仅凭工具请求无法判断外部操作是否完成，恢复时还需核对[结算与交付记录](SECURITY.md)。
+- **停止条件**　[服务启动时的验证链](../../src/bin/aleph-server/commands/start/orchestrator_init.rs) 依次接入已配置的 `StopHookVerifier`、`ExtensionStopHookVerifier`、`ToolLoopVerifier::limits_only()` 和 `ScratchpadGoalVerifier`。默认链未注册 `MutationEvidenceVerifier`，评估文件任务要检查实际产物。
+- **循环与子会话**　[TurnState](../../src/harness/trait_def.rs) 描述轮次状态。`may_stream_deltas` 要求提供商支持流式且没有输出护栏。工具被护栏拦截时也要通过 `push_tool_invocation` 记入 `tool_timeline`。[子代理](../../src/agents/subagent_spawner/mod.rs) 的 `build_context_triple` 按配置独立构造预算、压缩器和预检管线。
 
-#### 真机证明 / Real-machine proofs (2026-11-26)
+#### 任务结果验证
+
+环境准备见 [Harness 验证指南](../../qa/harness/README.md)。[三版实测报告](../../qa/harness/RESULTS-2026-12-25-e2e.md)给出跨会话读取缺失的复现、单因素对照及验证限制。[版本矩阵](../../qa/harness/matrix.py) 调用 [Desktop IPC 回放](../../qa/harness/replay.py)，用本地脚本模型驱动真实 `aleph-server`。默认八项为直接回答、读写、失败后恢复、长历史、多轮、子代理、取消和撤权。按场景核对答案、文件、历史和执行回执。共享循环微基准无法证明任务完成。回放使用合成模型响应和用量，无法据此推断真实模型成功率或账单成本。
+
+- [文件读取](TOOL_SYSTEM.md#file-operations)按会话隔离重复读取提示。[审批](SECURITY.md)和[子代理](SUBAGENTS_CAPABILITY.md)的权限与会话状态由 Rust Core 裁定。
+- [历史与手动摘要](AGENT_LOOP_CONTEXT_BUDGET.md)分别检查原始记录和模型请求。[上下文插件](CONTEXT_PLUGINS.md)的真实 Wasm guest 与编译缓存隔离另有 Rust 测试，未列入默认八项。
+
+#### 历史记录：线程能力验证 / Real-machine proofs (2026-11-26)
 
 八项线程能力各有一个真机阶段（mock provider + 真 `aleph-server`），证据与缺陷台账见 `docs/superpowers/runs/2026-11-26-harness-e2e-wiring-receipt.md`；每个阶段证明什么见 [`qa/README.md`](../../qa/README.md)。这是 2026-11-26 的时点记录，与代码冲突时以代码为准。 / One real-machine stage per thread capability; a dated record, code wins on conflict.
 
@@ -1854,6 +1862,7 @@ Core starts a managed upstream host for Pi and DeepSeek Harness packages with ex
 
 ### 3.12a 浏览器工作区实时查看器 / Browser Live Viewer
 
+- **模型管理工作树**的 `worktree_manage` 属于“文件与代码”分组，见 [groups.rs](../../src/executor/builtin_registry/groups.rs)。[注册表](../../src/executor/builtin_registry/builder/core_tools.rs) 从 [WorktreeCommand](../../src/capability/worktrees.rs) 生成参数，合并约束相同的动作。按动作展开核对 `worktree_manage_preserves_every_action_payload`，整体字节预算见 `registry_schema_bytes_ratchet`。授权仍由 Core 逐次检查。
 - **任务预览**由 `src/projects/worktrees/preview.rs` 管理进程与端口。`interfaces/panel/modules/worktrees/Preview.tsx` 通过共享查看器打开已批准的服务，只有监听归属和回环 HTTP 就绪均已确认才自动打开。工作树之间隔离浏览器上下文，Provider 无法隔离时明确拒绝。用 `python3 qa/worktrees/dual.py --case preview` 检查端口冲突、服务退出与撤权。
 
 - [真实 Gateway、Provider 与 Chrome 授权 / Real viewer authorization](../../qa/browser_live/provider_authorization.py) · [隔离 Chrome MCP / Isolated Chrome MCP](../../qa/browser_provider/isolated_mcp.py) · [三平台整库与授权复跑 / Library and authorization checks](../superpowers/runs/2026-12-12-browser-provider-verification.md)
@@ -2921,6 +2930,8 @@ Cron 提供四个预设草稿、一次性任务 UTC 日期时间选择、停驻�
 - `SessionRunRegistry` 管会话级运行占用；`src/gateway/execution_engine/gate.rs::admit_run` 结合并发限制准入。队列是否继续推进，沿会话运行占用的释放路径查。
 
 ### 4.11 后台子代理监控与等待 (Background Subagent Monitoring & Wait)
+
+[后台请求创建](../../src/agents/subagent_tool/spawn.rs)在登记前检查新生成的 UUID。若连字符分隔的数字段连起来达到 13 位，重新生成，避免归档时把等待所需的句柄识别为银行卡号。受监管的工作流沿用传入的调度 ID，已有句柄和隐私检查保持不变。
 - **口语关键词**：后台子代理、subagent 后台、结果未出前的监控/等待、wait/poll、check_status、完成通知、主动到达、并行 fan-out 取第一个完成、announce 去重
 - **代码锚点**：`src/agents/background_tracker.rs`（`BackgroundAgentTracker`：running/completed 双表 + 进度 FIFO(50) + **`Notify` 完成信号** + `wait`/`wait_any` + `mark_consumed`/`is_consumed`）、`src/agents/subagent_tool/`（`loop_tool.rs` 动作分发 run/check_status/**wait**/cancel/list · `parse.rs` 动作解析 · `types.rs` `SubagentAction` + `DEFAULT_WAIT_TIMEOUT_SECS`/`MAX_WAIT_TIMEOUT_SECS` · `spawn.rs` `spawn_background` + 完成广播）、`src/gateway/subagent_announce.rs`（`SubAgentCompleted` 订阅 → 主动驱动父轮次 + **consumed 去重守卫**）；对照 `src/builtin_tools/process_registry.rs`（bash 后台的 `wait`+`Notify` 范式，wait 移植自此）
 - **角色选择**　[角色注册表](../../src/agents/registry.rs)定义内置角色。[执行入口](../../src/agents/subagent_tool/loop_tool.rs)从当前项目可委派的角色生成[单项和批量选角说明](MULTI_AGENT_SYSTEM.md#only-spawnable-agents-may-be-spawned-2026-08-08)，派发时再次校验 `agent_type`。角色来源、会话与结果归属见[子代理能力](SUBAGENTS_CAPABILITY.md#角色与执行结果)。
