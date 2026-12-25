@@ -16,7 +16,7 @@ def check():
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target, prefix="nsh-glass-") as temp:
         package = Path(temp) / "kit"
-        shutil.copytree(PACKAGE, package, ignore=shutil.ignore_patterns(".nsh", "out"))
+        shutil.copytree(PACKAGE, package, ignore=shutil.ignore_patterns(".nsh", "out", "target"))
         for file in package.rglob("*.ts*"):
             for source in IMPORT.findall(file.read_text(encoding="utf-8")):
                 if source in ("nsh", "nsh/base") or (

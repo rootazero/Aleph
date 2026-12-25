@@ -165,7 +165,7 @@ def capture_signals():
         check_cancelled()
 
 
-def capture(server, shell, out, scene, theme):
+def capture(server, shell, out, scene, theme, *, exercise=None, translucency=None):
     if shell.name != 'aleph-nsh-shell' or server.name != 'aleph-server':
         raise ValueError('Expected aleph-nsh-shell and aleph-server executables')
     if sys.platform != 'darwin':
@@ -195,8 +195,11 @@ def capture(server, shell, out, scene, theme):
         seed_scene(aleph, scene)
         appearance = aleph / 'appearance/desktop.json'
         appearance.parent.mkdir()
-        save(appearance, dict(version=1, revision=1, themeRevision=1, scheme=theme,
-                              size=dict(kind='scale', value='default')))
+        preferences = dict(version=1, revision=1, themeRevision=1, scheme=theme,
+                           size=dict(kind='scale', value='default'))
+        if translucency is not None:
+            preferences['translucency'] = translucency
+        save(appearance, preferences)
         with capture_signals() as check_cancelled, (out / 'gateway.log').open('w') as log:
             class CaptureGateway(s2.Gateway):
                 def https_ready(self, certificate=None):
@@ -226,6 +229,8 @@ def capture(server, shell, out, scene, theme):
                 def audit(pid):
                     nonlocal result
                     result = sample(desktop, gateway, pid, scene, out)
+                    if exercise:
+                        exercise(desktop, gateway, pid, result[0], result[2])
 
                 result = None
                 check_cancelled()

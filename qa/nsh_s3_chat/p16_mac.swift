@@ -135,17 +135,21 @@ case "press", "reverse":
         }
         return true
     }) else { fail("Missing actionable control: \(args.last!)") }
-case "scroll", "click":
+case "scroll", "scroll-run", "click":
     guard args.count >= 6, let x = Double(args[4]), let y = Double(args[5]) else { fail("Expected point") }
     let point = CGPoint(x: frame.minX + x, y: frame.minY + y)
     guard frame.contains(point) else { fail("Point outside window") }
-    if args[3] == "scroll" {
+    if args[3] != "click" {
         guard args.count == 7, let delta = Int32(args[6]) else { fail("Expected delta") }
         post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
         usleep(20000)
-        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)
-        event?.location = point
-        post(event)
+        let steps = args[3] == "scroll-run" ? 120 : 1
+        for _ in 0..<steps {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)
+            event?.location = point
+            post(event)
+            if steps > 1 { usleep(16667) }
+        }
     } else {
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
             post(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))

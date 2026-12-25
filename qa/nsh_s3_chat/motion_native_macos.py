@@ -97,6 +97,26 @@ def restart_gateway(gateway):
     gateway.start(endpoint.name)
 
 
+@contextmanager
+def record_window(binary, out, fps, pid, core, window):
+    command = [str(binary), str(pid), str(core), str(window['id']), str(out), str(fps)]
+    with (out / 'capture.log').open('w') as log, subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as child:
+        try:
+            if not select.select([child.stdout], [], [], 30)[0] or child.stdout.readline() != b'READY\n':
+                raise RuntimeError('Sampler did not start, see capture.log')
+            yield child
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                raise
+        if child.returncode:
+            raise RuntimeError(f'Sampler exited {child.returncode}, see capture.log')
+
+
 class Replay:
     def __init__(self, args, out):
         self.args = args
@@ -173,23 +193,9 @@ class Replay:
 
     @contextmanager
     def sampling(self, pid, core, window):
-        command = [str(self.capture_binary), str(pid), str(core), str(window['id']), str(self.out), str(self.fps)]
-        with (self.out / 'capture.log').open('w') as log, subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log) as child:
-            try:
-                if not select.select([child.stdout], [], [], 30)[0] or child.stdout.readline() != b'READY\n':
-                    raise RuntimeError('Sampler did not start, see capture.log')
-                self.event('ready', shell_pid=pid, core_pid=core, window=window)
-                yield child
-            finally:
-                child.stdin.close()
-                try:
-                    child.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    raise
-            if child.returncode:
-                raise RuntimeError(f'Sampler exited {child.returncode}, see capture.log')
+        with record_window(self.capture_binary, self.out, self.fps, pid, core, window) as child:
+            self.event('ready', shell_pid=pid, core_pid=core, window=window)
+            yield child
 
     def history(self, gateway, deadline):
         from run import s2
