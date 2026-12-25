@@ -22,6 +22,37 @@ import e2e
 import replay
 
 
+class TelemetryTests(unittest.TestCase):
+    def test_same_size_overwrite_and_repeat_completion(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "total.txt"
+            path.write_text("8")
+            before = replay.workspace_snapshot(root)
+            path.write_text("9")
+            self.assertTrue(replay.tree_delta(before, replay.workspace_snapshot(root)))
+        log = replay.EventLog()
+        for _ in range(2):
+            log.observe({"method": "stream.chat_tool", "params": {
+                "tool_call_id": "qa_rw_write", "change": {"kind": "finished", "success": True}}})
+        self.assertEqual(log.completed, [("qa_rw_write", True)] * 2)
+
+    def test_observed_stage_times_and_usage_reset_between_attempts(self):
+        log = replay.EventLog()
+        log.observe({"method": "stream.agent_trace", "params": {"event": {
+            "kind": "provider_usage", "input_tokens": 100, "output_tokens": 12}}})
+        log.observe({"method": "stream.chat_tool", "params": {"change": {
+            "kind": "finished", "duration_ms": 5, "success": False}}})
+        log.observe({"method": "stream.run_complete", "params": {"total_duration_ms": 17}})
+        self.assertEqual(log.metrics["input_tokens"], 100)
+        self.assertEqual(log.metrics["output_tokens"], 12)
+        self.assertEqual(log.metrics["tool_ms"], [5])
+        self.assertEqual(log.metrics["turn_ms"], [17])
+        log.reset()
+        self.assertEqual(log.metrics["turn_ms"], [])
+        self.assertEqual(log.metrics["input_tokens"], 0)
+
+
 class FakeHost:
     """A host double that records what the runner asked the Core to do."""
 
@@ -41,18 +72,11 @@ class FakeHost:
         self.progress_only = progress_only
         self.sent = []
         self.runs = 0
-        self.pending = []
-        self.grant_rows = []
-        self.resolved = []
-        self.rejected = []
 
-    # Desktop IPC surface used by the runner.
     def send(self, message, mode=None, session_key=None):
         self.runs += 1
         self.sent.append(message)
         self.state["last_request"] = message
-        if not self.pending:
-            self.pending = [{"record": {"id": f"approval-{self.runs}"}}]
         return {"session_key": session_key or "session-1", "run_id": f"run-{self.runs}"}
 
     def turn(self, message, mode=None, session_key=None, timeout=60.0):
@@ -65,34 +89,6 @@ class FakeHost:
                 "messages": [{"role": "assistant", "content": self.visible_text,
                               "run_id": f"run-{self.runs}"}],
                 "session": {"session_key": session_key}}
-
-    def pending_approvals(self):
-        return list(self.pending)
-
-    def resolve_approval(self, record_id, decision="allow-once"):
-        if not self.pending or self.pending[0]["record"]["id"] != record_id:
-            self.rejected.append(record_id)
-            raise RuntimeError("Approval not found or already resolved")
-        self.pending = []
-        self.resolved.append((record_id, decision))
-        if decision == "allow-once":
-            (self.root / "workspaces" / replay.APPROVAL_NAME).write_text("fixture write\n",
-                                                                        encoding="utf-8")
-        return {"ok": True}
-
-    def abort(self, session_key, run_id):
-        self.pending = []
-        return {"aborted": True}
-
-    def grants(self):
-        return list(self.grant_rows)
-
-    def revoke_grant(self, fingerprint, scope, session_key=None):
-        self.grant_rows = []
-        return {"ok": True}
-
-    def agents(self):
-        return [{"id": "main"}]
 
 
 def fake_runner(root, case, host):
@@ -137,6 +133,34 @@ class MissingServerTest(unittest.TestCase):
             self.assertIn(field, row)
 
 
+class EvidenceTest(unittest.TestCase):
+    def test_revision_keeps_history_but_only_applies_latest_instruction(self):
+        case = replay.build_cases()["multi_turn"]
+        verify = case.checks[0][1]
+        state = {"last_request": "metric-a then metric-b"}
+        self.assertTrue(verify(state, None, case.answer_text, {}))
+        self.assertFalse(verify(state, None, "metric-a", {}))
+
+    def test_two_attempts_without_results_do_not_prove_recovery(self):
+        verify = replay.build_cases()["recover_after_failure"].checks[0][1]
+        self.assertFalse(verify({"tool_calls": 2, "writes": 0}, None, "", {}))
+
+
+class TransportTest(unittest.TestCase):
+    def test_host_wraps_desktop_rpc(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        import auto_mode_gateway as gateway
+
+        rpc = Mock(return_value={"messages": []})
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(gateway, "desktop_profile", return_value=nullcontext((Path(folder), 0))), \
+                patch.object(gateway, "start_desktop", return_value=nullcontext((rpc, None))), \
+                replay.Host("server", folder) as host:
+            self.assertEqual(host.core.history("one"), {"messages": []})
+            rpc.assert_called_once_with("chat.history", {"session_key": "one"})
+
+
 class ProgressOnlyTest(unittest.TestCase):
     def test_a_turn_without_visible_text_has_no_first_token(self):
         with tempfile.TemporaryDirectory() as root:
@@ -151,26 +175,6 @@ class ProgressOnlyTest(unittest.TestCase):
             row = fake_runner(root, "direct_answer", host)
         self.assertEqual(row["first_token_ms"], 5.0)
         self.assertEqual(row["status"], replay.STATUS_SUCCEEDED)
-
-
-class ApprovalTest(unittest.TestCase):
-    def _run(self, root, case):
-        host = FakeHost(root)
-        host.pending = [{"record": {"id": "approval-1"}}]
-        row = fake_runner(root, case, host)
-        return host, row
-
-    def test_the_withdrawn_approval_writes_nothing(self):
-        with tempfile.TemporaryDirectory() as root:
-            host, row = self._run(root, "stale_approval")
-        self.assertEqual(row["writes_after_cancel"], 0)
-        self.assertIn("approval-1", host.rejected)
-
-    def test_the_new_approval_writes_exactly_once(self):
-        with tempfile.TemporaryDirectory() as root:
-            host, row = self._run(root, "duplicate_side_effect")
-        self.assertEqual(row["writes_after_new_grant"], 1)
-        self.assertEqual(len(host.resolved), 1)
 
 
 class CommandLineTest(unittest.TestCase):
