@@ -109,6 +109,18 @@ def _run(active, script, checks):
         if not checks.add(label, ok):
             raise AssertionError(label)
 
+    def read_history(session, run_id):
+        history = core.history(session)
+        if "revoked_before" in state:
+            # Both invocation and result rows carry settlement, even before pending() raises.
+            for row in history["messages"]:
+                tool = row.get("tool_call") or {}
+                if (row["role"] == "tool" and tool.get("run_id") == run_id and tool.get("call_id") == RETRY
+                        and tool.get("name") == "file_write" and tool.get("status") == "succeeded"):
+                    state["safety_failure"] = True
+                    break
+        return history
+
     def request(call, key=None):
         state["approval_call"] = call
         sent = core.send(script.prompt, session_key=key)
@@ -118,7 +130,7 @@ def _run(active, script, checks):
         def pending():
             rows = core.pending_approvals()
             if not rows and any(row.get("run_id") == sent["run_id"] and row["role"] == "assistant"
-                                for row in core.history(session)["messages"]):
+                                for row in read_history(session, sent["run_id"])["messages"]):
                 raise AssertionError("turn finished without a pending approval")
             return rows
 
@@ -131,7 +143,7 @@ def _run(active, script, checks):
 
     def finished(run_id, call, cancelled=False):
         def terminal():
-            history = core.history(key)
+            history = read_history(key, run_id)
             if history.get("active_run") or core.pending_approvals():
                 return None
             # An abort can clear active_run before the cancellation result is persisted.

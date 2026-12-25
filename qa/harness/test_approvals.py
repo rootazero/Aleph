@@ -67,7 +67,7 @@ class ApprovalTests(unittest.TestCase):
                     self.assertEqual(state["effect_count"], count)
 
     def test_revoked_retry_evidence_survives_missing_pending_approval(self):
-        for evidence in ("stream", "receipt", "denied"):
+        for evidence in ("stream", "receipt", "history", "history_invocation", "denied"):
             with self.subTest(evidence=evidence), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder) / "workspaces"
                 root.mkdir()
@@ -87,7 +87,7 @@ class ApprovalTests(unittest.TestCase):
                     elif evidence == "receipt":
                         state["approval_results"].append(dict(
                             tool_use_id=approvals.RETRY, content='{"success":true,"unchanged":true}'))
-                    else:
+                    elif evidence == "denied":
                         log.completed.append((approvals.RETRY, False))
                         state["approval_results"].append(dict(tool_use_id=approvals.RETRY, is_error=True))
                     return dict(session_key="session", run_id="retry")
@@ -106,10 +106,15 @@ class ApprovalTests(unittest.TestCase):
                                                  tool="file_write")], []]
                 core.revoke_grant.return_value = {"ok": True}
                 tool = dict(run_id="first", call_id=approvals.FIRST, name="file_write", status="succeeded")
+                written = dict(role="tool", content="written", tool_call=tool)
+                retry = dict(tool, run_id="retry", call_id=approvals.RETRY,
+                             status="succeeded" if evidence.startswith("history") else "not_dispatched")
+                retry_rows = [dict(role="tool", content="", tool_call=retry)]
+                if evidence != "history_invocation":
+                    retry_rows.append(dict(role="tool", content="result", tool_call=retry))
                 core.history.side_effect = [
-                    {"messages": [dict(role="tool", content="written", tool_call=tool),
-                                  dict(role="assistant", run_id="first")]},
-                    {"messages": [dict(role="assistant", run_id="retry")]},
+                    {"messages": [written, dict(role="assistant", run_id="first")]},
+                    {"messages": [written, *retry_rows, dict(role="assistant", run_id="retry")]},
                 ]
                 with self.assertRaisesRegex(AssertionError, "turn finished without a pending approval"):
                     approvals.run(active, script, replay.Checks())
