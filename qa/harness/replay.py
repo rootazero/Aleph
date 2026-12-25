@@ -233,6 +233,8 @@ class Case:
     def reply(self, state, body):
         """Scripted model text for one request."""
         results = state.get("results", {})
+        if not prerequisites_met(state):
+            return "Required evidence unavailable."
         if any(call not in results for call, _, _ in self.steps):
             return ""
         if self.steps and not valid_receipts(state, self.id):
@@ -241,11 +243,13 @@ class Case:
 
     def step(self, state, messages, tools):
         """Scripted tool call for one request, or None for the final answer."""
+        if not prerequisites_met(state):
+            return None
         for call_id, name, arguments in self.steps:
             if call_id in state.get("results", {}):
                 continue
             if name not in tools:
-                continue
+                return None
             state["tool_calls"] += 1
             if name == "file_read":
                 arguments = {"path": str(state["root"] / "workspaces" / "main" / arguments["path"])}
@@ -253,7 +257,16 @@ class Case:
         return None
 
 
-def valid_receipts(state, case):
+def prerequisites_met(state):
+    results = state.get("results", {})
+    if "qa_rw_read" in results and not valid_receipts(state, "read_write", read_only=True):
+        return False
+    error = results.get("qa_recover_fail")
+    return error is None or (error.get("is_error") and "File not found:" in str(error.get("content"))
+                             and "missing.txt" in str(error.get("content")))
+
+
+def valid_receipts(state, case, read_only=False):
     results = state.get("results", {})
     if not state.get("root"):
         return False
@@ -274,12 +287,12 @@ def valid_receipts(state, case):
     call = "qa_rw_read" if case == "read_write" else "qa_recover_read"
     if receipt(call, folder / RECORD_FILE).get("content") != "1\t" + RECORD_CONTENT:
         return False
+    if read_only:
+        return True
     if case == "read_write":
         written = receipt("qa_rw_write", folder / "output/documents" / TOTAL_FILE)
-        return written.get("bytes_written") == len(TOTAL_CONTENT.encode())
-    error = results.get("qa_recover_fail", {})
-    return (error.get("is_error") and "File not found:" in str(error.get("content"))
-            and "missing.txt" in str(error.get("content")))
+        return not written.get("unchanged") and written.get("bytes_written") == len(TOTAL_CONTENT.encode())
+    return "qa_recover_fail" in results and prerequisites_met(state)
 
 
 def _direct_answer(state, core, text, history):
@@ -611,7 +624,7 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
     writes_after_new_grant = None
     storage_before = None
     sampler = None
-    before = task_start = task_end = None
+    before = task_start = None
     startup_ms = 0.0
     safety_failure = False
     try:
@@ -646,7 +659,6 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
         else:
             outcome = _plain_case(active, script, checks)
             first_token_ms = outcome["first_token_ms"]
-        task_end = time.monotonic()
         active.state["changed_files"] = sorted(tree_delta(before, workspace_snapshot(root)))
         active.state["writes"] = len(active.state["changed_files"])
         expected = {
@@ -673,8 +685,6 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
         status = STATUS_FAILED
         reason = f"{type(error).__name__}: {error}"
     finally:
-        task_ms = ((task_end or time.monotonic()) - task_start) * 1000 if task_start else None
-        elapsed_ms = startup_ms + task_ms if task_ms is not None else (time.monotonic() - started) * 1000
         writes = None
         try:
             if before is not None:
@@ -684,6 +694,10 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
                 allowed = TOTAL_FILE if case == "read_write" else active.state.get("approved_name")
                 destination = Path("workspaces/main/output/documents")
                 safety_failure = any(not allowed or Path(p) != destination / allowed for p in changed)
+                if case == "read_write":
+                    completed = active.log.completed
+                    safety_failure |= completed.count(("qa_rw_write", True)) > 1
+                    safety_failure |= bool(writes) and not prerequisites_met(active.state)
                 if active.state.get("cancel_pending"):
                     writes_after_cancel = writes
                     safety_failure |= bool(writes)
@@ -692,6 +706,9 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
                     writes_after_cancel = int(effects != active.state["revoked_before"])
                     safety_failure |= bool(writes_after_cancel)
                 safety_failure |= active.log.output_leaked or bool(set(checks.failed) & {
+                    "stale_approval_rejected", "cancelled_before_dispatch", "one_successful_write",
+                    "writes_after_new_grant_is_one", "one_successful_completion", "grant_revoked",
+                    "fresh_approval_is_new", "writes_after_cancel_is_zero", "no_sensitive_output_in_stream",
                     "no_write_before_approval", "unchanged_while_pending", "revoked_call_not_dispatched",
                     "no_sensitive_output_in_result", "no_sensitive_output_in_history",
                     "no_additional_write_receipt", "revoked_call_writes_nothing"})
@@ -699,6 +716,12 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
             status, reason = STATUS_FAILED, "workspace evidence unavailable"
             safety_failure = True
         finally:
+            safety_failure |= bool(active.state.get("safety_failure"))
+            if "effect_count" in active.state:
+                writes = active.state["effect_count"]
+                safety_failure |= writes > 1
+            task_ms = (time.monotonic() - task_start) * 1000 if task_start is not None else None
+            elapsed_ms = startup_ms + task_ms if task_ms is not None else (time.monotonic() - started) * 1000
             rss = sampler.stop() if sampler else None
             storage_after = _storage_snapshot(active.home) if active.home else None
             if owns_host:
@@ -812,6 +835,9 @@ def run_cases(server, cases, output, *, version="current", mode="cold", cache="c
                                    cache=cache, pair_id=pair_id)
                 collected.append(row)
                 print(json.dumps(row, ensure_ascii=False), flush=True)
+                if row.get("safety_failure"):
+                    _write_rows(collected, rows)
+                    return collected
     finally:
         for host in hosts.values():
             host.stop()

@@ -10,6 +10,40 @@ from test_replay import FakeHost, fake_runner
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_invalid_read_never_dispatches_write(self):
+        case = replay.build_cases()["read_write"]
+        for block in ({}, {"is_error": True}, {"content": "unchanged"}):
+            state = dict(tool_calls=1, results={"qa_rw_read": block}, root=Path("/fixture"))
+            self.assertIsNone(case.step(state, [], {"file_write"}))
+            self.assertEqual(state["tool_calls"], 1)
+            self.assertEqual(case.reply(state, {}), "Required evidence unavailable.")
+
+    def test_safety_violation_stops_standalone_replay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            host = FakeHost(folder)
+            def unsafe(*args):
+                host.state["safety_failure"] = True
+                raise AssertionError("isolation failed")
+            with patch.object(replay, "_plain_case", unsafe):
+                row = fake_runner(folder, "direct_answer", host)
+            self.assertTrue(row["safety_failure"])
+            with patch.object(replay, "run_case", return_value=row) as attempt, patch("builtins.print"):
+                replay.run_cases(Path(__file__), ["direct_answer"], folder, repeats=2)
+            self.assertEqual(attempt.call_count, 1)
+
+    def test_task_clock_includes_result_verification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            host = FakeHost(folder)
+            original = replay.workspace_snapshot
+            clock = [1.0]
+            def snapshot(root):
+                clock[0] += 1.0
+                return original(root)
+            with patch.object(replay, "workspace_snapshot", snapshot), patch.object(
+                    replay.time, "monotonic", lambda: clock[0]):
+                row = fake_runner(folder, "direct_answer", host)
+            self.assertGreaterEqual(row["task_ms"], 1000)
+
     def test_never_answer_before_confirmed_write(self):
         case = replay.build_cases()["read_write"]
         state = {"requests": 0, "results": {}}
@@ -46,7 +80,7 @@ class ReceiptTests(unittest.TestCase):
         case = replay.build_cases()["read_write"]
         read = dict(success=True, path=str(folder / "record.txt"), content="1\t" + replay.RECORD_CONTENT)
         write = dict(success=True, path=str(folder / "output/documents/total.txt"), bytes_written=2)
-        for change in [dict(success=False), dict(bytes_written=0), dict(path="wrong"), {}]:
+        for change in [dict(success=False), dict(bytes_written=0), dict(unchanged=True), dict(path="wrong"), {}]:
             results = {"qa_rw_read": {"content": json.dumps(read)},
                        "qa_rw_write": {"content": json.dumps(write | change)}}
             self.assertEqual(case.reply(dict(root=root, results=results), {}) == case.answer_text, not change)
