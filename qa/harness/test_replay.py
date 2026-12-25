@@ -226,10 +226,10 @@ class MissingServerTest(unittest.TestCase):
 class EvidenceTest(unittest.TestCase):
     def test_revision_keeps_history_but_only_applies_latest_instruction(self):
         case = replay.build_cases()["multi_turn"]
-        verify = case.checks[0][1]
-        state = {"last_request": "metric-a then metric-b"}
-        self.assertTrue(verify(state, None, case.answer_text, {}))
-        self.assertFalse(verify(state, None, "metric-a", {}))
+        self.assertEqual(case.prompt, replay.replay_multi.QUESTION)
+        self.assertIs(replay.DRIVERS[case.id], replay.replay_multi)
+        self.assertIn("metric-b", case.answer_text)
+        self.assertNotIn("metric-a", case.answer_text)
 
     def test_two_attempts_without_results_do_not_prove_recovery(self):
         verify = replay.build_cases()["recover_after_failure"].checks[0][1]

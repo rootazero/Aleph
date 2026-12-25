@@ -36,6 +36,7 @@ CASES = MATRIX_CASES + ("self_summary",) + NEGATIVE_CASES
 import replay_history
 import replay_approvals
 import replay_children
+import replay_multi
 
 DRIVERS = dict.fromkeys(("long_history", "self_summary"), replay_history)
 
@@ -44,6 +45,7 @@ APPROVAL_CASES = ("cancel", "stale_approval", "duplicate_side_effect", "revoke")
 APPROVAL_PROMPT = "Approve fixture write"
 DRIVERS.update(dict.fromkeys(APPROVAL_CASES, replay_approvals))
 DRIVERS["subagent"] = replay_children
+DRIVERS["multi_turn"] = replay_multi
 
 STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
@@ -316,16 +318,9 @@ def build_cases():
         cases[scenario] = Case(scenario, "跨段事实与干扰项后的后续计算",
                                replay_history.QUESTION, "")
 
-    def revised(state, core, text, history):
-        # Only the revised constraint may be in force, never the first one.
-        transcript = state["last_request"]
-        return (0 <= transcript.find("metric-a") < transcript.rfind("metric-b")
-                and text.strip() == "The metric in force is metric-b.")
     cases["multi_turn"] = Case(
-        "multi_turn", "第二轮修订约束、第三轮索取结果",
-        "Which metric is in force?",
-        "The metric in force is metric-b.",
-        checks=[("revised_constraint_only", revised, "the revised constraint replaced the first")])
+        "multi_turn", "两轮复用调用 ID 后核对修订约束与回执",
+        replay_multi.QUESTION, replay_multi.ANSWER)
 
     cases["subagent"] = Case(
         "subagent", "分发两个隔离子任务并合并结果",
@@ -535,11 +530,6 @@ class Host:
             state["results"] = {block["tool_use_id"]: block for message in messages
                                 for block in message.get("content", [])
                                 if isinstance(block, dict) and block.get("type") == "tool_result"}
-            if state["case"] == "multi_turn":
-                if "Which metric is in force?" not in state["last_request"]:
-                    return "Acknowledged."
-                if "metric-b" not in state["last_request"]:
-                    return "Constraint unavailable."
             case = self.cases.get(state["case"])
             if case is None:
                 return "fixture answer"
@@ -650,9 +640,6 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
             outcome = DRIVERS[case].run(active, script, checks)
             writes_after_cancel = outcome.get("writes_after_cancel")
             writes_after_new_grant = outcome.get("writes_after_new_grant")
-            first_token_ms = outcome["first_token_ms"]
-        elif case == "multi_turn":
-            outcome = _multi_turn_case(active, script, checks)
             first_token_ms = outcome["first_token_ms"]
         else:
             outcome = _plain_case(active, script, checks)
@@ -765,18 +752,6 @@ def _plain_case(active, script, checks):
     checks.add("answer_present", bool(text.strip()), text[:200])
     if script.answer_text:
         checks.add("answer_matches", script.answer_text.strip() in text, text[:200])
-    return {"first_token_ms": first_ms, "text": text, "history": history}
-
-
-def _multi_turn_case(active, script, checks):
-    """Revise a constraint in the second round, ask for it in the third."""
-    core = active.core
-    key, _, _ = core.turn("Use metric-a for the report.", session_key=None)
-    key, _, _ = core.turn("Change the metric to metric-b.", session_key=key)
-    key, _, first_ms = core.turn(script.prompt, session_key=key)
-    history = core.history(key)
-    text = _assistant_text(history)
-    checks.add("answer_present", bool(text.strip()), text[:200])
     return {"first_token_ms": first_ms, "text": text, "history": history}
 
 
