@@ -9,6 +9,9 @@ on:
       - 'scripts/check_nsh_glass.py'
       - 'scripts/tests/test_check_nsh_glass.py'
       - 'qa/nsh_s3_chat/*glass_macos.py'
+      - 'scripts/check_nsh_selectors.py'
+      - 'scripts/tests/test_check_nsh_selectors.py'
+      - 'qa/nsh_s3_chat/glass_scenes.py'
       - 'qa/nsh_s3_chat/motion_native_macos.py'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/linux/**'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/mac/**'
@@ -99,6 +102,9 @@ on:
       - 'scripts/check_nsh_glass.py'
       - 'scripts/tests/test_check_nsh_glass.py'
       - 'qa/nsh_s3_chat/*glass_macos.py'
+      - 'scripts/check_nsh_selectors.py'
+      - 'scripts/tests/test_check_nsh_selectors.py'
+      - 'qa/nsh_s3_chat/glass_scenes.py'
       - 'qa/nsh_s3_chat/motion_native_macos.py'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/linux/**'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/mac/**'
@@ -1032,13 +1038,14 @@ jobs:
       # Keep these commands aligned with `just panel-tsx-test`.
       - name: Check workspace renderers, references and experiment metrics
         run: |
-          python3 -m unittest scripts.tests.test_nsh_version scripts.tests.test_check_nsh_glass
+          python3 -m unittest scripts.tests.test_nsh_version scripts.tests.test_check_nsh_glass scripts.tests.test_check_nsh_selectors
           PYTHONPATH=qa python3 -m unittest test_workbench_docs test_research_docs
           PYTHONPATH=qa/workbench python3 -m unittest test_metrics
       - name: Test the shared Panel
         run: |
           export PATH="$HOME/.nsh/bin:$PATH"
           python3 scripts/check_nsh_glass.py
+          python3 scripts/check_nsh_selectors.py
           nsh test interfaces/panel --junit "$RUNNER_TEMP/panel-junit.xml"
           nsh check interfaces/panel
           node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs

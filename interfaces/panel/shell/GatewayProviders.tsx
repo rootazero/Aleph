@@ -1,5 +1,5 @@
 import { MessageError, resolveMessage, type MessageRef, type Translator } from "../i18n";
-import { cleanup, openUrl, signal, Text, View } from "nsh";
+import { cleanup, openUrl, signal, Text, View, type ViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
   AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow,
@@ -71,11 +71,12 @@ function providerDraft(row: Provider): Draft {
 
 function ProviderProtocolPicker(props: { protocol: string; t: Translator; disabled: boolean; select: (protocol: string) => void }) {
   const open = signal(false);
+  let trigger: ViewRef | undefined;
   const current = () => protocols.find(([protocol]) => protocol === props.protocol)?.[1] ?? props.protocol;
   return <View class="gap-1">
     <Text class="text-sm text-foreground">{props.t("providers.panel.providers_protocol")}</Text>
-    <PanelPopover open={open()} setOpen={next => open.set(next)} class="w-64"
-      trigger={<PanelAction label={`${current()} ▾`} accessibilityLabel={props.t("providers.panel.providers_choose_provider_protocol")}
+    <PanelPopover selector returnFocus={() => trigger} open={open()} setOpen={next => open.set(next)} class="w-64"
+      trigger={<PanelAction ref={node => { trigger = node; }} label={`${current()} ▾`} accessibilityLabel={props.t("providers.panel.providers_choose_provider_protocol")}
         disabled={props.disabled} />}>
       <Each of={protocols} key={([protocol]) => protocol}>{(option) => <PanelAction tone="quiet" label={option()[1]}
         accessibilityLabel={props.t("providers.panel.providers_use_value1_protocol", { value1: String(option()[1]) })}

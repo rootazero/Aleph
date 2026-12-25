@@ -34,7 +34,7 @@ const TONE_TEXT = {
 
 export type PanelActionTone = keyof typeof TONE_CLASSES;
 
-export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "accessibilityHint" | "accessibilityLabel" |
+export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "accessibilityHint" | "accessibilityLabel" | "accessibilityLiveRegion" |
   "accessibilityState" | "busy" | "children" | "class" | "disabled" | "expanded" | "onPress" | "ref" |
   "selected" | "testID" | "tooltip"> & {
   tone?: PanelActionTone;
@@ -54,7 +54,8 @@ export function rowActionClass(target: "row" | "icon") {
   return `${geometry} rounded-(--radius) border border-transparent ${FOCUS}`;
 }
 
-export function floatingToolClass(display: "attachment" | "icon" | "label", glass = false) {
+export function floatingToolClass(display: "attachment" | "icon" | "label" | "composer", glass = false) {
+  if (display === "composer") return "size-9 shrink-0 items-center justify-center rounded-full border border-(--edge) focus-visible:border-ring";
   const geometry = display === "attachment" ? "size-8" : display === "icon" ? "size-7" : "min-h-8 max-w-48 flex-row gap-1 px-2";
   return `self-center shrink-0 rounded-full ${glass ? "" : "border-border bg-(--float)"} ${geometry}`;
 }
@@ -65,6 +66,7 @@ export function PanelAction(props: ActionProps) {
     <GlassButton {...button} enabled={props.glass?.()} fallbackColor={null} />;
   return <Action class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
     accessibilityDescription={props.accessibilityDescription} accessibilityHint={props.accessibilityHint}
+    accessibilityLiveRegion={props.accessibilityLiveRegion}
     accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityState={props.accessibilityState}
     busy={props.busy} disabled={props.disabled} expanded={props.expanded} onPress={props.onPress}
     ref={props.ref} selected={props.selected} testID={props.testID} tooltip={props.tooltip}>

@@ -44,7 +44,7 @@ import {
   acceptContextProgress, contextDetail, endContextProgress, interruptContextProgress, pendingContextFrame, restoreContextProgress,
   acceptRequestWindow, windowDetail, type RequestWindow, type ContextState, type PendingContextFrame,
 } from "./chat/contextProgress";
-import { VoiceOrb } from "./chat/VoiceOrb";
+import { SendArrow, VoiceOrb } from "./chat/ComposerIcons";
 import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
@@ -57,7 +57,7 @@ import { createThinking, ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
-import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerTrigger } from "./chat/ComposerPopover";
 import { ComposerProjects, DirectoryStatus } from "./chat/ComposerProjects";
 import { createSessionDirectory, type DirectoryChoice, directoryPath, parseDirectoryCommand } from "./chat/directory";
 import { Voice, type ComposerVoiceHold } from "./Voice";
@@ -2429,6 +2429,10 @@ export function Chat(props: {
   const windowTop = () => !!props.desktop && !props.desktop.belowHeader();
   const fullTranscript = () => !!props.desktop && !touchLayout() && !roomProjectId() && !fullscreen();
   const glass = () => chatGlass(fullTranscript());
+  const sharedAction = () => platform.os === "macos" && fullTranscript();
+  const hasCapture = () => attachments.files().some((file) => "capture" in file);
+  // Whitespace switches the affordance without making an empty message sendable.
+  const voiceSlot = computed(() => sharedAction() && !draft().length && !hasCapture() && !activeRun());
   const transcriptAtWindowTop = () => fullTranscript() && windowTop();
   const paneWidth = signal(0);
   const paneHeight = signal(0);
@@ -2512,6 +2516,7 @@ export function Chat(props: {
   effect(() => {
     // Availability loss unmounts Voice and disposes its turn while leaving the explanation visible.
     if (!props.voiceAvailable() && voiceHold()) releaseVoiceHold();
+    if (voiceOpen() && sharedAction() && (draft().length || hasCapture())) closeVoice();
     if (fullscreen() || workspaceOpen() || thoughtTarget() || team()) {
       closeVoice();
       conversationActionsOpen.set(false);
@@ -2740,17 +2745,24 @@ export function Chat(props: {
     if (phase === "listening") return "recording";
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
-  const voiceIcon = () => <VoiceOrb reducedMotion={reduceMotion()} state={voiceIconState()} />;
-  const voice = () => <ComposerPopover open={voiceOpen()} change={(open) => {
-    if (!open) closeVoice();
+  const sharedButton = floatingToolClass("composer");
+  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} reducedMotion={reduceMotion()} state={voiceIconState()} />;
+  const voiceTrigger = composerTrigger();
+  // Keep the live voice session mounted while its trigger doubles as the run's stop control.
+  const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
+  const triggerLabel = () => voiceRun() ? props.t("chat.panel.stop") : voiceLabel();
+  const voice = () => <ComposerPopover selector returnFocus={voiceTrigger.current} open={voiceOpen()} change={(open, reason) => {
+    if (!open && reason === "triggerPress" && voiceRun()) void stop();
+    else if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" ?
-    <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
-      accessibilityLabel={voiceLabel()} tooltip={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
+    <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
+      class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
+      accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
-      {voiceIcon}
+      <If when={voiceRun()} else={voiceIcon}><Text class="text-sm text-foreground">■</Text></If>
     </View> :
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
+    <PanelAction ref={voiceTrigger.ref} tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
       {voiceIcon}
     </PanelAction>
@@ -2930,14 +2942,17 @@ export function Chat(props: {
     </If>
   </>;
   const iconSubmit = () => fullTranscript() || desktop();
-  const submitClass = () => fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
+  const submitClass = () => sharedAction() ? sharedButton : fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
   const sendButton = () => <If when={activeRun() && !localCommand()} else={
     <If when={localCommand() || !hasQueuedWork()}>
-      <PanelAction tone="primary" icon={iconSubmit()} class={submitClass()}
-        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
+      <PanelAction tone={sharedAction() ? "quiet" : "primary"} icon={iconSubmit()}
+        class={sharedAction() ? `${sharedButton} border-transparent hover:opacity-90 active:opacity-80` : submitClass()}
+        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !hasCapture()))}
         onPress={() => void send()} tooltip={props.t("chat.send")}
         accessibilityLabel={props.t("chat.send")}>
-        <Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>
+        <If when={sharedAction()} else={<Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>}>
+          <SendArrow />
+        </If>
       </PanelAction>
     </If>
   }>
@@ -2951,7 +2966,9 @@ export function Chat(props: {
   </>;
   const composerActions = () => <>
     <If when={fullTranscript()}>{markdownButton("copy")}{markdownButton("download")}</If>
-    {submitFollowUp()}{voice()}{sendButton()}
+    {submitFollowUp()}
+    <If when={!sharedAction() || voiceSlot() || voiceOpen()}>{voice}</If>
+    <If when={!sharedAction() || (!voiceSlot() && !voiceOpen())}>{sendButton}</If>
   </>;
   const openSessions = () => sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
   const showAndFocusSessions = (search: boolean): boolean => {
@@ -3320,7 +3337,7 @@ export function Chat(props: {
               accessibilityLabel={props.t("chat.panel.message")}
               autoFocus
               appearance={wideComposer() ? "plain" : undefined}
-              class={glass() ? "placeholder:text-foreground/75" : fullTranscript() ? "" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
+              class={sharedAction() ? "placeholder:text-foreground/75" : fullTranscript() ? "" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
             />
           )}
           actions={<If when={fullTranscript()} else={

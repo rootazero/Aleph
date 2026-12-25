@@ -4,7 +4,7 @@ import type { PanelSdk } from "../../shell/sdk";
 import { ComposerDirectoryBrowser } from "./ComposerDirectoryBrowser";
 import type { createSessionDirectory, DirectoryChoice } from "./directory";
 import { PanelAction, PanelStatus } from "../../ui";
-import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, composerTrigger, type ComposerToolDisplay } from "./ComposerPopover";
 
 type ProjectChoice = { id: string; name: string; workspace_path?: string | null };
 
@@ -62,6 +62,7 @@ export function ComposerProjects(props: {
     disabled: boolean;
   };
 }) {
+  const trigger = composerTrigger();
   const opened = signal(false);
   const menu = signal<"folders" | "existing" | "new" | "projects">("folders");
   const browserMode = () => {
@@ -117,10 +118,10 @@ export function ComposerProjects(props: {
     selected={directory().selected === null} disabled={directory().disabled} onPress={() => selectDirectory({ action: "reset" })} />;
 
   return (
-    <ComposerPopover open={opened()} change={change} trigger={
-      <ComposerTool display={props.toolDisplay} icon="projects" label={props.t("chat.panel.directory_choose_working_directory")}
+    <ComposerPopover selector returnFocus={trigger.current} open={opened()} change={change} trigger={
+      <ComposerTool buttonRef={trigger.ref} display={props.toolDisplay} icon="projects" label={props.t("chat.panel.directory_choose_working_directory")}
         value={props.t("chat.panel.directory_working_directory")} description={directory().selected ?? undefined}>
-        <PanelAction class="self-start"
+        <PanelAction ref={trigger.ref} class="self-start"
           accessibilityLabel={props.t("chat.panel.directory_choose_working_directory")}
           accessibilityDescription={directory().selected ?? undefined}>
           <Text class="text-xs text-foreground">{props.t("chat.panel.directory_working_directory")}</Text>

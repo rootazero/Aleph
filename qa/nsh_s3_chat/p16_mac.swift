@@ -70,6 +70,9 @@ func visit(_ node: AXUIElement, depth: Int, action: (AXUIElement, [String]) -> B
 func post(_ event: CGEvent?) {
     guard let event, CGPreflightPostEventAccess(), !app.isTerminated,
           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("No foreground fixture") }
+    if event.type == .mouseMoved || event.type == .leftMouseUp {
+        result["event_ms"] = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+    }
     if event.type == .keyDown || event.type == .keyUp {
         event.postToPid(pid)
         return
@@ -156,8 +159,9 @@ case "scroll", "scroll-run", "click":
             usleep(20000)
         }
     }
-case "draft":
-    for key: CGKeyCode in [18, 19, 20, 51] {
+case "draft", "erase-pair":
+    let keys: [CGKeyCode] = args[3] == "draft" ? [18, 19, 20, 51] : [51, 51]
+    for key in keys {
         for down in [true, false] { post(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)) }
         usleep(50000)
     }

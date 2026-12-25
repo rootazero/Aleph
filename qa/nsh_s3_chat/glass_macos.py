@@ -12,7 +12,7 @@ from PIL import Image
 
 from desktop_light import SCENE
 from desktop_light_fixture import save
-from desktop_light_macos import capture, screenshot
+from desktop_light_macos import capture, read_snapshot, screenshot
 from motion_native_macos import now, record_window
 
 
@@ -26,9 +26,57 @@ def complete(report: dict) -> bool:
             and all(a['pts_ms'] < b['pts_ms'] for a, b in zip(frames, frames[1:])))
 
 
+def expected_views(version: str, *, solid: bool, tools: int, composer: bool, left: bool,
+                   right: bool, sidebar: bool, pinned: bool, popup: bool, bottom: bool = False) -> int:
+    if version not in ('legacy', 'v1', 'v2'):
+        raise ValueError(version)
+    if solid or version == 'legacy':
+        return 0
+    return tools + composer + left + right + (sidebar + pinned + popup + bottom if version == 'v2' else 0)
+
+def pinned_verified(before, after, body_pixels, inside_pixels):
+    return (before['labels'] == after['labels'] and 'chat-pinned-prompt' in before['labels']
+            and before['bounds'] == after['bounds'] and body_pixels > 100 and inside_pixels > 10)
+
+def popup_verified(version, scene, counts, visible, changed_pixels, residual):
+    closed = expected_views(version, **scene)
+    opened = expected_views(version, **dict(scene, popup=True))
+    return (visible and counts == [closed, opened, closed]
+            and changed_pixels >= 400 and residual < changed_pixels)
+
+WIDE_CHAT = dict(solid=False, tools=6, composer=True, left=True, right=True,
+                 sidebar=True, pinned=True, popup=False, bottom=False)
+
+SOLID_TOOLS = dict(attach='添加附件', projects='选择工作目录', capabilities='选择对话模型',
+                   galaxy='模式 · 自动', check='执行权限 · 默认', more='会话操作')
+
+
+def tool_label(name, solid):
+    return SOLID_TOOLS[name] if solid else 'chat-glass-' + name
+
+
+def chat_scene(snapshot, solid=False):
+    rows = snapshot['rows']
+    labels = [label for row in rows for label in row['labels']]
+    buttons = [label for row in rows if row['role'] == 'AXButton' for label in row['labels']]
+    tools = sum(buttons.count(tool_label(name, solid)) == 1 for name in SOLID_TOOLS)
+    return dict(solid=solid, tools=tools,
+                composer=sum(row['role'] == 'AXTextArea' and '消息' in row['labels'] for row in rows) == 1,
+                left='隐藏侧栏' in labels or '显示侧栏' in labels,
+                right='通知' in labels and 'panel-workspace-toggle' in labels,
+                sidebar='desktop-chat-sidebar' in labels, pinned='chat-pinned-prompt' in labels,
+                popup=False, bottom=any(label.startswith('跳到底部') for label in buttons))
+
 def verified(report: dict) -> bool:
-    # Six actions plus the input, sidebar button and workspace group.
-    return (complete(report) and report.get('tools') == 6 and report.get('views') == [9, 9]
+    # Archived v1 reports predate scene snapshots.
+    version = report.get('version', 'v1')
+    if version == 'legacy':
+        return complete(report) and report.get('views') == [0, 0]
+    # The scroll run leaves the transcript above the tail after restoring the window.
+    scenes = [WIDE_CHAT, dict(WIDE_CHAT, bottom=True)]
+    expected = [expected_views(version, **scene) for scene in scenes]
+    return (complete(report) and report.get('tools') == 6 and report.get('views') == expected
+            and ('version' not in report or report.get('scenes') == scenes)
             and report.get('under_glass', 0) > 10 and report.get('placeholder_contrast', 0) >= 4.5)
 
 
@@ -40,15 +88,7 @@ def run(*args):
     command = list(map(str, args))
     if command[-1] != 'snapshot':
         return subprocess.check_output(command, text=True, timeout=60)
-    # AX can report the new bounds before the onscreen window finishes resizing.
-    for attempt in range(6):
-        try:
-            return subprocess.check_output(command, text=True, timeout=60, stderr=subprocess.PIPE)
-        except subprocess.CalledProcessError as error:
-            if attempt == 5 or not error.stderr.startswith('No visible Aleph window:'):
-                error.add_note(error.stderr)
-                raise
-            time.sleep(.1)
+    return read_snapshot(command)
 
 
 def native_views(lines):
@@ -65,10 +105,13 @@ def count_views(out, pid, stage):
 
 
 def placeholder_contrast(path):
-    # Isolate the first glyphs of the empty composer in the fixed desktop scene.
+    return text_contrast(path, (370, 754, 430, 773))
+
+
+def text_contrast(path, bounds):
     with Image.open(path) as image:
         scale = image.width / SCENE['window'][0]
-        rect = tuple(round(n * scale) for n in (370, 754, 430, 773))
+        rect = tuple(round(n * scale) for n in bounds)
         rgb = np.asarray(image.crop(rect).convert('RGB')) / 255
     linear = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
     dark, background, light = np.percentile(linear @ [.2126, .7152, .0722], [1, 50, 99]) + .05
@@ -112,9 +155,8 @@ def sample(out, desktop, gateway, pid, before, window):
         time.sleep(.35)
         return action('snapshot')
 
-    report = dict(tools=sum(any(label.startswith('chat-glass-') and label != 'chat-glass-left'
-                                for label in row['labels']) for row in before['rows']
-                            if row['role'] == 'AXButton' and row['bounds'][1] > 650))
+    scene = chat_scene(before)
+    report = dict(tools=scene['tools'], scenes=[scene])
     action('activate')
     report['views'] = [count_views(out, pid, 'before')]
     with record_window(out / 'motion_capture', out, 60, pid, gateway.child.pid, window):
@@ -136,6 +178,7 @@ def sample(out, desktop, gateway, pid, before, window):
         wide = resize(*SCENE['window'])
         report['resize_end'] = now()
         save(out / 'restored.json', wide)
+        report['scenes'].append(chat_scene(wide))
         report['resize'] = resized(narrow, (880, 620)) and resized(wide, SCENE['window'])
     report['views'].append(count_views(out, pid, 'after'))
     save(out / 'events.json', report)
@@ -148,6 +191,11 @@ def key_delays(keys, visible, end):
             if (frame := next((t for t in visible if key <= t < limit), None)) is not None]
 
 
+def cpu_percent(samples):
+    elapsed = samples[-1]['ms'] - samples[0]['ms']
+    return (samples[-1]['cpu_ns'] - samples[0]['cpu_ns']) / (elapsed * 10_000)
+
+
 def analyze(out, report):
     typed = json.loads((out / 'typed.json').read_text())
     report['typed'] = any(r['role'] == 'AXTextArea' and '1' * 20 in r['labels'] for r in typed['rows'])
@@ -158,8 +206,9 @@ def analyze(out, report):
     intervals = np.diff(stamps[(stamps > report['start'] + 100) & (stamps < report['end'] - 50)])
     report['scroll_ms'] = np.percentile(intervals, [50, 95]).tolist()
     report['over_33ms'] = int((intervals > 33.4).sum())
-    report['peak_mib'] = max(r['rss_bytes'] for r in rows(out / 'resources.jsonl')
-                             if r['role'] == 'shell') / 2**20
+    samples = [r for r in rows(out / 'resources.jsonl') if r['role'] == 'shell']
+    report['peak_mib'] = max(r['rss_bytes'] for r in samples) / 2**20
+    report['cpu_percent'] = cpu_percent(samples)
     report['placeholder_contrast'] = placeholder_contrast(out.parent / 'frame-0.png')
     report['changed_pixels'] = changed(out.parent / 'frame-0.png', out / 'scrolled.png', (360, 180, 1050, 550))
     report['under_glass'] = changed(out.parent / 'frame-0.png', out / 'scrolled.png', (390, 746, 910, 781))
@@ -217,7 +266,8 @@ def main():
     parser.add_argument('--theme', choices=['light', 'dark'], default='light')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--baseline', action='store_true')
-    mode.add_argument('--controls', choices=['solid', 'frosted'])
+    mode.add_argument('--v1', action='store_true', help='First release with nine chat surfaces')
+    parser.add_argument('--controls', choices=['solid', 'frosted'])
     args = parser.parse_args()
     root = args.out.resolve()
     root.mkdir(parents=True)
@@ -225,12 +275,14 @@ def main():
     out.mkdir()
     for helper in (('p16_mac',) if args.controls else ('p16_mac', 'motion_capture')):
         run('swiftc', '-O', Path(__file__).with_name(helper + '.swift'), '-o', out / helper)
-    report = dict(system=platform.platform(), theme=args.theme)
+    version = 'legacy' if args.baseline else 'v1' if args.v1 else 'v2'
+    report = dict(system=platform.platform(), theme=args.theme, version=version)
     if args.controls:
         capture(args.server.resolve(), args.shell.resolve(), root, SCENE, args.theme,
                 exercise=lambda *params: report.update(controls(out, *params)), translucency=args.controls)
         save(out / 'controls.json', report)
-        if report['views'] != ([0, 0] if args.controls == 'solid' else [9, 9]):
+        scene = dict(WIDE_CHAT, solid=args.controls == 'solid')
+        if report['views'] != [expected_views(version, **scene)] * 2:
             raise SystemExit('Unexpected native glass view count')
         return
     scene = dict(SCENE, messages=SCENE['messages'] * 4)

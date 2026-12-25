@@ -16,6 +16,8 @@ def save(path, data):
 
 def seed_scene(profile, scene):
     # Windows session directories have underscores, but the metadata key retains colons.
+    if scene.get('extra_sessions'):
+        s2.seed_panel_filter_sessions(profile, scene['extra_sessions'])
     s2.seed_session_history(profile, index=False)
     key = 'agent:main:main:s120'
     folder = profile / 'data/sessions' / (key.replace(':', '_') if os.name == 'nt' else key)

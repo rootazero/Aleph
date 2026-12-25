@@ -2960,13 +2960,13 @@ for (const page of ["team chat", "thought reader"]) {
   });
 }
 
-function expectComposerActions(app: Awaited<ReturnType<typeof openChat>>, running: boolean) {
+function expectComposerActions(app: Awaited<ReturnType<typeof openChat>>, running: boolean, separateVoice = false) {
   const capsule = app.layout("id:chat-capsule") ?? app.layout("id:chat-glass-input")!;
   const input = app.layout("label:Message")!;
   const send = app.layout(running ? "label:Stop" : "label:Send")!;
   let edge = input.y + input.height <= send.y ? capsule.x : input.x + input.width;
   for (const action of ["Copy Markdown", "Download Markdown", ...(running ? ["Queue follow-up"] : []),
-    "Force insert", "Voice conversation", running ? "Stop" : "Send"]) {
+    "Force insert", ...(separateVoice ? ["Voice conversation"] : []), running ? "Stop" : "Send"]) {
     const label = `label:${action}`;
     expect(app.count(label)).toBe(1);
     const box = app.layout(label)!;
@@ -3232,6 +3232,78 @@ test("desktop light floating composer keeps both edges aligned with the assistan
   expectAligned();
 });
 
+test("navigation glass keeps selection while hovering another row", async () => {
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Alpha" }, { key: "s-2", label: "Beta" }] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers }, platform: "macos", width: 1200, height: 815, reducedMotion: true });
+  await app.waitFor("label:Open chat Alpha");
+  await app.press("label:Open chat Alpha");
+  await app.waitFor("Earlier answer");
+  const selected = () => app.viewStyle("id:history-s-1");
+  const other = () => app.viewStyle("id:history-s-2")?.borderColors;
+  const idleBorder = other();
+  const selectedBefore = selected()?.backgroundColor;
+  expect(selectedBefore).toBeDefined();
+  await app.hover("label:Open chat Beta");
+  const hoverBorder = other();
+  expect(hoverBorder).not.toEqual(idleBorder);
+  expect(selected()?.backgroundColor).toBe(selectedBefore);
+  await app.hover("label:Rename Beta");
+  expect(other()).toEqual(hoverBorder);
+  await app.hover("label:Open chat Alpha");
+  expect(selected()?.backgroundColor).toBe(selectedBefore);
+  expect(other()).toEqual(idleBorder);
+  await app.type("label:Search conversations", "Beta");
+  await app.waitUntil(() => !app.shows("label:Open chat Alpha"));
+  await app.clear("label:Search conversations");
+  await app.waitFor("label:Open chat Alpha");
+  expect(other()).toEqual(idleBorder);
+  await app.press("label:Settings");
+  const appearance = "label:Settings page: Appearance";
+  await app.waitFor(appearance);
+  await app.hover("label:Settings page: Overview");
+  const idle = app.viewStyle(appearance)?.borderColors;
+  await app.hover(appearance);
+  expect(app.viewStyle(appearance)?.borderColors).not.toEqual(idle);
+  await app.hover("label:Settings page: Overview");
+  expect(app.viewStyle(appearance)?.borderColors).toEqual(idle);
+});
+
+test("selector glass restores focus only for the current close", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers }, platform: "macos", width: 1200, height: 815, reducedMotion: true });
+  await app.waitFor("Where shall we start?");
+  const trigger = "id:chat-glass-galaxy";
+  const option = "label:Mode Work";
+  await app.press(trigger);
+  await app.waitFor(option);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows(option));
+  await app.wait(40);
+  await app.keyboard.press("enter");
+  expect(app.shows(option)).toBe(true);
+  await app.keyboard.press("escape");
+  await app.press(trigger);
+  await app.wait(60);
+  expect(app.shows(option)).toBe(true);
+  // The custom popover contains buttons, in default / chat / work tab order.
+  for (let index = 0; index < 3; index++) await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("Mode · Work");
+  await app.waitUntil(() => !app.shows(option));
+  await app.keyboard.press("enter");
+  await app.waitFor(option);
+  await app.touch([{ id: 1, actions: [{ type: "down", target: "label:Message" }, { type: "up" }] }]);
+  await app.waitUntil(() => !app.shows(option));
+  await app.type("label:Message", "");
+  await app.wait(40);
+  await app.keyboard.press("f");
+  expect(app.value("label:Message")).toBe("f");
+});
+
 test("floating chat uses independent glass tools", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
   expect(app.count("id:chat-glass-input")).toBe(1);
@@ -3249,6 +3321,41 @@ test("floating chat uses independent glass tools", async () => {
   expect(app.count("id:chat-glass-left")).toBe(0);
   expect(app.count("id:chat-glass-right")).toBe(0);
   expect(app.count("id:chat-glass-input")).toBe(0);
+});
+
+test("macOS composer action uses one fixed slot for voice and send", async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
+  const voice = "label:Voice conversation";
+  const send = "label:Send";
+  await app.waitFor(voice);
+  expect(app.count(send)).toBe(0);
+  const box = app.layout(voice)!;
+  expect([box.width, box.height]).toEqual([36, 36]);
+  expect(app.layout("id:chat-voice-orb")?.width).toBe(36);
+  const neighbor = app.layout("label:Force insert")!.x;
+  for (const text of [" ", "杭州"]) {
+    await app.type("label:Message", text);
+    await app.waitFor(send);
+    expect(app.count(voice)).toBe(0);
+    expect(app.layout("id:chat-send-arrow")?.width).toBe(36);
+    const next = app.layout(send)!;
+    expect([next.x, next.y, next.width, next.height]).toEqual([box.x, box.y, 36, 36]);
+    expect(app.layout("label:Force insert")!.x).toBe(neighbor);
+    await app.clear("label:Message");
+    await app.waitFor(voice);
+    expect(app.count(send)).toBe(0);
+  }
+  await app.press(voice);
+  await app.keyboard.press("escape");
+  await app.type("label:Message", "你好");
+  await app.press(send);
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("你好");
+  await app.waitFor("label:Stop");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
+  await app.waitFor(voice);
+  expect(app.count(send)).toBe(0);
+  expect(app.value("label:Message")).toBe("");
 });
 
 test("chat glass material follows appearance without replacing input", async () => {
@@ -3299,7 +3406,7 @@ test("desktop light floating composer aligns with the transcript and reflows sel
   const directory = app.layout("label:Choose working directory")!;
   expect(directory.x - attach.x - attach.width).toBe(5);
   expect(app.layout("label:Voice conversation")!.x).toBeLessThan(app.layout("label:Send")!.x);
-  expectComposerActions(app, false);
+  expectComposerActions(app, false, true);
   const text = "这里验证中文软换行".repeat(12);
   await app.paste("label:Message", { text });
   const wide = capsule().height;
@@ -3376,7 +3483,7 @@ test("desktop light floating composer ignores old appearance flags and keeps sen
     ...thinkingFixture(),
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "work" }], session_tiers: [{ id: "ask" }] }),
   });
-  const app = await openChat(handlers, { width: 980, height: 815, fontScale: 1.5, colorScheme: "dark",
+  const app = await openChat(handlers, { platform: "macos", width: 980, height: 815, fontScale: 1.5, colorScheme: "dark",
     storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT,
       [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { density: "compact", pixelCompanion: "on" } }) } });
   expect(app.count("id:chat-pixel-companion")).toBe(0);
@@ -3413,7 +3520,7 @@ test("desktop light floating composer ignores old appearance flags and keeps sen
 test("desktop light floating composer composition survives resizing and streamed replies", async () => {
   const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", active_run: "r-1", queue_controls: true,
     messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }) });
-  const app = await openChat(handlers, { width: 1300, height: 815 });
+  const app = await openChat(handlers, { platform: "macos", width: 1300, height: 815 });
   await app.type("label:Message", "保留");
   await app.compose("label:Message", "nihao".repeat(21));
   const inputHeight = () => app.layout("label:Message")!.height;
@@ -3439,7 +3546,7 @@ test("desktop light floating composer composition survives resizing and streamed
 });
 
 test("desktop light floating composer keeps the draft when voice is unavailable during composition", async () => {
-  const app = await openChat(chatGateway().handlers, { width: 1200, height: 815 });
+  const app = await openChat(chatGateway().handlers, { platform: "linux", width: 1200, height: 815 });
   await app.type("label:Message", "原文");
   await app.compose("label:Message", "nihao".repeat(20));
   const marked = app.layout("label:Message")!.height;
@@ -20198,7 +20305,7 @@ test("loading an older page without a wheel gesture stops following the tail", a
   const after = app.layout("text:Earlier answer")!.y;
   expect(Math.abs(after - before)).toBeLessThanOrEqual(3);
   await app.host.send("aleph.event", chunk("New reply", 1));
-  await app.waitFor("1 new");
+  await app.waitUntil(() => app.accessibility("label:Jump to bottom")?.description === "1 new");
   expect(Math.abs(app.layout("text:Earlier answer")!.y - before)).toBeLessThanOrEqual(3);
   await app.press("Jump to bottom");
   await app.waitFor("New reply");
@@ -20841,7 +20948,7 @@ test("edit card shows recorded diff, opens full screen and pages masked output",
   await app.waitFor("id:desktop-chat-sidebar");
   await app.setViewport(1500, 900);
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 3 } });
-  await app.waitFor("Send");
+  await app.waitFor("label:Voice conversation");
   for (const layout of ["unified", "split"]) {
     await app.type("label:Message", `/diff ${layout}`);
     await app.press("Send");
@@ -20991,6 +21098,35 @@ test("desktop light pinned prompt yields to restart notices and returns after di
   await app.host.send("aleph.localRestart.changed", { available: true, state: "idle" });
   await app.waitFor("Gateway restart failed.", { state: "gone" });
   await app.waitFor(`${pinned} >> text:Earlier question`);
+});
+
+test("pinned glass follows the source key even when prompts repeat", async () => {
+  const prompt = "请重新规划一条经过西湖的清晨散步路线。".repeat(9);
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [
+      { role: "user", content: prompt, timestamp: "t1" },
+      { role: "assistant", content: "First route\n\n".repeat(32), timestamp: "t2" },
+      { role: "user", content: prompt, timestamp: "t3" },
+      { role: "assistant", content: "Second route\n\n".repeat(32), timestamp: "t4" },
+    ] }),
+  });
+  const app = await openPanel({ platform: "macos", storage: {}, width: 1200, height: 815,
+    reducedMotion: true, host: { handlers } });
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  const pinned = "id:chat-pinned-prompt";
+  await app.waitFor(`${pinned} >> text:${prompt}`);
+  expect(app.count(pinned)).toBe(1);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Collapse workspace");
+  const bounds = app.layout(pinned)!;
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(app.layout("label:Collapse workspace")!.x - 28);
+  await app.press(pinned);
+  await app.waitUntil(() => app.layout(`id:chat-user-bubble >> text:${prompt}`)?.y! >= 40);
+  expect(app.count(pinned)).toBe(1);
+  await app.press(pinned);
+  await app.waitUntil(() => !app.shows(pinned));
+  expect(app.count(pinned)).toBe(0);
 });
 
 test("desktop light pinned prompt follows the last user row above the viewport in both directions", async () => {
@@ -21219,9 +21355,15 @@ test("manual reading counts live arrivals, preserves the anchor and supports Ctr
   await app.waitFor("No earlier messages");
   const anchorY = app.layout("text:History item 0")?.y;
   expect(typeof anchorY).toBe("number");
-  expect(app.shows("1 new")).toBe(false);
+  const jump = "label:Jump to bottom";
+  expect(app.accessibility(jump)?.description).toBe(undefined);
+  expect(app.count("id:chat-bottom-arrow")).toBe(1);
+  expect(app.shows("text:Jump to bottom")).toBe(false);
+  expect(app.layout(jump)?.width).toBe(36);
+  expect(app.layout(jump)?.height).toBe(36);
   await app.host.send("aleph.event", toolEvent(toolStart, 3));
-  await app.waitFor("1 new");
+  await app.waitUntil(() => app.accessibility(jump)?.description === "1 new");
+  expect(app.shows("text:1 new")).toBe(false);
   expect(app.layout("text:History item 0")?.y).toBe(anchorY);
   expect(app.shows("Live tail while reading")).toBe(false);
   await app.keyboard.press("ctrl+end");
@@ -21982,7 +22124,7 @@ for (const mismatch of ["session", "run", "text", "total", "active"]) {
     await app.press("Send");
     await app.waitFor("Stop");
     await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 9 } });
-    await app.waitFor("Send");
+    await app.waitFor("label:Voice conversation");
     stale = true;
     await app.type("label:Message", "/retry");
     await app.press("Send");
@@ -23735,7 +23877,7 @@ test("desktop composer opens existing voice controls without taking the chat dra
     "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
     "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
   };
-  const app = await openChat(voiceHandlers);
+  const app = await openChat(voiceHandlers, { platform: "linux" });
   await app.type("label:Message", "Keep this draft");
   await app.press("label:Voice conversation");
   await app.waitFor("label:Start voice conversation");
@@ -23785,11 +23927,10 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
     "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
     "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
   };
-  const app = await openChat(voiceHandlers);
+  const app = await openChat(voiceHandlers, { platform: "macos" });
   if (activation === "new") await app.press("label:Start new conversation");
   await app.press("label:Choose working directory");
   await app.press("label:Use working directory Composer fixture");
-  await app.type("label:Message", "Keep this draft");
   if (activation === "hold") {
     await app.dragAndHold("label:Voice conversation", { x: 0, y: 0 }, { hold: 600 });
     await app.waitUntil(() => rpcCalls(app, "voice.turn.capture") === 1);
@@ -23811,7 +23952,14 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   expect(request.project_id).toBe(undefined);
   expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
   await app.waitFor("A voice message");
-  expect(app.value("label:Message")).toBe("Keep this draft");
+  expect(app.value("label:Message")).toBe("");
+  if (activation === "existing") {
+    await app.waitFor("label:Stop");
+    expect(app.shows("label:Voice conversation")).toBe(false);
+    await app.press("label:Stop");
+    await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+    expect(rpcParams(app, "chat.abort")[0].run_id).toBe("r-1");
+  }
   if (activation === "new") {
     await app.keyboard.press("escape");
     await app.waitFor(chatDirectoryProject.workspace_path);

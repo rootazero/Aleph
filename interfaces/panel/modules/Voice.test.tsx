@@ -94,8 +94,8 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
         : { error: { code: -32601, message: "Fixture method unavailable" } };
     },
   };
-  const openPanel = (width = 1024) => open("../App.tsx", {
-    platform: "macos", width, height: 768, host: { handlers },
+  const openPanel = (width = 1024, platform: "macos" | "linux" = "macos") => open("../App.tsx", {
+    platform, width, height: 768, host: { handlers },
     storage: {
       [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
         version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "chat" },
@@ -142,8 +142,18 @@ function accessibilityOrder(node: AccessibilityNode): string[] {
 }
 
 for (const [layout, width] of [["wide", 1024], ["compact", 390]] as const) {
-  test(`Voice is immediately before Send in the ${layout} composer`, async () => {
+  test(`macOS exposes just the current action in the ${layout} composer`, async () => {
     const app = await fixture().openPanel(width);
+    const actions = () => accessibilityOrder(app.accessibility()!).filter(name => name === "Voice conversation" || name === "Send");
+    expect(actions()).toEqual(["Voice conversation"]);
+    await app.type("label:Message", "Keyboard draft");
+    expect(actions()).toEqual(["Send"]);
+    await app.clear("label:Message");
+    expect(actions()).toEqual(["Voice conversation"]);
+  });
+
+  test(`Linux keeps Voice immediately before Send in the ${layout} composer`, async () => {
+    const app = await fixture().openPanel(width, "linux");
     await app.type("label:Message", "Keyboard draft");
     const names = accessibilityOrder(app.accessibility()!);
     const voiceIndex = names.indexOf("Voice conversation");

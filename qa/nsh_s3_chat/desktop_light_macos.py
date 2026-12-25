@@ -21,6 +21,22 @@ from run import native_press, s2
 HERE = Path(__file__).resolve().parent
 
 
+def read_snapshot(command):
+    # AX, CG and ScreenCaptureKit can briefly disagree during layout. Repeat
+    # only the same read-only probe, never an input event or a different PID.
+    for attempt in range(6):
+        try:
+            return subprocess.check_output(command, text=True, timeout=15, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as error:
+            message = error.stderr or ''
+            if attempt == 5 or not message.startswith((
+                'No visible Aleph window:', 'Cannot match visible Aleph window to pid, executable and AX frame'
+            )):
+                error.add_note(message)
+                raise
+            time.sleep(.1)
+
+
 def verify_owner(snapshot, pid, shell, window):
     if (snapshot['pid'] != pid or snapshot['window_id'] != window['id'] or
             Path(snapshot['executable']) != shell or window['name'] != 'Aleph' or
@@ -50,7 +66,8 @@ def record_video(out, frames):
 def observed_layout(rows, scene):
     labels = {label: row['bounds'] for row in rows if 'bounds' in row for label in row['labels']}
     names = dict(rail='desktop-chat-sidebar', main='panel-main-pane', viewport='chat-transcript',
-                 body=scene['messages'][-1]['text'].replace('**', ''), field='消息', send='发送',
+                 body=scene['messages'][-1]['text'].replace('**', ''), field='消息',
+                 send='发送' if '发送' in labels else '语音对话',
                  notification='通知', toggle='展开工作区')
     layout = {key: labels[label] for key, label in names.items() if label in labels}
     # The last Copy belongs to the reply. Earlier ones can belong to user messages.
@@ -120,8 +137,7 @@ def sample(desktop, gateway, pid, scene, out):
         raise ValueError('Missing visible NSH desktop window')
 
     def snapshot(name):
-        data = json.loads(subprocess.check_output([desktop.root / 'desktop_light_capture', str(pid),
-                                                   str(window['id'])], timeout=15))
+        data = json.loads(read_snapshot([desktop.root / 'desktop_light_capture', str(pid), str(window['id'])]))
         save(out / name, data)
         verify_owner(data, pid, desktop.shell, window)
         return data
@@ -165,6 +181,15 @@ def capture_signals():
         check_cancelled()
 
 
+def appearance_record(scene, theme, translucency):
+    # The scene's numeric font_scale is a geometry multiplier, not a Rust FontScale.
+    preferences = dict(version=1, revision=1, themeRevision=1, scheme=theme,
+                       size=dict(kind='scale', value=scene.get('text_size', 'default')))
+    if translucency is not None:
+        preferences['translucency'] = translucency
+    return preferences
+
+
 def capture(server, shell, out, scene, theme, *, exercise=None, translucency=None):
     if shell.name != 'aleph-nsh-shell' or server.name != 'aleph-server':
         raise ValueError('Expected aleph-nsh-shell and aleph-server executables')
@@ -177,7 +202,10 @@ def capture(server, shell, out, scene, theme, *, exercise=None, translucency=Non
         if not shutil.which(tool):
             raise ValueError(f'Missing capture tool: {tool}')
     save(out / 'build.json', {str(path): s2.sha256(path) for path in (server, shell)})
-    with tempfile.TemporaryDirectory(prefix='aleph-scene-', dir='/tmp') as tmp:
+    # An explicit IPC directory lets the data and build cache stay on a
+    # workspace volume even when it cannot host trusted sockets.
+    parent = os.environ.get('ALEPH_QA_DATA_DIR', '/tmp')
+    with tempfile.TemporaryDirectory(prefix='aleph-scene-', dir=parent) as tmp:
         root = Path(tmp)
         home, aleph = root / 'home', root / 'aleph'
         for path in (home, aleph):
@@ -195,10 +223,7 @@ def capture(server, shell, out, scene, theme, *, exercise=None, translucency=Non
         seed_scene(aleph, scene)
         appearance = aleph / 'appearance/desktop.json'
         appearance.parent.mkdir()
-        preferences = dict(version=1, revision=1, themeRevision=1, scheme=theme,
-                           size=dict(kind='scale', value='default'))
-        if translucency is not None:
-            preferences['translucency'] = translucency
+        preferences = appearance_record(scene, theme, translucency)
         save(appearance, preferences)
         with capture_signals() as check_cancelled, (out / 'gateway.log').open('w') as log:
             class CaptureGateway(s2.Gateway):
@@ -254,5 +279,6 @@ def capture(server, shell, out, scene, theme, *, exercise=None, translucency=Non
     prefs = json.loads((out / 'appearance.json').read_text())
     checks = dict(stable=stable, caret_hidden=choice['hidden'],
                   transcript=all(scene_visible(snapshot['rows'], scene) for snapshot in (before, after)),
-                  appearance=(prefs['scheme'] == theme and prefs['size'] == dict(kind='scale', value='default')))
+                  appearance=(prefs['scheme'] == theme and prefs['size'] == preferences['size']
+                              and (translucency is None or prefs.get('translucency') == translucency)))
     return dict(theme=theme, scale=after['scale'], trace=trace, layout=layout, scene_checks=checks)
