@@ -2,6 +2,7 @@
 // A transparent or absent sample resolves to the solid base, never to black.
 export const GLASS_SHADER = `
 struct Uniforms {
+  version: f32,
   radius: f32,
   dark: f32,
   clear: f32,

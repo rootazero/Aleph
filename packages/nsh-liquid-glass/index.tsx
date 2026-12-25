@@ -12,6 +12,10 @@ interface MaterialProps {
   fallbackColor?: string | null;
   /** Match a custom rounded rectangle. The default is a capsule. */
   glassRadius?: number;
+  /** On GTK, pass the offset of a scrolling backdrop to invalidate its capture. */
+  backdropVersion?: number;
+  /** The app may further reduce, but never override, system motion preferences. */
+  reducedMotion?: boolean;
   glassTone?: "light" | "dark";
   glassVariant?: "frosted" | "clear";
 }
@@ -19,29 +23,34 @@ interface MaterialProps {
 export type SurfaceProps = ViewProps & MaterialProps;
 export type GlassButtonProps = ButtonProps & MaterialProps;
 
-const fields = ["enabled", "fallbackColor", "glassRadius", "glassTone", "glassVariant", "style", "children"] as const;
+const fields = ["enabled", "fallbackColor", "glassRadius", "backdropVersion", "reducedMotion", "glassTone", "glassVariant", "style", "children"] as const;
 
 function material(props: MaterialProps) {
   const failed = signal(false);
   const dark = () => (props.glassTone ?? colorScheme()) === "dark";
   const base = () => props.fallbackColor ?? (dark() ? "#202431" : "#ffffff");
+  const reduced = () => reduceMotion() || !!props.reducedMotion;
   const requested = () => props.enabled ?? platform.os === "macos";
-  const route = () => glassBackend(platform.os, requested(), shadersAvailable() && !failed());
+  const route = () => glassBackend(platform.os, requested(), shadersAvailable() && !failed(), platform.version);
   function style(interactive: boolean): ViewStyle {
-    const result = glassStyle(route() === "native", interactive, reduceMotion());
+    const result = glassStyle(route() === "native", interactive, reduced());
     if (route() === "solid" && (requested() || props.fallbackColor !== null)) result.backgroundColor = base();
     return result;
   }
   // Keep the opaque fallback on the fill itself. An opaque parent would
   // become the backdrop, hiding all motion in the scene below the control.
   function Fill(state: { pressed?: boolean }) {
+    // GTK may set a fill before its frame clock exists. The first painted
+    // frame and subsequent scrolls need a new layer to resample the backdrop.
+    const ready = signal(false);
+    const version = () => platform.os !== "linux" ? 0 : ready() ? props.backdropVersion ?? 0 : -1;
     const radius = () => Math.max(0, props.glassRadius ?? 9999);
     return <If when={route() === "shader"}>
       <Shader source={GLASS_SHADER} accessibilityElementsHidden
         class="absolute inset-0" style={{ pointerEvents: "none", backgroundColor: base(), borderRadius: radius() }}
-        uniforms={{ radius: radius(), dark: Number(dark()), clear: Number(props.glassVariant === "clear"),
-          pressed: Number(!!state.pressed && !reduceMotion()) }}
-        onError={() => failed.set(true)} />
+        uniforms={{ version: version(), radius: radius(), dark: Number(dark()), clear: Number(props.glassVariant === "clear"),
+          pressed: Number(!!state.pressed && !reduced()) }}
+        onReady={() => ready.set(true)} onError={() => failed.set(true)} />
     </If>;
   }
   return { style, Fill };

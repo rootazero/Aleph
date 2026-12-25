@@ -3,9 +3,10 @@ import type { ViewStyle } from "nsh";
 export type GlassBackend = "solid" | "native" | "shader";
 
 /** Select a candidate, not a guarantee that the compositor has a backdrop. */
-export function glassBackend(os: string, enabled: boolean, available = true): GlassBackend {
+export function glassBackend(os: string, enabled: boolean, available = true, version?: string): GlassBackend {
   if (!enabled) return "solid";
-  if (os === "macos" || os === "android") return "native";
+  if (os === "macos") return "native";
+  if (os === "android") return Number(version) >= 33 ? "native" : "solid";
   return available && (os === "linux" || os === "windows") ? "shader" : "solid";
 }
 
