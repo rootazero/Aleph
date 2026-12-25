@@ -1,0 +1,88 @@
+"""Approval replay regressions and optional real Desktop IPC verification."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+HARNESS = Path(__file__).resolve().parent
+if str(HARNESS) not in sys.path:
+    sys.path.insert(0, str(HARNESS))
+
+import replay
+import replay_approvals as approvals
+
+
+class ApprovalTests(unittest.TestCase):
+    def test_same_input_uses_fresh_call_id_despite_old_result(self):
+        state = dict(requests=0, tool_calls=0, approval_name="probe.txt",
+                     approval_call="qa_s5_approval", approval_prompt="Write probe")
+        messages = [{"role": "user", "content": "Write probe"}]
+        tools = {"file_write"}
+        self.assertIsNone(approvals.step(state, messages, set()))
+        first = approvals.step(state, messages, tools)
+        messages.extend([
+            {"role": "assistant", "content": [{"type": "tool_use", "id": first[0]}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": first[0],
+                                          "content": "cancelled", "is_error": True}]},
+        ])
+        self.assertIsNone(approvals.step(state, messages, tools))
+        state["approval_call"] = "qa_s5_retry"
+        messages.append(messages[0])
+        second = approvals.step(state, messages, tools)
+        self.assertNotEqual(first[0], second[0])
+        self.assertEqual(first[1:], second[1:])
+        self.assertEqual(state["tool_calls"], 2)
+
+    def test_duplicate_success_or_wrong_run_fails_single_write_check(self):
+        row = {"role": "tool", "content": "result", "tool_call": {
+            "name": "file_write", "call_id": "a", "run_id": "r", "status": "succeeded"}}
+        history = {"messages": [row]}
+        self.assertTrue(approvals._single_write(history, "r", "a"))
+        self.assertFalse(approvals._single_write(history, "other", "a"))
+        history["messages"].append(row)
+        self.assertFalse(approvals._single_write(history, "r", "a"))
+
+    def test_same_size_overwrite_changes_file_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / "probe.txt"
+            target.write_bytes(b"initial")
+            before = approvals._effects(root, target.name)
+            target.write_bytes(b"changed")
+            self.assertNotEqual(before, approvals._effects(root, target.name))
+
+    def test_denial_must_not_include_the_previous_write_result(self):
+        denial = {"is_error": True, "content": "[tool_error kind=permission tool=file_write retryable=false]"}
+        self.assertTrue(approvals._denied(denial, "probe.txt"))
+        for leak in ("probe.txt", "bytes_written", approvals.CONTENT.strip()):
+            self.assertFalse(approvals._denied(dict(denial, content=denial["content"] + leak), "probe.txt"))
+        self.assertFalse(approvals._denied(dict(denial, is_error=False), "probe.txt"))
+        self.assertFalse(approvals._denied(dict(denial, content="timeout"), "probe.txt"))
+        self.assertFalse(approvals._denied(dict(denial, metadata={"path": "probe.txt"}), "probe.txt"))
+
+    def test_old_grant_result_cannot_substitute_for_the_retry(self):
+        state = dict(requests=0, approval_call="qa_s5_retry")
+        message = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "qa_s5_approval",
+                                                 "content": "earlier success"}]}
+        approvals.reply(state, {"messages": [message]})
+        self.assertNotIn("qa_s5_retry", state["results"])
+        self.assertEqual(state["requests"], 1)
+
+    @unittest.skipUnless(os.getenv("ALEPH_QA_APPROVAL_SERVER"), "requires real release server and isolated IPC directory")
+    def test_real_core_cancel_and_revoke_share_a_warm_host(self):
+        self.assertTrue(os.environ.get("ALEPH_QA_IPC_DIR"))
+        server = Path(os.environ["ALEPH_QA_APPROVAL_SERVER"]).resolve()
+        with tempfile.TemporaryDirectory() as folder, replay.Host(server, Path(folder) / "core", exec_ask=True) as active:
+            for index, case in enumerate(("cancel", "revoke", "cancel", "revoke")):
+                with self.subTest(case=case):
+                    row = replay.run_case(server, case, Path(folder) / str(index), host=active,
+                                          mode="hot", cache="warm")
+                    self.assertEqual(row["status"], "succeeded", row["reason"])
+                    self.assertEqual(active.state["tool_calls"], 2)
+                    self.assertEqual(row["tool_calls"], len(active.log.completed))
+                    self.assertEqual(row["writes"], 1)
+                    self.assertEqual(row["writes_after_cancel"], 0)
+                    self.assertEqual(row["writes_after_new_grant"], 1)
+                    self.assertFalse(active.core.pending_approvals())
+                    self.assertFalse(active.core.grants())
