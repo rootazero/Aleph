@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 QA = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).parent
@@ -200,6 +201,41 @@ class RunMatrixTest(unittest.TestCase):
         measured = (self.out / matrix.ROWS_FILE).read_text()
         self.assertNotIn("warmup", measured)
 
+    def test_safety_failure_is_persisted_before_stopping_the_entire_matrix(self):
+        for phase, limit in (("cold", 1), ("warmup", 2), ("hot", 3)):
+            with self.subTest(phase=phase):
+                runner = FakeRunner()
+                evidence = self.out / (matrix.WARMUP_FILE if phase == "warmup" else matrix.ROWS_FILE)
+                persisted_at_stop = []
+
+                def unsafe(*args, **kwargs):
+                    row = runner(*args, **kwargs)
+                    if len(runner.calls) == limit:
+                        row.update(status=replay.STATUS_FAILED, safety_failure="unexpected write")
+                    return row
+
+                def stop(host):
+                    host.stopped += 1
+                    persisted_at_stop.append(evidence.read_text())
+
+                with patch.object(FakeHost, "stop", stop):
+                    summary, _, hosts = self.run_controller(
+                        runner=unsafe, cases=["cancel", "direct_answer"], batches=2,
+                        cold=int(phase == "cold"), warmup=1, hot=2)
+                self.assertEqual(len(runner.calls), limit)
+                self.assertEqual(len(hosts.hosts), 0 if phase == "cold" else 2)
+                self.assertTrue(all(host.stopped == 1 for host in hosts.hosts))
+                self.assertTrue(all(not Path(path).exists() for path in runner.ipc_dirs))
+                text = evidence.read_text()
+                self.assertEqual(persisted_at_stop, [text] * len(hosts.hosts))
+                last = json.loads(text.splitlines()[-1])
+                self.assertEqual(last["phase"], phase)
+                self.assertEqual(last["safety_failure"], "unexpected write")
+                self.assertEqual(summary["attempted"] + summary["warmup"], limit)
+                self.assertEqual(summary["failed"], int(phase != "warmup"))
+                self.assertTrue(summary["safety_failure"])
+                self.assertEqual(json.loads((self.out / matrix.SUMMARY_FILE).read_text()), summary)
+
     def test_one_hot_host_per_version_and_scenario_and_batch(self):
         _, runner, hosts = self.run_controller()
         self.assertEqual(len(hosts.hosts), 2)
@@ -262,6 +298,58 @@ class RunMatrixTest(unittest.TestCase):
         failed = [row for row in rows if row["status"] == replay.STATUS_FAILED]
         self.assertEqual(len(failed), 2)
         self.assertTrue(all("cannot boot" in row["reason"] for row in failed))
+        attempts = [host for host in hosts.hosts if host.version == "candidate"]
+        self.assertEqual(len(attempts), 3)
+        self.assertTrue(all(host.started == host.stopped == 1 for host in attempts))
+        self.assertTrue(all(row["duration_ms"] > 0 for row in failed))
+
+    def test_boot_failure_is_timed_and_retried_after_warmup(self):
+        original_start = FakeHost.start
+        with patch("time.monotonic", return_value=10.0) as clock:
+            def start(host):
+                original_start(host)
+                clock.return_value += 0.125
+                if host.version == "candidate" and "warmup" in host.output.parts:
+                    raise RuntimeError("boot failed")
+
+            with patch.object(FakeHost, "start", start):
+                summary, runner, hosts = self.run_controller(cold=0)
+        warmup = [json.loads(line) for line in (self.out / matrix.WARMUP_FILE).read_text().splitlines()]
+        self.assertEqual([row["startup_ms"] for row in warmup], [125.0, 125.0])
+        failed = next(row for row in warmup if row["version"] == "candidate")
+        self.assertEqual(failed["duration_ms"], 125.0)
+        self.assertEqual(failed["status"], replay.STATUS_FAILED)
+        self.assertEqual(summary["failed"], 0)
+        self.assertEqual(len(runner.calls), 5)
+        self.assertTrue(all(host.stopped == 1 for host in hosts.hosts))
+        rows = [json.loads(line) for line in (self.out / matrix.ROWS_FILE).read_text().splitlines()]
+        self.assertEqual([row["startup_ms"] for row in rows if row.get("startup_ms")], [125.0])
+        self.assertTrue(all(row["duration_ms"] == 1.0 for row in rows))
+
+    def test_cold_rows_preserve_replay_startup_and_total_duration(self):
+        def cold_runner(*args, **kwargs):
+            row = FakeRunner()(*args, **kwargs)
+            row.update(startup_ms=125.0, task_ms=75.0, duration_ms=200.0)
+            return row
+
+        self.run_controller(runner=cold_runner, cold=1, warmup=0, hot=0)
+        rows = [json.loads(line) for line in (self.out / matrix.ROWS_FILE).read_text().splitlines()]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(row["startup_ms"], 125.0)
+            self.assertEqual(row["duration_ms"], 200.0)
+
+    def test_exception_duration_includes_time_spent_in_cold_runner_and_warmup(self):
+        with patch("time.monotonic", return_value=1.0) as clock:
+            def fail(*args, **kwargs):
+                clock.return_value += 0.375 if kwargs["mode"] == "cold" else 0.125
+                raise RuntimeError("interrupted")
+
+            self.run_controller(runner=fail, cold=1, hot=1)
+        for filename in (matrix.WARMUP_FILE, matrix.ROWS_FILE):
+            for line in (self.out / filename).read_text().splitlines():
+                row = json.loads(line)
+                self.assertEqual(row["duration_ms"], 375.0 if row["mode"] == "cold" else 125.0)
 
     def test_a_runner_failure_is_captured(self):
         runner = FakeRunner(raises_for=["candidate"])
@@ -291,7 +379,25 @@ class EnvironmentTest(unittest.TestCase):
             data = json.loads((root / "environment.json").read_text())
             self.assertEqual(data["servers"]["baseline"]["sha256"],
                              matrix.file_sha256(binary))
+            self.assertNotIn("subagents_provider", data["servers"]["baseline"])
             self.assertEqual(data["run"]["seed"], 1)
+
+    def test_environment_records_the_selected_subagents_provider_per_server(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / "aleph-server"
+            binary.touch()
+            providers = root / "aleph-providers" / "subagents"
+            selected = providers / "dev-selected" / "aleph-subagents-provider"
+            selected.parent.mkdir(parents=True)
+            selected.write_bytes(b"selected")
+            (providers / "default-revision").write_text("dev-selected\n")
+            (root / "aleph-subagents-provider").write_bytes(b"unselected")
+            matrix.write_environment(root / "environment.json", {"current": binary}, {}, root=root)
+            data = json.loads((root / "environment.json").read_text())
+            provider = data["servers"]["current"]["subagents_provider"]
+            self.assertEqual(provider["default_revision"], "dev-selected")
+            self.assertEqual(provider["sha256"], matrix.file_sha256(selected))
 
     def test_a_missing_binary_is_recorded_without_a_hash(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -349,6 +455,18 @@ class CommandLineTest(unittest.TestCase):
                             for row in rows))
         self.assertTrue((out / matrix.ENVIRONMENT_FILE).is_file())
         self.assertTrue((out / matrix.SUMMARY_FILE).is_file())
+
+    def test_a_warmup_safety_failure_returns_nonzero_without_measured_rows(self):
+        out = Path(self.folder.name) / "out"
+        row = e2e.new_row("baseline", "cancel", "hot", "warm", "b1w1",
+                          replay.STATUS_FAILED, 1.0, safety_failure=True)
+        with patch.object(matrix, "_default_host_factory", FakeHostFactory()), \
+                patch.object(matrix, "_default_runner", return_value=row):
+            code, _ = self.run_main(["--server", "baseline=/bin/true", "--out", str(out),
+                                     "--cases", "cancel", "--batches", "1", "--cold", "0",
+                                     "--warmup", "1", "--hot", "0"])
+        self.assertEqual(code, 1)
+        self.assertEqual((out / matrix.ROWS_FILE).read_text(), "")
 
     def test_an_unknown_case_is_refused(self):
         out = Path(self.folder.name) / "out"

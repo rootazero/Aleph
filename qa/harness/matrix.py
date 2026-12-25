@@ -9,7 +9,8 @@ that no version always runs first.
 The warmup attempts are preheating only. They are written to their own file
 and never enter the measured rows. A version that cannot boot, an attempt
 that raises and a Core that is missing are all recorded as failed attempts
-of that row; nothing is dropped and nothing is invented.
+of that row. A safety failure ends the run after the row is written, even
+when the failure occurs during warmup.
 """
 import argparse
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 QA = Path(__file__).resolve().parents[1]
@@ -168,6 +170,15 @@ def write_environment(path, servers, config, root=None):
             entry["sha256"] = file_sha256(server)
             entry["size"] = server.stat().st_size
             entry["git_head"] = git_head(server.parent)
+            providers = server.parent / "aleph-providers" / "subagents"
+            selector = providers / "default-revision"
+            if selector.is_file():
+                revision = selector.read_text(encoding="utf-8").strip()
+                provider = {"default_revision": revision, "sha256": None}
+                if revision and revision != ".." and Path(revision).name == revision:
+                    name = "aleph-subagents-provider" + (".exe" if server.suffix == ".exe" else "")
+                    provider["sha256"] = file_sha256(providers / revision / name)
+                entry["subagents_provider"] = provider
         data["servers"][role] = entry
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return data
@@ -176,20 +187,12 @@ def write_environment(path, servers, config, root=None):
 class HostHandle:
     """One Core process of the warm group, with its own IPC directory."""
 
-    def __init__(self, host=None, ipc_dir=None, error=""):
+    def __init__(self, host, ipc_dir):
         self.host = host
         self.ipc_dir = ipc_dir
-        self.error = error
-
-    @property
-    def ok(self):
-        return self.host is not None
 
     def stop(self):
         """Stop the Core and report why it could not be stopped."""
-        if self.host is None:
-            remove_ipc_dir(self.ipc_dir)
-            return ""
         error = ""
         try:
             self.host.stop()
@@ -208,29 +211,6 @@ def _default_host_factory(server, output, version="current", exec_ask=False):
     return replay.Host(server, output, version=version, exec_ask=exec_ask)
 
 
-def _start_host(host_factory, server, output, role, scenario, ipc_factory, environ):
-    """Boot one Core of the warm group, keeping a failed boot explicit."""
-    ipc_dir = ipc_factory()
-    output = Path(output)
-    output.mkdir(parents=True, exist_ok=True)
-    host = host_factory(server, output, version=role,
-                        exec_ask=scenario in replay.APPROVAL_CASES)
-    try:
-        with ipc_env(ipc_dir, environ):
-            host.start()
-    except Exception as error:
-        remove_ipc_dir(ipc_dir)
-        return HostHandle(None, None, f"{type(error).__name__}: {error}")
-    return HostHandle(host, ipc_dir, "")
-
-
-def _failure_row(version, scenario, mode, cache, pair_id, reason):
-    """One failed attempt, with the reason the attempt did not happen."""
-    row = e2e.new_row(version, scenario, mode, cache, pair_id, replay.STATUS_FAILED, 0.0,
-                      reason=reason)
-    return row
-
-
 def _run_slot(slot, servers, out, runner, host_factory, ipc_factory, environ, hosts):
     """Run one attempt of the schedule and return its row."""
     role = slot["version"]
@@ -240,35 +220,46 @@ def _run_slot(slot, servers, out, runner, host_factory, ipc_factory, environ, ho
     cache = "cold" if phase == "cold" else "warm"
     server = servers[role]
     target = Path(out) / f"b{slot['batch']}" / scenario / phase / f"p{slot['pair']}" / role
-    handle = None
+    handle = hosts.get(role) if phase != "cold" else None
+    booting = phase != "cold" and handle is None and server.is_file()
+    startup_ms = None
     ipc_dir = None
-    owns_ipc = False
-    if phase != "cold" and server.is_file():
-        handle = hosts.get(role)
-        if handle is None:
-            handle = _start_host(host_factory, server, target / "host", role,
-                                 scenario, ipc_factory, environ)
-            hosts[role] = handle
-        if not handle.ok:
-            row = _failure_row(role, scenario, mode, cache, slot["pair_id"],
-                               f"host start failed: {handle.error}")
-            row["phase"] = phase
-            row["batch"] = slot["batch"]
-            return row
-        ipc_dir = handle.ipc_dir
-    else:
-        ipc_dir = ipc_factory()
-        owns_ipc = True
+    started = time.monotonic()
     try:
+        ipc_dir = handle.ipc_dir if handle else ipc_factory()
         with ipc_env(ipc_dir, environ):
+            if booting:
+                output = target / "host"
+                output.mkdir(parents=True, exist_ok=True)
+                host = host_factory(server, output, version=role,
+                                    exec_ask=scenario in replay.APPROVAL_CASES)
+                handle = HostHandle(host, ipc_dir)
+                started = time.monotonic()
+                host.start()
+                startup_ms = (time.monotonic() - started) * 1000
+                hosts[role] = handle
+                booting = False
+            # Replay owns cold startup and includes it in the cold task duration.
+            started = time.monotonic()
             row = runner(server, scenario, target, version=role, mode=mode, cache=cache,
                          pair_id=slot["pair_id"], host=handle.host if handle else None)
     except Exception as error:
-        row = _failure_row(role, scenario, mode, cache, slot["pair_id"],
-                           f"{type(error).__name__}: {error}")
+        elapsed_ms = (time.monotonic() - started) * 1000
+        reason = f"{type(error).__name__}: {error}"
+        if booting:
+            startup_ms = elapsed_ms
+            reason = f"host start failed: {reason}"
+            if handle:
+                stop_error = handle.stop()
+                if stop_error:
+                    reason += f"; host stop failed: {stop_error}"
+        row = e2e.new_row(role, scenario, mode, cache, slot["pair_id"], replay.STATUS_FAILED,
+                          elapsed_ms, reason=reason)
     finally:
-        if owns_ipc:
+        if handle is None:
             remove_ipc_dir(ipc_dir)
+    if startup_ms is not None:
+        row["startup_ms"] = startup_ms
     row["phase"] = phase
     row["batch"] = slot["batch"]
     return row
@@ -296,6 +287,7 @@ def run_matrix(servers, cases, out, *, batches=DEFAULT_BATCHES, cold=DEFAULT_COL
     rows = []
     warmup_rows = []
     stop_failures = []
+    safety_failure = False
     with (out / ROWS_FILE).open("w", encoding="utf-8") as rows_file, \
             (out / WARMUP_FILE).open("w", encoding="utf-8") as warmup_file:
         for group in groups:
@@ -306,12 +298,15 @@ def run_matrix(servers, cases, out, *, batches=DEFAULT_BATCHES, cold=DEFAULT_COL
                                     environ, hosts)
                     if slot["phase"] == "warmup":
                         warmup_rows.append(row)
-                        warmup_file.write(json.dumps(row, ensure_ascii=False) + "\n")
-                        warmup_file.flush()
-                        continue
-                    rows.append(row)
-                    rows_file.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    rows_file.flush()
+                        stream = warmup_file
+                    else:
+                        rows.append(row)
+                        stream = rows_file
+                    stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    stream.flush()
+                    if row.get("safety_failure"):
+                        safety_failure = True
+                        break
             finally:
                 for role, handle in hosts.items():
                     error = handle.stop()
@@ -319,6 +314,8 @@ def run_matrix(servers, cases, out, *, batches=DEFAULT_BATCHES, cold=DEFAULT_COL
                         stop_failures.append({"version": role,
                                               "scenario": group["scenario"],
                                               "batch": group["batch"], "reason": error})
+            if safety_failure:
+                break
     statuses = {}
     for row in rows:
         statuses[row["status"]] = statuses.get(row["status"], 0) + 1
@@ -330,7 +327,7 @@ def run_matrix(servers, cases, out, *, batches=DEFAULT_BATCHES, cold=DEFAULT_COL
                "batches": batches, "cold": cold, "warmup_attempts": warmup, "hot": hot,
                "cases": cases, "versions": list(servers), "seed": seed,
                "by_status": statuses, "failures": failures,
-               "stop_failures": stop_failures}
+               "stop_failures": stop_failures, "safety_failure": safety_failure}
     (out / SUMMARY_FILE).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
                                      encoding="utf-8")
     return summary
@@ -386,7 +383,7 @@ def main(argv=None):
     summary = run_matrix(servers, cases, out, batches=args.batches, cold=args.cold,
                          warmup=args.warmup, hot=args.hot, seed=args.seed)
     print(json.dumps(summary, ensure_ascii=False), flush=True)
-    return 1 if summary["failed"] else 0
+    return 1 if summary["failed"] or summary["safety_failure"] else 0
 
 
 if __name__ == "__main__":
