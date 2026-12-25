@@ -2545,7 +2545,7 @@ mod default_backend_parity_guards {
         let key = SessionKey::main("active");
         let path = store.metadata_path(&key.to_key_string());
         store.get_or_create(&key).await.unwrap();
-        for _ in 0..3 {
+        for _ in 0..50 {
             let active = store.get_or_create(&key).await.unwrap();
             assert_eq!(active.state, Some(SessionState::Active));
             meta::failpoint::fail_next_write(&path);
