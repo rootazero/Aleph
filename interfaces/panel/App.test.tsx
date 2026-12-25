@@ -7254,7 +7254,6 @@ test("Skills reconciles changes on the current connection", async () => {
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   writing.resolve({ skill: { ...skill, scope: "standalone" } });
   await change;
-  // Pump held host replies during the same 20 ms window.
   await app.wait(20);
   expect(rpcCalls(app, "skills.status")).toBe(2);
   expect(app.shows("Scope: standalone")).toBe(true);
