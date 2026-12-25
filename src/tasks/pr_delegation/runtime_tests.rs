@@ -1446,3 +1446,53 @@ async fn invalid_receiver_identity_or_protocol_pauses_instead_of_retrying() {
         rt.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn shutdown_busy_limit_releases_lock_and_restart_never_replays() {
+    let (rig, mut live) = Rig::new("ok", 1).await;
+    let other = Store::open(&rig.f.manifest.root.join("tasks.db")).unwrap();
+    rig.f
+        .store
+        .connect()
+        .unwrap()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
+    let mut settings = rig.settings();
+    let received = Arc::new(Notify::new());
+    let signal = received.clone();
+    settings.barrier = Some(Arc::new(move |stage, _| {
+        let signal = signal.clone();
+        Box::pin(async move {
+            if stage == Boundary::BeforeReceipt {
+                signal.notify_one();
+                std::future::pending::<()>().await;
+            }
+        })
+    }));
+    let runtime = rig.build(settings);
+    runtime.recover(1).await.unwrap();
+    let writer = other.connect().unwrap();
+    let stop = async {
+        reply(&mut live, report()).await;
+        received.notified().await;
+        assert_eq!(rig.row().delivery(), Delivery::Sending);
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        tokio::time::pause();
+        let result = tokio::time::timeout(Duration::from_secs(1), runtime.shutdown()).await;
+        tokio::time::resume();
+        assert_eq!(result.unwrap(), Err(Error::StorageBusy));
+        let next = Exclusive::acquire(&rig.f.store).unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(next);
+    };
+    let (tick, ()) = tokio::join!(runtime.tick(1), stop);
+    assert_eq!(tick, Err(Error::Stopping));
+    assert_eq!(rig.row().delivery(), Delivery::Sending);
+    let restarted = rig.start().await;
+    restarted.tick(1).await.unwrap();
+    assert_eq!(rig.row().delivery(), Delivery::Unknown);
+    assert_eq!(rig.row().remaining_sends(), 0);
+    assert_eq!(rig.calls().len(), 1);
+    assert!(live.outgoing.try_recv().is_err());
+    restarted.shutdown().await.unwrap();
+}

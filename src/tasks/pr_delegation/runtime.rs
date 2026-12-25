@@ -64,10 +64,20 @@ impl Stop {
 }
 
 pub(crate) struct Exclusive {
-    _file: File,
+    file: File,
     pub(super) store: Store,
     enabled: AtomicBool,
     stop: Arc<Stop>,
+}
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the open file description until exec. Only the
+        // last Arc owner may release the lock while such a descriptor is still open.
+        if let Err(error) = fs2::FileExt::unlock(&self.file) {
+            tracing::error!(%error, "failed to release PR delegation scheduler lock");
+        }
+    }
 }
 
 impl Exclusive {
@@ -102,7 +112,7 @@ impl Exclusive {
             }
         })?;
         Ok(Self {
-            _file: file,
+            file,
             store: store.clone(),
             enabled: AtomicBool::new(false),
             stop: Arc::new(Stop {
@@ -407,16 +417,23 @@ impl Runtime {
             result = result.and(receiver.stop().await);
         }
         scheduler.receivers.clear();
-        let mut delay = Duration::from_millis(50);
-        loop {
-            match self.scan(self.settings.now(), recovered).await {
-                Err(Error::StorageBusy) => {
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(5));
+        // Each SQLite write may already wait for its busy timeout. Limit shutdown
+        // to two retries and leave unsettled attempts for recovery on the next start.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for delay_ms in [0, 50, 100] {
+            if delay_ms != 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if Instant::now() >= deadline {
+                    break;
                 }
+            }
+            match self.scan(self.settings.now(), recovered).await {
+                Err(Error::StorageBusy) if Instant::now() < deadline => continue,
+                Err(Error::StorageBusy) => break,
                 settled => return result.and(settled),
             }
         }
+        Err(Error::StorageBusy)
     }
 
     pub(crate) async fn tick(&self, now: i64) -> Result<usize> {
@@ -727,4 +744,27 @@ impl Runtime {
 
 fn elapsed_ms(later: i64, earlier: i64) -> Duration {
     Duration::from_millis(later.saturating_sub(earlier).max(0) as u64)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_exclusive_owner_releases_lock_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("tasks.db")).unwrap();
+        let owner = Arc::new(Exclusive::acquire(&store).unwrap());
+        // A dup shares the same open file description as a child between fork and exec.
+        let inherited = owner.file.try_clone().unwrap();
+        assert!(matches!(Exclusive::acquire(&store), Err(Error::Conflict)));
+        let active = owner.clone();
+        drop(owner);
+        assert!(matches!(Exclusive::acquire(&store), Err(Error::Conflict)));
+        drop(active);
+        let successor = Exclusive::acquire(&store).unwrap();
+        drop(inherited);
+        assert!(matches!(Exclusive::acquire(&store), Err(Error::Conflict)));
+        drop(successor);
+    }
 }
