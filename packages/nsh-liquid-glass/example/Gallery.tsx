@@ -1,6 +1,6 @@
 import {
   colorScheme, keyboardFrame, platform, reduceMotion, safeArea, Scroll, type ScrollRef, setColorScheme,
-  signal, Text, View,
+  signal, Text, View, windowSize,
 } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { glassBackend, glassShadersAvailable, GlassButton, GlassGroup, GlassSurface } from "../index";
@@ -9,9 +9,9 @@ const modes = ["Frosted", "Clear", "Solid"] as const;
 const scenes = ["Gallery", "Lens", "Bare"] as const;
 const stripes = ["#2e55a4", "#148279", "#bf5335", "#6850a8", "#367899", "#293e66", "#aa365e"];
 const names = ["Cobalt", "Jade", "Clay", "Iris", "Lake", "Dusk", "Berry"];
-const action = "min-h-11 min-w-11 px-3 items-center justify-center rounded-full hover:bg-black/10 active:opacity-70 focus-visible:border-2 focus-visible:border-blue-500";
-
 export function Gallery() {
+  const mobile = platform.os === "android";
+  const action = `min-h-11 min-w-11 ${mobile ? "px-1" : "px-3"} items-center justify-center rounded-full hover:bg-black/10 active:opacity-70 focus-visible:border-2 focus-visible:border-blue-500`;
   let scroll: ScrollRef | undefined;
   const mode = signal(0);
   const scene = signal(0);
@@ -37,6 +37,13 @@ export function Gallery() {
   const status = () => glassBackend(platform.os, modes[mode()] !== "Solid" && scene() !== 2, glassShadersAvailable(), platform.version);
   const top = () => safeArea().top + 10;
   const bottom = () => Math.max(safeArea().bottom, keyboardFrame().height) + 12;
+  const insets = (gap: number) => ({ left: safeArea().left + gap, right: safeArea().right + gap });
+  // The editor stays mounted even when a landscape keyboard leaves room for just one row.
+  const room = () => windowSize().height - top() - bottom();
+  const header = 96;
+  const tray = 52 + 12 + 48;
+  const lensHeight = 96;
+  const lensTop = () => mobile && scene() === 0 ? Math.min(142, room() - tray - 12 - lensHeight) : 142;
   // Keep the same stripes and scroll offset for bare, single and grouped captures.
   return <View testID="gallery" class="flex-1" style={{ backgroundColor: bg() }}>
     <Scroll onScroll={platform.os === "linux" ? e => offset.set(e.offset.y) : undefined} ref={node => { scroll = node; }} testID="bands" class="flex-1">
@@ -54,7 +61,7 @@ export function Gallery() {
         </View>
       </View>
     </Scroll>
-    <View class="absolute left-3 right-3 items-center" style={{ top: top() }}>
+    <View class="absolute flex-col items-center" style={{ ...insets(12), top: top(), display: mobile && room() < header + 48 ? "none" : undefined }}>
       <GlassGroup {...surface} class="rounded-full px-1">
         <Button testID="material" accessibilityLabel="Change material" class={action}
           onPress={() => mode.set((mode() + 1) % modes.length)}><Text style={button()}>{modes[mode()]}</Text></Button>
@@ -66,15 +73,15 @@ export function Gallery() {
         {platform.os}  ·  {status() === "solid" ? "Solid" : status() + " requested"}
       </Text>
     </View>
-    <If when={scene() !== 2}>
-      <GlassSurface testID="lens" {...surface} enabled={modes[mode()] !== "Solid"} glassRadius={24} class="absolute left-6 right-6 justify-center px-5"
-        style={{ top: top() + 142, height: 96, borderRadius: 24, pointerEvents: "none" }}>
+    <If when={scene() !== 2 && (!mobile || scene() === 1 || lensTop() >= header)}>
+      <GlassSurface testID="lens" {...surface} enabled={modes[mode()] !== "Solid"} glassRadius={24} class="absolute justify-center px-5"
+        style={{ ...insets(24), top: top() + lensTop(), height: lensHeight, borderRadius: 24, pointerEvents: "none" }}>
         <Text class="text-xl font-semibold" style={{ color: fg() }}>Count {count()}</Text>
         <Text class="text-sm" style={{ color: fg() }}>Liquid Glass</Text>
       </GlassSurface>
     </If>
-    <View class="absolute left-4 right-4 gap-3" style={{ bottom: bottom(), opacity: scene() === 0 ? 1 : 0, pointerEvents: scene() === 0 ? "auto" : "none" }}>
-      <View class="flex-row items-center justify-between">
+    <View class="absolute gap-3" style={{ ...insets(16), bottom: bottom(), display: scene() === 0 ? undefined : "none" }}>
+      <View class="flex-row items-center justify-between" style={{ display: mobile && room() < header + tray ? "none" : undefined }}>
         <GlassGroup {...surface} class="rounded-full p-1">
           <Button testID="hill" selected={!lake()} selectedStyle={{ backgroundColor: selected() }} class={action}
             onPress={() => lake.set(false)}><Text style={button()}>Hill</Text></Button>

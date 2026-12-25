@@ -37,8 +37,9 @@ def compare(raw, lens, scale):
                 top=top, bottom=bottom, center=center)
 
 
-def steps():
-    fixture = Path(__file__).resolve().parents[2] / "packages/nsh-liquid-glass/example/Capture.fixture.tsx"
+def steps(platform=None):
+    name = "MobileCapture" if platform == "android" else "Capture"
+    fixture = Path(__file__).resolve().parents[2] / f"packages/nsh-liquid-glass/example/{name}.fixture.tsx"
     print(fixture.read_text(encoding="utf-8"), end="")
 
 
@@ -47,6 +48,10 @@ def measure(folder, platform):
     records = [json.loads(line.split("GLASS ", 1)[1]) for line in log.splitlines() if "GLASS {" in line]
     if len(records) != 2 or not records[-1].get("interactions"):
         raise ValueError("Incomplete gallery run")
+    backend = "native" if platform in ("macos", "android") else "shader"
+    route = records[-1].get("route")
+    if not isinstance(route, list) or len(route) != 1 or str(route[0]).split() != [platform, "·", backend, "requested"]:
+        raise ValueError(f"Expected {platform} {backend} capture, observed {route!r}")
     rect = records[0]["lens"]
     width = records[0]["gallery"]["width"]
 
@@ -94,9 +99,10 @@ def measure(folder, platform):
     def face(name):
         x, y, w, h = (round(button[k] * scale) for k in ("x", "y", "width", "height"))
         return image(name)[y+inset:y+h-inset, x+inset:x+w-inset]
-    result["hover_mae"] = round(float(np.abs(face("button") - face("feedback")).mean()), 2)
-    if platform in ("windows", "linux") and result["hover_mae"] < 6:
-        raise ValueError(f"Button hover is obscured (MAE {result['hover_mae']})")
+    if platform != "android":
+        result["hover_mae"] = round(float(np.abs(face("button") - face("feedback")).mean()), 2)
+        if platform in ("windows", "linux") and result["hover_mae"] < 6:
+            raise ValueError(f"Button hover is obscured (MAE {result['hover_mae']})")
     result["outside_mae"] = round(mismatch, 3)
     result["idle_mae"] = round(float(np.abs(image("lens15") - image("idle")).mean()), 4)
     result.update(platform=platform, scale=scale, rect=rect, **records[-1])
@@ -107,11 +113,11 @@ def measure(folder, platform):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", action="store_true")
-    parser.add_argument("--platform", choices=["macos", "linux", "windows"])
+    parser.add_argument("--platform", choices=["macos", "linux", "windows", "android"])
     parser.add_argument("--folder", type=Path)
     args = parser.parse_args()
     if args.steps:
-        steps()
+        steps(args.platform)
     elif args.folder and args.platform:
         result = measure(args.folder, args.platform)
         print(json.dumps(result, indent=2))

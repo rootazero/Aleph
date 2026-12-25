@@ -110,6 +110,28 @@ class Refraction(unittest.TestCase):
         import glass_platform
         return glass_platform.compare(self.raw, frames, 1)["refracted"]
 
+    def test_desktop_frames_cannot_be_reported_as_android(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from glass_platform import measure
+        with tempfile.TemporaryDirectory() as tmp:
+            report = [{"lens": {}, "gallery": {"width": 760}},
+                      {"interactions": True, "route": ["windows  ·  shader requested"]}]
+            folder = Path(tmp)
+            (folder / "capture.log").write_text("\n".join("GLASS " + json.dumps(r) for r in report), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "android"):
+                measure(folder, "android")
+
+    def test_touch_fixture_uses_the_mobile_entry(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from glass_platform import steps
+        for platform, entry in [("android", "Mobile"), ("windows", "App")]:
+            with redirect_stdout(StringIO()) as source:
+                steps(platform)
+            self.assertIn(f'open("./{entry}.tsx")', source.getvalue())
+
     def test_static_or_tint_only_is_not_glass(self):
         self.assertFalse(self.check_profile(self.tint))
         self.assertFalse(self.check_profile(np.repeat(self.shifted[:1], 5, axis=0)))

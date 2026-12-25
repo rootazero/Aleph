@@ -57,6 +57,13 @@ test("gallery keeps input and selection", async () => {
       await app.press("id:material");
       expect(app.shows(title)).toBe(true);
     }
+    for (const title of ["Lens", "Bare"]) {
+      await app.press("id:scene");
+      expect(app.shows(title)).toBe(true);
+      expect(app.accessibility("id:menu")).toBe(null);
+      expect(app.accessibility("id:editor")).toBe(null);
+    }
+    await app.press("id:scene");
     await app.setLifecycle("background");
     await app.setLifecycle("active");
     expect(app.accessibility("id:lake")?.selected).toBe(true);
@@ -64,6 +71,40 @@ test("gallery keeps input and selection", async () => {
     expect(app.value("id:editor")).toBe("Jade");
     await app.press("id:bottom");
     await app.press("id:top");
+  }
+});
+
+test("mobile controls stay inside the safe area across rotation and keyboard changes", async () => {
+  for (const [width, height, scale, side, keyboard] of [
+    [320, 640, 1.2, 0, 250], [390, 820, 1.6, 0, 330], [820, 390, 1.2, 44, 210], [690, 320, 1, 32, 180],
+  ]) {
+    const app = await open("./Mobile.tsx", { platform: "android", width, height, fontScale: scale,
+      safeArea: { top: 24, bottom: 20, left: side, right: side } });
+    const box = (id: string) => app.layout(`id:${id}`)!;
+    const inside = (id: string, inset: number) => {
+      const r = box(id);
+      expect(r.x).toBeGreaterThanOrEqual(side);
+      expect(r.x + r.width).toBeLessThanOrEqual(width - side);
+      expect(r.y).toBeGreaterThanOrEqual(24);
+      expect(r.y + r.height).toBeLessThanOrEqual(height - inset);
+    };
+    for (const id of ["material", "tone", "motion", "scene", "hill", "lake", "reset", "menu", "count", "bottom"]) {
+      inside(id, 20);
+      expect(box(id).height).toBeGreaterThanOrEqual(44);
+      expect(box(id).width).toBeGreaterThanOrEqual(44);
+    }
+    inside("route", 20);
+    expect(box("route").y).toBeGreaterThanOrEqual(box("material").y + box("material").height);
+    expect(box("lake").x + box("lake").width).toBeLessThanOrEqual(box("disabled").x);
+    if (app.count("id:lens")) expect(box("lens").y + box("lens").height).toBeLessThanOrEqual(box("menu").y);
+    await app.type("id:editor", "Jade");
+    await app.setKeyboardHeight(keyboard);
+    for (const id of ["count", "editor", "bottom"]) inside(id, keyboard);
+    await app.setKeyboardHeight(0);
+    await app.setViewport(height, width);
+    expect(app.count("id:editor")).toBe(1);
+    expect(app.value("id:editor")).toBe("Jade");
+    expect(app.enabled("id:menu")).toBe(true);
   }
 });
 
