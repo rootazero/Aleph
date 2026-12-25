@@ -15,7 +15,14 @@ export const PANEL_DIVIDER = "border-border";
 // hairline border so it holds its shape on light altitudes); a popover
 // floats above everything with the edge highlight and a deeper shadow.
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-(--pane-raised)";
-export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--float) shadow-lg";
+const FLOAT_SHAPE = "rounded-(--radius) border border-(--edge) shadow-lg";
+export const PANEL_POPOVER = `${FLOAT_SHAPE} bg-(--float)`;
+
+export function popupSurface(selector = true) {
+  return selector && desktopGlass()
+    ? { class: FLOAT_SHAPE, style: glassStyle(true, false, false) }
+    : { class: PANEL_POPOVER, style: undefined };
+}
 
 /**
  * The surface for a card that shares a mounted View with another layout:

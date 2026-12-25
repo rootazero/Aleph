@@ -3270,6 +3270,38 @@ test("navigation glass keeps selection while hovering another row", async () => 
   expect(app.viewStyle(appearance)?.borderColors).toEqual(idle);
 });
 
+test("selector glass restores focus only for the current close", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers }, platform: "macos", width: 1200, height: 815, reducedMotion: true });
+  await app.waitFor("Where shall we start?");
+  const trigger = "id:chat-glass-galaxy";
+  const option = "label:Mode Work";
+  await app.press(trigger);
+  await app.waitFor(option);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows(option));
+  await app.wait(40);
+  await app.keyboard.press("enter");
+  expect(app.shows(option)).toBe(true);
+  await app.keyboard.press("escape");
+  await app.press(trigger);
+  await app.wait(60);
+  expect(app.shows(option)).toBe(true);
+  await app.press(option);
+  await app.waitFor("Mode · Work");
+  await app.waitUntil(() => !app.shows(option));
+  await app.keyboard.press("enter");
+  await app.waitFor(option);
+  await app.touch([{ id: 1, actions: [{ type: "down", target: "label:Message" }, { type: "up" }] }]);
+  await app.waitUntil(() => !app.shows(option));
+  await app.type("label:Message", "");
+  await app.wait(40);
+  await app.keyboard.press("f");
+  expect(app.value("label:Message")).toBe("f");
+});
+
 test("floating chat uses independent glass tools", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
   expect(app.count("id:chat-glass-input")).toBe(1);

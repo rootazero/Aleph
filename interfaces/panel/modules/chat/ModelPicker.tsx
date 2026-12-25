@@ -3,7 +3,7 @@ import { cleanup, effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { defaultKey } from "../../shell/commands";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
-import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, composerTrigger, type ComposerToolDisplay } from "./ComposerPopover";
 
 export type ChatModelChoice = {
   provider: string;
@@ -22,6 +22,7 @@ export function ModelPicker(props: {
   compact?: boolean;
   t: Translator;
 }) {
+  const trigger = composerTrigger();
   const opened = signal(false);
   const choices = signal<ChatModelChoice[] | null>(null);
   const failed = signal(false);
@@ -68,12 +69,12 @@ export function ModelPicker(props: {
   }
 
   return (
-    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
+    <ComposerPopover selector returnFocus={trigger.current} open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
       placement={props.compact ? "top" : "bottom"} trigger={
-        <ComposerTool display={props.toolDisplay} icon="capabilities" label={props.t("providers.panel.model_picker_choose_chat_model")}
+        <ComposerTool buttonRef={trigger.ref} display={props.toolDisplay} icon="capabilities" label={props.t("providers.panel.model_picker_choose_chat_model")}
           value={props.selected ? selected() : props.t("chat_controls.model")}
           description={selected()} disabled={props.disabled}>
-          <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
+          <PanelAction ref={trigger.ref} tone={props.compact ? "neutral" : "quiet"} class="self-start"
             accessibilityLabel={props.t("providers.panel.model_picker_choose_chat_model")} disabled={props.disabled}>
             <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>
               {selected()}

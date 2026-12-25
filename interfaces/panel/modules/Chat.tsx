@@ -57,7 +57,7 @@ import { createThinking, ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
-import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerTrigger } from "./chat/ComposerPopover";
 import { ComposerProjects, DirectoryStatus } from "./chat/ComposerProjects";
 import { createSessionDirectory, type DirectoryChoice, directoryPath, parseDirectoryCommand } from "./chat/directory";
 import { Voice, type ComposerVoiceHold } from "./Voice";
@@ -2741,16 +2741,17 @@ export function Chat(props: {
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
   const voiceIcon = () => <VoiceOrb reducedMotion={reduceMotion()} state={voiceIconState()} />;
-  const voice = () => <ComposerPopover open={voiceOpen()} change={(open) => {
+  const voiceTrigger = composerTrigger();
+  const voice = () => <ComposerPopover selector returnFocus={voiceTrigger.current} open={voiceOpen()} change={(open) => {
     if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" ?
-    <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
+    <View ref={voiceTrigger.ref} role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} tooltip={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
       {voiceIcon}
     </View> :
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
+    <PanelAction ref={voiceTrigger.ref} tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
       {voiceIcon}
     </PanelAction>

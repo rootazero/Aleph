@@ -16,7 +16,7 @@ export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bot
   const { t } = props;
   const title = () => t("settings.panel.appearance_panel_theme");
   return (
-    <PanelPopover open={open()} setOpen={(next) => open.set(next)} placement={props.placement} returnFocus={() => trigger}
+    <PanelPopover selector open={open()} setOpen={(next) => open.set(next)} placement={props.placement} returnFocus={() => trigger}
       trigger={
         <PanelAction tone="quiet" icon accessibilityLabel={title()} expanded={open()} ref={(node: ViewRef) => { trigger = node; }}>
           <Text class="text-sm text-sidebar-foreground" accessibilityElementsHidden>◐</Text>
