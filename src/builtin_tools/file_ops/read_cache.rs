@@ -8,7 +8,7 @@
 //! per-turn spill path offers no protection on this code path specifically.
 //!
 //! This guard closes that gap *mechanically*, not by reasoning about intent
-//! (R7 / P8): it keys on `(canonical_path, offset, limit)` and compares the
+//! (R7 / P8): it keys on `(session, canonical_path, offset, limit)` and compares the
 //! file's `(mtime, size)`. When a repeat read targets a byte-for-byte unchanged
 //! window, the caller may omit the full rendered content and return a compact
 //! stub — the model already received that content on the first read. A second
@@ -25,9 +25,10 @@ use std::time::SystemTime;
 
 use crate::sync_primitives::{Arc, Mutex};
 
-/// Identity of a windowed read: same file + same window ⇒ same key.
+/// A shared registry can serve independent conversations.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ReadKey {
+    session: Option<String>,
     path: String,
     offset: Option<u64>,
     limit: Option<u64>,
@@ -53,7 +54,7 @@ pub(super) enum ReadCacheDecision {
 }
 
 /// Per-instance fingerprint store, shared across `Clone`s of one `FileReadTool`
-/// (= one builtin registry = one session). A plain `std::sync::Mutex` is right
+/// across sessions. A plain `std::sync::Mutex` is right
 /// here: every critical section is a single map probe/insert, never held across
 /// an `.await`.
 #[derive(Clone, Default)]
@@ -98,12 +99,14 @@ impl ReadCache {
     /// against a stale fingerprint.
     pub(super) fn observe(
         &self,
+        session: Option<String>,
         path: &str,
         offset: Option<u64>,
         limit: Option<u64>,
         fingerprint: Option<(SystemTime, u64)>,
     ) -> ReadCacheDecision {
         let key = ReadKey {
+            session,
             path: path.to_string(),
             offset,
             limit,
@@ -169,9 +172,25 @@ mod tests {
     }
 
     #[test]
+    fn cloned_tool_keeps_sessions_independent() {
+        let cache = ReadCache::default();
+        let sibling = cache.clone();
+        let fp = Some((t0(), 42));
+        let read = |cache: &ReadCache, session: &str| {
+            cache.observe(Some(session.to_owned()), "/a.txt", None, None, fp)
+        };
+        assert!(matches!(read(&cache, "a"), ReadCacheDecision::Fresh));
+        assert!(matches!(read(&sibling, "b"), ReadCacheDecision::Fresh));
+        assert!(matches!(
+            read(&sibling, "a"),
+            ReadCacheDecision::Unchanged { repeats: 1 }
+        ));
+    }
+
+    #[test]
     fn first_read_is_fresh() {
         let cache = ReadCache::default();
-        let d = cache.observe("/a.txt", None, None, Some((t0(), 42)));
+        let d = cache.observe(None, "/a.txt", None, None, Some((t0(), 42)));
         assert!(matches!(d, ReadCacheDecision::Fresh));
     }
 
@@ -180,15 +199,15 @@ mod tests {
         let cache = ReadCache::default();
         let fp = Some((t0(), 42));
         assert!(matches!(
-            cache.observe("/a.txt", None, None, fp),
+            cache.observe(None, "/a.txt", None, None, fp),
             ReadCacheDecision::Fresh
         ));
         assert!(matches!(
-            cache.observe("/a.txt", None, None, fp),
+            cache.observe(None, "/a.txt", None, None, fp),
             ReadCacheDecision::Unchanged { repeats: 1 }
         ));
         assert!(matches!(
-            cache.observe("/a.txt", None, None, fp),
+            cache.observe(None, "/a.txt", None, None, fp),
             ReadCacheDecision::Unchanged { repeats: 2 }
         ));
     }
@@ -196,16 +215,16 @@ mod tests {
     #[test]
     fn changed_mtime_resets_to_fresh() {
         let cache = ReadCache::default();
-        cache.observe("/a.txt", None, None, Some((t0(), 42)));
+        cache.observe(None, "/a.txt", None, None, Some((t0(), 42)));
         // Same size, newer mtime ⇒ the file changed.
         let newer = t0() + Duration::from_secs(5);
         assert!(matches!(
-            cache.observe("/a.txt", None, None, Some((newer, 42))),
+            cache.observe(None, "/a.txt", None, None, Some((newer, 42))),
             ReadCacheDecision::Fresh
         ));
         // And the counter restarts from this new baseline.
         assert!(matches!(
-            cache.observe("/a.txt", None, None, Some((newer, 42))),
+            cache.observe(None, "/a.txt", None, None, Some((newer, 42))),
             ReadCacheDecision::Unchanged { repeats: 1 }
         ));
     }
@@ -213,9 +232,9 @@ mod tests {
     #[test]
     fn changed_size_resets_to_fresh() {
         let cache = ReadCache::default();
-        cache.observe("/a.txt", None, None, Some((t0(), 42)));
+        cache.observe(None, "/a.txt", None, None, Some((t0(), 42)));
         assert!(matches!(
-            cache.observe("/a.txt", None, None, Some((t0(), 99))),
+            cache.observe(None, "/a.txt", None, None, Some((t0(), 99))),
             ReadCacheDecision::Fresh
         ));
     }
@@ -224,10 +243,10 @@ mod tests {
     fn different_window_is_independent() {
         let cache = ReadCache::default();
         let fp = Some((t0(), 42));
-        cache.observe("/a.txt", None, None, fp);
+        cache.observe(None, "/a.txt", None, None, fp);
         // Same file, different offset ⇒ a different window, tracked separately.
         assert!(matches!(
-            cache.observe("/a.txt", Some(100), None, fp),
+            cache.observe(None, "/a.txt", Some(100), None, fp),
             ReadCacheDecision::Fresh
         ));
     }
@@ -236,15 +255,15 @@ mod tests {
     fn missing_fingerprint_fails_open_and_forgets() {
         let cache = ReadCache::default();
         let fp = Some((t0(), 42));
-        cache.observe("/a.txt", None, None, fp);
+        cache.observe(None, "/a.txt", None, None, fp);
         // An unverifiable stat fails open and clears the prior entry...
         assert!(matches!(
-            cache.observe("/a.txt", None, None, None),
+            cache.observe(None, "/a.txt", None, None, None),
             ReadCacheDecision::Fresh
         ));
         // ...so the next verifiable read is treated as a fresh baseline.
         assert!(matches!(
-            cache.observe("/a.txt", None, None, fp),
+            cache.observe(None, "/a.txt", None, None, fp),
             ReadCacheDecision::Fresh
         ));
     }

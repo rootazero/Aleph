@@ -430,10 +430,13 @@ impl AlephTool for FileReadTool {
             .ok()
             .and_then(|m| m.modified().ok())
             .map(|mtime| (mtime, size));
-        let output = match self
-            .read_cache
-            .observe(&path_str, args.offset, args.limit, fingerprint)
-        {
+        let output = match self.read_cache.observe(
+            crate::tools::turn_context::current_session_key(),
+            &path_str,
+            args.offset,
+            args.limit,
+            fingerprint,
+        ) {
             ReadCacheDecision::Unchanged { repeats } => {
                 unchanged_stub(&text, &args, size, path_str, repeats)
             }
