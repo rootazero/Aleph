@@ -1,0 +1,46 @@
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.check_nsh_selectors import inventory
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/check_nsh_selectors.py"
+
+
+class SelectorInventory(unittest.TestCase):
+    def test_live_inventory(self):
+        rows = inventory(ROOT / "interfaces/panel")
+        for component, total in [('PanelSelect', 21), ('PanelDatePicker', 3),
+                                 ('PanelPopover', 5), ('ComposerPopover', 6)]:
+            self.assertEqual(sum(row['component'] == component for row in rows), total)
+        self.assertTrue(all(row['purpose'] for row in rows))
+        self.assertTrue(any(row['component'] == 'ProviderPresetPicker' and row['kind'] == 'inline'
+                            for row in rows))
+
+    def test_new_or_duplicate_call_requires_classification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            panel = Path(directory) / 'panel'
+            for source in (ROOT / 'interfaces/panel').rglob('*.tsx'):
+                relative = source.relative_to(ROOT / 'interfaces/panel')
+                if 'node_modules' in relative.parts or '.nsh' in relative.parts:
+                    continue
+                dest = panel / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, dest)
+            def check():
+                return subprocess.run([sys.executable, '-B', SCRIPT, '--root', panel],
+                                      capture_output=True, text=True)
+            self.assertEqual(check().returncode, 0)
+            source = panel / 'modules/AgentManage.tsx'
+            original = source.read_text()
+            for extra in ['<PanelSelect />', '<NewCandidates />', '<View role="listbox" />',
+                          '<PanelFloat inset />', '<SomePicker />', '<InlineSuggestions />']:
+                with self.subTest(extra=extra):
+                    source.write_text(original + '\n' + extra)
+                    result = check()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('AgentManage.tsx', result.stderr)
