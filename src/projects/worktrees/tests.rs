@@ -1837,8 +1837,12 @@ fn worktree_preview_ownership() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn worktree_preview_ownership_rejects_host_mismatch() {
+#[test]
+fn worktree_preview_ownership_rejects_host_mismatch() {
+    run_test(reject_mismatched_host());
+}
+
+async fn reject_mismatched_host() {
     use aleph_protocol::worktrees::{CommandPort, PreviewCommand};
     let root = tempfile::tempdir().unwrap();
     let port = preview::free_port().unwrap();
@@ -1868,8 +1872,8 @@ http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
     )
     .await
     .unwrap_err();
-    assert!(root.path().join("rejected-host").exists());
     assert_eq!(failure.reason, "readiness_unconfirmed");
+    assert!(root.path().join("rejected-host").exists());
     assert_eq!(failure.attempts, 1);
 }
 
