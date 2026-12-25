@@ -2429,7 +2429,7 @@ export function Chat(props: {
   const windowTop = () => !!props.desktop && !props.desktop.belowHeader();
   const fullTranscript = () => !!props.desktop && !touchLayout() && !roomProjectId() && !fullscreen();
   const glass = () => chatGlass(fullTranscript());
-  const sharedAction = () => platform.os === "macos" && fullTranscript();
+  const sharedAction = () => platform.os === "macos" ? fullTranscript() : glass();
   const hasCapture = () => attachments.files().some((file) => "capture" in file);
   // Whitespace switches the affordance without making an empty message sendable.
   const voiceSlot = computed(() => sharedAction() && !draft().length && !hasCapture() && !activeRun());
@@ -2755,7 +2755,7 @@ export function Chat(props: {
     if (!open && reason === "triggerPress" && voiceRun()) void stop();
     else if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
-  }} trigger={platform.os === "macos" ?
+  }} trigger={platform.os === "macos" || sharedAction() ?
     <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
       class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
       accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}

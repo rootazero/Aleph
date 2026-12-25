@@ -1,5 +1,5 @@
 import { computed, effect, platform, signal, Text, token, View, type JSX } from "nsh";
-import { GlassGroup } from "./Glass";
+import { GlassGroup, glassOptions } from "./Glass";
 import { paneBackdrop } from "../shell/prefs";
 import { BAND_EDGE_GAP, bandInset, bandLayout, bandTitle, bandWorkspace, EDGE_FADE_DISTANCE, foldPosition, TITLE_BAND_HEIGHT, windowChrome } from "./titleBandModel";
 
@@ -87,7 +87,7 @@ export function PanelTitleBand(props: { glass?: boolean; rightVisible?: boolean;
         onLayout={({ bounds }) => rightWidth.set(bounds.size.width)}
         style={{ right: layout().right, pointerEvents: "box-none" }}>
         <If when={props.rightVisible !== false}>
-          <GlassGroup enabled={!!props.glass} fallbackColor={null} class="rounded-full"
+          <GlassGroup {...glassOptions} enabled={!!props.glass} fallbackColor={null} class="rounded-full"
             testID={props.glass ? "chat-glass-right" : undefined}>
             {props.right}
           </GlassGroup>

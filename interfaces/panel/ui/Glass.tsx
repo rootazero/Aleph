@@ -1,6 +1,6 @@
-import { platform, shadersAvailable } from "nsh";
+import { platform, shadersAvailable, signal } from "nsh";
 import { glassBackend } from "../../../packages/nsh-liquid-glass/index";
-import { paneBackdrop } from "../shell/prefs";
+import { paneMaterial } from "../shell/prefs";
 import { bandWorkspace } from "./titleBandModel";
 
 export { glassStyle, GlassButton, GlassGroup, GlassSurface } from "../../../packages/nsh-liquid-glass/index";
@@ -14,8 +14,18 @@ export function desktopMaterialAvailable(): boolean {
 }
 
 export function desktopGlass(): boolean {
-  return platform.os === "macos" && platform.desktop && paneBackdrop() !== null;
+  return paneMaterial() !== "solid" && desktopMaterialAvailable();
 }
+
+// GTK's scroll redraw alone does not invalidate an overlaid shader.
+const scrollOffset = signal(0);
+export function updateGlassBackdrop(y: number) {
+  if (platform.os === "linux") scrollOffset.set(y);
+}
+export const glassOptions = {
+  get backdropVersion() { return scrollOffset(); },
+  get glassVariant() { return paneMaterial() === "clear" ? "clear" as const : "frosted" as const; },
+};
 
 /** The current workspace owns both the floating dock and the title controls. */
 export function chatGlass(active = true): boolean {

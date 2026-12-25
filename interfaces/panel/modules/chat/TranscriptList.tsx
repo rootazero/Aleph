@@ -4,6 +4,7 @@ import {
   type ClipboardWrite, type ListRef, type ScrollEvent, type Signal, type ViewRef,
 } from "nsh";
 import { defaultKey } from "../../shell/commands";
+import { updateGlassBackdrop } from "../../ui/Glass";
 import { AlephMark } from "../../ui/AlephMark";
 import { chatGlass, PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
@@ -626,6 +627,7 @@ export function TranscriptList(props: {
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
         onScroll={(event: ScrollEvent) => {
+          updateGlassBackdrop(event.offset.y);
           measureOutcome();
           measurePrompt();
           follow.observe(event, allowResume);

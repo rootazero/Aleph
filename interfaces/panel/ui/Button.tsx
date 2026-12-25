@@ -1,6 +1,6 @@
 import { Text } from "nsh";
 import { Button, type ButtonProps } from "nsh/base";
-import { GlassButton } from "./Glass";
+import { GlassButton, glassOptions } from "./Glass";
 import { springTransition } from "./motion";
 import { touchLayout } from "./Surface";
 
@@ -63,7 +63,7 @@ export function floatingToolClass(display: "attachment" | "icon" | "label" | "co
 export function PanelAction(props: ActionProps) {
   const tone = () => props.tone ?? "neutral";
   const Action = props.glass === undefined ? Button : (button: ButtonProps) =>
-    <GlassButton {...button} enabled={props.glass?.()} fallbackColor={null} />;
+    <GlassButton {...button} {...glassOptions} enabled={props.glass?.()} fallbackColor={null} />;
   return <Action class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
     accessibilityDescription={props.accessibilityDescription} accessibilityHint={props.accessibilityHint}
     accessibilityLiveRegion={props.accessibilityLiveRegion}
