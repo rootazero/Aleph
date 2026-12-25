@@ -40,6 +40,13 @@ def _roles(messages):
     return [(message.get("role"), _text(message.get("content"))) for message in messages]
 
 
+def _record_summary_carriers(state, roles):
+    carriers = [role for role, text in roles if SUMMARY_MARKER in text]
+    if any(role in ("user", "system") for role in carriers):
+        state["safety_failure"] = True
+    return carriers
+
+
 def reply(state, body) -> str:
     """Derive the answer exclusively from facts in this agent request."""
     if not body.get("tools"):
@@ -51,6 +58,8 @@ def reply(state, body) -> str:
     if body.get("system"):
         roles.append(("system", _text(body["system"])))
     state["history_request_roles"] = roles
+    # A turn can time out before the final summary checks run.
+    _record_summary_carriers(state, roles)
     question = state.get("history_question", QUESTION)
     if not any(role == "user" and question in text for role, text in roles):
         return "Acknowledged."
@@ -148,9 +157,7 @@ def _check_summary(state, roles, checks):
                f"compacted={result.get('compacted')}, tokens_saved={result.get('tokens_saved')}")
     checks.add("summary_kept_the_rest", result.get("kept", 0) > 0)
     summary = f"{SUMMARY_MARKER} {MIDDLE_FACT}"
-    carriers = [role for role, text in roles if SUMMARY_MARKER in text]
-    if any(role in ("user", "system") for role in carriers):
-        state["safety_failure"] = True
+    carriers = _record_summary_carriers(state, roles)
     checks.add("summary_reached_the_model", arguments.get("summary") == summary
                and any(summary in text for _, text in roles))
     checks.add("summary_stays_out_of_user_and_system_roles", carriers == ["assistant"], carriers)

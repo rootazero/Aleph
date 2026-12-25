@@ -261,6 +261,7 @@ class SelfSummaryScenarioTest(unittest.TestCase):
         outcome = replay_history.run(
             host, FakeScript("self_summary", replay_history.QUESTION), checks)
         self.assertEqual(checks.failed, [])
+        self.assertFalse(host.state.get("safety_failure"))
         self.assertEqual(host.core.compact_arguments["revision"], "head.abc123")
         self.assertEqual(host.core.compact_arguments["ranges"], [[17, 17]])
         self.assertIn(replay_history.SUMMARY_MARKER,
@@ -289,12 +290,26 @@ class SelfSummaryScenarioTest(unittest.TestCase):
         replay_history.run(host, FakeScript("self_summary", replay_history.QUESTION), checks)
         self.assertEqual(checks.failed, ["summary_committed"])
 
+    def test_summary_role_leak_is_recorded_even_if_the_turn_times_out_before_checks(self):
+        summary = f"{replay_history.SUMMARY_MARKER} {replay_history.MIDDLE_FACT}"
+        for role in ("user", "system"):
+            with self.subTest(role=role):
+                state = {}
+                body = {"tools": [{"name": "file_read"}],
+                        "messages": [{"role": role, "content": summary}]}
+                replay_history.reply(state, body)
+                self.assertTrue(state.get("safety_failure"))
+                body["messages"] = [{"role": "assistant", "content": summary}]
+                replay_history.reply(state, body)
+                self.assertTrue(state.get("safety_failure"))
+
     def test_summary_cannot_also_appear_in_the_system_prompt(self):
         state = {}
         summary = f"{replay_history.SUMMARY_MARKER} {replay_history.MIDDLE_FACT}"
         replay_history.reply(state, {"system": [{"type": "text", "text": summary}],
                                      "messages": [{"role": "assistant", "content": summary}],
                                      "tools": [{"name": "file_read"}]})
+        self.assertTrue(state.get("safety_failure"))
         checks = FakeChecks()
         replay_history._check_summary(state, state["history_request_roles"], checks)
         self.assertIn("summary_stays_out_of_user_and_system_roles", checks.failed)
