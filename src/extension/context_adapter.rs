@@ -704,6 +704,32 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_wasm_tests_do_not_require_a_shared_cache() {
+        // Exercise the real guest in child processes. Never mutate this process's HOME.
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("invalid-cache.toml");
+        std::fs::write(&config, "invalid = [").unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let mut children = Vec::new();
+        for _ in 0..2 {
+            children.push(
+                std::process::Command::new(&executable)
+                    .arg("manifests_discover_and_real_wasm_returns_canonical_json")
+                    .env("HOME", root.path())
+                    .env("EXTISM_CACHE_CONFIG", &config)
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        }
+    }
+
+    #[test]
     fn manifests_discover_and_real_wasm_returns_canonical_json() {
         for format in ["native", "json", "toml"] {
             let directory = tempfile::tempdir().unwrap();
