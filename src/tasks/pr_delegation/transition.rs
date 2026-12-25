@@ -64,7 +64,7 @@ pub enum Settlement {
         reason: Reason,
         retry_at: Option<i64>,
     },
-    PipeRefused,
+    TransferRefused,
     Observed(Snapshot),
     Retry {
         reason: Reason,
@@ -552,7 +552,10 @@ impl Row {
                 }
                 AttemptState::Failed(reason)
             }
-            (AttemptKind::Send, Settlement::PipeRefused) if attempt.pipe.is_some() => {
+            (_, Settlement::TransferRefused) if attempt.state == AttemptState::Dispatched => {
+                if current && attempt.kind == AttemptKind::Read {
+                    self.gap(attempt.admitted_at, Reason::Unavailable);
+                }
                 AttemptState::NotDispatched(Reason::Unavailable)
             }
             (AttemptKind::Send, Settlement::Send(result)) => AttemptState::Send(result),

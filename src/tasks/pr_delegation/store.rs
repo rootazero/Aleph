@@ -80,6 +80,8 @@ pub struct Store {
     connection: std::sync::Arc<Mutex<Connection>>,
     retention_days: u32,
     pub(super) wake: std::sync::Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    pub(super) write_busy: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl Store {
@@ -111,6 +113,8 @@ impl Store {
             connection: std::sync::Arc::new(Mutex::new(connection)),
             retention_days: CronConfig::default().history_retention_days,
             wake: Default::default(),
+            #[cfg(test)]
+            write_busy: Default::default(),
         })
     }
 
@@ -253,20 +257,28 @@ impl Store {
         change: Change,
         now: i64,
     ) -> Result<Outcome> {
-        self.apply_guarded(conn, change, now, None)
+        self.apply_guarded(conn, change, || now, None)
     }
 
     pub(super) fn apply_guarded(
         &self,
         conn: &mut Connection,
         change: Change,
-        now: i64,
+        clock: impl FnOnce() -> i64,
         stop: Option<&super::runtime::Stop>,
     ) -> Result<Outcome> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let transaction = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(DelegationError::from);
+        #[cfg(test)]
+        if matches!(transaction, Err(DelegationError::StorageBusy)) {
+            self.write_busy.notify_one();
+        }
+        let tx = transaction?;
         if let Some(stop) = stop {
             stop.check()?;
         }
+        let now = clock();
         let notify = matches!(change, Change::Confirm { .. } | Change::Control { .. });
         if matches!(
             change,

@@ -465,7 +465,7 @@ impl Permit {
             };
             match self
                 .store
-                .apply_guarded(conn, change, clock(), self.stop.as_deref())?
+                .apply_guarded(conn, change, clock, self.stop.as_deref())?
             {
                 Outcome::Attempt(attempt) => Ok(attempt),
                 _ => Err(DelegationError::Conflict),
@@ -491,7 +491,7 @@ impl Permit {
             };
             let outcome = self
                 .store
-                .apply_guarded(conn, change, clock(), self.stop.as_deref())?;
+                .apply_guarded(conn, change, clock, self.stop.as_deref())?;
             if !matches!(outcome, Outcome::Projection(_)) {
                 return Err(DelegationError::Conflict);
             }
@@ -501,7 +501,7 @@ impl Permit {
                 drop(provider);
             }
             if let Some(stop) = &self.stop {
-                stop.check()?;
+                stop.before_transfer(attempt)?;
             }
             Ok(enqueue(binding, &self.grant))
         })

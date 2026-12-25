@@ -34,6 +34,10 @@ use tokio_util::sync::CancellationToken;
 const RECEIVER: &str = r#"#!/usr/bin/python3 -I
 import json, pathlib, sys, time
 root = pathlib.Path(__file__).parent
+if (root/'mode').read_text()=='exit_later':
+    while not (root/'release').exists(): time.sleep(.005)
+    (root/'exiting').touch()
+    sys.exit(0)
 if (root/'mode').read_text()=='exit':
     sys.stdout.close()
     (root/'exiting').touch()
@@ -990,14 +994,24 @@ async fn dead_receiver_prevents_even_the_first_read() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    for now in [1, 500001] {
+    for now in [1, 480_000] {
         rig.at(now);
         rt.tick(now).await.unwrap();
     }
     assert_eq!(rig.row().progress.reads_used, 0);
-    assert_eq!(rig.row().phase(), Phase::Paused);
+    assert_eq!(rig.row().phase(), Phase::Waiting);
+    assert_eq!(rig.row().reason(), Some(Reason::Disconnected));
+    assert_eq!(rig.row().progress.next_read, Some(480_001));
     assert!(live.outgoing.try_recv().is_err());
     rt.shutdown().await.unwrap();
+    fs::write(rig.f.manifest.root.join("mode"), "ok").unwrap();
+    let restarted = rig.start().await;
+    restarted.tick(rig.now()).await.unwrap();
+    assert!(live.outgoing.try_recv().is_err());
+    rig.at(480_001);
+    rig.tick(&restarted, &mut live, report()).await;
+    assert_eq!(rig.row().delivery(), Delivery::Delivered);
+    restarted.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -1182,4 +1196,253 @@ async fn permanent_receipt_commit_failure_is_visible_and_does_not_replay() {
     restart.tick(1).await.unwrap();
     restart.shutdown().await.unwrap();
     assert_eq!(rig.calls().len(), 1);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DuringLock {
+    Continue,
+    Expire,
+    Revoke,
+    RemoveAgent,
+    Stop,
+}
+
+async fn busy_boundary(stage: Boundary, change: DuringLock) {
+    use Boundary::*;
+    let (rig, mut live) = Rig::new("ok", 1).await;
+    rig.f
+        .store
+        .connect()
+        .unwrap()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
+    let other = Store::open(&rig.f.manifest.root.join("tasks.db")).unwrap();
+    let mut settings = rig.settings();
+    let hit = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (signal, resume) = (hit.clone(), release.clone());
+    let first = std::sync::atomic::AtomicBool::new(true);
+    settings.barrier = Some(Arc::new(move |at, _| {
+        let pause = at == stage && first.swap(false, Ordering::SeqCst);
+        let (signal, resume) = (signal.clone(), resume.clone());
+        Box::pin(async move {
+            if pause {
+                signal.notify_one();
+                resume.notified().await;
+            }
+        })
+    }));
+    let rt = rig.build(settings);
+    let cancel = CancellationToken::new();
+    let run = rt.run(cancel.clone());
+    let lock = async {
+        if !matches!(stage, BeforeRead | ReadClaimed) {
+            reply(&mut live, report()).await;
+        }
+        hit.notified().await;
+        let conn = other.connect().unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        release.notify_one();
+        // The T5 journal can delay dispatch under load. Hold the lock until the
+        // targeted transaction actually encounters SQLite contention.
+        rig.f.store.write_busy.notified().await;
+        assert!(live.outgoing.try_recv().is_err());
+        if stage != BeforeReceipt {
+            assert!(rig.calls().is_empty());
+        }
+        if change == DuringLock::Stop {
+            cancel.cancel();
+            tokio::task::yield_now().await;
+        }
+        conn.execute_batch("ROLLBACK").unwrap();
+        match change {
+            DuringLock::Revoke => rig.control(Command::Revoke),
+            DuringLock::Expire => rig.at(720000),
+            DuringLock::RemoveAgent => {
+                rig.f.chat.agents.remove("second").await.unwrap();
+            }
+            DuringLock::Stop => return,
+            DuringLock::Continue => {}
+        }
+        if stage == BeforeRead {
+            reply(&mut live, report()).await;
+        }
+        while matches!(
+            rig.row().phase(),
+            Phase::Reading | Phase::Sending | Phase::Candidate | Phase::Waiting
+        ) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel.cancel();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, lock) })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "timeout at {stage:?} during {change:?}: {:?}",
+                    rig.row().phase()
+                )
+            });
+    result.unwrap();
+    let row = rig.row();
+    assert_eq!(row.progress.reads_used, 1);
+    assert!(live.outgoing.try_recv().is_err());
+    let expect_sent =
+        matches!(stage, BeforeRead | BeforeSend | BeforeReceipt) && change == DuringLock::Continue;
+    assert_eq!(
+        rig.calls().len(),
+        usize::from(expect_sent),
+        "{stage:?} {change:?} {row:?}"
+    );
+    if expect_sent {
+        assert_eq!(row.delivery(), Delivery::Delivered);
+        assert_eq!(rig.f.store.attempts(&row.id).unwrap().len(), 2);
+    } else if stage == SendClaimed {
+        assert_eq!(row.delivery(), Delivery::NotSent);
+        assert_eq!(row.remaining_sends(), 0);
+    } else {
+        assert_eq!(row.delivery(), Delivery::Unused);
+    }
+    if matches!(stage, ReadClaimed | SendClaimed) && change == DuringLock::Continue {
+        assert_eq!(
+            row.latest.as_ref().unwrap().state,
+            AttemptState::NotDispatched(Reason::Unavailable)
+        );
+        assert!(row.latest.as_ref().unwrap().dispatched_at.is_none());
+    }
+    match change {
+        DuringLock::Revoke => assert_eq!(row.phase(), Phase::Revoked),
+        DuringLock::Expire => assert_eq!(row.phase(), Phase::Expired),
+        DuringLock::RemoveAgent => {
+            assert_eq!(row.phase(), Phase::Paused);
+            assert!(matches!(
+                row.reason(),
+                Some(Reason::Forbidden | Reason::BindingChanged)
+            ));
+        }
+        _ => (),
+    }
+}
+
+#[tokio::test]
+async fn busy_last_candidate_survives_without_a_restart_or_a_second_read() {
+    busy_boundary(Boundary::BeforeSend, DuringLock::Continue).await;
+}
+
+#[tokio::test]
+async fn busy_admitted_send_is_provably_unsent() {
+    busy_boundary(Boundary::SendClaimed, DuringLock::Continue).await;
+}
+
+#[tokio::test]
+async fn busy_read_is_charged_only_after_claim_and_never_replayed() {
+    busy_boundary(Boundary::BeforeRead, DuringLock::Continue).await;
+    busy_boundary(Boundary::ReadClaimed, DuringLock::Continue).await;
+}
+
+#[tokio::test]
+async fn busy_receipt_does_not_resend() {
+    busy_boundary(Boundary::BeforeReceipt, DuringLock::Continue).await;
+}
+
+#[tokio::test]
+async fn busy_candidate_rechecks_deadline_agent_and_control() {
+    for change in [
+        DuringLock::Expire,
+        DuringLock::RemoveAgent,
+        DuringLock::Revoke,
+    ] {
+        busy_boundary(Boundary::BeforeSend, change).await;
+    }
+    busy_boundary(Boundary::SendClaimed, DuringLock::Revoke).await;
+}
+
+#[tokio::test]
+async fn stopping_during_busy_dispatch_never_writes_the_pipe() {
+    busy_boundary(Boundary::SendClaimed, DuringLock::Stop).await;
+}
+
+#[tokio::test]
+async fn cancellation_after_dispatch_commit_records_no_transfer() {
+    use aleph_protocol::pr_delegation::AttemptKind;
+    for kind in [AttemptKind::Send, AttemptKind::Read] {
+        let (rig, mut live) = Rig::new("ok", 1).await;
+        let rt = rig.build(rig.settings());
+        rt.cancel_at_commit(kind);
+        let (result, ()) = tokio::join!(rt.run(CancellationToken::new()), async {
+            if kind == AttemptKind::Send {
+                reply(&mut live, report()).await;
+            }
+        });
+        result.unwrap();
+        assert!(live.outgoing.try_recv().is_err());
+        assert!(rig.calls().is_empty());
+        let row = rig.row();
+        assert_eq!(row.progress.reads_used, 1);
+        if kind == AttemptKind::Send {
+            assert_eq!(row.delivery(), Delivery::NotSent);
+        }
+        assert!(matches!(
+            row.latest.unwrap().state,
+            AttemptState::NotDispatched(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn receiver_lost_during_read_preserves_observation_without_a_send_or_pause() {
+    let (rig, mut live) = Rig::new("exit_later", 12).await;
+    let rt = rig.start().await;
+    let lose = async {
+        let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+            panic!()
+        };
+        fs::write(rig.f.manifest.root.join("release"), []).unwrap();
+        while !rig.f.manifest.root.join("exiting").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        live.session().reply_for_test(id, text(report()));
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(rt.tick(1), lose)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let row = rig.row();
+    assert_eq!(row.phase(), Phase::Waiting);
+    assert_eq!(row.reason(), Some(Reason::Disconnected));
+    assert_eq!(row.progress.next_read, Some(120001));
+    assert_eq!(row.remaining_sends(), 1);
+    assert_eq!(row.progress.observation.unwrap().head, "h2");
+    assert!(rig.calls().is_empty());
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_receiver_identity_or_protocol_pauses_instead_of_retrying() {
+    for mode in ["ok", "overflow"] {
+        let (rig, mut live) = Rig::new(mode, 12).await;
+        let rt = rig.start().await;
+        let target = if mode == "ok" {
+            fs::write(&rig.f.manifest.receiver, b"invalid").unwrap();
+            rig.id.clone()
+        } else {
+            rig.tick(&rt, &mut live, report()).await;
+            assert_eq!(rig.row().delivery(), Delivery::Unknown);
+            rig.another("second").id
+        };
+        rt.tick(1).await.unwrap();
+        let row = rig.f.store.get(&target).unwrap();
+        assert_eq!(row.phase(), Phase::Paused);
+        assert!(matches!(
+            row.reason(),
+            Some(Reason::Forbidden | Reason::InvalidSnapshot)
+        ));
+        assert_eq!(row.progress.reads_used, 0);
+        assert!(live.outgoing.try_recv().is_err());
+        rt.shutdown().await.unwrap();
+    }
 }

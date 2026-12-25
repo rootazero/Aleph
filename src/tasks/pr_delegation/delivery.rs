@@ -57,7 +57,7 @@ pub(super) struct Receiver {
     settings: Settings,
     process: Mutex<Option<Process>>,
     writer: Mutex<ChildStdin>,
-    settled: watch::Receiver<()>,
+    settled: watch::Receiver<Result<()>>,
     reader: JoinHandle<Result<()>>,
 }
 
@@ -111,7 +111,7 @@ impl Receiver {
             tokio::process::ChildStdout::from_std(child.0.stdout.take().ok_or(Error::Unavailable)?)
                 .map_err(|_| Error::Unavailable)?;
         let pipe = Uuid::new_v4();
-        let (signal, settled) = watch::channel(());
+        let (signal, settled) = watch::channel(Ok(()));
         let reader_settings = settings.clone();
         let reader = tokio::spawn(async move {
             let result = read_receipts(stdout, &owner, pipe, reader_settings, signal).await;
@@ -133,6 +133,7 @@ impl Receiver {
     }
 
     pub(super) fn available(&self) -> Result<()> {
+        self.settled.borrow().clone()?;
         if self.reader.is_finished() {
             return Err(Error::Unavailable);
         }
@@ -204,7 +205,7 @@ impl Receiver {
                         Change::Settle {
                             id: row.id.clone(),
                             attempt: attempt.id.clone(),
-                            result: Settlement::PipeRefused,
+                            result: Settlement::TransferRefused,
                         },
                         self.settings.now(),
                     )
@@ -258,7 +259,7 @@ async fn read_receipts(
     owner: &Exclusive,
     pipe: Uuid,
     settings: Settings,
-    signal: watch::Sender<()>,
+    signal: watch::Sender<Result<()>>,
 ) -> Result<()> {
     let mut input = BufReader::new(stdout);
     let mut line = Vec::new();
@@ -272,6 +273,7 @@ async fn read_receipts(
         let end = bytes.iter().position(|&b| b == b'\n');
         let n = end.map_or(bytes.len(), |pos| pos + 1);
         if line.len() + n > MAX_LINE {
+            let _ = signal.send_replace(Err(Error::InvalidSnapshot));
             return Ok(());
         }
         line.extend_from_slice(&bytes[..n]);
@@ -320,6 +322,6 @@ async fn read_receipts(
         if !matches!(settled, Err(Error::InvalidRow)) {
             settled?;
         }
-        signal.send_replace(());
+        let _ = signal.send_replace(Ok(()));
     }
 }

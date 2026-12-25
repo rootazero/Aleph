@@ -7,7 +7,9 @@ use super::{
     store::{retry_busy, Store},
     transition::{Attempt, AttemptState, Change, Due, Row, Settlement},
 };
-use aleph_protocol::pr_delegation::{AttemptKind, DelegationId, Operation, Phase, Reason};
+use aleph_protocol::pr_delegation::{
+    AttemptId, AttemptKind, DelegationId, Operation, Phase, Reason,
+};
 use futures::future::BoxFuture;
 use std::{
     collections::HashMap,
@@ -30,9 +32,25 @@ pub(super) struct Stop {
     local: CancellationToken,
     run: std::sync::OnceLock<CancellationToken>,
     failure: std::sync::OnceLock<Error>,
+    #[cfg(test)]
+    cancel_at_commit: std::sync::OnceLock<AttemptKind>,
+    // With serial dispatch, only the final synchronous transfer can race terminal cancellation.
+    refused: std::sync::OnceLock<AttemptId>,
 }
 
 impl Stop {
+    pub(super) fn before_transfer(&self, attempt: &Attempt) -> Result<()> {
+        #[cfg(test)]
+        if self.cancel_at_commit.get() == Some(&attempt.kind) {
+            self.local.cancel();
+        }
+        self.check().inspect_err(|_| {
+            // The caller has committed dispatch, but has not invoked the executor. Preserve
+            // this fact across cancellation of the tick, including while SQLite is busy.
+            let _ = self.refused.set(attempt.id.clone());
+        })
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         if self.local.is_cancelled() || self.run.get().is_some_and(CancellationToken::is_cancelled)
         {
@@ -91,6 +109,9 @@ impl Exclusive {
                 local: CancellationToken::new(),
                 run: std::sync::OnceLock::new(),
                 failure: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                cancel_at_commit: std::sync::OnceLock::new(),
+                refused: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -226,6 +247,11 @@ impl Runtime {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn cancel_at_commit(&self, kind: AttemptKind) {
+        self.stop.cancel_at_commit.set(kind).unwrap()
+    }
+
     pub(crate) fn control(&self) -> Arc<Control> {
         self.control.clone()
     }
@@ -271,12 +297,11 @@ impl Runtime {
                     continue;
                 };
                 let due = row.due();
-                if stopping {
-                    if let Some(attempt) = row
-                        .latest
-                        .as_ref()
-                        .filter(|a| a.state == AttemptState::Admitted)
-                    {
+                if let Some(attempt) = row.latest.as_ref().filter(|a| a.pending()) {
+                    if self.stop.refused.get() == Some(&attempt.id) {
+                        self.settle(attempt, Settlement::TransferRefused, now)?;
+                        row = self.store.get(&due.id)?;
+                    } else if stopping && attempt.state == AttemptState::Admitted {
                         self.settle(attempt, Settlement::NotDispatched(Reason::Restarted), now)?;
                         row = self.store.get(&due.id)?;
                     }
@@ -309,24 +334,17 @@ impl Runtime {
             .map_err(|_| Error::Conflict)?;
         let run = async {
             let mut backoff = Duration::from_millis(50);
-            let mut reconcile = false;
             loop {
                 let now = self.settings.now();
                 let step = async {
                     self.recover(now).await?;
-                    if reconcile {
-                        // The previous transaction might have committed. Resume only from durable state.
-                        let mut scheduler = self.scheduler.lock().await;
-                        self.scan(now, false).await?;
-                        scheduler.cursor.clear();
-                    }
                     self.tick(now).await
                 }
                 .await;
                 match step {
                     Err(Error::StorageBusy) => {
-                        tracing::warn!("PR delegation storage busy; waiting before reconciliation");
-                        reconcile = true;
+                        tracing::warn!("PR delegation storage busy; deferring due scan");
+                        self.scheduler.lock().await.cursor.clear();
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(Duration::from_secs(5));
                         continue;
@@ -335,7 +353,6 @@ impl Runtime {
                     Err(error) => return Err(error),
                     Ok(_) => {
                         backoff = Duration::from_millis(50);
-                        reconcile = false;
                     }
                 }
                 let next = retry_busy(|| self.store.next_after(now)).await?;
@@ -390,7 +407,16 @@ impl Runtime {
             result = result.and(receiver.stop().await);
         }
         scheduler.receivers.clear();
-        result.and(self.scan(self.settings.now(), recovered).await)
+        let mut delay = Duration::from_millis(50);
+        loop {
+            match self.scan(self.settings.now(), recovered).await {
+                Err(Error::StorageBusy) => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(5));
+                }
+                settled => return result.and(settled),
+            }
+        }
     }
 
     pub(crate) async fn tick(&self, now: i64) -> Result<usize> {
@@ -461,21 +487,18 @@ impl Runtime {
         if row.phase() != Phase::Waiting {
             return Ok(());
         }
-        if scheduler
+        let Some(receiver) = scheduler
             .receivers
             .get(&row.binding.record().destination_instance)
-            .is_some_and(|receiver| receiver.available().is_err())
-        {
-            self.store
-                .apply(Change::Suspend(due, Reason::Disconnected), current)?;
-            return Ok(());
-        }
-        let Some(read) = self.claim(&row, AttemptKind::Read).await? else {
+        else {
+            return self.block(row.due(), Error::ScopeMismatch);
+        };
+        let Some(read) = self.claim(&row, AttemptKind::Read, receiver).await? else {
             return Ok(());
         };
         let start = Instant::now();
         let snapshot = self.read(&read).await?;
-        let latest = self.store.get(&row.id)?;
+        let latest = retry_busy(|| self.store.get(&row.id)).await?;
         if let Some(next) = latest.progress.next_read {
             if let Some(until) = start.checked_add(elapsed_ms(next, read.admitted_at)) {
                 scheduler.earliest.insert(row.id.clone(), until);
@@ -484,12 +507,17 @@ impl Runtime {
         if let Some(snapshot) = snapshot.filter(|_| {
             latest.phase() == Phase::Candidate && latest.control_version == read.control_version
         }) {
-            self.send(scheduler, &latest, &snapshot).await?;
+            self.send(receiver, &latest, &snapshot).await?;
         }
         Ok(())
     }
 
-    async fn claim(&self, row: &Row, kind: AttemptKind) -> Result<Option<Attempt>> {
+    async fn claim(
+        &self,
+        row: &Row,
+        kind: AttemptKind,
+        receiver: &Receiver,
+    ) -> Result<Option<Attempt>> {
         self.stop.check()?;
         let (boundary, action, limit) = match kind {
             AttemptKind::Read => (
@@ -503,39 +531,63 @@ impl Runtime {
                 self.settings.send_timeout,
             ),
         };
-        let admit = async {
-            let permit = self
-                .control
-                .source(&row.grant)?
-                .authorize(row, action)
-                .await?;
-            let permit = if kind == AttemptKind::Read {
-                self.observer.prepare(permit)?
-            } else {
-                permit
-            };
-            self.settings.reach(boundary, &row.id).await;
+        let mut delay = Duration::from_millis(50);
+        loop {
             self.stop.check()?;
-            permit
-                .until_stop(&self.stop)
-                .admit(|| self.settings.now())
+            let admit = async {
+                let permit = self
+                    .control
+                    .source(&row.grant)?
+                    .authorize(row, action)
+                    .await?;
+                let permit = if kind == AttemptKind::Read {
+                    self.observer.prepare(permit)?
+                } else {
+                    permit
+                };
+                self.settings.reach(boundary, &row.id).await;
+                self.stop.check()?;
+                if let Err(error) = receiver.available() {
+                    let reason = if error == Error::Unavailable {
+                        Reason::Disconnected
+                    } else {
+                        Reason::InvalidSnapshot
+                    };
+                    self.store
+                        .apply(Change::Blocked(row.due(), reason), self.settings.now())?;
+                    return Ok(None);
+                }
+                permit
+                    .until_stop(&self.stop)
+                    .admit(|| self.settings.now())
+                    .await
+                    .map(Some)
+            };
+            match timeout(limit, admit)
                 .await
-        };
-        match timeout(limit, admit)
-            .await
-            .unwrap_or(Err(Error::Unavailable))
-        {
-            Ok(attempt) => Ok(Some(attempt)),
-            Err(Error::SimulationLimit) => {
-                self.store.apply(
-                    Change::Suspend(row.due(), Reason::RateLimited),
-                    self.settings.now(),
-                )?;
-                Ok(None)
-            }
-            Err(error) => {
-                self.block(row.due(), error)?;
-                Ok(None)
+                .unwrap_or(Err(Error::Unavailable))
+            {
+                Ok(attempt) => return Ok(attempt),
+                // Only an uncommitted admission is retried. Drop the permit and reacquire
+                // every lease, then compare the original Due under the write transaction.
+                Err(Error::StorageBusy) => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(5));
+                }
+                Err(Error::SimulationLimit) => {
+                    retry_busy(|| {
+                        self.store.apply(
+                            Change::Suspend(row.due(), Reason::RateLimited),
+                            self.settings.now(),
+                        )
+                    })
+                    .await?;
+                    return Ok(None);
+                }
+                Err(error) => {
+                    retry_busy(|| self.block(row.due(), error.clone())).await?;
+                    return Ok(None);
+                }
             }
         }
     }
@@ -598,21 +650,8 @@ impl Runtime {
         }
     }
 
-    async fn send(&self, scheduler: &Scheduler, row: &Row, snapshot: &Snapshot) -> Result<()> {
-        let Some(receiver) = scheduler
-            .receivers
-            .get(&row.binding.record().destination_instance)
-        else {
-            return self.block(row.due(), Error::ScopeMismatch);
-        };
-        if receiver.available().is_err() {
-            self.store.apply(
-                Change::Suspend(row.due(), Reason::Disconnected),
-                self.settings.now(),
-            )?;
-            return Ok(());
-        }
-        let Some(attempt) = self.claim(row, AttemptKind::Send).await? else {
+    async fn send(&self, receiver: &Receiver, row: &Row, snapshot: &Snapshot) -> Result<()> {
+        let Some(attempt) = self.claim(row, AttemptKind::Send, receiver).await? else {
             return Ok(());
         };
         let submit = async {
@@ -642,7 +681,7 @@ impl Runtime {
             Error::ReadFailed {
                 reason, retry_at, ..
             } => (*reason, *retry_at),
-            Error::Unavailable => (Reason::Unavailable, None),
+            Error::StorageBusy | Error::Unavailable => (Reason::Unavailable, None),
             Error::InvalidSnapshot => (Reason::InvalidSnapshot, None),
             Error::BindingChanged => (Reason::BindingChanged, None),
 
@@ -659,18 +698,14 @@ impl Runtime {
     }
 
     async fn failed(&self, attempt: &Attempt, error: Error) -> Result<()> {
-        let now = self.settings.now();
         if matches!(
             error,
-            Error::StorageBusy
-                | Error::Stopping
-                | Error::InvalidRow
-                | Error::Storage(_)
-                | Error::UnsupportedVersion
+            Error::Stopping | Error::InvalidRow | Error::Storage(_) | Error::UnsupportedVersion
         ) {
             return Err(error);
         }
         retry_busy(|| {
+            let now = self.settings.now();
             let (reason, retry_at) = self.failure(&error, now)?;
             self.settle(attempt, Settlement::Failed { reason, retry_at }, now)
         })
