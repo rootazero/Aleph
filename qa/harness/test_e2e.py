@@ -16,6 +16,28 @@ def row(version, duration_ms, status="succeeded", scenario="read_write",
 
 
 class SummarizeTest(unittest.TestCase):
+    def test_matrix_details_keep_failed_batches_and_flatten_observed_turns(self):
+        import matrix_details
+        rows = [row("baseline", 10, batch=1, turn_ms=[2, 4]),
+                row("candidate", 5, batch=1, first_token_ms=None),
+                row("baseline", 10, batch=2, pair_id="p2"),
+                row("candidate", 1, "failed", batch=2, pair_id="p2", first_token_ms=1)]
+        result = matrix_details.describe(rows)
+        self.assertIsNone(result["paired"]["speedup"])
+        self.assertEqual(result["batches"], {1: 2, 2: None})
+        self.assertEqual(result["baseline"]["turn_ms"], [2, 4])
+        self.assertIsNone(result["candidate"]["first_token_ms"])
+
+    def test_matrix_details_select_versions_before_grouping(self):
+        import matrix_details
+        rows = [row("historical", 40, batch=2), row("baseline", 10, batch=2),
+                row("candidate", 5, batch=2)]
+        result = matrix_details.summarize(rows, "historical", "candidate")
+        self.assertEqual(result["warm"]["aggregate"]["batches"], {2: 8})
+        self.assertIn("read_write", result["warm"]["scenarios"])
+        with self.assertRaises(ValueError):
+            matrix_details.summarize(rows, "baseline", "current")
+
     def test_successful_pair_reports_speedup(self):
         result = e2e.summarize([row("baseline", 1000.0), row("candidate", 500.0)])
         self.assertIsNotNone(result["speedup"])
