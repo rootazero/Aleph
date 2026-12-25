@@ -246,7 +246,7 @@ def _run_slot(slot, servers, out, runner, host_factory, ipc_factory, environ, ho
     if phase != "cold" and server.is_file():
         handle = hosts.get(role)
         if handle is None:
-            handle = _start_host(host_factory, server, target.parent / "host", role,
+            handle = _start_host(host_factory, server, target / "host", role,
                                  scenario, ipc_factory, environ)
             hosts[role] = handle
         if not handle.ok:
@@ -364,7 +364,7 @@ def main(argv=None):
     if args.out.exists():
         parser.error(f"--out already exists: {args.out}")
     if args.cases == "all":
-        cases = list(replay.CASES)
+        cases = list(replay.MATRIX_CASES)
     else:
         cases = [case.strip() for case in args.cases.split(",") if case.strip()]
     unknown = [case for case in cases if case not in replay.CASES]

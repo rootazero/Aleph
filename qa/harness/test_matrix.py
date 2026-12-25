@@ -203,6 +203,7 @@ class RunMatrixTest(unittest.TestCase):
     def test_one_hot_host_per_version_and_scenario_and_batch(self):
         _, runner, hosts = self.run_controller()
         self.assertEqual(len(hosts.hosts), 2)
+        self.assertEqual(len({host.output for host in hosts.hosts}), 2)
         for host in hosts.hosts:
             self.assertEqual(host.started, 1)
             self.assertEqual(host.stopped, 1)
