@@ -3780,17 +3780,21 @@ export type Args = {
   "settings.panel.appearance_enter_a_whole_number_from_6_to_72": undefined;
   "settings.panel.appearance_enter_one_font_family_up_to_128_characters": undefined;
   "settings.panel.appearance_extra_round": undefined;
+  "settings.panel.appearance_finish": undefined;
   "settings.panel.appearance_font_availability_could_not_be_verified": undefined;
   "settings.panel.appearance_font_family": undefined;
   "settings.panel.appearance_font_size_pt": undefined;
   "settings.panel.appearance_font_unavailable_using_the_system_font": undefined;
   "settings.panel.appearance_frosted": undefined;
+  "settings.panel.appearance_glass": undefined;
   "settings.panel.appearance_interface": undefined;
   "settings.panel.appearance_large": undefined;
   "settings.panel.appearance_largest": undefined;
   "settings.panel.appearance_light": undefined;
   "settings.panel.appearance_light_theme": undefined;
   "settings.panel.appearance_live_preview": undefined;
+  "settings.panel.appearance_material": undefined;
+  "settings.panel.appearance_material_fallback": undefined;
   "settings.panel.appearance_medium": undefined;
   "settings.panel.appearance_not_supported_here": undefined;
   "settings.panel.appearance_panel_theme": undefined;
@@ -3812,6 +3816,7 @@ export type Args = {
   "settings.panel.appearance_solid": undefined;
   "settings.panel.appearance_spacious": undefined;
   "settings.panel.appearance_split": undefined;
+  "settings.panel.appearance_standard": undefined;
   "settings.panel.appearance_system": undefined;
   "settings.panel.appearance_system_font": undefined;
   "settings.panel.appearance_system_font_selected": undefined;
@@ -31489,6 +31494,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "更圆";
         }
         throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_finish":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Glass effect";
+          case "zh-Hans": return "玻璃效果";
+        }
+        throw new RangeError("Unknown locale");
       case "settings.panel.appearance_font_availability_could_not_be_verified":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -31522,6 +31534,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Frosted";
           case "zh-Hans": return "磨砂";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_glass":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Liquid Glass";
+          case "zh-Hans": return "液态玻璃";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.appearance_interface":
@@ -31564,6 +31583,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Live preview";
           case "zh-Hans": return "实时预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_material":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interface material";
+          case "zh-Hans": return "界面材质";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_material_fallback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Glass is unavailable on this device. Using standard surfaces.";
+          case "zh-Hans": return "此设备暂不支持玻璃效果，当前使用标准材质。";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.appearance_medium":
@@ -31667,8 +31700,8 @@ export function createTranslator(current: () => Locale): Translator {
       case "settings.panel.appearance_scheme":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Scheme";
-          case "zh-Hans": return "深浅";
+          case "en": return "Color mode";
+          case "zh-Hans": return "明暗模式";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.appearance_sharp":
@@ -31711,6 +31744,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Split";
           case "zh-Hans": return "并排";
+        }
+        throw new RangeError("Unknown locale");
+      case "settings.panel.appearance_standard":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Standard";
+          case "zh-Hans": return "标准";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.appearance_system":

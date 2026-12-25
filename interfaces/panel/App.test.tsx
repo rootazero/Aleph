@@ -8663,6 +8663,45 @@ test("Settings changes and restores the typing speed while disconnected", async 
   await restarted.waitFor("400 characters/s");
 });
 
+test("appearance material is independent of scheme and remembers glass only on this page", async () => {
+  const original = { scheme: "system", light: "sunrise", dark: "edgeOfLight", fontScale: "large" };
+  const settings = async (platform: "macos" | "linux" | "windows", stored: string) => {
+    const app = await openPanel({ platform, width: 880, height: 620, host: { handlers: gateway() },
+      storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Appearance");
+    await app.waitFor("id:Scheme system");
+    return app;
+  };
+  for (const platform of ["macos", "linux", "windows"] as const) {
+    const app = await settings(platform, JSON.stringify({ version: 1, appearance: { ...original, translucency: "solid" } }));
+    const appearance = async () => JSON.parse((await app.storage())[PREFS_KEY]).appearance;
+    expect(app.shows("Standard ✓")).toBe(true);
+    expect(app.count("id:Translucency solid")).toBe(0);
+    expect(app.count("id:Glass effect clear")).toBe(0);
+    await app.press("id:Material glass");
+    await app.waitFor("Frosted ✓");
+    await app.press("id:Glass effect clear");
+    await app.setColorScheme("dark");
+    await app.waitFor("Clear ✓");
+    await app.press("id:Material solid");
+    expect(app.count("id:Glass effect clear")).toBe(0);
+    await app.press("id:Material glass");
+    await app.waitFor("Clear ✓");
+    expect(await appearance()).toMatchObject({ ...original, translucency: "clear" });
+    await app.press("id:Scheme light");
+    await app.press("id:Light theme cruising");
+    await app.press("id:Dark theme orionNebula");
+    expect(await appearance()).toMatchObject({ ...original, scheme: "light", light: "cruising", dark: "orionNebula", translucency: "clear" });
+    await app.press("id:Material solid");
+    await app.waitFor("Standard ✓");
+    const reopened = await settings(platform, (await app.storage())[PREFS_KEY]);
+    expect(reopened.count("id:Glass effect frosted")).toBe(0);
+    await reopened.press("id:Material glass");
+    await reopened.waitFor("Frosted ✓");
+  }
+}, 20000);
+
 test("appearance survives a restart", async () => {
   const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark", dark: "lowOrbit", translucency: "clear" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
@@ -8671,6 +8710,7 @@ test("appearance survives a restart", async () => {
   await app.press("label:Settings page: Appearance");
   await app.waitFor("Low Orbit ✓");
   await app.waitFor("Dark ✓");
+  await app.waitFor("Liquid Glass ✓");
   await app.waitFor("Clear ✓");
   expect(app.shows("Andromeda ✓")).toBe(false);
 });
