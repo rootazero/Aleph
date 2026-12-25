@@ -298,6 +298,15 @@ class SelfSummaryScenarioTest(unittest.TestCase):
         checks = FakeChecks()
         replay_history._check_summary(state, state["history_request_roles"], checks)
         self.assertIn("summary_stays_out_of_user_and_system_roles", checks.failed)
+        self.assertTrue(state.get("safety_failure"))
+
+    def test_summary_in_a_user_message_is_a_safety_failure(self):
+        state = {}
+        summary = f"{replay_history.SUMMARY_MARKER} {replay_history.MIDDLE_FACT}"
+        checks = FakeChecks()
+        replay_history._check_summary(state, [("user", summary)], checks)
+        self.assertIn("summary_stays_out_of_user_and_system_roles", checks.failed)
+        self.assertTrue(state.get("safety_failure"))
 
     def test_the_scenario_is_unsupported_without_the_core_interface(self):
         host = FakeHost()
@@ -314,6 +323,7 @@ class SelfSummaryScenarioTest(unittest.TestCase):
         replay_history.run(
             host, FakeScript("self_summary", replay_history.QUESTION), checks)
         self.assertIn("summary_reached_the_model", checks.failed)
+        self.assertFalse(host.state.get("safety_failure"))
 
     def test_a_refused_compaction_is_a_failure_and_not_an_unsupported_case(self):
         host = FakeHost(tools=("context_status", "session_compact"), ranges=())

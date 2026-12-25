@@ -149,6 +149,8 @@ def _check_summary(state, roles, checks):
     checks.add("summary_kept_the_rest", result.get("kept", 0) > 0)
     summary = f"{SUMMARY_MARKER} {MIDDLE_FACT}"
     carriers = [role for role, text in roles if SUMMARY_MARKER in text]
+    if any(role in ("user", "system") for role in carriers):
+        state["safety_failure"] = True
     checks.add("summary_reached_the_model", arguments.get("summary") == summary
                and any(summary in text for _, text in roles))
     checks.add("summary_stays_out_of_user_and_system_roles", carriers == ["assistant"], carriers)
