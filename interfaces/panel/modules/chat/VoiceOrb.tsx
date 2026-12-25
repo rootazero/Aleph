@@ -1,16 +1,15 @@
 import { Canvas, Path2D, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
 
-const SIZE = 20;
 const TAU = Math.PI * 2;
 const MICROPHONE = "M8 2a2 2 0 0 0-2 2v4a2 2 0 0 0 4 0V4a2 2 0 0 0-2-2z";
 const MICROPHONE_STAND = "M4 8a4 4 0 1 0 8 0m-4 4v2m-2 0h4";
 
 type OrbState = "idle" | "recording" | "busy";
 
-export function VoiceOrb(props: { reducedMotion: boolean; state?: OrbState }) {
+export function VoiceOrb(props: { reducedMotion: boolean; state?: OrbState; size?: number }) {
   const rotates = () => !props.reducedMotion && props.state !== "recording";
-  return <Canvas class={rotates() ? "shrink-0 animate-spin" : "shrink-0"}
-    style={{ width: SIZE, height: SIZE, animationDuration: props.state === "busy" ? 950 : 7000 }}
+  return <Canvas testID="chat-voice-orb" class={rotates() ? "shrink-0 animate-spin" : "shrink-0"}
+    style={{ width: props.size ?? 20, height: props.size ?? 20, animationDuration: props.state === "busy" ? 950 : 7000 }}
     accessibilityElementsHidden draw={(cx, size) => paint(cx, size, props.state ?? "idle")} />;
 }
 

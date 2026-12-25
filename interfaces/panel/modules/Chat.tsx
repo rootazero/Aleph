@@ -5,7 +5,7 @@ import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
+import { batch, Canvas, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
@@ -2429,6 +2429,10 @@ export function Chat(props: {
   const windowTop = () => !!props.desktop && !props.desktop.belowHeader();
   const fullTranscript = () => !!props.desktop && !touchLayout() && !roomProjectId() && !fullscreen();
   const glass = () => chatGlass(fullTranscript());
+  const sharedAction = () => platform.os === "macos" && fullTranscript();
+  const hasCapture = () => attachments.files().some((file) => "capture" in file);
+  // Whitespace switches the affordance without making an empty message sendable.
+  const voiceSlot = computed(() => sharedAction() && !draft().length && !hasCapture() && !activeRun());
   const transcriptAtWindowTop = () => fullTranscript() && windowTop();
   const paneWidth = signal(0);
   const paneHeight = signal(0);
@@ -2512,6 +2516,7 @@ export function Chat(props: {
   effect(() => {
     // Availability loss unmounts Voice and disposes its turn while leaving the explanation visible.
     if (!props.voiceAvailable() && voiceHold()) releaseVoiceHold();
+    if (voiceOpen() && sharedAction() && (draft().length || hasCapture())) closeVoice();
     if (fullscreen() || workspaceOpen() || thoughtTarget() || team()) {
       closeVoice();
       conversationActionsOpen.set(false);
@@ -2740,13 +2745,15 @@ export function Chat(props: {
     if (phase === "listening") return "recording";
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
-  const voiceIcon = () => <VoiceOrb reducedMotion={reduceMotion()} state={voiceIconState()} />;
+  const sharedButton = floatingToolClass("composer");
+  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} reducedMotion={reduceMotion()} state={voiceIconState()} />;
   const voiceTrigger = composerTrigger();
   const voice = () => <ComposerPopover selector returnFocus={voiceTrigger.current} open={voiceOpen()} change={(open) => {
     if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" ?
-    <View ref={voiceTrigger.ref} role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
+    <View ref={voiceTrigger.ref} role="button" focusable disabled={composersBlocked()}
+      class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
       accessibilityLabel={voiceLabel()} tooltip={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
       {voiceIcon}
@@ -2931,14 +2938,29 @@ export function Chat(props: {
     </If>
   </>;
   const iconSubmit = () => fullTranscript() || desktop();
-  const submitClass = () => fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
+  const submitClass = () => sharedAction() ? sharedButton : fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
   const sendButton = () => <If when={activeRun() && !localCommand()} else={
     <If when={localCommand() || !hasQueuedWork()}>
       <PanelAction tone="primary" icon={iconSubmit()} class={submitClass()}
-        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
+        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !hasCapture()))}
         onPress={() => void send()} tooltip={props.t("chat.send")}
         accessibilityLabel={props.t("chat.send")}>
-        <Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>
+        <If when={sharedAction()} else={<Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>}>
+          <Canvas testID="chat-send-arrow" class="size-6 shrink-0" accessibilityElementsHidden draw={(cx) => {
+            cx.lineCap = cx.lineJoin = "round";
+            cx.lineWidth = 3.2;
+            for (const offset of [1, 0]) {
+              cx.strokeStyle = offset ? "rgba(0, 0, 0, 0.32)" : token("primary-foreground");
+              cx.beginPath();
+              cx.moveTo(5, 11 + offset);
+              cx.lineTo(12, 4 + offset);
+              cx.lineTo(19, 11 + offset);
+              cx.moveTo(12, 4 + offset);
+              cx.lineTo(12, 20 + offset);
+              cx.stroke();
+            }
+          }} />
+        </If>
       </PanelAction>
     </If>
   }>
@@ -2952,7 +2974,9 @@ export function Chat(props: {
   </>;
   const composerActions = () => <>
     <If when={fullTranscript()}>{markdownButton("copy")}{markdownButton("download")}</If>
-    {submitFollowUp()}{voice()}{sendButton()}
+    {submitFollowUp()}
+    <If when={!sharedAction() || voiceSlot() || voiceOpen()}>{voice}</If>
+    <If when={!sharedAction() || (!voiceSlot() && !voiceOpen())}>{sendButton}</If>
   </>;
   const openSessions = () => sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
   const showAndFocusSessions = (search: boolean): boolean => {
@@ -3321,7 +3345,7 @@ export function Chat(props: {
               accessibilityLabel={props.t("chat.panel.message")}
               autoFocus
               appearance={wideComposer() ? "plain" : undefined}
-              class={fullTranscript() ? (platform.os === "macos" ? "placeholder:text-foreground/75" : "") : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
+              class={sharedAction() ? "placeholder:text-foreground/75" : fullTranscript() ? "" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
             />
           )}
           actions={<If when={fullTranscript()} else={

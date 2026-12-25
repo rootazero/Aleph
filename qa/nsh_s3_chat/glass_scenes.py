@@ -83,6 +83,28 @@ def verify_stage(name, version, visible, count):
         raise ValueError(f'Unexpected native view count at {name}: {count}')
 
 
+def action_coverage(image, send):
+    # Only calibrated for the light, frosted West Lake fixture.
+    rgb = np.asarray(image.convert('RGB'))
+    if send:
+        margin = round(image.width * 7 / 36)
+        mask = rgb[margin:-margin, margin:-margin].min(axis=2) > 230
+    else:
+        mask = np.ptp(rgb, axis=2) > 18
+    ratio = float(mask.mean())
+    if not ((0.12 < ratio < 0.45) if send else (ratio > 0.55)):
+        raise ValueError(f'Unexpected action coverage {ratio:.3f}, send={send}')
+    return ratio
+
+
+def action_slot(rows, expected):
+    actions = [r for r in rows if r['role'] == 'AXButton'
+               and set(r['labels']).intersection({'语音对话', '发送', '停止'})]
+    if len(actions) != 1 or expected not in actions[0]['labels'] or actions[0]['bounds'][2:] != [36, 36]:
+        raise ValueError(f'Expected a single 36pt {expected} action, got {actions}')
+    return actions[0]['bounds']
+
+
 def exercise(out, report, desktop, gateway, pid, before, window):
     def action(*args):
         result = json.loads(glass.run(out / 'p16_mac', pid, desktop.shell, *args))
@@ -116,6 +138,25 @@ def exercise(out, report, desktop, gateway, pid, before, window):
     action('activate')
     action('scroll', 510, 420, 0)
     first = snap('rest')
+    if report.get('action'):
+        slot = report['slot'] = action_slot(first, '语音对话')
+        field = row(first, '消息')['bounds']
+        action('click', field[0]+12, field[1]+10)
+        for cmd, stage, label, draft in [('draft', 'send', '发送', '12'), ('erase-pair', 'empty', '语音对话', '')]:
+            action(cmd)
+            rows = snap(stage)
+            inputs = [r for r in rows if r['role'] == 'AXTextArea']
+            if (action_slot(rows, label) != slot or len(inputs) != 1 or inputs[0]['bounds'] != field
+                    or ('12' in inputs[0]['labels']) != bool(draft)):
+                raise ValueError(f'Composer moved or draft mismatch at {stage}')
+        if report['theme'] == 'light' and report['material'] == 'frosted':
+            x, y, w, h = slot
+            box = tuple(round(v * before['scale']) for v in (x, y, x+w, y+h))
+            report['coverage'] = {}
+            for stage in ('rest', 'send', 'empty'):
+                with Image.open(out / f'{stage}.png') as image:
+                    report['coverage'][stage] = action_coverage(image.crop(box), stage == 'send')
+        return
     if report.get('stress'):
         action('scroll', 116, 505, -240)
         snap('scrolled')
@@ -245,13 +286,17 @@ def main():
     parser.add_argument('--theme', choices=['light', 'dark'], default='light')
     parser.add_argument('--material', choices=['solid', 'clear', 'frosted'], default='frosted')
     parser.add_argument('--v1', action='store_true')
-    parser.add_argument('--stress', action='store_true', help='Add 1000 sessions, large text and a narrow layout')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--stress', action='store_true', help='Add 1000 sessions, large text and a narrow layout')
+    scenario.add_argument('--action', action='store_true', help='Check the empty, typed and cleared composer slot')
     args = parser.parse_args()
     root = args.out.resolve()
     out = root / 'scenes'
     out.mkdir(parents=True)
     report = dict(version='v1' if args.v1 else 'v2', theme=args.theme, material=args.material)
     scene = glass.SCENE
+    if args.action:
+        report['action'] = True
     if args.stress:
         report['stress'] = True
         scene = dict(scene, extra_sessions=1000, text_size='large')

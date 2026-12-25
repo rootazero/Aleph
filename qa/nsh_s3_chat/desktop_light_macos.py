@@ -66,7 +66,8 @@ def record_video(out, frames):
 def observed_layout(rows, scene):
     labels = {label: row['bounds'] for row in rows if 'bounds' in row for label in row['labels']}
     names = dict(rail='desktop-chat-sidebar', main='panel-main-pane', viewport='chat-transcript',
-                 body=scene['messages'][-1]['text'].replace('**', ''), field='消息', send='发送',
+                 body=scene['messages'][-1]['text'].replace('**', ''), field='消息',
+                 send='发送' if '发送' in labels else '语音对话',
                  notification='通知', toggle='展开工作区')
     layout = {key: labels[label] for key, label in names.items() if label in labels}
     # The last Copy belongs to the reply. Earlier ones can belong to user messages.

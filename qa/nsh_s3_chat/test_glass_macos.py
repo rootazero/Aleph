@@ -70,6 +70,38 @@ class GlassEvidence(unittest.TestCase):
         rows[-1] = rows[0]
         self.assertLess(glass_macos.chat_scene(dict(rows=rows), True)['tools'], 6)
 
+    def test_empty_desktop_uses_the_voice_slot_for_composer_geometry(self):
+        from desktop_light_macos import observed_layout
+        for name in ('语音对话', '发送'):
+            button = dict(labels=[name], bounds=[1058, 745, 36, 36])
+            self.assertEqual(observed_layout([button], glass_macos.SCENE)['send'], button['bounds'])
+
+    def test_composer_slot_rejects_duplicate_and_shifted_actions(self):
+        from glass_scenes import action_slot
+        voice = dict(role='AXButton', labels=['语音对话'], bounds=[1058, 745, 36, 36])
+        send = dict(voice, labels=['发送'])
+        slot = action_slot([voice], '语音对话')
+        self.assertEqual(slot, action_slot([send], '发送'))
+        for invalid in ([voice, send], [dict(send, bounds=[1058, 745, 28, 28])], [voice]):
+            with self.assertRaises(ValueError):
+                action_slot(invalid, '发送')
+
+    def test_action_art_rejects_small_orb_and_thin_arrow(self):
+        from glass_scenes import action_coverage
+        from PIL import Image, ImageDraw
+        for send in (False, True):
+            image = Image.new('RGB', (36, 36), 'blue' if send else 'white')
+            draw = ImageDraw.Draw(image)
+            draw.ellipse((9, 9, 27, 27), fill='blue')
+            draw.line((18, 13, 18, 23), fill='white')
+            with self.assertRaises(ValueError):
+                action_coverage(image, send)
+            if send:
+                draw.rectangle((16, 9, 20, 27), fill='white')
+            else:
+                draw.ellipse((1, 1, 35, 35), fill='blue')
+            self.assertGreater(action_coverage(image, send), 0)
+
     def test_scene_counts(self):
         scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
                      sidebar=True, pinned=True, popup=False)
