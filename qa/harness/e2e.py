@@ -5,9 +5,9 @@ mode, scenario and cache group, then paired by ``pair_id`` so that only
 like-for-like attempts are compared. The scorer reports success rate, paired
 quantiles and an equal-weight speedup; a speedup is withheld whenever the
 comparison is not sound (missing pair, a scenario without a successful pair, or
-a lower candidate success rate). The same gates apply to the overall result,
-to every mode and cache breakdown and to each scenario group, so no section of
-the report can claim a speedup another section refuses.
+a lower candidate success rate). Each comparison inherits its scenario gates.
+Speedups and duration differences are estimated only within one mode and cache
+combination, with separate intervals for each combination.
 """
 import argparse
 import hashlib
@@ -314,6 +314,14 @@ def _assess(rows, baseline, candidate, per_group):
     cand_rate = successes_of(rows, candidate)
     if base_rate is not None and cand_rate is not None and cand_rate < base_rate:
         unsound.append("success_rate_dropped")
+    for summary in per_group.values():
+        for reason in summary["unsound"]:
+            if reason not in unsound:
+                unsound.append(reason)
+    if len({row["mode"] for row in rows}) > 1:
+        unsound.append("mixed_modes")
+    if len({row["cache"] for row in rows}) > 1:
+        unsound.append("mixed_caches")
     speedup = None
     if not unsound:
         speedup = _equal_weight_speedup(per_group)
@@ -336,7 +344,29 @@ def _breakdown(rows, baseline, candidate):
     groups = _subset_groups(rows)
     per_group = _subset_summary(rows, baseline, candidate)
     speedup, unsound, missing_pairs = _gate(groups, per_group, rows, baseline, candidate)
-    return dict(speedup=speedup, unsound=unsound, missing_pairs=missing_pairs,
+    difference = None
+    difference_ci = None
+    ci = None
+    if speedup is not None:
+        paired_groups = []
+        for key in sorted(groups):
+            _, _, successful = _pair_group(groups[key], baseline, candidate)
+            paired_groups.append(([value[baseline]["duration_ms"]
+                                   for value in successful.values()],
+                                  [value[candidate]["duration_ms"]
+                                   for value in successful.values()]))
+        difference = _equal_weight_difference(per_group)
+        interval = bootstrap_speedup(paired_groups)
+        if interval is not None:
+            low, high = interval
+            ci = (min(low, speedup), max(high, speedup))
+        diff_interval = bootstrap_difference(paired_groups)
+        if diff_interval is not None:
+            difference_ci = diff_interval
+
+    return dict(speedup=speedup, speedup_ci95=ci,
+                duration_difference_ms=difference, duration_difference_ci95=difference_ci,
+                unsound=unsound, missing_pairs=missing_pairs,
                 groups=per_group,
                 success_rate=(sum(1 for row in rows if _status_ok(row)) / len(rows)
                               if rows else None),
@@ -403,56 +433,39 @@ def summarize(rows, baseline=None, candidate=None):
         return _empty_summary(baseline, candidate)
     baseline, candidate = _pick_versions(rows, baseline, candidate)
     rows = [row for row in rows if row["version"] in (baseline, candidate)]
-    groups = _subset_groups(rows)
-    per_group = _subset_summary(rows, baseline, candidate)
-    speedup, unsound, missing_pairs = _gate(groups, per_group, rows, baseline, candidate)
+    # Each subset contains all scenarios for its mode/cache combinations.
+    # Reuse identical subsets so each paired bootstrap runs only once.
+    reports = {}
 
-    attempts = len(rows)
-    successes = sum(1 for row in rows if _status_ok(row))
-    difference = None
-    difference_ci = None
-    ci = None
-    if speedup is not None:
-        paired_groups = []
-        for key in sorted(groups):
-            _, _, successful = _pair_group(groups[key], baseline, candidate)
-            paired_groups.append(([value[baseline]["duration_ms"]
-                                   for value in successful.values()],
-                                  [value[candidate]["duration_ms"]
-                                   for value in successful.values()]))
-        difference = _equal_weight_difference(per_group)
-        interval = bootstrap_speedup(paired_groups)
-        if interval is not None:
-            low, high = interval
-            ci = (min(low, speedup), max(high, speedup))
-        diff_interval = bootstrap_difference(paired_groups)
-        if diff_interval is not None:
-            difference_ci = diff_interval
+    def breakdown(subset):
+        key = frozenset((row["mode"], row["cache"]) for row in subset)
+        if key not in reports:
+            reports[key] = _breakdown(subset, baseline, candidate)
+        return reports[key]
+
+    def cache_breakdowns(subset):
+        return {cache: breakdown([row for row in subset if row["cache"] == cache])
+                for cache in sorted({row["cache"] for row in subset})}
 
     by_mode = {}
     for mode in sorted({row["mode"] for row in rows}):
         subset = [row for row in rows if row["mode"] == mode]
-        by_mode[mode] = _breakdown(subset, baseline, candidate)
-    by_cache = {}
-    for cache in sorted({row["cache"] for row in rows}):
-        subset = [row for row in rows if row["cache"] == cache]
-        by_cache[cache] = _breakdown(subset, baseline, candidate)
+        by_mode[mode] = dict(breakdown(subset))
+        if len({row["cache"] for row in subset}) > 1:
+            by_mode[mode]["by_cache"] = cache_breakdowns(subset)
 
-    per_version = _version_summaries(rows)
-    return dict(baseline=baseline, candidate=candidate, attempts=attempts,
+    overall = dict(breakdown(rows))
+    attempts = len(rows)
+    successes = sum(1 for row in rows if _status_ok(row))
+    overall["scenarios"] = overall.pop("groups")
+    return dict(overall, baseline=baseline, candidate=candidate, attempts=attempts,
                 successes=successes, failures=attempts - successes,
-                success_rate=successes / attempts if attempts else None,
-                speedup=speedup, speedup_ci95=ci,
-                duration_difference_ms=difference, duration_difference_ci95=difference_ci,
-                unsound=unsound,
                 total_duration_ms=sum(row["duration_ms"] for row in rows),
                 failure_duration_ms=sum(row["duration_ms"] for row in rows
                                         if not _status_ok(row)),
                 success_rate_by_version={version: summary["success_rate"]
-                                         for version, summary in per_version.items()},
-                per_version=per_version,
-                scenarios=per_group, by_mode=by_mode, by_cache=by_cache,
-                missing_pairs=missing_pairs)
+                                         for version, summary in overall["per_version"].items()},
+                by_mode=by_mode, by_cache=cache_breakdowns(rows))
 
 
 def summarize_all(rows):

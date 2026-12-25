@@ -114,6 +114,37 @@ class SummarizeTest(unittest.TestCase):
         self.assertIn("success_rate_dropped", result["by_mode"]["replay"]["unsound"])
         self.assertIsNone(result["scenarios"]["replay/read_write/warm"]["speedup"])
 
+    def test_group_success_rate_drop_cannot_be_offset_by_another_scenario(self):
+        rows = []
+        for scenario, failed_version in (("a", "candidate"), ("b", "baseline")):
+            for version, duration in (("baseline", 100), ("candidate", 50)):
+                rows.append(row(version, duration, scenario=scenario))
+                status = "failed" if version == failed_version else "succeeded"
+                rows.append(row(version, duration, status, scenario=scenario, pair_id="p2"))
+        result = e2e.summarize(rows)
+        self.assertEqual(result["success_rate_by_version"], {"baseline": .75, "candidate": .75})
+        for report in (result, result["by_mode"]["replay"], result["by_cache"]["warm"]):
+            self.assertIn("success_rate_dropped", report["unsound"])
+            for field in ("speedup", "speedup_ci95", "duration_difference_ms",
+                          "duration_difference_ci95"):
+                self.assertIsNone(report[field])
+        self.assertEqual(result["scenarios"]["replay/b/warm"]["speedup"], 2)
+
+    def test_crossed_modes_and_caches_only_estimate_matching_subsets(self):
+        rows = [row(version, duration, mode=mode, cache=cache)
+                for mode in ("replay", "real") for cache in ("cold", "warm")
+                for version, duration in (("baseline", 100), ("candidate", 50))]
+        result = e2e.summarize(rows)
+        for report in (result, result["by_mode"]["replay"], result["by_cache"]["warm"]):
+            self.assertIsNone(report["speedup"])
+            self.assertIsNone(report["speedup_ci95"])
+            self.assertIsNone(report["duration_difference_ms"])
+            self.assertIsNone(report["duration_difference_ci95"])
+            self.assertTrue(report["unsound"])
+        subset = result["by_mode"]["replay"]["by_cache"]["warm"]
+        self.assertEqual(subset["speedup_ci95"], (2, 2))
+        self.assertEqual(subset["duration_difference_ci95"], (50, 50))
+
     def test_rejects_incomplete_row(self):
         broken = row("baseline", 1000.0)
         del broken["pair_id"]
@@ -247,6 +278,26 @@ class ThreeVersionTest(unittest.TestCase):
         historical = report["comparisons"]["historical->current"]
         self.assertAlmostEqual(historical["speedup"], 1100.0 / 850.0, places=6)
         self.assertEqual(historical["unsound"], [])
+
+    def test_three_versions_report_separate_cold_and_hot_intervals(self):
+        rows = [row(version, duration, mode=mode, cache=cache)
+                for mode, cache, durations in (("cold", "cold", (120, 60, 30)),
+                                               ("hot", "warm", (90, 30, 10)))
+                for version, duration in zip(("historical", "current", "candidate"), durations)]
+        comparisons = e2e.summarize_all(rows)["comparisons"]
+        for pair, cold, hot in (("historical->current", (2, 60), (3, 60)),
+                                ("current->candidate", (2, 30), (3, 20)),
+                                ("historical->candidate", (4, 90), (9, 80))):
+            report = comparisons[pair]
+            self.assertIsNone(report["speedup"])
+            self.assertIsNone(report["duration_difference_ci95"])
+            for mode, cache, (ratio, diff) in (("cold", "cold", cold), ("hot", "warm", hot)):
+                for subset in (report["by_mode"][mode], report["by_cache"][cache]):
+                    self.assertEqual(subset["unsound"], [])
+                    self.assertEqual(subset["speedup"], ratio)
+                    self.assertEqual(subset["speedup_ci95"], (ratio, ratio))
+                    self.assertEqual(subset["duration_difference_ms"], diff)
+                    self.assertEqual(subset["duration_difference_ci95"], (diff, diff))
 
     def test_cli_reports_pairwise_for_three_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
