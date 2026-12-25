@@ -64,7 +64,7 @@ class ApprovalTests(unittest.TestCase):
                 (directory / name).write_bytes(approvals.CONTENT.encode())
 
             def matches(path, reported):
-                receipt = dict(success=True, path=str(reported), bytes_written=path.stat().st_size)
+                receipt = dict(success=True, path=str(reported), bytes_written=len(approvals.CONTENT.encode()))
                 result = dict(tool_use_id=approvals.RETRY, content=json.dumps(receipt))
                 return approvals._write_receipt_matches_disk({"approval_results": [result]}, approvals.RETRY, path)
 
@@ -72,6 +72,8 @@ class ApprovalTests(unittest.TestCase):
             self.assertFalse(matches(alias / name, other / name))
             self.assertFalse(matches(alias / name, alias / name))
             (real / name).unlink()
+            self.assertFalse(matches(alias / name, real / name))
+            self.assertFalse(matches(root / "gone" / name, real / name))
             (real / name).symlink_to(other / name)
             self.assertFalse(matches(alias / name, real / name))
             self.assertFalse(matches(alias / name, other / name))

@@ -71,8 +71,12 @@ def _write_receipt_matches_disk(state, call, path):
     writes = [receipt for receipt in receipts if isinstance(receipt, dict) and receipt.get("success") is True
               and not receipt.get("skipped") and not receipt.get("unchanged")]
     state["effect_count"] = len(writes)
+    try:
+        canonical = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
     return (len(results) == len(writes) == 1 and results[0]["tool_use_id"] == call
-            and not path.is_symlink() and writes[0].get("path") == str(path.parent.resolve(strict=True) / path.name)
+            and not path.is_symlink() and writes[0].get("path") == str(canonical)
             and writes[0].get("bytes_written") == len(CONTENT.encode()))
 
 
