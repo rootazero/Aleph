@@ -7,6 +7,7 @@ struct Uniforms {
   dark: f32,
   clear: f32,
   pressed: f32,
+  hovered: f32,
 }
 
 fn tap(p: vec2f, base: vec3f) -> vec3f {
@@ -40,8 +41,15 @@ fn shade(uv: vec2f) -> vec4f {
   let tint = mix(0.71, 0.59, uniforms.clear) + 0.08 * uniforms.dark;
   let light = dot(normal, vec2f(-0.48, -0.877));
   let shine = (0.17 + 0.32 * abs(light) + 0.12 * light) * (1.0 - smoothstep(0.0, 1.5, depth));
-  let body = mix(saturated, base, tint - rim * 0.23);
+  let surface = mix(saturated, base, tint - rim * 0.23);
+  let accent = mix(vec3f(0.09, 0.36, 0.77), vec3f(0.49, 0.74, 1.0), uniforms.dark);
+  let body = mix(surface, accent, 0.12 * uniforms.hovered + 0.1 * uniforms.pressed);
   let rgb = mix(body, vec3f(1.0), shine + 0.06 * rim * max(0.0, light) + 0.035 * uniforms.pressed);
-  return vec4f(rgb, smoothstep(-0.5, 0.5, depth * nsh.scale));
+  // On white canvas the highlight alone vanishes. A cool refracted edge
+  // under the highlight keeps small controls distinct without a hard ring.
+  let line = 1.0 - smoothstep(0.5, 1.75, depth);
+  let darken = (0.125 - light * 0.035) * line + (0.045 - light * 0.02) * rim;
+  let glass = mix(rgb, vec3f(0.12, 0.21, 0.36), darken * (1.0 - uniforms.dark));
+  return vec4f(glass, smoothstep(-0.5, 0.5, depth * nsh.scale));
 }
 `;

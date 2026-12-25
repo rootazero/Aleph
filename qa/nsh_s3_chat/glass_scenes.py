@@ -161,6 +161,39 @@ def exercise(out, report, desktop, gateway, pid, before, window):
     action('activate')
     action('scroll', 510, 420, 0)
     first = snap('rest')
+    if report.get('appearance'):
+        action('press', '外观与设置')
+        time.sleep(.9)
+        action('press', '设置页：外观')
+
+        def appearance(name):
+            time.sleep(.65)
+            data = action('snapshot')
+            glass.save(out / f'{name}.json', data)
+            glass.screenshot(desktop, pid, window, before['scale'], out / f'{name}.png')
+            choices = {label for r in data['rows'] if r['role'] == 'AXRadioButton' for label in r['labels']}
+            if not {'云线', '仙女座', '液态玻璃', '标准'} <= choices:
+                raise ValueError(f'Appearance choices missing in {name}')
+            if ('通透' in choices, '磨砂' in choices) != (name != 'standard',) * 2:
+                raise ValueError(f'Unexpected glass options in {name}')
+            return data['rows']
+
+        appearance('appearance')
+        action('press', '通透')
+        appearance('clear')
+        action('press', '标准')
+        appearance('standard')
+        action('press', '液态玻璃')
+        appearance('restored')
+        action('size', 880, 620)
+        time.sleep(.8)
+        window = desktop.main_window(pid)
+        action('scroll', 625, 490, -355)
+        rows = appearance('narrow')
+        x, y, w, h = row(rows, '通透')['bounds']
+        if not (0 < x < x + w <= 880 and 0 < y < y + h <= 620):
+            raise ValueError('Material selection is out of view')
+        return
     if report.get('bottom'):
         for _ in range(4):
             action('scroll', 630, 420, 5)
@@ -329,6 +362,7 @@ def main():
     parser.add_argument('--material', choices=['solid', 'clear', 'frosted'], default='frosted')
     parser.add_argument('--v1', action='store_true')
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--appearance', action='store_true', help='Switch the material on the appearance page')
     scenario.add_argument('--stress', action='store_true', help='Add 1000 sessions, large text and a narrow layout')
     scenario.add_argument('--bottom', action='store_true', help='Scroll away and jump to the latest message')
     scenario.add_argument('--action', action='store_true', help='Check the empty, typed and cleared composer slot')
@@ -338,6 +372,10 @@ def main():
     out.mkdir(parents=True)
     report = dict(version='v1' if args.v1 else 'v2', theme=args.theme, material=args.material)
     scene = glass.SCENE
+    if args.appearance:
+        if args.material != 'frosted' or args.v1:
+            parser.error('--appearance starts in the current frosted mode')
+        report['appearance'] = True
     if args.bottom:
         report['bottom'] = True
     if args.action:
@@ -352,7 +390,14 @@ def main():
             try:
                 result = glass.capture(args.server.resolve(), args.shell.resolve(), root, scene, args.theme,
                                        exercise=lambda *params: exercise(out, report, *params), translucency=args.material)
-                if not result['scene_checks']['appearance']:
+                if args.appearance:
+                    saved = json.loads((root / 'appearance.json').read_text())
+                    expected = dict(scheme=args.theme, light='cloudLine', dark='andromeda',
+                                    size={'kind': 'scale', 'value': 'default'}, translucency='clear')
+                    report['saved'] = {k: saved[k] for k in expected}
+                    if report['saved'] != expected:
+                        raise ValueError('Material switch changed theme, size or remembered variant')
+                elif not result['scene_checks']['appearance']:
                     raise ValueError('Saved appearance does not match the requested scene')
                 # Save every stage of a failing baseline before reporting its contrast failure.
                 if 'contrast' in report and min(report['contrast'].values()) < 4.5:

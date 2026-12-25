@@ -25,13 +25,17 @@ export type GlassButtonProps = ButtonProps & MaterialProps;
 
 const fields = ["enabled", "fallbackColor", "glassRadius", "backdropVersion", "reducedMotion", "glassTone", "glassVariant", "style", "children"] as const;
 
+// All fills in this app use the same pipeline. Once the device refuses it,
+// stop submitting it and let the host explain the fallback in settings.
+const shaderFailed = signal(false);
+export const glassShadersAvailable = () => shadersAvailable() && !shaderFailed();
+
 function material(props: MaterialProps) {
-  const failed = signal(false);
   const dark = () => (props.glassTone ?? colorScheme()) === "dark";
   const base = () => props.fallbackColor ?? (dark() ? "#202431" : "#ffffff");
   const reduced = () => reduceMotion() || !!props.reducedMotion;
   const requested = () => props.enabled ?? platform.os === "macos";
-  const route = () => glassBackend(platform.os, requested(), shadersAvailable() && !failed(), platform.version);
+  const route = () => glassBackend(platform.os, requested(), glassShadersAvailable(), platform.version);
   function style(interactive: boolean): ViewStyle {
     const result = glassStyle(route() === "native", interactive, reduced());
     if (route() === "solid" && (requested() || props.fallbackColor !== null)) result.backgroundColor = base();
@@ -39,7 +43,7 @@ function material(props: MaterialProps) {
   }
   // Keep the opaque fallback on the fill itself. An opaque parent would
   // become the backdrop, hiding all motion in the scene below the control.
-  function Fill(state: { pressed?: boolean }) {
+  function Fill(state: { pressed?: boolean; hovered?: boolean }) {
     // GTK may set a fill before its frame clock exists. The first painted
     // frame and subsequent scrolls need a new layer to resample the backdrop.
     const ready = signal(false);
@@ -49,8 +53,8 @@ function material(props: MaterialProps) {
       <Shader source={GLASS_SHADER} accessibilityElementsHidden
         class="absolute inset-0" style={{ pointerEvents: "none", backgroundColor: base(), borderRadius: radius() }}
         uniforms={{ version: version(), radius: radius(), dark: Number(dark()), clear: Number(props.glassVariant === "clear"),
-          pressed: Number(!!state.pressed && !reduced()) }}
-        onReady={() => ready.set(true)} onError={() => failed.set(true)} />
+          hovered: Number(!!state.hovered), pressed: Number(!!state.pressed && !reduced()) }}
+        onReady={() => ready.set(true)} onError={() => shaderFailed.set(true)} />
     </If>;
   }
   return { style, Fill };
@@ -68,13 +72,16 @@ export function GlassGroup(props: SurfaceProps): JSX.Element {
 }
 
 export function GlassButton(props: GlassButtonProps): JSX.Element {
-  const [own, rest] = split(props, [...fields, "disabledStyle", "onPressDown", "onPressUp"] as const);
+  const [own, rest] = split(props, [...fields, "disabledStyle", "onPressDown", "onPressUp", "onMouseEnter", "onMouseLeave"] as const);
   const { style, Fill } = material(own);
   const pressed = signal(false);
+  const hovered = signal(false);
   // Button suppresses press events and applies disabledStyle for disabled ancestors too.
   return <Button {...rest} style={[style(true), own.style]} disabledStyle={[own.disabledStyle, style(false)]}
+    onMouseEnter={e => { hovered.set(true); own.onMouseEnter?.(e); }}
+    onMouseLeave={e => { hovered.set(false); own.onMouseLeave?.(e); }}
     onPressDown={() => { pressed.set(true); own.onPressDown?.(); }}
     onPressUp={() => { pressed.set(false); own.onPressUp?.(); }}>
-    <Fill pressed={pressed()} />{own.children}
+    <Fill pressed={pressed()} hovered={hovered() && !props.disabled} />{own.children}
   </Button>;
 }

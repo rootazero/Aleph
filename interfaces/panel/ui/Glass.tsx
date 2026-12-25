@@ -1,5 +1,6 @@
-import { platform, shadersAvailable, signal } from "nsh";
-import { glassBackend } from "../../../packages/nsh-liquid-glass/index";
+import { platform, signal } from "nsh";
+import { PanelModel } from "aleph/panel";
+import { glassBackend, glassShadersAvailable } from "../../../packages/nsh-liquid-glass/index";
 import { paneMaterial } from "../shell/prefs";
 import { bandWorkspace } from "./titleBandModel";
 
@@ -10,7 +11,8 @@ export function desktopMaterials(): boolean {
 }
 
 export function desktopMaterialAvailable(): boolean {
-  return desktopMaterials() && glassBackend(platform.os, true, shadersAvailable()) !== "solid";
+  if (platform.os === "linux" && PanelModel.backdropBlocked()) return false;
+  return desktopMaterials() && glassBackend(platform.os, true, glassShadersAvailable()) !== "solid";
 }
 
 export function desktopGlass(): boolean {
@@ -20,7 +22,7 @@ export function desktopGlass(): boolean {
 // GTK's scroll redraw alone does not invalidate an overlaid shader.
 const scrollOffset = signal(0);
 export function updateGlassBackdrop(y: number) {
-  if (platform.os === "linux") scrollOffset.set(y);
+  if (platform.os === "linux") scrollOffset.set(Math.round(y));
 }
 export const glassOptions = {
   get backdropVersion() { return scrollOffset(); },

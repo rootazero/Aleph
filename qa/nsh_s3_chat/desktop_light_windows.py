@@ -12,7 +12,7 @@ import tempfile
 import time
 import uuid
 
-from desktop_light_fixture import chat_label, save, seed_scene
+from desktop_light_fixture import appearance_record, chat_label, save, seed_scene
 from run import s2
 
 
@@ -28,7 +28,7 @@ def wait_for(child, probe, timeout):
     raise TimeoutError(f'Timed out waiting for {probe.__name__}')
 
 
-def sample(gateway, child, server, shell, scene, out):
+def sample(gateway, child, server, shell, scene, out, exercise=None):
     from PIL import ImageGrab
     from pywinauto import Desktop
     import win32api
@@ -135,9 +135,11 @@ def sample(gateway, child, server, shell, scene, out):
             print(json.dumps(row), file=log, flush=True)
             time.sleep(0.12)
     snapshot('after.json')
+    if exercise:
+        exercise(child.pid, window, snapshot, bounds)
 
 
-def capture_raw(server, shell, out, scene, theme):
+def capture_raw(server, shell, out, scene, theme, *, exercise=None, translucency=None):
     if sys.platform != 'win32' or shell.name != 'aleph-nsh-shell.exe' or server.name != 'aleph-server.exe':
         raise ValueError('Expected Windows with aleph-nsh-shell.exe and aleph-server.exe')
     import win32ts
@@ -153,12 +155,12 @@ def capture_raw(server, shell, out, scene, theme):
     if not previous:
         raise OSError('Unable to select per-monitor DPI coordinates')
     try:
-        run_isolated(server, shell, scene, theme, out, digests)
+        run_isolated(server, shell, scene, theme, out, digests, exercise=exercise, translucency=translucency)
     finally:
         active(wintypes.HANDLE(previous))
 
 
-def run_isolated(server, shell, scene, theme, out, digests):
+def run_isolated(server, shell, scene, theme, out, digests, *, exercise=None, translucency=None):
     import win32api
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
@@ -178,8 +180,7 @@ def run_isolated(server, shell, scene, theme, out, digests):
         seed_scene(profile, scene)
         appearance = profile / 'appearance/desktop.json'
         appearance.parent.mkdir()
-        save(appearance, dict(version=1, revision=1, themeRevision=1, scheme=theme,
-                              size=dict(kind='scale', value='default')))
+        save(appearance, appearance_record(scene, theme, translucency))
         pipe = r'\\.\pipe\winqa-' + uuid.uuid4().hex
         env = {k: v for k, v in os.environ.items() if not k.startswith('ALEPH_')}
         env.update(ALEPH_HOME=str(profile), USERPROFILE=str(home), HOME=str(home), APPDATA=str(home / 'roaming'),
@@ -206,7 +207,7 @@ def run_isolated(server, shell, scene, theme, out, digests):
                                      stdout=log, stderr=subprocess.STDOUT)
             try:
                 check_windows_image(ctypes.WinDLL('kernel32', use_last_error=True), child, digests[str(shell)])
-                sample(gateway, child, server, shell, scene, out)
+                sample(gateway, child, server, shell, scene, out, exercise)
                 shutil.copyfile(appearance, out / 'appearance.json')
             finally:
                 s2.stop(child)

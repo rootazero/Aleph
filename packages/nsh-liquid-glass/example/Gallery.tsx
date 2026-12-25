@@ -1,9 +1,9 @@
 import {
   colorScheme, keyboardFrame, platform, reduceMotion, safeArea, Scroll, type ScrollRef, setColorScheme,
-  shadersAvailable, signal, Text, View,
+  signal, Text, View,
 } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
-import { glassBackend, GlassButton, GlassGroup, GlassSurface } from "../index";
+import { glassBackend, glassShadersAvailable, GlassButton, GlassGroup, GlassSurface } from "../index";
 
 const modes = ["Frosted", "Clear", "Solid"] as const;
 const scenes = ["Gallery", "Lens", "Bare"] as const;
@@ -34,7 +34,7 @@ export function Gallery() {
     get glassVariant() { return mode() === 1 ? "clear" as const : "frosted" as const; },
     get fallbackColor() { return bg(); },
   };
-  const status = () => glassBackend(platform.os, modes[mode()] !== "Solid" && scene() !== 2, shadersAvailable(), platform.version);
+  const status = () => glassBackend(platform.os, modes[mode()] !== "Solid" && scene() !== 2, glassShadersAvailable(), platform.version);
   const top = () => safeArea().top + 10;
   const bottom = () => Math.max(safeArea().bottom, keyboardFrame().height) + 12;
   // Keep the same stripes and scroll offset for bare, single and grouped captures.

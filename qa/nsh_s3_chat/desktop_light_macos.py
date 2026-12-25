@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 from motion_video import capture_gaps
-from desktop_light_fixture import chat_label, save, seed_scene
+from desktop_light_fixture import appearance_record, chat_label, save, seed_scene
 from run import native_press, s2
 
 
@@ -179,15 +179,6 @@ def capture_signals():
     finally:
         signal.signal(signal.SIGTERM, previous)
         check_cancelled()
-
-
-def appearance_record(scene, theme, translucency):
-    # The scene's numeric font_scale is a geometry multiplier, not a Rust FontScale.
-    preferences = dict(version=1, revision=1, themeRevision=1, scheme=theme,
-                       size=dict(kind='scale', value=scene.get('text_size', 'default')))
-    if translucency is not None:
-        preferences['translucency'] = translucency
-    return preferences
 
 
 def capture(server, shell, out, scene, theme, *, exercise=None, translucency=None):

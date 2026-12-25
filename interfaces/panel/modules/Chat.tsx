@@ -2746,7 +2746,10 @@ export function Chat(props: {
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
   const sharedButton = floatingToolClass("composer");
-  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} reducedMotion={reduceMotion()} state={voiceIconState()} />;
+  // On GTK, spinning over the sampled composer invalidates the backdrop
+  // even when nothing is happening. Keep the busy indicator animated.
+  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} state={voiceIconState()}
+    reducedMotion={reduceMotion() || (platform.os === "linux" && glass() && voiceIconState() === "idle")} />;
   const voiceTrigger = composerTrigger();
   // Keep the live voice session mounted while its trigger doubles as the run's stop control.
   const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
@@ -3337,7 +3340,7 @@ export function Chat(props: {
               accessibilityLabel={props.t("chat.panel.message")}
               autoFocus
               appearance={wideComposer() ? "plain" : undefined}
-              class={sharedAction() ? "placeholder:text-foreground/75" : fullTranscript() ? "" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
+              class={fullTranscript() ? "placeholder:text-foreground/75" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
             />
           )}
           actions={<If when={fullTranscript()} else={

@@ -3304,6 +3304,15 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`selector gl
   expect(app.value("label:Message")).toBe("f");
 });
 
+test("GTK blocks unsafe backdrop readback before mounting a glass surface", async () => {
+  const app = await openChat(chatGateway().handlers, {
+    platform: "linux", width: 1200, height: 815,
+    modules: { "aleph/panel": { "PanelModel.backdropBlocked": true } },
+  });
+  expect(app.count("id:chat-glass-input")).toBe(0);
+  expect(app.count("label:Attach files")).toBe(1);
+});
+
 for (const platform of ["macos", "linux", "windows"] as const) test(`floating chat uses independent glass tools on ${platform}`, async () => {
   const app = await openChat(chatGateway().handlers, { platform, width: 1200, height: 815 });
   expect(app.count("id:chat-glass-input")).toBe(1);
@@ -23911,7 +23920,7 @@ test("desktop composer retries only the locally submitted settled run and keeps 
   expect(app.shows("draft.txt")).toBe(true);
 });
 
-test("desktop composer opens existing voice controls without taking the chat draft", async () => {
+test("standard desktop composer opens existing voice controls without taking the chat draft", async () => {
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([]), voice_available: true }),
     "voice.status": () => ({ enabled: true, state: "Ready" }),
@@ -23922,7 +23931,7 @@ test("desktop composer opens existing voice controls without taking the chat dra
     "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
     "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
   };
-  const app = await openChat(voiceHandlers, { platform: "linux" });
+  const app = await openChat(voiceHandlers, { platform: "linux", storage: solidDesktop() });
   await app.type("label:Message", "Keep this draft");
   await app.press("label:Voice conversation");
   await app.waitFor("label:Start voice conversation");

@@ -38,52 +38,8 @@ def compare(raw, lens, scale):
 
 
 def steps():
-    # Run in a copied gallery. Allow slow software compositors to finish.
-    print("""import { open, test } from "nsh/test";
-test("glass capture", async () => {
-const app = await open("./App.tsx")
-const snap = async name => { await app.wait(280); await app.screenshot(name + ".png"); }
-const press = async id => app.press("id:" + id)
-const log = data => console.log("GLASS " + JSON.stringify(data))
-log({lens:app.layout("id:lens"),gallery:app.layout("id:gallery"),tree:app.accessibility()})
-const distances = [17,29,41,53,26,34,12,19,32,15,28,43,16,22,39]
-const sweep = async label => { await snap(label+0); for(let i=0;i<distances.length;++i) { await app.scroll("id:bands", distances[i]); await snap(label+(i+1)); } }
-await snap("start")
-await sweep("lens")
-await app.wait(1100)
-await snap("idle")
-if (app.enabled("id:motion")) await press("motion")
-await press("top")
-await press("scene")
-await press("scene")
-await sweep("bare")
-await press("scene")
-await press("top")
-await press("count")
-if (!app.shows("Count 1") || app.enabled("id:disabled")) throw Error("disabled or count")
-await press("reset")
-await app.hover("id:lake")
-if (!app.accessibility("id:hill").selected) throw Error("selected")
-await snap("hover")
-await press("lake")
-const delays = []
-for (let i=0;i<5;++i) { const t=Date.now(); await press("menu"); await app.waitFor("id:close"); delays.push(Date.now()-t); if(!i) await snap("menu"); await press("close"); }
-await app.type("id:editor","Jade")
-await press("tone")
-await snap("dark")
-await press("tone")
-await press("material")
-await snap("clear")
-await press("material")
-await snap("solid")
-await press("material")
-if (app.count("id:editor") !== 1 || app.value("id:editor") !== "Jade") throw Error("draft")
-await press("bottom")
-await snap("end")
-await press("top")
-await snap("restored")
-log({interactions:true,popup_ms:delays,route:app.texts("id:route")})
-}, 150000);""")
+    fixture = Path(__file__).resolve().parents[2] / "packages/nsh-liquid-glass/example/Capture.fixture.tsx"
+    print(fixture.read_text(encoding="utf-8"), end="")
 
 
 def measure(folder, platform):
@@ -94,8 +50,23 @@ def measure(folder, platform):
     rect = records[0]["lens"]
     width = records[0]["gallery"]["width"]
 
+    # The report packs sixteen full-size frames in each lossless 4x4 sheet.
+    sheets = {}
     def image(name):
-        with Image.open(folder / (name + ".png")) as im:
+        path = folder / (name + ".png")
+        if path.is_file():
+            with Image.open(path) as im:
+                return np.asarray(im.convert("RGB"), dtype=float)
+        kind = name.rstrip("0123456789")
+        if kind in ("bare", "lens") and kind != name:
+            if kind not in sheets:
+                with Image.open(folder / (kind + ".webp")) as im:
+                    sheets[kind] = im.convert("RGB")
+            sheet = sheets[kind]
+            w, h = sheet.width // 4, sheet.height // 4
+            row, col = divmod(int(name[len(kind):]), 4)
+            return np.asarray(sheet.crop((col*w, row*h, (col+1)*w, (row+1)*h)), dtype=float)
+        with Image.open(folder / (name + ".webp")) as im:
             return np.asarray(im.convert("RGB"), dtype=float)
 
     first = image("lens0")
@@ -118,6 +89,14 @@ def measure(folder, platform):
                    for i in range(16))
     if mismatch > 2:
         raise ValueError(f"Unmatched scroll positions (MAE {mismatch:.2f})")
+    button = records[0]["count"]
+    inset = round(7 * scale)
+    def face(name):
+        x, y, w, h = (round(button[k] * scale) for k in ("x", "y", "width", "height"))
+        return image(name)[y+inset:y+h-inset, x+inset:x+w-inset]
+    result["hover_mae"] = round(float(np.abs(face("button") - face("feedback")).mean()), 2)
+    if platform in ("windows", "linux") and result["hover_mae"] < 6:
+        raise ValueError(f"Button hover is obscured (MAE {result['hover_mae']})")
     result["outside_mae"] = round(mismatch, 3)
     result["idle_mae"] = round(float(np.abs(image("lens15") - image("idle")).mean()), 4)
     result.update(platform=platform, scale=scale, rect=rect, **records[-1])
@@ -134,6 +113,9 @@ if __name__ == "__main__":
     if args.steps:
         steps()
     elif args.folder and args.platform:
-        print(json.dumps(measure(args.folder, args.platform), indent=2))
+        result = measure(args.folder, args.platform)
+        print(json.dumps(result, indent=2))
+        if not result["refracted"]:
+            raise SystemExit("Refraction was not demonstrated")
     else:
         parser.error("Use --steps or --folder PATH --platform OS")

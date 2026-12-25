@@ -3,6 +3,101 @@ import unittest
 import numpy as np
 
 
+class DesktopInput(unittest.TestCase):
+    def test_reject_host_with_stale_panel_despite_matching_filename(self):
+        import tempfile
+        from pathlib import Path
+        from glass_desktop import verify_embedded_panel
+        with tempfile.TemporaryDirectory() as tmp:
+            exe, bundle = Path(tmp) / 'shell', Path(tmp) / 'bundle.js'
+            exe.write_bytes(b'host\x00previous\x00tail')
+            bundle.write_bytes(b'current')
+            with self.assertRaises(ValueError):
+                verify_embedded_panel(exe, bundle)
+            bundle.write_bytes(b'previous')
+            self.assertTrue(verify_embedded_panel(exe, bundle))
+            bundle.write_bytes(b'')
+            with self.assertRaises(ValueError):
+                verify_embedded_panel(exe, bundle)
+
+    def test_load_probe_uses_only_process_samples_inside_each_interval(self):
+        from glass_load import interval
+        samples = [(0, 0, 500), (100, 10, 35), (150, 15, 40), (200, 30, 30), (300, 50, 200)]
+        self.assertEqual(interval(samples, 100, 200), dict(cpu_pct=20.0, peak_mib=40))
+        with self.assertRaises(ValueError):
+            interval(samples, 90, 105)
+
+    def test_desktop_material_fixture_preserves_legacy_default(self):
+        from desktop_light_fixture import appearance_record
+        self.assertNotIn('translucency', appearance_record({}, 'light', None))
+        for material in ('frosted', 'solid', 'clear'):
+            self.assertEqual(appearance_record({}, 'dark', material)['translucency'], material)
+
+    def test_windows_capture_forwards_the_requested_material(self):
+        import ctypes
+        import sys
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import desktop_light_windows as host
+
+        session, windows = Mock(), Mock()
+        windows.user32.SetThreadDpiAwarenessContext.return_value = 1
+        session.ProcessIdToSessionId.return_value = session.WTSGetActiveConsoleSessionId.return_value = 1
+        with patch.dict(sys.modules, win32ts=session), patch.object(ctypes, 'windll', windows, create=True), \
+             patch.object(host.s2, 'sha256'), patch.object(host, 'save'), patch.object(host, 'run_isolated') as run, \
+             patch.object(sys, 'platform', 'win32'):
+            host.capture_raw(Path('aleph-server.exe'), Path('aleph-nsh-shell.exe'), Path('out'), {},
+                             'light', translucency='clear')
+        self.assertEqual(run.call_args.kwargs.get('translucency'), 'clear')
+
+    def test_editor_disambiguation_and_bounds(self):
+        from glass_desktop import editor_rect
+        rows = [dict(role="text", name="消息", extents=[12, 615, 240, 24])]
+        self.assertEqual(editor_rect(rows, 880, 660), (12, 615, 240, 24))
+        for invalid in ([], rows * 2, [dict(rows[0], extents=[5, 651, 200, 24])]):
+            with self.assertRaises(ValueError):
+                editor_rect(invalid, 880, 660)
+
+    def test_host_must_really_switch_to_one_shared_action(self):
+        from glass_desktop import floating_action
+        voice = dict(role="button", name="语音对话", extents=[1056, 742, 36, 36])
+        send = dict(voice, role="Button", name="发送")
+        self.assertTrue(floating_action([voice], [send]))
+        self.assertFalse(floating_action([voice, send], [send]))
+        self.assertFalse(floating_action([voice], [voice, send]))
+        self.assertFalse(floating_action([voice], [dict(send, extents=[1050, 742, 36, 36])]))
+
+    def test_idle_cpu_uses_elapsed_wall_time_and_preserves_missed_inputs(self):
+        from glass_desktop import summarize
+        stages = [dict(stage=f'idle-{s}', ms=t, cpu_ms=c, rss_mib=m)
+                  for s, t, c, m in [('start', 20, 90, 50), ('end', 5020, 590, 40)]]
+        data = summarize([dict(resources=stages, key_ms=[2, None, 22], scroll_ms=[], popup_ms=[])])
+        self.assertEqual(data['idle_pct'], [10])
+        self.assertEqual(data['peak_mib'], [50])
+        self.assertEqual(data['key_ms'], dict(p50=12, p95=21, count=2, missing=1))
+        self.assertIsNone(data['scroll_ms']['p95'])
+
+    def test_toolbar_edge_on_uniform_background_excludes_icon_and_text(self):
+        from glass_desktop import edge_delta
+        control = np.full((40, 60), 254, dtype=float)
+        control[12:28, 9:44] = 0
+        self.assertEqual(edge_delta(control, (0, 4, 60, 32)), 0)
+        control[[5, 34], :] = 223
+        self.assertEqual(edge_delta(control, (0, 4, 60, 32)), 31)
+        control[34, :] = 254
+        self.assertEqual(edge_delta(control, (0, 4, 60, 32)), 0)
+
+    def test_response_excludes_small_caret_changes(self):
+        from PIL import Image
+        from glass_desktop import changed
+        blank = Image.new("RGB", (100, 60), "white")
+        cursor = blank.copy()
+        cursor.paste("black", (6, 12, 7, 36))
+        self.assertFalse(changed(blank, cursor, 40))
+        cursor.paste("black", (9, 13, 15, 28))
+        self.assertTrue(changed(blank, cursor, 40))
+
+
 class Refraction(unittest.TestCase):
     def setUp(self):
         self.raw = np.random.default_rng(8).integers(0, 255, (5, 96, 3)).astype(float)
