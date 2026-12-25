@@ -1948,14 +1948,13 @@ mod tests {
     async fn workspace_evidence_queue_settles_ambiguous_survivors_once() {
         let tmp = tempfile::tempdir().unwrap();
         let _guard = arm(tmp.path());
-        let key = crate::routing::session_key::SessionKey::main("workspace-queue").to_key_string();
-        for (id, evidence) in [
-            ("legacy", None),
-            (
-                "unverified",
-                Some(crate::session::events::WorkspaceEvidence::Unverified),
-            ),
-        ] {
+        let session = crate::routing::session_key::SessionKey::main("workspace-queue");
+        let key = session.to_key_string();
+        let ids = ["workspace-queue-legacy", "workspace-queue-unverified"];
+        for (id, evidence) in ids.into_iter().zip([
+            None,
+            Some(crate::session::events::WorkspaceEvidence::Unverified),
+        ]) {
             let mut queued = payload(id);
             queued.lane_key = key.clone();
             queued.addressed_session_key = key.clone();
@@ -1968,18 +1967,20 @@ mod tests {
         let adapter: std::sync::Arc<dyn crate::gateway::execution_adapter::ExecutionAdapter> =
             std::sync::Arc::new(RecordingAdapter { ran: ran.clone() });
         let bus = std::sync::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+        // Other writers can enqueue into the process-wide journal while this test holds TEST_LOCK.
+        let select = |candidate: &crate::routing::session_key::SessionKey| candidate == &session;
         assert_eq!(
             reinject_survivors(
                 adapter.clone(),
                 registry.clone(),
                 bus.clone(),
                 Default::default(),
-                &|_| true
+                &select
             )
             .await,
             0
         );
-        let first: Vec<_> = ["legacy", "unverified"]
+        let first: Vec<_> = ids
             .into_iter()
             .map(|id| {
                 let bytes = std::fs::read(entry_dir(tmp.path(), id).join("state.json")).unwrap();
@@ -1989,12 +1990,12 @@ mod tests {
                 bytes
             })
             .collect();
-        assert!(survivors().is_empty());
+        assert!(!survivors().iter().any(|p| ids.contains(&p.run_id.as_str())));
         assert_eq!(
-            reinject_survivors(adapter, registry, bus, Default::default(), &|_| true).await,
+            reinject_survivors(adapter, registry, bus, Default::default(), &select).await,
             0
         );
-        for (id, before) in ["legacy", "unverified"].into_iter().zip(first) {
+        for (id, before) in ids.into_iter().zip(first) {
             assert_eq!(
                 std::fs::read(entry_dir(tmp.path(), id).join("state.json")).unwrap(),
                 before
