@@ -3173,6 +3173,8 @@ mod lifecycle_guards {
             let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
                 .arg("worktree_lifecycle_guards_live_process_blocks_recovery_until_crash")
                 .env(CHILD_DB, &f.db)
+                // Keep the killed child's incomplete libtest output out of the parent log.
+                .stdout(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
