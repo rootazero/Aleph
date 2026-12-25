@@ -27,7 +27,7 @@
 
 ---
 
-### 任务 1　提供可单独运行的组件包
+### Task 1　提供可单独运行的组件包
 
 **文件**　新建 `packages/nsh-liquid-glass/index.tsx`、`packages/nsh-liquid-glass/example/{nsh.json,App.tsx,App.test.tsx}`、`packages/nsh-liquid-glass/README.md` 和 `scripts/check_nsh_glass.py`。依照 NSH CLI 的实际解析规则选择本地模块或 TSX 入口。避免为纯视图新增 Rust 桥。
 
@@ -48,7 +48,7 @@ test("motion and material policy", () => {
 - [ ] 在同一测试文件添加 `independent controls retain semantics`，点击后断言 `expect(app.shows("Count 1")).toBe(true)`、`expect(app.enabled("id:disabled")).toBe(false)` 和 `expect(app.count("id:count")).toBe(1)`。
 - [ ] `python3 scripts/check_nsh_glass.py` 在 `target/` 内临时复制整个包，检查所有导入只指向本包或 NSH，运行 `nsh check`、`nsh test` 和 `nsh build`。任何失败返回非零状态。用 `nsh run packages/nsh-liquid-glass/example` 实测窗口缩放、滚动、禁用和点击。通过后按上述路径提交。
 
-### 任务 2　清理像素伙伴并保留已有偏好
+### Task 2　清理像素伙伴并保留已有偏好
 
 **文件**　`interfaces/panel/` 下的 `modules/Chat.tsx`、`modules/chat/PixelCompanion.tsx`、`shell/{Shell.tsx,SettingsAppearance.tsx,prefs.ts,appearance.ts}`、`src/lib.rs`、`web/host.js`、`App.test.tsx`、`shared/ui_logic/src/prefs/{appearance,config,mod}.rs`、`locales/{en,zh-Hans}/settings.json`、`qa/nsh_s2_shell/plain_loopback.cjs` 及对应生成物。
 
@@ -59,7 +59,7 @@ test("motion and material policy", () => {
 - [ ] 移除专属视图、偏好、旧导入和翻译，保留其他本地设置。用 `node tools/i18n/generate.mjs` 及仓库 Web 生成流程同步生成文件。将浏览器用例改为验证旧配置读入、其他外观项目变更后重载，以及像素伙伴始终缺席。
 - [ ] 运行 `cargo test --locked -p shared-ui-logic prefs`、相关 NSH 过滤测试、`node --test interfaces/panel/web/host.test.mjs`。均通过后按本节路径提交。
 
-### 任务 3　接入聊天浮动工具和成对的顶部控件
+### Task 3　接入聊天浮动工具和成对的顶部控件
 
 **文件**　新增 `interfaces/panel/ui/Glass.tsx`，修改同目录 `index.ts`、`Button.tsx`、`GrowingComposer.tsx`、`TitleBand.tsx` 及 `interfaces/panel/modules/{Chat.tsx,chat/ComposerPopover.tsx}`、`interfaces/panel/shell/{Shell.tsx,prefs.ts,ChatSidebar.tsx,WorkspacePane.tsx}`。测试放在 `interfaces/panel/App.test.tsx` 与 `interfaces/panel/ui/TitleBand.test.tsx`、`TitleBand.fixture.tsx`。
 
@@ -70,7 +70,7 @@ test("motion and material policy", () => {
 - [ ] 将原生浮动工具、输入框和顶部两端接到同一策略。保持现有输入节点，移除原生路径的重底色和大面积下渐隐，保护末端留白、测量与可拖动区域。工作区和通知保持独立焦点，禁用与隐藏不留空层。仅清理没有其他调用方的旧代码。
 - [ ] 重跑过滤测试、`cargo test --locked -p aleph-panel-ui --test style_guard`、`just panel-tsx-bundle`、`cargo test --locked -p aleph-nsh-shell --features tsx-panel`。按本节路径提交。
 
-### 任务 4　实测对照、独立复验和文档
+### Task 4　实测对照、独立复验和文档
 
 **文件**　复用 `qa/nsh_s3_chat/desktop_light.py`、`desktop_light_macos.py`。在 `qa/nsh_s3_chat/` 新增 `glass_macos.py` 与 `test_glass_macos.py`，记录 `docs/superpowers/runs/2026-12-25-nsh-liquid-glass.md`，更新 `docs/reference/{DESKTOP_SHELL,FEATURE_LOCATOR,DEVELOPMENT}.md`。
 
