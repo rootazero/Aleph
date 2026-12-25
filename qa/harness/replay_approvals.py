@@ -72,7 +72,8 @@ def _write_receipt_matches_disk(state, call, path):
               and not receipt.get("skipped") and not receipt.get("unchanged")]
     state["effect_count"] = len(writes)
     return (len(results) == len(writes) == 1 and results[0]["tool_use_id"] == call
-            and writes[0].get("path") == str(path) and writes[0].get("bytes_written") == len(CONTENT.encode()))
+            and not path.is_symlink() and writes[0].get("path") == str(path.parent.resolve(strict=True) / path.name)
+            and writes[0].get("bytes_written") == len(CONTENT.encode()))
 
 
 def _no_write_output(value, name):

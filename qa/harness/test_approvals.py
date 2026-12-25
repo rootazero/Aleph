@@ -52,9 +52,33 @@ class ApprovalTests(unittest.TestCase):
         history["messages"].append(row)
         self.assertFalse(approvals._single_write(history, "r", "a"))
 
+    def test_receipt_uses_canonical_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            real, alias, other = root / "actual", root / "aliasx", root / "other"
+            real.mkdir()
+            other.mkdir()
+            alias.symlink_to(real, target_is_directory=True)
+            name = "probe.txt"
+            for directory in (real, other):
+                (directory / name).write_bytes(approvals.CONTENT.encode())
+
+            def matches(path, reported):
+                receipt = dict(success=True, path=str(reported), bytes_written=path.stat().st_size)
+                result = dict(tool_use_id=approvals.RETRY, content=json.dumps(receipt))
+                return approvals._write_receipt_matches_disk({"approval_results": [result]}, approvals.RETRY, path)
+
+            self.assertTrue(matches(alias / name, real / name))
+            self.assertFalse(matches(alias / name, other / name))
+            self.assertFalse(matches(alias / name, alias / name))
+            (real / name).unlink()
+            (real / name).symlink_to(other / name)
+            self.assertFalse(matches(alias / name, real / name))
+            self.assertFalse(matches(alias / name, other / name))
+
     def test_single_disk_file_does_not_hide_duplicate_or_skipped_receipts(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "probe.txt"
+            path = Path(folder).resolve() / "probe.txt"
             path.write_bytes(approvals.CONTENT.encode())
             receipt = dict(success=True, path=str(path), bytes_written=path.stat().st_size)
             for case, flags, copies, expected, count in (
@@ -101,7 +125,7 @@ class ApprovalTests(unittest.TestCase):
                 def approve(*args):
                     path = root / state["approval_name"]
                     path.write_text(approvals.CONTENT)
-                    receipt = dict(success=True, path=str(path), bytes_written=path.stat().st_size)
+                    receipt = dict(success=True, path=str(path.resolve()), bytes_written=path.stat().st_size)
                     state["approval_results"] = [dict(tool_use_id=approvals.FIRST, content=json.dumps(receipt))]
                     return {"ok": True}
 
