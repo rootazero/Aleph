@@ -52,8 +52,8 @@ Initialize both pinned submodules before building a new worktree. They supply em
 
 ## 工具链与版本
 
-- **MSRV = 1.99**：工具链与依赖全面升级后，工作区统一采用 Rust 1.99 作为支持基线，在 `Cargo.toml` 的 `[workspace.package]` 与 `[package]` 两处 `rust-version` 声明，Panel 继承工作区声明；根 `rust-toolchain.toml` 钉住已验证的 patch release `1.99.1`，同时安装 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。本地与 CI 自动使用同一工具链，无需 `rustup default` 或 `cargo +<ver>`。抬高 MSRV 时同步更新声明与中英文 README。
-  The workspace supports Rust 1.99 and pins the tested Rust 1.99.1 toolchain, including rustfmt, clippy, and the WASM target. Keep the workspace/core MSRV declarations and both READMEs in sync; the Panel inherits the workspace baseline.
+- 根目录的 `rust-toolchain.toml` 将本地和 CI 的构建工具链固定为 **Rust 1.101.0**，同时安装 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。`Cargo.toml` 在 `[workspace.package]` 和 `[package]` 中声明最低支持的 Rust 版本（MSRV）为 `1.99`，Panel 继承工作区声明。变更构建版本时同步更新中英文 README。
+  Local builds and CI use Rust 1.101.0 from `rust-toolchain.toml`, including rustfmt, Clippy, and the WASM target. The workspace and core declare Rust 1.99 as the minimum supported version. The Panel inherits this baseline. Keep both READMEs in sync with the build toolchain.
 - **Protobuf 编译器**：通信库构建需要 `protoc`，应在 `PATH` 中可用或由 `PROTOC` 指定；先用 `protoc --version` 验证。Arch 安装 `protobuf`，Ubuntu/Debian 安装 `protobuf-compiler`，macOS 安装 Homebrew 的 `protobuf`，Windows 安装 `protoc`（与 CI 配置一致）。
   Channel-library builds require protoc on PATH or through the PROTOC environment variable. Use the distribution's protobuf compiler package; CI already installs it on all three platforms.
 - **WASM 工具配套**：`wasm-bindgen-cli` 必须与 `Cargo.lock` 中的 `wasm-bindgen` 库版本一致；升级库时同步更新 CLI，再执行 `just wasm`。

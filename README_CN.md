@@ -83,7 +83,7 @@ Windows 的 Desktop IPC 已有[同账户命名管道的验证记录](docs/superp
 
 ## 从源码构建
 
-仓库[固定使用 Rust 1.99.1](rust-toolchain.toml)，包含 `wasm32-unknown-unknown` 目标。准备 [just](https://github.com/casey/just)、[NSH CLI 0.10.0](https://github.com/longbridge/nsh)、Bash、Python 3 和支持 WebAssembly 的 Clang。面板测试用到 Node.js，macOS 原生桥需要 Swift。各平台的系统依赖及工具链安装步骤见 [CI 配置](.github/workflows/aleph-core-ci.yml)。
+仓库[固定使用 Rust 1.101.0](rust-toolchain.toml)，包含 `wasm32-unknown-unknown` 目标。准备 [just](https://github.com/casey/just)、[NSH CLI 0.11.0](https://github.com/longbridge/nsh)、Bash、Python 3 和支持 WebAssembly 的 Clang。面板测试用到 Node.js，macOS 原生桥需要 Swift。各平台的系统依赖及工具链安装步骤见 [CI 配置](.github/workflows/aleph-core-ci.yml)。
 
 ```bash
 git clone --recurse-submodules https://github.com/rootazero/Aleph.git

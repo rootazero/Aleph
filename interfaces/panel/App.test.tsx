@@ -7678,9 +7678,8 @@ test("Skills reconciles changes on the current connection", async () => {
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   writing.resolve({ skill: { ...skill, scope: "standalone" } });
   await change;
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(rpcCalls(app, "skills.status")).toBe(2);
-  expect(app.shows("Scope: standalone")).toBe(true);
+  await app.waitFor("Scope: standalone");
+  await app.waitUntil(() => rpcCalls(app, "skills.status") === 2);
   finishRead({ skills: [{ ...skill, scope: "tool" }], catalog: "ready" });
   await app.waitFor("Scope: tool");
   await app.waitFor("Loading skill status…", { state: "gone" });
@@ -14702,7 +14701,7 @@ test("desktop light delivery option order thinking_picker shows session options 
   }
   let retry;
   try {
-    await waitForView("outcome history reload", () => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
+    await app.waitUntil(() => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
     await app.waitUntil(() => app.enabled("Send"));
     expect([app.shows("Mode · Chat"), app.shows("Execution permissions · Auto")]).toEqual([true, true]);
     retry = app.press("Send");
@@ -15547,10 +15546,12 @@ test("inline filter searches Chat across agents and preserves the selected conve
   expect(app.value(filter)).toBe("校准");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   expect(app.shows("label:Open chat Shared title")).toBe(false);
+  // Enter commits the marked text without submitting the filter.
   await app.keyboard.press("enter");
   expect(rpcCalls(app, "chat.history")).toBe(0);
-  await app.compose(filter, "");
-  await app.type(filter, "中文");
+  expect(app.value(filter)).toBe("校准zhongwen");
+  await app.clear(filter);
+  await app.type(filter, "校准中文");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   await app.clear(filter);
   await app.type(filter, " SHARED ");
@@ -22091,6 +22092,33 @@ test("action_parity rejected disconnect preserves the command", async () => {
   expect(rpcCalls(app, "chat.abort")).toBe(0);
 });
 
+test("action_parity /quit protects another conversation's draft", async () => {
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta notes", message_count: 2 },
+    ], count: 2 }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, active_run: null,
+        messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+    },
+  });
+  const hostHandlers = { ...handlers, "aleph.disconnect": () => null };
+  const app = await openChat(hostHandlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Open chat Beta notes");
+  await app.waitFor("Beta answer");
+  await app.type("label:Message", "/quit");
+  await app.press("Send");
+  await app.waitFor("Save or clear drafts before disconnecting.");
+  expect(app.host.calls().filter(call => call.name === "aleph.disconnect")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("/quit");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Earlier answer");
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
 for (const word of ["quit", "q", "exit"]) test(`action_parity /${word} disconnects only the local client`, async () => {
   const handlers = { ...chatGateway().handlers, "aleph.disconnect": () => null };
   const app = await openChat(handlers);
@@ -23445,9 +23473,9 @@ test("desktop Chat creates a roster team from the sidebar and reuses the key aft
   expect(first).toEqual(second);
   expect(rpcParams(app, "teams.chat.history")[0]).toMatchObject({ team_id: "review-team" });
   await app.press("label:Hide sidebar");
-  expect(app.shows("id:desktop-chat-sidebar")).toBe(false);
+  await app.waitFor("id:desktop-chat-sidebar", { state: "gone" });
   await app.press("label:Show sidebar");
-  expect(app.shows("id:desktop-chat-sidebar")).toBe(true);
+  await app.waitFor("id:desktop-chat-sidebar");
 });
 
 test("desktop composer force insert keeps the draft on a stale target", async () => {

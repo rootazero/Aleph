@@ -1,7 +1,8 @@
-# Aleph 的 NSH Linux 回补 / Aleph's NSH Linux backport
+# Aleph 的 NSH Linux 补丁
 
-来源 / Source: `nsh-platform-linux` `0.8.0`, crates.io SHA-256 `d658a379dfa454bc599a261cc84dd3ee6f3df9f4c8c1efc5c79c55cff1899d45`, [`v0.8.0`](https://github.com/longbridge/nsh/tree/v0.8.0/crates/nsh-platform-linux).
+基于 [nsh-platform-linux 0.11.0](https://crates.io/crates/nsh-platform-linux/0.11.0)，发布包 SHA-256 为 `6dab20d8031ca495521818935f4657e7b1c5e681332c4c363a30a866a0880a9c`。嵌入式 AppView 的 `src/app.rs` 已使用官方实现。
 
-`src/app.rs` 将 [NSH #3528](https://github.com/longbridge/nsh/pull/3528) 的 inline root 修复应用于 Linux 嵌入式 AppView。0.7.2 发布版的 GTK 探针产生两个窗口，加入修复后同一 bundle 只产生一个窗口，host callback 在两次运行中都成功。 / This Linux adaptation applies the inline-root fix to embedded AppViews. On 0.7.2 the same JS bundle called its host in both runs, with two published-build windows and one patched-build window.
+- [窗口按钮](src/window.rs)将隐藏标题栏中的 GTK WindowControls 设为从左至右，保证按钮位置跟随系统的 `gtk-decoration-layout`。回归测试为 `hidden_header_follows_system_layout`。
+- [单行输入](src/text_input.rs)在没有修饰键和输入法预编辑时上报 `ArrowDown`。[列表过滤框](../../interfaces/panel/shell/ListFilter.tsx)由此将焦点交给首条结果。多行编辑和输入法选词保留原行为。
 
-升级到包含 Linux 修复的 NSH 正式版本并复验嵌入后，移除 Cargo patch 和这一份源码。 / Remove the override and this directory when a released NSH version includes the Linux fix and passes the embedding check.
+升级时与官方发布包的 `src` 逐文件比较。在 GTK 桌面验证系统按钮左右切换、搜索框方向键与中文选词。上游覆盖后移除对应差异。全部通过后，同步删除根清单和 [桌面配置](../../desktop/nsh-shell/.cargo/config.toml) 的 Linux 覆盖及此目录。

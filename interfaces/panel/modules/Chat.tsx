@@ -2318,6 +2318,8 @@ export function Chat(props: {
           quit: async () => {
             if (!sdk.quitClient) throw new MessageError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
             draft.set("");
+            // The shell checks the retained drafts before the reactive effect can run.
+            rememberComposer(session);
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
               throw failure;

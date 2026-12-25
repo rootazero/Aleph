@@ -667,10 +667,7 @@ impl Updates {
             Some(Notice::Current) => notify(
                 update::NOTIFICATION,
                 aleph_i18n::native::up_to_date(crate::host_locale()),
-                aleph_i18n::native::version(
-                    crate::host_locale(),
-                    &self.updater.version().to_string(),
-                ),
+                aleph_i18n::native::version(crate::host_locale(), self.updater.version()),
             ),
             Some(Notice::Error(error)) => notify(
                 update::NOTIFICATION,
@@ -984,5 +981,8 @@ fn i18n_host_install_diagnostic_is_stable_across_locales() {
     assert_eq!(diagnostic, "connection switch in progress");
     assert_eq!(error.diagnostic(), diagnostic);
     let external = InstallFailure::Other("unmodified diagnostic".into());
-    assert_eq!(external.notification(aleph_i18n::Locale::ZhHans), external.diagnostic());
+    assert_eq!(
+        external.notification(aleph_i18n::Locale::ZhHans),
+        external.diagnostic()
+    );
 }
