@@ -73,7 +73,11 @@ def reply(state, body) -> str:
     return "I cannot see the segment totals in the context I received."
 
 
-def _receipt(messages, call_id):
+def _receipt(messages, call_id, state):
+    def invalid(reason):
+        state.setdefault("history_receipt_error", reason)
+        return {}
+
     for message in messages:
         content = message.get("content")
         if message.get("role") != "user" or not isinstance(content, list):
@@ -82,12 +86,14 @@ def _receipt(messages, call_id):
             if (isinstance(block, dict) and block.get("type") == "tool_result"
                     and block.get("tool_use_id") == call_id):
                 if block.get("is_error"):
-                    return {}
+                    return invalid("tool_error")
                 try:
                     result = json.loads(_text(block.get("content")))
                 except ValueError:
-                    return {}
-                return result if isinstance(result, dict) else {}
+                    return invalid("invalid_json")
+                if not isinstance(result, dict):
+                    return invalid("not_object")
+                return result or invalid("empty_object")
     return None
 
 
@@ -116,7 +122,7 @@ def step(state, messages, tools):
     if missing:
         state["history_missing_tools"] = missing
         return None
-    status = _receipt(messages, STATUS_CALL_ID)
+    status = _receipt(messages, STATUS_CALL_ID, state)
     if status is None:
         if state.get("history_status_sent"):
             return None
@@ -124,7 +130,7 @@ def step(state, messages, tools):
         call = STATUS_CALL_ID, STATUS_TOOL, {}
     else:
         state["history_status"] = status
-        receipt = _receipt(messages, COMPACT_CALL_ID)
+        receipt = _receipt(messages, COMPACT_CALL_ID, state)
         if receipt is not None:
             state["history_compact_result"] = receipt
             return None
@@ -149,7 +155,7 @@ def _check_summary(state, roles, checks):
     result = state.get("history_compact_result", {})
     span = _middle_range(status)
     checks.add("summary_scoped_to_one_range", span and arguments.get("ranges") == [span],
-               f"selected {arguments.get('ranges')}, expected {[span]}")
+               state.get("history_receipt_error", f"selected {arguments.get('ranges')}, expected {[span]}"))
     checks.add("summary_used_the_context_revision", bool(status.get("revision"))
                and arguments.get("revision") == status["revision"])
     checks.add("summary_committed", result.get("compacted") == 1

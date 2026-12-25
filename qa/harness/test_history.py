@@ -189,6 +189,17 @@ class LongHistoryScenarioTest(unittest.TestCase):
 
 
 class SelfSummaryScenarioTest(unittest.TestCase):
+    def test_status_diagnostics_report_only_the_failure_category(self):
+        for raw, error, expected in (("private text", True, "tool_error"),
+                                     ("private text", False, "invalid_json"),
+                                     ("[]", False, "not_object"), ("{}", False, "empty_object")):
+            state = {}
+            block = dict(type="tool_result", tool_use_id=replay_history.STATUS_CALL_ID,
+                         content=raw, is_error=error)
+            self.assertEqual(replay_history._receipt([dict(role="user", content=[block])],
+                                                     replay_history.STATUS_CALL_ID, state), {})
+            self.assertEqual(state, {"history_receipt_error": expected})
+
     def test_neutral_padding_leaves_room_for_a_shorter_summary(self):
         host = FakeHost(tools=("context_status", "session_compact"))
         replay_history.run(host, FakeScript("self_summary", replay_history.QUESTION), FakeChecks())
