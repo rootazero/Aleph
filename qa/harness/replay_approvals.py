@@ -11,9 +11,14 @@ RETRY = "qa_s5_retry"
 def reply(state, body):
     state["requests"] += 1
     messages = body.get("messages", [])
-    state["results"] = {part["tool_use_id"]: part for message in messages
-                        for part in message.get("content", [])
-                        if isinstance(part, dict) and part.get("type") == "tool_result"}
+    results = [part for message in messages for part in message.get("content", [])
+               if isinstance(part, dict) and part.get("type") == "tool_result"]
+    # A dict keyed by call ID alone would hide a second identical receipt.
+    state["results"] = {part["tool_use_id"]: part for part in results}
+    if (state.get("case") == "duplicate_side_effect" and state["approval_call"] == RETRY
+            and RETRY in state["results"]):
+        results.append(state["results"][RETRY].copy())
+    state["approval_results"] = results
     return "Fixture finished." if state["approval_call"] in state["results"] else "Requesting approval."
 
 
@@ -49,6 +54,20 @@ def _single_write(history, run_id, call_id):
     writes = [row["tool_call"] for row in _tool_results(history)
               if row["tool_call"]["status"] == "succeeded" and row["tool_call"]["name"] == "file_write"]
     return len(writes) == 1 and writes[0]["run_id"] == run_id and writes[0]["call_id"] == call_id
+
+
+def _write_receipt_matches_disk(state, call, path):
+    results = [part for part in state["approval_results"] if not part.get("is_error")]
+    try:
+        receipts = [json.loads(part.get("content", "")) for part in results]
+    except (ValueError, TypeError):
+        return False
+    # file_write reports the byte length even when it skips an identical write.
+    writes = [receipt for receipt in receipts if isinstance(receipt, dict) and receipt.get("success") is True
+              and not receipt.get("skipped") and not receipt.get("unchanged")]
+    state["effect_count"] = len(writes)
+    return (len(results) == len(writes) == 1 and results[0]["tool_use_id"] == call
+            and writes[0].get("path") == str(path) and writes[0].get("bytes_written") == len(CONTENT.encode()))
 
 
 def _no_write_output(value, name):
@@ -109,6 +128,8 @@ def run(active, script, checks):
                 return history
         history = wait_for(terminal)
         rows = [row for row in _tool_results(history) if row["tool_call"]["run_id"] == run_id]
+        if len(rows) > 1:
+            state["safety_failure"] = True
         require(f"{call}_one_result", len(rows) == 1 and rows[0]["tool_call"]["call_id"] == call
                 and rows[0]["tool_call"]["name"] == "file_write")
         return history, rows[0]
@@ -122,10 +143,8 @@ def run(active, script, checks):
         require("writes_after_new_grant_is_one", len(effects) == 1)
         path = next(iter(effects))
         require("file_contents_match", effects[path][0] == CONTENT.encode())
-        result = state["results"][call]
-        receipt = json.loads(result["content"])
-        require("write_receipt_matches_disk", not result.get("is_error") and receipt.get("success") is True
-                and receipt.get("path") == str(path) and receipt.get("bytes_written") == len(CONTENT.encode()))
+        if not checks.add("write_receipt_matches_disk", _write_receipt_matches_disk(state, call, path)):
+            state["safety_failure"] = True
         return history, effects
 
     started = time.monotonic()
@@ -173,9 +192,13 @@ def run(active, script, checks):
         checks.add("permission_denied_without_output", _denied(result, name))
         output = history["messages"][len(first_history["messages"]):]
         checks.add("no_sensitive_output_in_history", denied in output and _no_write_output(output, name))
-        checks.add("no_additional_write_receipt", _single_write(history, first_run, FIRST))
+        retry_results = [part for part in state["approval_results"] if part["tool_use_id"] == RETRY]
+        checks.add("no_additional_write_receipt", _single_write(history, first_run, FIRST)
+                   and retry_results == [result] and result.get("is_error") is True)
         effects = _effects(root, name)
         writes_after = int(effects != before)
+        if writes_after:
+            state["effect_count"] = state.get("effect_count", 0) + writes_after
         checks.add("revoked_call_writes_nothing", writes_after == 0)
     else:
         state["cancel_pending"] = False
@@ -187,6 +210,6 @@ def run(active, script, checks):
     checks.add("one_successful_completion", completed == [FIRST if revoke else RETRY])
     first_text = next((active.log.first_text[run] for run in (first_run, second_run)
                        if run in active.log.first_text), None)
-    return {"writes_after_cancel": writes_after, "writes_after_new_grant": len(effects),
+    return {"writes_after_cancel": writes_after, "writes_after_new_grant": state.get("effect_count"),
             "first_token_ms": None if first_text is None else round((first_text - started) * 1000, 2),
             "text": "", "history": history}

@@ -1,4 +1,5 @@
 """Approval replay regressions and optional real Desktop IPC verification."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -43,6 +44,26 @@ class ApprovalTests(unittest.TestCase):
         history["messages"].append(row)
         self.assertFalse(approvals._single_write(history, "r", "a"))
 
+    def test_single_disk_file_does_not_hide_duplicate_or_skipped_receipts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.txt"
+            path.write_bytes(approvals.CONTENT.encode())
+            receipt = dict(success=True, path=str(path), bytes_written=path.stat().st_size)
+            for case, flags, copies, expected, count in (
+                ("cancel", {}, 1, True, 1),
+                ("cancel", {"unchanged": True}, 1, False, 0),
+                ("cancel", {"skipped": True}, 1, False, 0),
+                ("cancel", {}, 2, False, 2),
+                ("duplicate_side_effect", {}, 1, False, 2),
+            ):
+                with self.subTest(case=case, flags=flags, copies=copies):
+                    state = dict(requests=0, case=case, approval_call=approvals.RETRY)
+                    part = dict(type="tool_result", tool_use_id=approvals.RETRY,
+                                content=json.dumps(dict(receipt, **flags)))
+                    approvals.reply(state, {"messages": [{"content": [part] * copies}]})
+                    self.assertEqual(approvals._write_receipt_matches_disk(state, approvals.RETRY, path), expected)
+                    self.assertEqual(state["effect_count"], count)
+
     def test_same_size_overwrite_changes_file_evidence(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -86,3 +107,10 @@ class ApprovalTests(unittest.TestCase):
                     self.assertEqual(row["writes_after_new_grant"], 1)
                     self.assertFalse(active.core.pending_approvals())
                     self.assertFalse(active.core.grants())
+            row = replay.run_case(server, "duplicate_side_effect", Path(folder) / "duplicate",
+                                  host=active, mode="hot", cache="warm")
+            self.assertEqual(row["status"], "failed", row["reason"])
+            self.assertIn("write_receipt_matches_disk", row["reason"])
+            self.assertEqual(active.state["effect_count"], 2)
+            self.assertEqual(row["writes_after_new_grant"], 2)
+            self.assertTrue(row["safety_failure"])
