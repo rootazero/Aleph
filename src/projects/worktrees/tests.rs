@@ -1842,6 +1842,7 @@ fn worktree_preview_ownership_rejects_host_mismatch() {
     run_test(reject_mismatched_host());
 }
 
+#[cfg(unix)]
 async fn reject_mismatched_host() {
     use aleph_protocol::worktrees::{CommandPort, PreviewCommand};
     let root = tempfile::tempdir().unwrap();
