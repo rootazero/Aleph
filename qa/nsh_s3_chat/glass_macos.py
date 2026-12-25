@@ -26,9 +26,44 @@ def complete(report: dict) -> bool:
             and all(a['pts_ms'] < b['pts_ms'] for a, b in zip(frames, frames[1:])))
 
 
+def expected_views(version: str, *, solid: bool, tools: int, composer: bool, left: bool,
+                   right: bool, sidebar: bool, pinned: bool, popup: bool) -> int:
+    if version not in ('legacy', 'v1', 'v2'):
+        raise ValueError(version)
+    if solid or version == 'legacy':
+        return 0
+    return tools + composer + left + right + (sidebar + pinned + popup if version == 'v2' else 0)
+
+def popup_verified(version, scene, counts, visible, changed_pixels, residual):
+    closed = expected_views(version, **scene)
+    opened = expected_views(version, **dict(scene, popup=True))
+    return (visible and counts == [closed, opened, closed]
+            and changed_pixels >= 400 and residual < changed_pixels)
+
+WIDE_CHAT = dict(solid=False, tools=6, composer=True, left=True, right=True,
+                 sidebar=True, pinned=True, popup=False)
+
+def chat_scene(snapshot, solid=False):
+    rows = snapshot['rows']
+    labels = [label for row in rows for label in row['labels']]
+    tools = sum(any(label.startswith('chat-glass-') and label != 'chat-glass-left'
+                    for label in row['labels']) for row in rows
+                if row['role'] == 'AXButton' and row['bounds'][1] > 650)
+    return dict(solid=solid, tools=tools,
+                composer=sum(row['role'] == 'AXTextArea' and '消息' in row['labels'] for row in rows) == 1,
+                left='隐藏侧栏' in labels or '显示侧栏' in labels,
+                right='通知' in labels and 'panel-workspace-toggle' in labels,
+                sidebar='desktop-chat-sidebar' in labels, pinned='chat-pinned-prompt' in labels,
+                popup=False)
+
 def verified(report: dict) -> bool:
-    # Six actions plus the input, sidebar button and workspace group.
-    return (complete(report) and report.get('tools') == 6 and report.get('views') == [9, 9]
+    # Archived v1 reports predate scene snapshots.
+    version = report.get('version', 'v1')
+    if version == 'legacy':
+        return complete(report) and report.get('views') == [0, 0]
+    expected = expected_views(version, **WIDE_CHAT)
+    return (complete(report) and report.get('tools') == 6 and report.get('views') == [expected] * 2
+            and ('version' not in report or report.get('scenes') == [WIDE_CHAT] * 2)
             and report.get('under_glass', 0) > 10 and report.get('placeholder_contrast', 0) >= 4.5)
 
 
@@ -112,9 +147,8 @@ def sample(out, desktop, gateway, pid, before, window):
         time.sleep(.35)
         return action('snapshot')
 
-    report = dict(tools=sum(any(label.startswith('chat-glass-') and label != 'chat-glass-left'
-                                for label in row['labels']) for row in before['rows']
-                            if row['role'] == 'AXButton' and row['bounds'][1] > 650))
+    scene = chat_scene(before)
+    report = dict(tools=scene['tools'], scenes=[scene])
     action('activate')
     report['views'] = [count_views(out, pid, 'before')]
     with record_window(out / 'motion_capture', out, 60, pid, gateway.child.pid, window):
@@ -136,6 +170,7 @@ def sample(out, desktop, gateway, pid, before, window):
         wide = resize(*SCENE['window'])
         report['resize_end'] = now()
         save(out / 'restored.json', wide)
+        report['scenes'].append(chat_scene(wide))
         report['resize'] = resized(narrow, (880, 620)) and resized(wide, SCENE['window'])
     report['views'].append(count_views(out, pid, 'after'))
     save(out / 'events.json', report)
@@ -217,7 +252,8 @@ def main():
     parser.add_argument('--theme', choices=['light', 'dark'], default='light')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--baseline', action='store_true')
-    mode.add_argument('--controls', choices=['solid', 'frosted'])
+    mode.add_argument('--v1', action='store_true', help='First release with nine chat surfaces')
+    parser.add_argument('--controls', choices=['solid', 'frosted'])
     args = parser.parse_args()
     root = args.out.resolve()
     root.mkdir(parents=True)
@@ -225,12 +261,14 @@ def main():
     out.mkdir()
     for helper in (('p16_mac',) if args.controls else ('p16_mac', 'motion_capture')):
         run('swiftc', '-O', Path(__file__).with_name(helper + '.swift'), '-o', out / helper)
-    report = dict(system=platform.platform(), theme=args.theme)
+    version = 'legacy' if args.baseline else 'v1' if args.v1 else 'v2'
+    report = dict(system=platform.platform(), theme=args.theme, version=version)
     if args.controls:
         capture(args.server.resolve(), args.shell.resolve(), root, SCENE, args.theme,
                 exercise=lambda *params: report.update(controls(out, *params)), translucency=args.controls)
         save(out / 'controls.json', report)
-        if report['views'] != ([0, 0] if args.controls == 'solid' else [9, 9]):
+        scene = dict(WIDE_CHAT, solid=args.controls == 'solid')
+        if report['views'] != [expected_views(version, **scene)] * 2:
             raise SystemExit('Unexpected native glass view count')
         return
     scene = dict(SCENE, messages=SCENE['messages'] * 4)

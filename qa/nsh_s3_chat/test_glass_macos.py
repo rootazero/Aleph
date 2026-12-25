@@ -12,6 +12,31 @@ class GlassEvidence(unittest.TestCase):
                            frames=[dict(frame=i, pts_ms=i * 16.67) for i in range(50)],
                            keys=list(range(20)), key_ms=[37.4] * 20, typed=True, resize=True)
 
+    def test_scene_counts(self):
+        scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
+                     sidebar=True, pinned=True, popup=False)
+        count = glass_macos.expected_views
+        self.assertEqual([count(v, **scene) for v in ('legacy', 'v1', 'v2')], [0, 9, 11])
+        self.assertEqual(count('v2', **dict(scene, popup=True)), 12)
+        self.assertEqual(count('v2', **dict(scene, solid=True, popup=True)), 0)
+        self.assertEqual(count('v2', **dict(scene, tools=0, composer=False, left=False,
+                                          right=False, pinned=False, popup=True)), 2)
+        report = dict(self.report, version='v2', views=[11, 11], scenes=[scene, scene])
+        self.assertTrue(verified(report))
+        self.assertFalse(verified(dict(report, scenes=[dict(scene, pinned=False), scene])))
+        self.assertFalse(verified(dict(report, under_glass=0)))
+
+    def test_missing_popup_and_leaked_view(self):
+        scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
+                     sidebar=True, pinned=True, popup=False)
+        check = glass_macos.popup_verified
+        self.assertTrue(check('v2', scene, [11, 12, 11], True, 500, 0))
+        for counts, visible, changed, residual in (
+            ([11, 12, 11], False, 500, 0), ([11, 12, 12], True, 500, 0),
+            ([11, 11, 11], True, 500, 0), ([11, 12, 11], True, 0, 0),
+            ([11, 12, 11], True, 500, 500)):
+            self.assertFalse(check('v2', scene, counts, visible, changed, residual))
+
     def test_missing_native_evidence(self):
         self.assertFalse(verified({}))
         self.assertTrue(verified(self.report))
