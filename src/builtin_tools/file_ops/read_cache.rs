@@ -16,8 +16,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
 
-use sha2::{Digest, Sha256};
-
 use crate::sync_primitives::{Arc, Mutex};
 
 /// A shared registry can serve independent conversations.
@@ -81,12 +79,11 @@ impl ReadCache {
         path: &str,
         offset: Option<u64>,
         limit: Option<u64>,
-        observation: Option<(SystemTime, &[u8])>,
+        fingerprint: Option<(SystemTime, [u8; 32])>,
     ) -> ReadCacheDecision {
         let Some(session) = session else {
             return ReadCacheDecision::Fresh;
         };
-        let fingerprint = observation.map(|(mtime, bytes)| (mtime, Sha256::digest(bytes).into()));
         let key = ReadKey {
             session,
             path: path.to_string(),
@@ -136,7 +133,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    const CONTENT: &[u8] = b"one";
+    use sha2::{Digest, Sha256};
+
+    const CONTENT: [u8; 32] = [1; 32];
 
     fn t0() -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000)
@@ -192,7 +191,13 @@ mod tests {
     fn equal_metadata_cannot_mask_different_bytes() {
         let cache = ReadCache::default();
         let read = |bytes: &[u8]| {
-            cache.observe(Some("s".into()), "/a.txt", None, None, Some((t0(), bytes)))
+            cache.observe(
+                Some("s".into()),
+                "/a.txt",
+                None,
+                None,
+                Some((t0(), Sha256::digest(bytes).into())),
+            )
         };
         assert!(matches!(read(b"one"), ReadCacheDecision::Fresh));
         assert!(matches!(read(b"two"), ReadCacheDecision::Fresh));
@@ -258,7 +263,13 @@ mod tests {
     fn changed_size_resets_to_fresh() {
         let cache = ReadCache::default();
         let read = |bytes: &[u8]| {
-            cache.observe(Some("s".into()), "/a.txt", None, None, Some((t0(), bytes)))
+            cache.observe(
+                Some("s".into()),
+                "/a.txt",
+                None,
+                None,
+                Some((t0(), Sha256::digest(bytes).into())),
+            )
         };
         read(b"one");
         assert!(matches!(read(b"longer"), ReadCacheDecision::Fresh));

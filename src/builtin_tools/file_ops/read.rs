@@ -419,7 +419,7 @@ impl AlephTool for FileReadTool {
         // the whole read.
         let text = String::from_utf8_lossy(&bytes);
 
-        crate::research::runtime::record_file_version(&bytes);
+        let recorded = crate::research::runtime::record_file_version(&bytes);
 
         // A post-read stat can already refer to a different version. Always
         // bind a cached observation to the bytes used to render this response.
@@ -429,7 +429,13 @@ impl AlephTool for FileReadTool {
                 .await
                 .ok()
                 .and_then(|m| m.modified().ok())
-                .map(|mtime| (mtime, bytes.as_slice()))
+                .map(|mtime| {
+                    use sha2::{Digest, Sha256};
+                    (
+                        mtime,
+                        recorded.unwrap_or_else(|| Sha256::digest(&bytes).into()),
+                    )
+                })
         } else {
             None
         };

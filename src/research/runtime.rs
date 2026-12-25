@@ -18,11 +18,16 @@ struct Observations {
 }
 tokio::task_local! { static OBSERVED: std::cell::RefCell<Observations>; }
 
-pub(crate) fn record_file_version(bytes: &[u8]) {
-    let _ = OBSERVED.try_with(|slot| {
-        use sha2::Digest;
-        slot.borrow_mut().file_version = Some(hex::encode(sha2::Sha256::digest(bytes)));
-    });
+/// Return the exact digest for reuse by the read cache, without hashing outside research.
+pub(crate) fn record_file_version(bytes: &[u8]) -> Option<[u8; 32]> {
+    OBSERVED
+        .try_with(|slot| {
+            use sha2::Digest;
+            let digest = sha2::Sha256::digest(bytes).into();
+            slot.borrow_mut().file_version = Some(hex::encode(digest));
+            digest
+        })
+        .ok()
 }
 
 pub(crate) fn record_publication_rollback() {
@@ -382,6 +387,21 @@ impl Attempt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn research_returns_the_recorded_digest_only_in_scope() {
+        use sha2::{Digest, Sha256};
+        assert_eq!(record_file_version(b"text"), None);
+        OBSERVED
+            .scope(Default::default(), async {
+                let digest: [u8; 32] = Sha256::digest(b"text").into();
+                assert_eq!(record_file_version(b"text"), Some(digest));
+                OBSERVED.with(|slot| {
+                    assert_eq!(slot.borrow().file_version, Some(hex::encode(digest)));
+                });
+            })
+            .await;
+    }
+
     #[test]
     fn raw_invocation_cannot_inspect_a_study() {
         assert!(contribute(Contribution::Inspect).is_err());
