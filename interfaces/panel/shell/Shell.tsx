@@ -1606,7 +1606,7 @@ function ModuleSlot(props: {
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
-      }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+      }} />;
     case "aleph:agents":
       return workspace(<Agents sdk={sdk} density={props.density} t={props.t} navigate={props.navigateAgent}
         setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
@@ -1626,7 +1626,7 @@ function ModuleSlot(props: {
             voiceAvailable={room.worktree_id ? () => false : props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
-            fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+            fontFactor={props.fontFactor} />;
         }} />);
     case TERMINAL:
       return workspace(<Terminal sdk={sdk} density={props.density} t={props.t} setSidebarContent={props.setSidebarContent} />);

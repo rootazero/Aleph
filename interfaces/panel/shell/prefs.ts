@@ -79,7 +79,6 @@ export type Appearance = {
   fontSize?: number | null;
   roundness: Roundness;
   density: Density;
-  pixelCompanion: "on" | "off";
 };
 
 export type DiffViewMode = "auto" | "unified" | "split";

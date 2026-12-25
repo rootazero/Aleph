@@ -33,7 +33,6 @@ import { PaneFrame, PanelMeta } from "../ui";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
-import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions, title, type SessionRow } from "./Sessions";
 import { RunActivity } from "./chat/RunActivity";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
@@ -183,7 +182,6 @@ export function Chat(props: {
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   projectRoom?: { draft: Signal<string>; back: () => void; unavailable: () => void };
-  showPixelCompanion: () => boolean;
   voiceAvailable: () => boolean;
   desktop?: {
     belowHeader: () => boolean;
@@ -394,7 +392,6 @@ export function Chat(props: {
   };
   const waitingForAdmission = signal(sessionKey() !== null);
   const approvals = createExecutionApprovals(sdk, () => historyReady() && !reservedTask() && !waitingForAdmission() ? sessionKey() : null);
-  const companionComplete = signal(false);
   const historyError = signal<string | null>(null);
   const historyFailed = () => historyError() !== null;
   const recovering = signal(false);
@@ -1187,7 +1184,6 @@ export function Chat(props: {
     }
     if (run && data?.run_id === run) {
       if (terminal) {
-        companionComplete.set(true);
         haltToken.set(halt);
         const total = data.summary?.total_tokens;
         turnTokens.set(typeof total === "number" && (total > 0 || data.summary?.token_breakdown) ? total : null);
@@ -1226,7 +1222,6 @@ export function Chat(props: {
       }
       if (admitted) {
         haltToken.set(null);
-        companionComplete.set(false);
         if (settling()) flushReveal();
         else void load();
       }
@@ -1306,7 +1301,6 @@ export function Chat(props: {
     const sessionDraft = key === null ? undefined : desktopDrafts.get(key);
     const restored = key === null ? retained?.firstTurn : sessionDraft;
     if (key !== null) desktopDrafts.delete(key);
-    companionComplete.set(false);
     composing = false;
     resetWorkspace();
     invalidateHistory();
@@ -2950,11 +2944,8 @@ export function Chat(props: {
       <Text class="text-sm text-foreground">{iconSubmit() ? "■" : props.t("chat.panel.stop")}</Text>
     </PanelAction>
   </If>;
-  const companion = () => <If when={props.showPixelCompanion()}>
-    <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
-  </If>;
   const composerTools = () => <>
-    {attach()}{companion()}{pickWorkingDirectory()}{pickModel()}{pickMode()}{pickTier()}{pickReasoning()}
+    {attach()}{pickWorkingDirectory()}{pickModel()}{pickMode()}{pickTier()}{pickReasoning()}
   </>;
   const composerActions = () => <>
     <If when={fullTranscript()}>{markdownButton("copy")}{markdownButton("download")}</If>
@@ -3292,7 +3283,7 @@ export function Chat(props: {
           inlineClass={fullscreen() ? "hidden" : wideComposer()
             ? `${panelCard()} gap-1.5 px-3 py-2` : stackedComposer() ? "gap-1" : "flex-row items-end gap-2"}
           tools={<>{composerTools()}{conversationActions()}</>}
-          leading={<If when={!wideComposer() && !stackedComposer()}>{companion}{attach}</If>}
+          leading={<If when={!wideComposer() && !stackedComposer()}>{attach}</If>}
           input={(style, measure) => (
             <PanelInput
               style={style()} onContentSizeChange={({ size }) => measure(size.height)}
@@ -3332,7 +3323,7 @@ export function Chat(props: {
           )}
           actions={<If when={fullTranscript()} else={
             <View class={wideComposer() ? "flex-row items-end gap-2" : "flex-row flex-wrap items-center gap-1"}>
-              <If when={wideComposer()} else={<If when={stackedComposer()}>{companion}{attach}</If>}>
+              <If when={wideComposer()} else={<If when={stackedComposer()}>{attach}</If>}>
                 <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">{composerTools()}</View>
               </If>
               {conversationActions()}{composerActions()}

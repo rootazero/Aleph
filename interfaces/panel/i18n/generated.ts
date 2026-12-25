@@ -3785,7 +3785,6 @@ export type Args = {
   "settings.panel.appearance_font_size_pt": undefined;
   "settings.panel.appearance_font_unavailable_using_the_system_font": undefined;
   "settings.panel.appearance_frosted": undefined;
-  "settings.panel.appearance_hide": undefined;
   "settings.panel.appearance_interface": undefined;
   "settings.panel.appearance_large": undefined;
   "settings.panel.appearance_largest": undefined;
@@ -3795,7 +3794,6 @@ export type Args = {
   "settings.panel.appearance_medium": undefined;
   "settings.panel.appearance_not_supported_here": undefined;
   "settings.panel.appearance_panel_theme": undefined;
-  "settings.panel.appearance_pixel_companion": undefined;
   "settings.panel.appearance_points_set_the_size_of_body_text": undefined;
   "settings.panel.appearance_pt": undefined;
   "settings.panel.appearance_reset_appearance": undefined;
@@ -3809,7 +3807,6 @@ export type Args = {
   "settings.panel.appearance_save": undefined;
   "settings.panel.appearance_scheme": undefined;
   "settings.panel.appearance_sharp": undefined;
-  "settings.panel.appearance_show": undefined;
   "settings.panel.appearance_slight": undefined;
   "settings.panel.appearance_small": undefined;
   "settings.panel.appearance_solid": undefined;
@@ -31527,13 +31524,6 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "磨砂";
         }
         throw new RangeError("Unknown locale");
-      case "settings.panel.appearance_hide":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Hide";
-          case "zh-Hans": return "隐藏";
-        }
-        throw new RangeError("Unknown locale");
       case "settings.panel.appearance_interface":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -31595,13 +31585,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Panel theme";
           case "zh-Hans": return "Panel 主题";
-        }
-        throw new RangeError("Unknown locale");
-      case "settings.panel.appearance_pixel_companion":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Pixel companion";
-          case "zh-Hans": return "像素伙伴";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.appearance_points_set_the_size_of_body_text":
@@ -31693,13 +31676,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Sharp";
           case "zh-Hans": return "直角";
-        }
-        throw new RangeError("Unknown locale");
-      case "settings.panel.appearance_show":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Show";
-          case "zh-Hans": return "显示";
         }
         throw new RangeError("Unknown locale");
       case "settings.panel.appearance_slight":

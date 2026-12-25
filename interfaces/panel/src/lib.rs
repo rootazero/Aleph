@@ -1201,10 +1201,6 @@ impl PanelModel {
                 font_scale: FontScale::from_storage(read("fontScale")),
                 roundness: Roundness::from_storage(read("roundness")),
                 density: Density::from_storage(read("density")),
-                pixel_companion: match read("pixelCompanion") {
-                    Some("off") => prefs::appearance::PixelCompanion::Off,
-                    _ => prefs::appearance::PixelCompanion::On,
-                },
                 ..theme
             },
             workspace_width: read("workspaceWidth")
@@ -1216,7 +1212,7 @@ impl PanelModel {
     }
 
     /// Set one appearance axis (`scheme`, `light`, `dark`, `translucency`,
-    /// `fontFamily`, `fontSize`, `fontScale`, `roundness`, `density`, `pixelCompanion`).
+    /// `fontFamily`, `fontSize`, `fontScale`, `roundness`, `density`).
     /// Returns the new stored form, or `None` for an unknown axis or value.
     pub fn set_appearance(stored: String, axis: String, value: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);

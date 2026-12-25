@@ -3245,7 +3245,9 @@ test("desktop light floating composer aligns with the transcript and reflows sel
   const attach = app.layout("label:Attach files")!;
   expect([attach.width, attach.height]).toEqual([32, 32]);
   expect(attach.y).toBeLessThan(capsule().y);
-  expect(app.layout("id:chat-pixel-companion")!.x - attach.x - attach.width).toBe(5);
+  expect(app.count("id:chat-pixel-companion")).toBe(0);
+  const directory = app.layout("label:Choose working directory")!;
+  expect(directory.x - attach.x - attach.width).toBe(5);
   expect(app.layout("label:Voice conversation")!.x).toBeLessThan(app.layout("label:Send")!.x);
   expectComposerActions(app, false);
   const text = "这里验证中文软换行".repeat(12);
@@ -3319,14 +3321,14 @@ for (const [language, title, shortTitle, defaultTier, ask] of [
   await app.waitFor(`label:${title} · ${ask} >> text:${shortTitle} · ${ask}`);
 });
 
-test("desktop light floating composer hides the pixel companion and keeps send usable between two sidebars", async () => {
+test("desktop light floating composer ignores old appearance flags and keeps send usable between two sidebars", async () => {
   const { handlers } = chatGateway({
     ...thinkingFixture(),
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "work" }], session_tiers: [{ id: "ask" }] }),
   });
   const app = await openChat(handlers, { width: 980, height: 815, fontScale: 1.5, colorScheme: "dark",
     storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT,
-      [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { density: "compact", pixelCompanion: "off" } }) } });
+      [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { density: "compact", pixelCompanion: "on" } }) } });
   expect(app.count("id:chat-pixel-companion")).toBe(0);
   await app.press("label:Open workspace");
   await app.type("label:Message", "Still editable");
@@ -8554,7 +8556,7 @@ test("appearance exposes a live preview and resets every appearance axis togethe
   const result = JSON.parse(stored);
   expect(result.appearance).toEqual({
     scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted",
-    fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
+    fontScale: "default", roundness: "default", density: "compact",
   });
   expect(result.typingSpeed).toBe(400);
   expect(result.diffViewMode).toBe("split");
@@ -8563,7 +8565,8 @@ test("appearance exposes a live preview and resets every appearance axis togethe
   await restarted.press("label:Settings");
   await restarted.press("label:Settings page: Appearance");
   await restarted.waitFor("Andromeda ✓");
-  await restarted.waitFor("Hide ✓");
+  await restarted.waitFor("Compact ✓");
+  expect(restarted.count("id:Pixel companion on")).toBe(0);
   await restarted.waitFor("Split ✓");
 });
 
@@ -21101,7 +21104,7 @@ test("desktop light keeps the last actions above the measured dock", async () =>
   checkGap();
   await app.paste("label:Message", { text: "这里会自动软换行。".repeat(40) });
   checkGap();
-  await app.wheel("id:chat-pixel-companion", { y: -350 });
+  await app.wheel("text:Earlier answer", { y: -350 });
   await app.waitFor("Jump to bottom");
 });
 

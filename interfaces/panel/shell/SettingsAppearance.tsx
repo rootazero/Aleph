@@ -8,7 +8,7 @@ import {
 import { ALTITUDE_LABELS, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
 import { SettingsFonts, type FontStatusProps } from "./SettingsFonts";
 
-type AxisKey = "translucency" | "roundness" | "density" | "pixelCompanion";
+type AxisKey = "translucency" | "roundness" | "density";
 
 // The ten altitude gradients, light first; the table lives in Rust.
 const ALTITUDES = PanelModel.altitudes() as Altitude[];
@@ -35,10 +35,6 @@ const AXES = (t: Translator): readonly { key: AxisKey; id: string; title: string
     { value: "compact", label: t("settings.panel.appearance_compact") },
     { value: "cozy", label: t("settings.panel.appearance_cozy") },
     { value: "spacious", label: t("settings.panel.appearance_spacious") },
-  ] },
-  { key: "pixelCompanion", id: "Pixel companion", title: t("settings.panel.appearance_pixel_companion"), choices: [
-    { value: "on", label: t("settings.panel.appearance_show") },
-    { value: "off", label: t("settings.panel.appearance_hide") },
   ] },
 ];
 

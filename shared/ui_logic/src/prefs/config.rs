@@ -296,7 +296,7 @@ pub fn apply_desktop(prefs: &mut PanelPrefs, edit: &Edit) -> Result<bool, Config
 #[cfg(test)]
 mod config_contract {
     use super::*;
-    use crate::prefs::{appearance::PixelCompanion, reset_appearance, restore, set_appearance};
+    use crate::prefs::{reset_appearance, restore, set_appearance};
     use serde_json::json;
 
     fn command(input: &str) -> ConfigCommand {
@@ -451,7 +451,6 @@ mod config_contract {
     fn changes_preserve_other_fields_and_reset_only_their_category() {
         let mut prefs = PanelPrefs::default();
         prefs.workspace_width = Some(420);
-        prefs.appearance.pixel_companion = PixelCompanion::Off;
         let mut change = |args: &str| {
             let ConfigCommand::Edit { edit, .. } = command(&format!("/config {args}")) else {
                 panic!()
@@ -490,7 +489,6 @@ mod config_contract {
         reset_appearance(&mut prefs);
         assert_eq!(prefs.appearance.font_family, None);
         assert_eq!(prefs.appearance.text_size(), TextSize::System);
-        assert_eq!(prefs.appearance.pixel_companion, PixelCompanion::Off);
         assert_eq!(prefs.workspace_width, Some(420));
     }
 
