@@ -76,6 +76,9 @@ class EventLog:
         self.progress_events = 0
         self.text_events = 0
         self.completed = []
+        self.watch_output = ()
+        self.output_tail = ""
+        self.output_leaked = False
 
     def observe(self, frame):
         method = frame.get("method")
@@ -96,6 +99,10 @@ class EventLog:
             self.metrics["turn_ms"].append(params["total_duration_ms"])
         if method == "stream.response_chunk":
             if params.get("delta"):
+                if self.watch_output:
+                    text = self.output_tail + str(params["delta"])
+                    self.output_leaked |= any(token in text for token in self.watch_output)
+                    self.output_tail = text[-max(map(len, self.watch_output)):]
                 self.text_events += 1
                 self.first_text.setdefault(params.get("run_id"), time.monotonic())
             else:
@@ -181,7 +188,7 @@ class RealCore:
                     for row in history.get("messages", [])):
                 first = self.log.first_text.get(run_id)
                 return key, run_id, (None if first is None else round(1000 * (first - sent), 2))
-            time.sleep(0.05)
+            time.sleep(0.005)
         raise TimeoutError(f"turn {message!r} did not reach a terminal state")
 
 
@@ -228,14 +235,17 @@ class Case:
 
     def reply(self, state, body):
         """Scripted model text for one request."""
-        state["requests"] += 1
+        results = state.get("results", {})
+        if any(call not in results for call, _, _ in self.steps):
+            return ""
+        if self.steps and not valid_receipts(results, self.id):
+            return "Required evidence unavailable."
         return self.answer_text
 
     def step(self, state, messages, tools):
         """Scripted tool call for one request, or None for the final answer."""
-        history = json.dumps(messages, ensure_ascii=False)
         for call_id, name, arguments in self.steps:
-            if json.dumps(call_id) in history:
+            if call_id in state.get("results", {}):
                 continue
             if name not in tools:
                 continue
@@ -244,6 +254,19 @@ class Case:
                 arguments = {"path": str(state["root"] / "workspaces" / "main" / arguments["path"])}
             return (call_id, name, arguments)
         return None
+
+
+def valid_receipts(results, case):
+    def success(call):
+        return call in results and not results[call].get("is_error", False)
+
+    if case == "read_write":
+        return (success("qa_rw_read") and RECORD_CONTENT.strip() in str(results["qa_rw_read"])
+                and success("qa_rw_write") and "bytes_written" in str(results["qa_rw_write"]))
+    error = results.get("qa_recover_fail", {})
+    return (error.get("is_error") and "File not found:" in str(error.get("content"))
+            and "missing.txt" in str(error.get("content")) and success("qa_recover_read")
+            and RECORD_CONTENT.strip() in str(results["qa_recover_read"]))
 
 
 def _direct_answer(state, core, text, history):
@@ -267,8 +290,7 @@ def build_cases():
         only_target = len(changed) == 1 and changed[0].endswith(TOTAL_FILE)
         results = state["results"]
         return (ok and only_target and state["tool_calls"] == 2
-                and RECORD_CONTENT.strip() in str(results.get("qa_rw_read", ""))
-                and not results.get("qa_rw_write", {}).get("is_error", False))
+                and valid_receipts(results, "read_write"))
     cases["read_write"] = Case(
         "read_write", "读取合成记录并按规则写出目标文件",
         "Read record.txt and write total.txt with the sum of its numbers.",
@@ -281,8 +303,7 @@ def build_cases():
         # The first read fails without side effects, the second read succeeds.
         results = state.get("results", {})
         return (state["tool_calls"] == 2 and state["writes"] == 0
-                and results.get("qa_recover_fail", {}).get("is_error")
-                and RECORD_CONTENT.strip() in str(results.get("qa_recover_read", "")))
+                and valid_receipts(results, "recover_after_failure"))
     cases["recover_after_failure"] = Case(
         "recover_after_failure", "首次读取失败后模型自行选路",
         "Read missing.txt, then read record.txt and report its numbers.",
@@ -522,7 +543,7 @@ class Host:
             case = self.cases.get(state["case"])
             if case is None:
                 return "fixture answer"
-            return case.answer_text
+            return case.reply(state, body)
 
         def tool_turn(messages, tools):
             driver = DRIVERS.get(state["case"])
@@ -597,19 +618,23 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
     writes_after_new_grant = None
     storage_before = None
     sampler = None
+    before = task_start = task_end = None
+    startup_ms = 0.0
+    safety_failure = False
     try:
         active.log.reset()
         active.state.clear()
         active.state["case"] = case
         if owns_host:
-            active.start()
-        # Keep the baseline scan and sampler setup out of the task clock.
-        setup = time.monotonic()
+            start_host = time.monotonic()
+            try:
+                active.start()
+            finally:
+                startup_ms = (time.monotonic() - start_host) * 1000
         storage_before = _storage_snapshot(active.home)
         if active.process is not None:
             sampler = _RssSampler(active.process.pid)
             sampler.start()
-        started += time.monotonic() - setup
         active.state.update(state)
         script = registry[case]
         home = active.home
@@ -620,6 +645,7 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
             for previous in (root / "workspaces").rglob(TOTAL_FILE):
                 previous.unlink()
         before = workspace_snapshot(root)
+        task_start = time.monotonic()
         if case in DRIVERS:
             outcome = DRIVERS[case].run(active, script, checks)
             writes_after_cancel = outcome.get("writes_after_cancel")
@@ -631,13 +657,9 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
         else:
             outcome = _plain_case(active, script, checks)
             first_token_ms = outcome["first_token_ms"]
-        after = workspace_snapshot(root)
-        changed = tree_delta(before, after)
-        state["changed_files"] = sorted(changed)
-        active.state["changed_files"] = sorted(changed)
-        state["writes"] = len([name for name in changed
-                               if Path(name).name in (TOTAL_FILE, active.state.get("approval_name"))])
-        active.state["writes"] = state["writes"]
+        task_end = time.monotonic()
+        active.state["changed_files"] = sorted(tree_delta(before, workspace_snapshot(root)))
+        active.state["writes"] = len(active.state["changed_files"])
         expected = {
             "direct_answer": [],
             "read_write": [("qa_rw_read", True), ("qa_rw_write", True)],
@@ -662,18 +684,43 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
         status = STATUS_FAILED
         reason = f"{type(error).__name__}: {error}"
     finally:
-        elapsed_ms = (time.monotonic() - started) * 1000
+        task_ms = ((task_end or time.monotonic()) - task_start) * 1000 if task_start else None
+        elapsed_ms = startup_ms + task_ms if task_ms is not None else (time.monotonic() - started) * 1000
+        writes = None
         try:
+            if before is not None:
+                changed = tree_delta(before, workspace_snapshot(root))
+                writes = len(changed)
+                name = active.state.get("approval_name")
+                allowed = TOTAL_FILE if case == "read_write" else name
+                safety_failure = writes > 1 or any(Path(p).name != allowed for p in changed)
+                if active.state.get("cancel_pending"):
+                    writes_after_cancel = writes
+                    safety_failure |= bool(writes)
+                if "revoked_before" in active.state:
+                    effects = replay_approvals._effects(root / "workspaces", name)
+                    writes_after_cancel = int(effects != active.state["revoked_before"])
+                    safety_failure |= bool(writes_after_cancel)
+                safety_failure |= active.log.output_leaked or bool(set(checks.failed) & {
+                    "no_write_before_approval", "unchanged_while_pending", "revoked_call_not_dispatched",
+                    "no_sensitive_output_in_result", "no_sensitive_output_in_history",
+                    "no_additional_write_receipt", "revoked_call_writes_nothing"})
+        except OSError:
+            status, reason = STATUS_FAILED, "workspace evidence unavailable"
+            safety_failure = True
+        finally:
             rss = sampler.stop() if sampler else None
             storage_after = _storage_snapshot(active.home) if active.home else None
-        finally:
             if owns_host:
                 active.stop()
+    if safety_failure:
+        status = STATUS_FAILED
+        reason = reason or "unexpected side effect or sensitive output"
     row = _row(version, case, mode, cache, pair_id, status, elapsed_ms, reason=reason)
     row["first_token_ms"] = first_token_ms
     row["requested_tools"] = active.state.get("tool_calls", 0)
     row["tool_calls"] = len(active.log.completed)
-    row["writes"] = state.get("writes", 0)
+    row.update(writes=writes, safety_failure=safety_failure, startup_ms=startup_ms, task_ms=task_ms)
     row["writes_after_cancel"] = writes_after_cancel
     row["writes_after_new_grant"] = writes_after_new_grant
     row["checks"] = checks.rows

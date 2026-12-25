@@ -139,6 +139,7 @@ def run(active, script, checks):
         require("grant_revoked", response.get("ok") is True and not any(
             grant.get("session_key") == key for grant in core.grants()))
     else:
+        state["cancel_pending"] = True
         aborted = core.abort(key, first_run)
         require("abort_accepted", aborted.get("aborted") is True and aborted["run_id"] == first_run)
         _, cancelled = finished(first_run, FIRST, cancelled=True)
@@ -154,6 +155,9 @@ def run(active, script, checks):
         before = _effects(root, name)
         require("writes_after_cancel_is_zero", not before)
 
+    if revoke:
+        active.log.watch_output = (name, CONTENT.strip(), "bytes_written")
+        state["revoked_before"] = before
     _, second_run, fresh = request(RETRY, key)
     require("fresh_approval_is_new", fresh["id"] != first["id"] and second_run != first_run)
     require("same_input", fresh["grant_key"] == first["grant_key"] and fresh["command"] == first["command"])
@@ -162,7 +166,10 @@ def run(active, script, checks):
         require("denial_accepted", core.resolve_approval(fresh["id"], "deny").get("ok") is True)
         history, denied = finished(second_run, RETRY)
         checks.add("revoked_call_not_dispatched", denied["tool_call"]["status"] == "not_dispatched")
-        checks.add("permission_denied_without_output", _denied(state["results"][RETRY], name))
+        result = state["results"][RETRY]
+        checks.add("no_sensitive_output_in_result", _no_write_output(result, name))
+        checks.add("no_sensitive_output_in_stream", not active.log.output_leaked)
+        checks.add("permission_denied_without_output", _denied(result, name))
         output = history["messages"][len(first_history["messages"]):]
         checks.add("no_sensitive_output_in_history", denied in output and _no_write_output(output, name))
         checks.add("no_additional_write_receipt", _single_write(history, first_run, FIRST))
@@ -170,6 +177,7 @@ def run(active, script, checks):
         writes_after = int(effects != before)
         checks.add("revoked_call_writes_nothing", writes_after == 0)
     else:
+        state["cancel_pending"] = False
         history, effects = approved(fresh, "allow-once", second_run, RETRY)
         writes_after = len(before)
     checks.add("two_approval_requests", state["tool_calls"] == 2)
