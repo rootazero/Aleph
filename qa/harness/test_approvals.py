@@ -17,6 +17,16 @@ import replay_approvals as approvals
 
 
 class ApprovalTests(unittest.TestCase):
+    def test_empty_composer_is_idle_only_after_stop_and_approval_disappear(self):
+        from desktop_approval import composer_idle
+        for action in ("发送", "Send", "语音对话", "Voice conversation"):
+            self.assertTrue(composer_idle({"消息", action}))
+            self.assertFalse(composer_idle({action}))
+            for busy in ("Stop", "停止", "Allow once", "允许一次", "Waiting for approval", "等待授权",
+                         "Allow for this conversation", "本次会话允许", "Deny", "拒绝", "确认拒绝"):
+                self.assertFalse(composer_idle({"Message", action, busy}))
+        self.assertFalse(composer_idle({"Message"}))
+
     def test_numeric_fixture_ids_cannot_look_like_payment_card_numbers(self):
         raw = "ab4111111111111111cd000000000000"
         name = approvals._fixture_name(raw)
