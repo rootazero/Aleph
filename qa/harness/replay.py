@@ -16,8 +16,8 @@ import json
 import hashlib
 import os
 from pathlib import Path
-import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -369,44 +369,109 @@ def tree_delta(before, after):
     return changed
 
 
+STORAGE_KINDS = ("db", "wal", "index", "log")
+
+
 def storage_bytes(home):
-    """Database, WAL, index and log bytes of one Core home."""
-    sizes = {"db_bytes": 0, "wal_bytes": 0, "index_bytes": 0, "log_bytes": 0}
-    data = home / "data"
-    if data.is_dir():
-        for path in data.rglob("*"):
-            if not path.is_file():
-                continue
-            name = path.name
-            if name.endswith("-wal"):
-                sizes["wal_bytes"] += path.stat().st_size
-            elif name.endswith("-shm"):
-                continue
-            elif name.endswith((".db", ".sqlite", ".sqlite3")):
-                sizes["db_bytes"] += path.stat().st_size
-            elif "index" in name:
-                sizes["index_bytes"] += path.stat().st_size
-    logs = home / "logs"
-    if logs.is_dir():
-        for path in logs.rglob("*"):
-            if path.is_file():
-                sizes["log_bytes"] += path.stat().st_size
+    """Logical file sizes in the live Core home, before shutdown checkpoints WAL."""
+    def scan_error(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    sizes = {f"{kind}_bytes": 0 for kind in STORAGE_KINDS}
+    for folder in ("data", "logs"):
+        for parent, _, names in os.walk(home / folder, onerror=scan_error):
+            for name in names:
+                if folder == "logs":
+                    kind = "log"
+                elif name.endswith("-wal"):
+                    kind = "wal"
+                elif name.endswith("-shm"):
+                    continue
+                elif name.endswith((".db", ".sqlite", ".sqlite3")):
+                    kind = "db"
+                elif "index" in name:
+                    kind = "index"
+                else:
+                    continue
+                try:
+                    sizes[f"{kind}_bytes"] += os.stat(os.path.join(parent, name)).st_size
+                except FileNotFoundError:
+                    # A checkpoint or log rotation can remove a file during the scan.
+                    continue
     return sizes
 
 
-def peak_rss(pid):
-    """Resident set size of the Core process in bytes, or 0 when unknown."""
+def _storage_snapshot(home):
     try:
-        output = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)],
-                                         text=True, stderr=subprocess.DEVNULL).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return 0
-    if not output:
-        return 0
-    try:
-        return int(output.splitlines()[0]) * 1024
-    except ValueError:
-        return 0
+        return storage_bytes(home)
+    except OSError:
+        # Leave unavailable observations null without changing the task verdict.
+        return None
+
+
+if sys.platform == "darwin":
+    import ctypes
+
+    class _ProcTaskInfo(ctypes.Structure):
+        # sys/proc_info.h: six uint64_t fields followed by twelve int32_t fields.
+        _fields_ = [("virtual_size", ctypes.c_uint64), ("resident_size", ctypes.c_uint64),
+                    ("times", ctypes.c_uint64 * 4), ("counters", ctypes.c_int32 * 12)]
+
+    _proc_pidinfo = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    _proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                              ctypes.c_void_p, ctypes.c_int)
+    _PROC_PIDTASKINFO = 4
+elif sys.platform == "linux":
+    _PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
+
+
+def rss_bytes(pid):
+    """Current Core RSS, or None when the process cannot be observed."""
+    if sys.platform == "darwin":
+        info = _ProcTaskInfo()
+        size = ctypes.sizeof(info)
+        if _proc_pidinfo(pid, _PROC_PIDTASKINFO, 0, ctypes.byref(info), size) == size:
+            return info.resident_size
+    elif sys.platform == "linux":
+        try:
+            with open(f"/proc/{pid}/statm", "rb") as statm:
+                return int(statm.read().split()[1]) * _PAGE_SIZE
+        except (OSError, ValueError, IndexError):
+            return None
+    return None
+
+
+class _RssSampler:
+    """Sample only this attempt, even when several attempts share one Core."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.peak = 0
+        self.samples = 0
+        self.done = threading.Event()
+        self.worker = threading.Thread(target=self._run)
+
+    def _sample(self):
+        current = rss_bytes(self.pid)
+        if current is not None:
+            self.peak = max(self.peak, current)
+            self.samples += 1
+        return current
+
+    def _run(self):
+        while not self.done.wait(0.01):
+            self._sample()
+
+    def start(self):
+        self._sample()
+        self.worker.start()
+
+    def stop(self):
+        self.done.set()
+        if self.worker.ident is not None:
+            self.worker.join()
+        return self._sample()
 
 
 class Host:
@@ -530,12 +595,21 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
     first_token_ms = None
     writes_after_cancel = None
     writes_after_new_grant = None
+    storage_before = None
+    sampler = None
     try:
         active.log.reset()
         active.state.clear()
         active.state["case"] = case
         if owns_host:
             active.start()
+        # Keep the baseline scan and sampler setup out of the task clock.
+        setup = time.monotonic()
+        storage_before = _storage_snapshot(active.home)
+        if active.process is not None:
+            sampler = _RssSampler(active.process.pid)
+            sampler.start()
+        started += time.monotonic() - setup
         active.state.update(state)
         script = registry[case]
         home = active.home
@@ -590,8 +664,8 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
     finally:
         elapsed_ms = (time.monotonic() - started) * 1000
         try:
-            rss = peak_rss(active.process.pid) if active.process else None
-            storage = storage_bytes(active.home) if active.home else {}
+            rss = sampler.stop() if sampler else None
+            storage_after = _storage_snapshot(active.home) if active.home else None
         finally:
             if owns_host:
                 active.stop()
@@ -605,7 +679,17 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
     row["checks"] = checks.rows
     row["progress_events"] = active.log.progress_events
     row["rss_at_end_bytes"] = rss
-    row.update(storage)
+    if sampler:
+        row["peak_rss_bytes"] = sampler.peak
+        row["rss_samples"] = sampler.samples
+    for kind in STORAGE_KINDS:
+        key = f"{kind}_bytes"
+        if storage_before is not None:
+            row[f"{kind}_before_bytes"] = storage_before[key]
+        if storage_after is not None:
+            row[key] = row[f"{kind}_after_bytes"] = storage_after[key]
+        if storage_before is not None and storage_after is not None:
+            row[f"{kind}_delta_bytes"] = storage_after[key] - storage_before[key]
     row.update(active.log.metrics)
     (output / "row.json").write_text(json.dumps(row, ensure_ascii=False, indent=2),
                                      encoding="utf-8")
@@ -617,8 +701,11 @@ def _row(version, case, mode, cache, pair_id, status, duration_ms, **extra):
     row = dict(version=version, scenario=case, mode=mode, cache=cache, pair_id=pair_id,
                status=status, duration_ms=float(duration_ms), attempts=1, retries=0,
                input_tokens=0, output_tokens=0, cached_tokens=0, cost_source="unknown",
-               cost_usd=0.0, peak_rss_bytes=0, db_bytes=0, wal_bytes=0, index_bytes=0,
-               log_bytes=0)
+               cost_usd=0.0, peak_rss_bytes=0, rss_samples=0, rss_at_end_bytes=None)
+    for kind in STORAGE_KINDS:
+        row[f"{kind}_bytes"] = 0
+        for measure in ("before", "after", "delta"):
+            row[f"{kind}_{measure}_bytes"] = None
     row.update(extra)
     return row
 

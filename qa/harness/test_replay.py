@@ -7,11 +7,15 @@ without a Core binary. The Core level behaviour needs the real
 ``aleph-server`` and is covered by the preflight run of the runner itself.
 """
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import mock_open, patch
 
 QA = Path(__file__).resolve().parents[1]
 HARNESS = Path(__file__).resolve().parent
@@ -97,6 +101,92 @@ def fake_runner(root, case, host):
     binary.write_text("placeholder", encoding="utf-8")
     output = Path(root) / "out" / case
     return replay.run_case(binary, case, output, host=host)
+
+
+class ResourceTests(unittest.TestCase):
+    def test_signed_storage_changes_keep_absolute_scorer_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            host = FakeHost(folder)
+            data, logs = host.home / "data", host.home / "logs"
+            data.mkdir()
+            logs.mkdir()
+            (data / "session.db").write_bytes(b"a")
+            (data / "session.db-wal").write_bytes(b"abcd")
+            (data / "session.db-shm").write_bytes(b"ignored")
+            (data / "index.bin").write_bytes(b"xy")
+
+            def turn(*args):
+                (data / "session.db").write_bytes(b"abc")
+                (data / "session.db-wal").write_bytes(b"a")
+                (data / "index.bin").unlink()
+                (logs / "core.log").write_bytes(b"hello")
+                return "session-1", "run-1", 5.0
+
+            with patch.object(host, "turn", turn):
+                row = fake_runner(folder, "direct_answer", host)
+            again = fake_runner(folder, "direct_answer", host)
+        self.assertEqual(row["status"], replay.STATUS_SUCCEEDED)
+        self.assertEqual(again["status"], replay.STATUS_SUCCEEDED)
+        e2e._validate([row])
+        for name, before, after in (("db", 1, 3), ("wal", 4, 1), ("index", 2, 0), ("log", 0, 5)):
+            self.assertEqual(row[f"{name}_bytes"], after)
+            self.assertEqual(row[f"{name}_before_bytes"], before)
+            self.assertEqual(row[f"{name}_after_bytes"], after)
+            self.assertEqual(row[f"{name}_delta_bytes"], after - before)
+            self.assertEqual(again[f"{name}_delta_bytes"], 0)
+
+    def test_unavailable_storage_does_not_replace_the_attempt_result(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(replay, "storage_bytes", side_effect=PermissionError):
+            row = fake_runner(folder, "direct_answer", FakeHost(folder))
+        self.assertEqual(row["status"], replay.STATUS_SUCCEEDED)
+        self.assertIsNone(row["db_delta_bytes"])
+        self.assertEqual(row["rss_samples"], 0)
+        e2e._validate([row])
+
+    def test_timeout_keeps_mid_turn_peak_and_stops_sampling(self):
+        sampled = threading.Event()
+        worker = []
+        caller = threading.current_thread()
+
+        def rss(pid):
+            if threading.current_thread() is caller:
+                return 15 if sampled.is_set() else 10
+            worker.append(threading.current_thread())
+            sampled.set()
+            return 30
+
+        def timeout(*args):
+            if not sampled.wait(1):
+                raise RuntimeError("no mid-turn sample")
+            raise TimeoutError("test timeout")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(replay, "rss_bytes", rss):
+            host = FakeHost(folder)
+            host.process = SimpleNamespace(pid=os.getpid())
+            host.turn = timeout
+            row = fake_runner(folder, "direct_answer", host)
+            self.assertEqual(row["status"], replay.STATUS_TIMEOUT)
+            self.assertEqual(row["peak_rss_bytes"], 30)
+            self.assertEqual(row["rss_at_end_bytes"], 15)
+            self.assertGreaterEqual(row["rss_samples"], 3)
+            self.assertFalse(worker[0].is_alive())
+
+    def test_linux_statm_resident_pages_and_exited_process(self):
+        statm = mock_open(read_data=b"30 12 4 5 0 2 0\n")
+        with patch.object(sys, "platform", "linux"), \
+                patch.object(replay, "_PAGE_SIZE", 16384, create=True), \
+                patch("builtins.open", statm):
+            self.assertEqual(replay.rss_bytes(42), 12 * 16384)
+            statm.assert_called_once_with("/proc/42/statm", "rb")
+            statm.side_effect = FileNotFoundError
+            self.assertIsNone(replay.rss_bytes(42))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "requires process RSS support")
+    def test_current_process_rss_without_subprocess(self):
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("spawned ps")):
+            self.assertGreater(replay.rss_bytes(os.getpid()), 0)
+            self.assertIsNone(replay.rss_bytes(2147483647))
 
 
 class ReplayRegistryTest(unittest.TestCase):
