@@ -718,12 +718,16 @@ mod tests {
                     .env("HOME", root.path())
                     .env("EXTISM_CACHE_CONFIG", &config)
                     .stdout(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap(),
+                    .spawn(),
             );
         }
-        for child in children {
-            let output = child.wait_with_output().unwrap();
+        // Reap every guest before an assertion can drop the temporary HOME.
+        let results: Vec<_> = children
+            .into_iter()
+            .map(|child| child.and_then(std::process::Child::wait_with_output))
+            .collect();
+        for result in results {
+            let output = result.unwrap();
             let log = String::from_utf8_lossy(&output.stdout);
             assert!(output.status.success() && log.contains("1 passed"), "{log}");
         }
