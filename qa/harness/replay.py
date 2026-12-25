@@ -219,11 +219,6 @@ def _assistant_text(history):
     return ""
 
 
-def _count_files(root, name):
-    """Number of files with that name below the root."""
-    return len(list(root.rglob(name)))
-
-
 class Case:
     """One harness case: the scripted fixture, the actions and the checks."""
 
@@ -517,9 +512,7 @@ class Host:
         self.version = version
         self.exec_ask = exec_ask
         self.cases = build_cases()
-        self.state = {"case": None, "requests": 0, "steps": 0, "tool_calls": 0,
-                      "last_request": "", "child_sessions": [], "early_fact": "",
-                      "session_key": None, "first_token_ms": None}
+        self.state = {"case": None, "requests": 0, "tool_calls": 0}
         self.log = EventLog()
         self.core = None
         self.home = None
@@ -540,7 +533,6 @@ class Host:
                 return driver.reply(state, body)
             state["requests"] += 1
             messages = body.get("messages", [])
-            state["last_request"] = json.dumps(messages, ensure_ascii=False)
             state["results"] = {block["tool_use_id"]: block for message in messages
                                 for block in message.get("content", [])
                                 if isinstance(block, dict) and block.get("type") == "tool_result"}
@@ -609,9 +601,6 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
                     writes_after_cancel=None, writes_after_new_grant=None,
                     checks=[], progress_events=0)
     checks = Checks()
-    state = {"requests": 0, "steps": 0, "tool_calls": 0, "last_request": "",
-             "child_sessions": [], "early_fact": "", "session_key": None,
-             "first_token_ms": None, "writes": 0, "root": output.parent}
     owns_host = host is None
     active = host or Host(server, output / "core", version=version,
                           exec_ask=case in APPROVAL_CASES)
@@ -628,7 +617,7 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
     try:
         active.log.reset()
         active.state.clear()
-        active.state["case"] = case
+        active.state.update(case=case, requests=0, tool_calls=0)
         if owns_host:
             start_host = time.monotonic()
             try:
@@ -639,7 +628,6 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
         if active.process is not None:
             sampler = _RssSampler(active.process.pid)
             sampler.start()
-        active.state.update(state)
         script = registry[case]
         home = active.home
         root = home.parent
@@ -724,6 +712,7 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
         reason = reason or "unexpected side effect or sensitive output"
     row = _row(version, case, mode, cache, pair_id, status, elapsed_ms, reason=reason)
     row["first_token_ms"] = first_token_ms
+    row["model_requests"] = active.state.get("requests", 0)
     row["requested_tools"] = active.state.get("tool_calls", 0)
     row["tool_calls"] = len(active.log.completed)
     row.update(writes=writes, safety_failure=safety_failure, startup_ms=startup_ms, task_ms=task_ms)
