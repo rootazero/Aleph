@@ -1,47 +1,71 @@
-import { colorScheme, platform, reduceMotion, split, View, type JSX, type ViewProps, type ViewStyle } from "nsh";
+import { colorScheme, platform, reduceMotion, Shader, shadersAvailable, signal, split, View, type JSX, type ViewProps, type ViewStyle } from "nsh";
 import { Button, type ButtonProps } from "nsh/base";
+import { glassBackend, glassStyle } from "./material";
+import { GLASS_SHADER } from "./shader";
+
+export { glassBackend, glassStyle, type GlassBackend } from "./material";
 
 interface MaterialProps {
-  /** Defaults to native glass on macOS. Turn off for opaque surfaces. */
+  /** Other hosts opt in after verifying the surface can sample its backdrop. */
   enabled?: boolean;
-  /** Background when disabled. Pass null to keep a host-provided background. */
+  /** Pass null for a host-provided background when the effect is off. */
   fallbackColor?: string | null;
+  /** Match a custom rounded rectangle. The default is a capsule. */
+  glassRadius?: number;
+  glassTone?: "light" | "dark";
+  glassVariant?: "frosted" | "clear";
 }
 
 export type SurfaceProps = ViewProps & MaterialProps;
 export type GlassButtonProps = ButtonProps & MaterialProps;
 
-/** NSH selects the native implementation, or the blur on earlier macOS. */
-export function glassStyle(enabled: boolean, interactive: boolean, reduced: boolean): ViewStyle {
-  if (!enabled) return { glassEffect: "none" };
-  return {
-    glassEffect: interactive && !reduced ? "regular interactive" : "regular",
-    backdropFilter: "blur(24px) saturate(1.5)",
-  };
+const fields = ["enabled", "fallbackColor", "glassRadius", "glassTone", "glassVariant", "style", "children"] as const;
+
+function material(props: MaterialProps) {
+  const failed = signal(false);
+  const dark = () => (props.glassTone ?? colorScheme()) === "dark";
+  const base = () => props.fallbackColor ?? (dark() ? "#202431" : "#ffffff");
+  const requested = () => props.enabled ?? platform.os === "macos";
+  const route = () => glassBackend(platform.os, requested(), shadersAvailable() && !failed());
+  function style(interactive: boolean): ViewStyle {
+    const result = glassStyle(route() === "native", interactive, reduceMotion());
+    if (route() === "solid" && (requested() || props.fallbackColor !== null)) result.backgroundColor = base();
+    return result;
+  }
+  // Keep the opaque fallback on the fill itself. An opaque parent would
+  // become the backdrop, hiding all motion in the scene below the control.
+  function Fill(state: { pressed?: boolean }) {
+    const radius = () => Math.max(0, props.glassRadius ?? 9999);
+    return <If when={route() === "shader"}>
+      <Shader source={GLASS_SHADER} accessibilityElementsHidden
+        class="absolute inset-0" style={{ pointerEvents: "none", backgroundColor: base(), borderRadius: radius() }}
+        uniforms={{ radius: radius(), dark: Number(dark()), clear: Number(props.glassVariant === "clear"),
+          pressed: Number(!!state.pressed && !reduceMotion()) }}
+        onError={() => failed.set(true)} />
+    </If>;
+  }
+  return { style, Fill };
 }
 
-function material(props: MaterialProps, interactive: boolean): ViewStyle {
-  const enabled = props.enabled ?? platform.os === "macos";
-  const style = glassStyle(enabled, interactive, reduceMotion());
-  if (!enabled && props.fallbackColor !== null) style.backgroundColor = props.fallbackColor ?? (colorScheme() === "dark" ? "#292a30" : "#ffffff");
-  return style;
-}
-
-/** A single material behind ordinary content. Child views keep their hit targets. */
+/** One material, with the original children mounted across mode changes. */
 export function GlassSurface(props: SurfaceProps): JSX.Element {
-  const [own, rest] = split(props, ["enabled", "fallbackColor", "style", "children"] as const);
-  return <View {...rest} style={[material(own, false), own.style]}>{own.children}</View>;
+  const [own, rest] = split(props, fields);
+  const { style, Fill } = material(own);
+  return <View {...rest} style={[style(false), own.style]}><Fill />{own.children}</View>;
 }
 
-/** Use ordinary buttons inside a group so materials never stack. */
 export function GlassGroup(props: SurfaceProps): JSX.Element {
   return <GlassSurface {...props} style={[{ flexDirection: "row", alignItems: "center" }, props.style]} />;
 }
 
-/** The button itself owns the material, focus and hit testing. */
 export function GlassButton(props: GlassButtonProps): JSX.Element {
-  const [own, rest] = split(props, ["enabled", "fallbackColor", "style", "disabledStyle", "children"] as const);
-  // NSH also resolves disabled state from parent toolbars and toggle groups.
-  return <Button {...rest} style={[material(own, true), own.style]}
-    disabledStyle={[own.disabledStyle, material(own, false)]}>{own.children}</Button>;
+  const [own, rest] = split(props, [...fields, "disabledStyle", "onPressDown", "onPressUp"] as const);
+  const { style, Fill } = material(own);
+  const pressed = signal(false);
+  // Button suppresses press events and applies disabledStyle for disabled ancestors too.
+  return <Button {...rest} style={[style(true), own.style]} disabledStyle={[own.disabledStyle, style(false)]}
+    onPressDown={() => { pressed.set(true); own.onPressDown?.(); }}
+    onPressUp={() => { pressed.set(false); own.onPressUp?.(); }}>
+    <Fill pressed={pressed()} />{own.children}
+  </Button>;
 }

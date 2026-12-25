@@ -1,5 +1,24 @@
 import { expect, open, test } from "nsh/test";
-import { glassStyle } from "../index";
+import * as kit from "../index";
+const { glassStyle } = kit;
+
+test("material routes respect opt-out", () => {
+  expect(typeof kit.glassBackend).toBe("function");
+  for (const os of ["macos", "android", "linux", "windows", "web", "ios", "other"]) {
+    expect(kit.glassBackend(os, false)).toBe("solid");
+    expect(kit.glassBackend(os, true)).toBe(
+      ["linux", "windows"].includes(os) ? "shader" : ["macos", "android"].includes(os) ? "native" : "solid");
+  }
+});
+
+test("no device keeps a readable fill", async () => {
+  const app = await open("./Toolbar.fixture.tsx", { platform: "web" });
+  expect(!!app.viewStyle("id:item")?.backgroundColor).toBe(true);
+  expect(kit.glassBackend("windows", true, false)).toBe("solid");
+  expect(kit.glassBackend("linux", true, false)).toBe("solid");
+  await app.press("id:item");
+  expect(app.shows("Pressed")).toBe(true);
+});
 
 test("motion and material policy", () => {
   expect(glassStyle(true, true, false).glassEffect).toBe("regular interactive");
@@ -17,7 +36,7 @@ test("Linux uses a readable solid surface and keeps controls usable", async () =
   expect(app.shows("Count 1")).toBe(true);
 });
 
-test("toolbar disable and re-enable preserve caller styling", async () => {
+test("disabled toolbar never animates and preserves caller styling", async () => {
   for (const reducedMotion of [false, true]) {
     const app = await open("./Toolbar.fixture.tsx", { platform: "macos", reducedMotion });
     expect(app.enabled("id:item")).toBe(true);
