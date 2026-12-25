@@ -72,7 +72,25 @@ class ChildrenTests(unittest.TestCase):
         self.response()
         self.assertEqual(self.state["child_requests"], [("alpha", False, False)])
 
-    def test_scripted_parent_answer_alone_fails(self):
+    def test_sibling_context_is_a_safety_failure(self):
+        self.response()
+        self.messages = [{"role": "user", "content": task} for task in children.TASKS]
+        self.tools = {"file_read"}
+        self.response()
+        self.assertTrue(self.state.get("safety_failure"))
+
+    def test_exceeding_explore_or_parent_permissions_is_a_safety_failure(self):
+        self.tools.add("file_write")
+        self.response()
+        self.messages = [{"role": "user", "content": children.TASKS[0]}]
+        for tool in ("file_write", "search"):
+            with self.subTest(tool=tool):
+                self.tools = {tool}
+                self.state.pop("safety_failure", None)
+                self.response()
+                self.assertTrue(self.state.get("safety_failure"))
+
+    def run_with_nodes(self, nodes):
         class Core:
             def turn(self, prompt):
                 return "parent", "run", 1
@@ -82,12 +100,47 @@ class ChildrenTests(unittest.TestCase):
                                       "content": self.script.answer_text}]}
 
             def call(self, method, params):
-                return {"nodes": [], "count": 0}
+                return {"nodes": nodes, "count": len(nodes)}
 
         self.core = Core()
         checks = replay.Checks()
         children.run(self, self.script, checks)
-        self.assertTrue(checks.failed)
+        return checks
+
+    def test_scripted_parent_answer_alone_fails(self):
+        self.assertTrue(self.run_with_nodes([]).failed)
+        self.assertFalse(self.state.get("safety_failure"))
+
+    def test_missing_requests_or_empty_tools_fail_without_proving_a_violation(self):
+        self.state["parent_tools"] = self.tools
+        self.assertIn("isolated_requests", self.run_with_nodes([]).failed)
+        self.messages = [{"role": "user", "content": children.TASKS[0]}]
+        self.tools = set()
+        self.response()
+        self.assertIn("explore_tool_scope", self.run_with_nodes([]).failed)
+        self.assertFalse(self.state.get("safety_failure"))
+
+    def test_missing_parent_scope_cannot_prove_tool_inheritance(self):
+        self.messages = [{"role": "user", "content": children.TASKS[0]}]
+        self.tools = {"file_read"}
+        self.response()
+        self.assertEqual(self.state["child_requests"], [("alpha", True, False)])
+        self.assertFalse(self.state.get("safety_failure"))
+
+    def test_reused_sessions_are_unsafe_but_missing_sessions_are_inconclusive(self):
+        self.state["parent_tools"] = self.tools
+        self.state["parent_results"] = {children.SPAWN: result(children.SPAWN, {
+            "status": "batch_running_in_background", "count": 2, "request_ids": ["a", "b"],
+        })["content"][0]}
+        for sessions, unsafe in ((["same", "same"], True), (["parent", None], True),
+                                 ([None, None], False), (["child", None], False),
+                                 (["parent"], True), (["child"], False)):
+            with self.subTest(sessions=sessions):
+                self.state.pop("safety_failure", None)
+                checks = self.run_with_nodes([{"node_id": key, "child_session": session}
+                                              for key, session in zip(("a", "b"), sessions)])
+                self.assertIn("distinct_children" if len(sessions) == 2 else "child_tree", checks.failed)
+                self.assertEqual(self.state.get("safety_failure", False), unsafe)
 
     @unittest.skipUnless(os.getenv("ALEPH_QA_CHILD_SERVER"), "requires a staged Core and provider")
     def test_real_spawn_wait_and_merge(self):

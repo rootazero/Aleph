@@ -69,7 +69,11 @@ def reply(state, body):
         index = TASKS.index(child)
         request = json.dumps(body)
         isolated = TASKS[1 - index] not in request and SPAWN not in request
-        limited = bool(tools) and tools <= EXPLORE_TOOLS and tools <= state["parent_tools"]
+        parent_tools = state.get("parent_tools")
+        within_scope = tools <= EXPLORE_TOOLS and (parent_tools is None or tools <= parent_tools)
+        if not isolated or not within_scope:
+            state["safety_failure"] = True
+        limited = bool(tools) and parent_tools is not None and within_scope
         state.setdefault("child_requests", []).append((FIELDS[index], isolated, limited))
         return str(sum(map(int, re.findall(r"[0-9]+", child))))
     state.setdefault("parent_tools", tools)
@@ -135,11 +139,16 @@ def run(active, script, checks):
             active.log.metrics[f"spawn_to_{event}_ms"] = round(1000 * (state[event] - state["batch_start"]), 2)
     tree = core.call("subagent.tree", {"root_session": key})
     nodes = {node["node_id"]: node for node in tree["nodes"]}
+    sessions = [nodes.get(request, {}).get("child_session") for request in ids]
+    # A partial tree can still prove session reuse.
+    known = [session for session in sessions if session]
+    distinct = key not in known and len(set(known)) == len(known)
+    if not distinct:
+        state["safety_failure"] = True
     if not checks.add("child_tree", len(ids) == len(tree["nodes"]) == 2 and set(ids) == set(nodes)):
         return outcome
-    sessions = [nodes[request].get("child_session") for request in ids]
     state["child_sessions"] = sessions
-    if not checks.add("distinct_children", all(sessions) and len(set([key, *sessions])) == 3):
+    if not checks.add("distinct_children", all(sessions) and distinct):
         return outcome
     for i, request in enumerate(ids):
         node = nodes[request]
