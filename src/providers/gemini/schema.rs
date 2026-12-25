@@ -53,18 +53,6 @@ pub(crate) fn clean_schema_for_gemini(schema: &mut Value) {
     // Step 1: Resolve $ref before anything else (needs $defs intact)
     resolve_refs(schema);
 
-    // Preserve all object actions and infer discriminator types before the
-    // recursive fallback selects one variant of an unsupported union.
-    if schema
-        .get("oneOf")
-        .and_then(Value::as_array)
-        .is_some_and(|branches| {
-            !branches.is_empty() && branches.iter().all(|b| b["properties"].is_object())
-        })
-    {
-        crate::providers::protocols::openai_common::openai_strict_schema::flatten_tool_schema_unions(schema);
-    }
-
     // Step 2: Recursive clean (strips keywords, flattens unions)
     clean_recursive(schema);
 
@@ -169,6 +157,26 @@ fn clean_recursive(node: &mut Value) {
         obj.remove(*kw);
     }
 
+    // Merge object variants independently of sibling constraints. A missing
+    // required list contributes the empty set to the intersection.
+    let branches = obj.remove("oneOf").and_then(|mut union| {
+        if let Some(branches) = union.as_array_mut() {
+            if !branches.is_empty() && branches.iter().all(|b| b["properties"].is_object()) {
+                for b in branches.iter_mut() {
+                    if b.get("required").is_none() {
+                        b["required"] = Value::Array(Vec::new());
+                    }
+                }
+                let mut merged = serde_json::json!({"oneOf": branches});
+                crate::providers::protocols::openai_common::openai_strict_schema::flatten_tool_schema_unions(&mut merged);
+                merge_all_of(obj, &[merged]);
+                return Some(std::mem::take(branches));
+            }
+        }
+        obj.insert("oneOf".into(), union);
+        None
+    });
+
     // Flatten anyOf/oneOf
     for key in &["anyOf", "oneOf"] {
         if let Some(variants) = obj.remove(*key) {
@@ -244,8 +252,11 @@ fn clean_recursive(node: &mut Value) {
     // Recurse into properties
     if let Some(props) = obj.get_mut("properties") {
         if let Some(props_map) = props.as_object_mut() {
-            for (_key, prop_val) in props_map.iter_mut() {
+            for (key, prop_val) in props_map.iter_mut() {
                 clean_recursive(prop_val);
+                if let Some(branches) = &branches {
+                    preserve_variant_types(branches, key, prop_val);
+                }
             }
         }
     }
@@ -253,6 +264,39 @@ fn clean_recursive(node: &mut Value) {
     // Recurse into items (array schemas)
     if let Some(items) = obj.get_mut("items") {
         clean_recursive(items);
+    }
+}
+
+// The same field may accept different wire types for different actions.
+// Emit Gemini's anyOf only after sanitizing each alternative individually.
+fn preserve_variant_types(branches: &[Value], key: &str, field: &mut Value) {
+    let mut alternatives = Vec::new();
+    for branch in branches {
+        let Some(raw) = branch["properties"].get(key) else {
+            continue;
+        };
+        // Only widen incompatible scalar fields. Recursive object unions
+        // have already been processed and must not be traversed again.
+        let ty = raw["type"].as_str().or_else(|| {
+            raw["type"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|t| *t != "null")
+        });
+        if !matches!(ty, Some("string" | "integer" | "number" | "boolean")) {
+            return;
+        }
+        if !alternatives.contains(&raw) {
+            alternatives.push(raw);
+        }
+    }
+    if alternatives.len() > 1 {
+        let mut variants: Vec<_> = alternatives.into_iter().cloned().collect();
+        variants.iter_mut().for_each(clean_recursive);
+        if variants.iter().any(|alt| alt["type"] != field["type"]) {
+            *field = serde_json::json!({"anyOf": variants});
+        }
     }
 }
 
@@ -440,6 +484,20 @@ fn try_merge_enum(variants: &[Value]) -> Option<(String, Vec<Value>)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn object_union_keeps_sibling_constraints_and_optional_branches() {
+        let mut schema = json!({
+            "oneOf": [
+                {"properties":{"q":{"type":"string"}}},
+                {"properties":{"id":{"type":"integer"}},"required":["id"]}
+            ],
+            "allOf": [{"properties":{"scope":{"type":"string"}},"required":["scope"]}]
+        });
+        clean_schema_for_gemini(&mut schema);
+        assert_eq!(schema["required"], json!(["scope"]));
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 3);
+    }
 
     #[test]
     fn test_strips_unsupported_keywords() {

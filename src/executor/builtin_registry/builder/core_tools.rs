@@ -515,6 +515,22 @@ mod tests {
         let actions = props["action"]["enum"].as_array().unwrap();
         let branches = original["oneOf"].as_array().unwrap();
         assert_eq!(actions.len(), branches.len());
+        assert_eq!(schema["required"], serde_json::json!(["action"]));
+        let cursor = props["cursor"]["anyOf"].as_array().unwrap();
+        for ty in ["string", "integer"] {
+            assert!(cursor.iter().any(|alt| alt["type"] == ty));
+        }
+        let port = &props["command"]["properties"]["port"];
+        for field in ["fixed", "env", "argument"] {
+            assert!(port["properties"].get(field).is_some());
+        }
+        assert!(port.get("required").is_none());
+        let preset = &props["preview_presets"]["items"]["properties"]["port"];
+        assert_eq!(preset["required"], serde_json::json!(["kind"]));
+        assert_eq!(
+            preset["properties"]["kind"]["enum"],
+            serde_json::json!(["fixed", "environment", "argument"])
+        );
         for branch in branches {
             assert!(actions.contains(&branch["properties"]["action"]["const"]));
             for field in branch["properties"].as_object().unwrap().keys() {
