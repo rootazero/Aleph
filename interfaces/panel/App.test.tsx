@@ -21031,6 +21031,35 @@ test("desktop light pinned prompt yields to restart notices and returns after di
   await app.waitFor(`${pinned} >> text:Earlier question`);
 });
 
+test("pinned glass follows the source key even when prompts repeat", async () => {
+  const prompt = "请重新规划一条经过西湖的清晨散步路线。".repeat(9);
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [
+      { role: "user", content: prompt, timestamp: "t1" },
+      { role: "assistant", content: "First route\n\n".repeat(32), timestamp: "t2" },
+      { role: "user", content: prompt, timestamp: "t3" },
+      { role: "assistant", content: "Second route\n\n".repeat(32), timestamp: "t4" },
+    ] }),
+  });
+  const app = await openPanel({ platform: "macos", storage: {}, width: 1200, height: 815,
+    reducedMotion: true, host: { handlers } });
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  const pinned = "id:chat-pinned-prompt";
+  await app.waitFor(`${pinned} >> text:${prompt}`);
+  expect(app.count(pinned)).toBe(1);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Collapse workspace");
+  const bounds = app.layout(pinned)!;
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(app.layout("label:Collapse workspace")!.x - 28);
+  await app.press(pinned);
+  await app.waitUntil(() => app.layout(`id:chat-user-bubble >> text:${prompt}`)?.y! >= 40);
+  expect(app.count(pinned)).toBe(1);
+  await app.press(pinned);
+  await app.waitUntil(() => !app.shows(pinned));
+  expect(app.count(pinned)).toBe(0);
+});
+
 test("desktop light pinned prompt follows the last user row above the viewport in both directions", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", messages: [

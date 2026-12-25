@@ -5,7 +5,7 @@ import {
 } from "nsh";
 import { defaultKey } from "../../shell/commands";
 import { AlephMark } from "../../ui/AlephMark";
-import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
+import { chatGlass, PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { OutcomeRef, SessionOutcome } from "./SessionActivity";
 import type { PanelSdk } from "../../shell/sdk";
@@ -586,9 +586,11 @@ export function TranscriptList(props: {
   );
   const transcript = () => (
     <View class="flex-1 gap-2" style={props.topInset > 0 ? {
-      // Fade the transcript itself so translucent panes do not leak glyphs through the window controls.
-      // Keep a pixel clear below the prompt so antialiasing cannot sample text into its bottom edge.
-      maskImage: `linear-gradient(180deg, transparent ${Math.max(0, props.topInset - 3)}px, black ${props.topInset}px)`,
+      // Let the glass sample moving content while fading glyphs near the title controls.
+      // Keep the original clear strip for opaque controls and non-glass platforms.
+      maskImage: chatGlass() && pinnedPrompt()
+        ? `linear-gradient(180deg, transparent 4px, #00000066 ${props.topInset - 8}px, black ${props.topInset}px)`
+        : `linear-gradient(180deg, transparent ${Math.max(0, props.topInset - 3)}px, black ${props.topInset}px)`,
     } : undefined}>
       <If when={props.fullscreen()}>
         <PanelAction onPress={leaveFullscreen} class="self-start" label={t("chat.panel.close_reader")} />
@@ -667,7 +669,9 @@ export function TranscriptList(props: {
         <View class="absolute items-end" style={{ pointerEvents: "box-none", top: 4,
           left: Math.max(props.columnInset, props.titleInsets.left),
           right: Math.max(props.columnInset, props.titleInsets.right) }}>
-          <PanelAction testID="chat-pinned-prompt" class="max-w-full h-8 rounded-full bg-background/85 px-3 hover:bg-background"
+          <PanelAction testID="chat-pinned-prompt" glass={chatGlass}
+            class={`max-w-full h-8 rounded-full px-3 ${chatGlass()
+              ? "border-transparent hover:bg-primary/10 active:bg-primary/20" : "bg-background/85 hover:bg-background"}`}
             accessibilityLabel={t("chat_controls.jump_to_message") + " · " + prompt().text}
             onPress={() => {
               const index = props.keys().indexOf(prompt().key);

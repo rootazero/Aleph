@@ -34,6 +34,10 @@ def expected_views(version: str, *, solid: bool, tools: int, composer: bool, lef
         return 0
     return tools + composer + left + right + (sidebar + pinned + popup if version == 'v2' else 0)
 
+def pinned_verified(before, after, body_pixels, inside_pixels):
+    return (before['labels'] == after['labels'] and 'chat-pinned-prompt' in before['labels']
+            and before['bounds'] == after['bounds'] and body_pixels > 100 and inside_pixels > 10)
+
 def popup_verified(version, scene, counts, visible, changed_pixels, residual):
     closed = expected_views(version, **scene)
     opened = expected_views(version, **dict(scene, popup=True))

@@ -37,6 +37,15 @@ class GlassEvidence(unittest.TestCase):
             ([11, 12, 11], True, 500, 500)):
             self.assertFalse(check('v2', scene, counts, visible, changed, residual))
 
+    def test_pinned_requires_same_prompt_over_moving_content(self):
+        row = dict(bounds=[810, 4, 295, 32], labels=['Jump to original', 'chat-pinned-prompt'])
+        check = glass_macos.pinned_verified
+        self.assertTrue(check(row, row, 500, 30))
+        self.assertFalse(check(row, row, 500, 0))
+        self.assertFalse(check(row, row, 0, 30))
+        self.assertFalse(check(row, dict(row, bounds=[809, 4, 295, 32]), 500, 30))
+        self.assertFalse(check(row, dict(row, labels=['Different', 'chat-pinned-prompt']), 500, 30))
+
     def test_missing_native_evidence(self):
         self.assertFalse(verified({}))
         self.assertTrue(verified(self.report))
