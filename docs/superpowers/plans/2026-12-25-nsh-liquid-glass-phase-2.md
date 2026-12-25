@@ -75,3 +75,11 @@
 - [ ] 运行 `just panel-tsx-test`、`just panel-tsx-bundle`、`cargo test --locked -p aleph-panel-ui --test style_guard`、`cargo test --locked -p aleph-nsh-shell --features tsx-panel`、`bash scripts/nsh_web_package.sh --stage-core`。先在树内准备与锁一致的 wasm-bindgen 0.2.129。全部应退出 0。
 - [ ] 运行 `cargo build --locked --bin aleph-server` 与 `cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel`。分别运行 `python3 -B qa/nsh_s3_chat/desktop_light.py --help`、`python3 -B qa/nsh_s3_chat/glass_macos.py --help`。在同一服务构建与隔离数据下完成三轮交替。复查 1200 × 815、880 × 620，覆盖设计中的主题、交互与边界，存同尺寸前后图和三段视频。退化时定位、加回归后重测。
 - [ ] 更新实测记录、清单、README、功能定位和开发文档。列出各入口证据和未验证项，报告 P50、P95、长帧与分项 `git diff --numstat 32218fb5b8`。提交「记录二期玻璃的操作覆盖与实测对照」。独立审查整分支，修复有效问题并复测。在本树执行无 AI 的 `graphify update . --no-cluster`，验证新入口、Git 状态和临时通信目录清理。
+
+### Task 6 · 合并语音与发送按钮
+
+**补充设计**　[同位切换](../specs/2026-12-25-nsh-composer-action-design.md)。在同一分支完成后统一执行任务 5 的整分支审查。
+
+- [ ] 在 `interfaces/panel/App.test.tsx` 添加 `macOS composer action` 场景，空草稿只能找到语音按钮，输入空格或中文后只能找到发送，清空恢复，比较命中框。运行 `nsh test interfaces/panel/App.test.tsx --filter "macOS composer action"`，先确认旧实现同时显示两个目标。
+- [ ] 在 `interfaces/panel/modules/Chat.tsx` 根据现有草稿、截图、运行与排队状态推导右端操作，复用原生输入底板和已有语音触发器。保留停止、禁发、长按、焦点和其他平台操作。更新 `qa/nsh_s3_chat/desktop_light_macos.py` 空态测量并补测试。
+- [ ] 重跑浮动输入、语音、停止、实色与跨平台回归。打包桌面宿主，用西湖场景核验语音、输入后发送和清空恢复，保留前后截图与玻璃数。更新功能定位、桌面参考和实测记录，按路径提交。
