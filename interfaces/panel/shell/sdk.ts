@@ -105,6 +105,7 @@ export type ConnectionState = {
   /** Desktop Remote uses device tokens stored in NSH Storage. */
   token_authorization?: true;
   durable_layout_storage?: true;
+  shell_enrollment?: true;
   /** Public browser origin of the native connection, without credentials. */
   browser_origin?: string;
   /** Opaque host-issued identity for this actual live connection. */
@@ -881,4 +882,15 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     },
   };
   return sdk;
+}
+
+/** Desktop IPC and Gateway share the same versioned approval contract. */
+export async function approvalSnapshot(sdk: PanelSdk) {
+  try {
+    return await sdk.invoke("exec.approvals.pending", { guided_version: 1 });
+  } catch (error) {
+    // Older hosts and connections without a guided actor can still serve ordinary approvals.
+    if (!(error instanceof RpcError) || error.code !== -32602 || !sdk.active()) throw error;
+    return sdk.invoke("exec.approvals.pending");
+  }
 }

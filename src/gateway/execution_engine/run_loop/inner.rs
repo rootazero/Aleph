@@ -1668,12 +1668,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             let tool_service = tool_service.with_paired_shell(
                 super::super::shell_authority::PairedShellRoute::for_turn(request, agent.clone()),
             );
-            let tool_service: Arc<dyn crate::tools::service::ToolService> =
-                if decision.presentation.includes_code_tools() {
-                    tool_service.into_code_mode_service()
-                } else {
-                    Arc::new(tool_service)
-                };
+            let tool_service = if decision.presentation.includes_code_tools() {
+                tool_service.into_code_mode_service()
+            } else {
+                Arc::new(tool_service)
+            };
 
             // Legacy backfill: a session with `messages` rows but no
             // `session_events` (pre-event-log era) would have its history
@@ -1789,7 +1788,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 scope,
                 parent_session: None,
                 depth: 0,
-                tool_service: Some(tool_service),
+                tool_service: Some(tool_service.clone()),
                 trace_sink: Some(trace_sink),
                 // Moved, never cloned: see the sender-lifetime invariant at
                 // the channel's creation above.
@@ -1895,24 +1894,33 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             let emitter_dyn: Arc<dyn crate::gateway::event_emitter::EventEmitter> =
                 Arc::clone(&emitter);
 
-            let dispatch_result = super::super::helpers::run_dispatch_and_drain_classified(
-                orchestrator,
-                req,
-                emitter_dyn,
-                run_id,
-                cancel_token.clone(),
-                locale,
-                &output,
-                // Whether THIS attempt still has a successor. It gates whether a
-                // transient failure gets to broadcast a terminal frame: the last
-                // attempt's failure is the run's answer, an earlier one's is not.
-                // Read here rather than inside the helper because the retry
-                // budget is this loop's, and a helper that guessed it would be a
-                // second answer to "how many attempts are there".
-                attempt < MAX_FALLBACK_ATTEMPTS,
-                chat_cancellation,
-            )
-            .await;
+            let mut changes = super::super::shell_native::subscribe_guided();
+            super::super::shell_native::wake_online(&tool_service, &cancel_token).await;
+            let dispatch_result = {
+                let dispatch = super::super::helpers::run_dispatch_and_drain_classified(
+                    orchestrator,
+                    req,
+                    emitter_dyn,
+                    run_id,
+                    cancel_token.clone(),
+                    locale,
+                    &output,
+                    // Whether THIS attempt still has a successor. It gates whether a
+                    // transient failure gets to broadcast a terminal frame: the last
+                    // attempt's failure is the run's answer, an earlier one's is not.
+                    // Read here rather than inside the helper because the retry
+                    // budget is this loop's, and a helper that guessed it would be a
+                    // second answer to "how many attempts are there".
+                    attempt < MAX_FALLBACK_ATTEMPTS,
+                    chat_cancellation,
+                );
+                let listen = async {
+                    while changes.changed().await.is_ok() {
+                        super::super::shell_native::wake_online(&tool_service, &cancel_token).await;
+                    }
+                };
+                tokio::select! {result=dispatch=>result, ()=listen=>unreachable!("static guided change sender")}
+            };
 
             match dispatch_result {
                 Ok(response) => {

@@ -343,7 +343,10 @@ async fn admit_with_presentation(
                 // Keep the existing storeless behavior for other event classes.
                 (None, None) => !matches!(
                     topic,
-                    "capability.event" | "capability.event.status" | "capabilities.ui.display"
+                    "exec.native.changed"
+                        | "capability.event"
+                        | "capability.event.status"
+                        | "capabilities.ui.display"
                 ),
             };
         if admits
@@ -876,6 +879,23 @@ mod tests {
 
     fn stream(method: &str, params: Value) -> Value {
         json!({"jsonrpc": "2.0", "method": method, "params": params})
+    }
+
+    #[tokio::test]
+    async fn guided_changes_fail_closed_without_session_store() {
+        let mut fixture = fixture(false);
+        let frame = json!({"topic":"exec.native.changed", "data":{
+            "user_id":"alice", "session_key":SessionKey::main("guided").to_key_string(),
+            "id":uuid::Uuid::new_v4(), "revision":1
+        }});
+        assert!(matches!(
+            admit(&fixture, "alice", &frame).await,
+            EventVerdict::Send(_)
+        ));
+        assert_eq!(admit(&fixture, "bob", &frame).await, EventVerdict::Skip);
+        fixture.ctx.session_store = None;
+        assert_eq!(admit(&fixture, "bob", &frame).await, EventVerdict::Skip);
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
     }
 
     #[tokio::test]

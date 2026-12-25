@@ -493,6 +493,12 @@ impl CoordRuntime {
             let store = SqliteCoordTaskStore::new(conn).with_event_bus(self.bus.clone());
             store.migrate().await?;
             store.interrupt_decisions(false).await?;
+            use crate::gateway::security::store::slot::{users_authority, UsersAuthority};
+            if let UsersAuthority::Durable(security) = users_authority() {
+                if let Err(error) = store.recover_guided(security).await {
+                    tracing::warn!(?error, "Pending native resumes retained for redelivery");
+                }
+            }
             source.validate(generation)?;
             *slot = Some(store);
         }

@@ -27,6 +27,11 @@
 //! resolve, and an addressed resolve answers "not yours" with the SAME response
 //! as "not there" so the id space cannot be probed.
 
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub use crate::gateway::execution_engine::shell_authority::guided_fixture::test_guided_card;
+
+pub(crate) mod guided;
 use crate::sync_primitives::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -99,6 +104,7 @@ pub fn register_handlers(
             async move { handle_approvals_pending(req, m, s).await }
         });
     }
+    guided::register(registry, sessions.clone());
     registry.register("exec.native.control", move |req| {
         let sessions = sessions.clone();
         async move { handle_native_control(req, &*sessions).await }
@@ -106,6 +112,7 @@ pub fn register_handlers(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NativeControlParams {
     id: uuid::Uuid,
     action: NativeControl,
@@ -115,10 +122,13 @@ async fn handle_native_control(
     request: JsonRpcRequest,
     sessions: &dyn SessionStore,
 ) -> JsonRpcResponse {
+    if guided::requested(&request) {
+        return guided::handle(request, sessions).await;
+    }
     let params = request
         .params
         .and_then(|params| serde_json::from_value::<NativeControlParams>(params).ok());
-    let caller = crate::gateway::caller_identity::current_caller_verified_user();
+    let caller = crate::gateway::caller_identity::current_session_control_user();
     if let (Some(params), Some(caller)) = (params, caller) {
         if let Some(key) = native_request_session(&caller, params.id) {
             if native_session_visible(sessions, &key).await
@@ -313,7 +323,10 @@ async fn handle_approval_resolve(
     // Ownership BEFORE the manager: `resolve_with_reason` unblocks the waiting
     // tool call, and that is not something to do first and check afterwards.
     let addressable = match manager.get_pending(&params.id) {
-        Some(p) => approval_addressable_by_caller(&*sessions, &p.record).await,
+        Some(p) => {
+            guided::legacy_visible(&manager, &p.record.id, p.record.guided_attempt)
+                && approval_addressable_by_caller(&*sessions, &p.record).await
+        }
         None => false,
     };
 
@@ -362,7 +375,10 @@ async fn handle_approvals_pending(
     manager: Arc<ExecApprovalManager>,
     sessions: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
-    let all = manager.list_pending();
+    let mut all = manager.list_pending();
+    all.retain(|item| {
+        guided::legacy_visible(&manager, &item.record.id, item.record.guided_attempt)
+    });
 
     let pending = if !crate::gateway::caller_identity::caller_is_member() {
         all
@@ -376,7 +392,7 @@ async fn handle_approvals_pending(
         visible
     };
 
-    let caller = crate::gateway::caller_identity::current_caller_verified_user();
+    let caller = crate::gateway::caller_identity::current_session_control_user();
     let (cards, native_available) = caller.as_deref().map(native_cards).unwrap_or_default();
     let mut native = Vec::with_capacity(cards.len());
     for card in cards {
@@ -385,14 +401,19 @@ async fn handle_approvals_pending(
         }
     }
     let native_available = native_available.then_some(true);
-    JsonRpcResponse::success(
-        request.id,
-        json!(PendingListResponse {
-            pending,
-            native,
-            native_available
-        }),
-    )
+    let mut result = json!(PendingListResponse {
+        pending,
+        native,
+        native_available
+    });
+    if guided::requested(&request)
+        && guided::snapshot(&request, &*sessions, &mut result)
+            .await
+            .is_none()
+    {
+        return guided::unavailable(request);
+    }
+    JsonRpcResponse::success(request.id, result)
 }
 
 #[cfg(test)]

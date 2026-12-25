@@ -2311,8 +2311,8 @@ export function Chat(props: {
           stop: async () => { if (!activeRun()) throw new MessageError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
           quit: async () => {
             if (!sdk.quitClient) throw new MessageError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
+            // The shell checks saved drafts synchronously, before the composer effect runs.
             draft.set("");
-            // The shell checks the retained drafts before the reactive effect can run.
             rememberComposer(session);
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
@@ -3456,7 +3456,7 @@ export function Chat(props: {
             <View class="gap-2">
               <Questionnaire t={props.t} state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
-                <ExecutionApprovalList t={props.t} state={approvals} />
+                <ExecutionApprovalList t={props.t} state={approvals} returnFocus={focusComposer} />
               </If>
               <If when={!wideComposer()}>
                 <If when={taskId} else={<>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</>}>

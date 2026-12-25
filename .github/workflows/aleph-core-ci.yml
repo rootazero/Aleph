@@ -83,6 +83,8 @@ on:
       - 'qa/nsh_s3_chat/*handoff*.py'
       - 'qa/nsh_s3_chat/*desktop_light*.py'
       - 'qa/nsh_s3_chat/desktop_light_scene.json'
+      - 'qa/nsh_s3_chat/motion_*.mjs'
+      - 'qa/test_workbench_docs.py'
       - 'qa/nsh_s3_chat/motion_video.py'
       - 'qa/nsh_s3_chat/run.py'
       - 'qa/workflow_*.py'
@@ -176,6 +178,8 @@ on:
       - 'qa/nsh_s3_chat/*handoff*.py'
       - 'qa/nsh_s3_chat/*desktop_light*.py'
       - 'qa/nsh_s3_chat/desktop_light_scene.json'
+      - 'qa/nsh_s3_chat/motion_*.mjs'
+      - 'qa/test_workbench_docs.py'
       - 'qa/nsh_s3_chat/motion_video.py'
       - 'qa/nsh_s3_chat/run.py'
       - 'qa/workflow_*.py'
@@ -321,6 +325,17 @@ jobs:
         run: |
           python -m pip install --target "$RUNNER_TEMP/viewer-deps" 'websockets>=15,<17' 'Pillow>=11,<13' --only-binary=numpy 'numpy>=2,<3'
           PYTHONPATH="$RUNNER_TEMP/viewer-deps" python -m unittest discover -s qa/browser_live -p test_provider_authorization.py -v
+
+      - name: Check desktop chat paths and scroll behavior on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: qa/nsh_s3_chat
+        run: |
+          python -m pip install 'Pillow>=11,<13' 'numpy>=2,<3'
+          python -m unittest test_desktop_light_handoff_linux test_desktop_light_windows \
+            test_desktop_light_macos.DesktopCaptureTest.test_scene_seed_is_local_chat_content
+          node --test motion_contract.test.mjs
+          node motion_bench.mjs
 
       - name: Check offline chat handoff and desktop replay
         if: runner.os == 'Linux'
@@ -493,8 +508,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked -p aleph-desktop --lib shell_policy_windows_live_peer | tee "$RUNNER_TEMP/windows-peer.log"
+          cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/windows-peer.log"
           grep -Fx 'test shell_auth::identity::windows::peer_tests::shell_policy_windows_live_peer ... ok' "$RUNNER_TEMP/windows-peer.log"
+          python qa/sandbox/replay_shell_gates.py --windows-desktop "$RUNNER_TEMP/windows-peer.log"
 
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'
@@ -509,6 +525,22 @@ jobs:
             done
           }
           require_shell_tests "$RUNNER_TEMP/core.log" \
+            gateway::handlers::exec_approvals::guided::guided_legacy_visibility_fails_closed_before_publication \
+            approval::guided::tests::guided_refusal_survives_replan \
+            approval::guided::tests::guided_refusal_and_uncertain_effect \
+            approval::guided::tests::guided_ssh_requires_both_humans \
+            gateway::security::store::guided::tests::guided_last_use_race \
+            gateway::security::store::guided::tests::guided_delegation_limits \
+            approval::guided::recovery::tests::guided_resume_ack_lost \
+            approval::guided::recovery::tests::guided_crash_boundaries \
+            approval::guided::recovery::tests::guided_coord_resume \
+            gateway::desktop_capability::shell_auth::tests::guided_install_refusal_after_disconnect_preserves_refusal_fact \
+            gateway::execution_engine::shell_native::tests::guided_terminal_prompt_cannot_select_a_native_target \
+            gateway::server::connection::local_ipc::tests::guided_ipc::ipc_shell_guided_actor_scope \
+            gateway::server::connection::local_ipc::tests::guided_ipc::ipc_shell_guided_unbound \
+            builtin_tools::bash_exec::tests::bash_interaction_split_secret_is_never_published \
+            builtin_tools::bash_exec::tests::guided_marker_absent_across_publications \
+            builtin_tools::bash_exec::tests::guided_resume_event_allows_only_identity_and_revision \
             builtin_tools::bash_exec::tests::every_process_action_face_reaches_the_journal_resolver \
             extension::manifest::inputs::tests::rejects_different_bytes_when_path_metadata_matches \
             secrets::ssh_config::unix::tests::pinned_files_reject_different_bytes_when_metadata_matches \
@@ -568,6 +600,14 @@ jobs:
           cargo test --locked -p aleph-desktop --features local-shell-auth --lib -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/desktop-shell.log"
           python3 -IB qa/sandbox/test_local_debian_install.py
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
+            shell_auth::native::tests::guided_install_refusal \
+            shell_auth::native::tests::guided_install_inventory \
+            shell_auth::github::tests::guided_login_wrong_account \
+            shell_auth::github::tests::guided_callback_once \
+            shell_auth::github::tests::guided_no_plaintext_fallback \
+            shell_auth::github::callback::tests::guided_real_loopback_closes_before_exchange \
+            shell_auth::ssh::tests::guided_ssh_fixed_target \
+            shell_auth::ssh::tests::guided_ssh_requires_one_exact_trusted_record \
             shell_auth::identity::linux::development_desktop_requires_a_local_seat_or_the_test_host_xrdp_service \
             shell_auth::identity::linux::temporary::tests::cancellation_without_a_terminal_reply_retires_the_caller \
             shell_auth::install::local_debian::cancellation_does_not_queue_behind_a_blocking_install \
@@ -604,6 +644,14 @@ jobs:
             sandbox::shell_lifecycle::launch_tests::shell_channel_cancel_while_waiting_for_core_prevents_creation \
             sandbox::shell_lifecycle::launch_tests::shell_channel_lost_core_after_grant_cannot_launch \
             sandbox::shell_lifecycle::launch_tests::shell_channel_timeout_consumes_endpoint_and_never_replays
+          PYTHONPATH="$RUNNER_TEMP/shell-qa-deps" python3 qa/sandbox/replay_shell_gates.py --python-tests
+          cargo test --locked -p alephcore --features test-helpers --test paired_shell_gateway -- shell_guided --test-threads=1 | tee "$RUNNER_TEMP/paired.log"
+          require_shell_tests "$RUNNER_TEMP/paired.log" \
+            guided_ipc::ipc_shell_guided_unbound \
+            guided_ipc::ipc_shell_guided_actor_scope \
+            gateway_shell_guided_unbound \
+            gateway_shell_guided_actor_scope
+          python3 qa/sandbox/replay_shell_gates.py --paired "$RUNNER_TEMP/paired.log" --core "$RUNNER_TEMP/core.log" --desktop "$RUNNER_TEMP/desktop-shell.log"
 
       # `--lib` does not reach `src/bin/`. Those 94 tests — among them the
       # census that pins boot to installing the spend policy and the spend
@@ -1047,6 +1095,7 @@ jobs:
           python3 scripts/check_nsh_glass.py
           python3 scripts/check_nsh_selectors.py
           nsh test interfaces/panel --junit "$RUNNER_TEMP/panel-junit.xml"
+          python3 qa/sandbox/replay_shell_gates.py --panel "$RUNNER_TEMP/panel-junit.xml"
           nsh check interfaces/panel
           node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs
 

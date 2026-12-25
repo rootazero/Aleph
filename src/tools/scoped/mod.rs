@@ -264,6 +264,13 @@ impl ScopedToolService {
             .await
     }
 
+    pub(crate) fn native_approval(&self) -> Option<&crate::approval::OperatorApprovalRequester> {
+        match self.config_approval_requester.as_ref()? {
+            ConfigApprovalRequester::Operator(requester) => Some(requester),
+            ConfigApprovalRequester::Generic(_) => None,
+        }
+    }
+
     pub(crate) fn into_code_mode_service(mut self) -> Arc<Self> {
         Arc::new_cyclic(|service| {
             self.code_mode_service = service.clone();

@@ -43,6 +43,36 @@ pub struct EnrollmentEndpoint {
 }
 
 impl EnrollmentEndpoint {
+    // The transport identity check compares this pinned process with the actual pipe peer.
+    pub fn launched(pipe: OwnedHandle, pid: u32) -> Result<Self, IdentityError> {
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
+        if pid <= 1 {
+            return Err(ENDPOINT);
+        }
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        }
+        .map_err(|_| ENDPOINT)?;
+        let endpoint =
+            Self::from_connected_pipe(pipe, unsafe { OwnedHandle::from_raw_handle(process.0) });
+        identity_endpoint(&endpoint)?;
+        Ok(endpoint)
+    }
+    pub(super) fn launch_pid(&self) -> Result<u32, IdentityError> {
+        let pid = unsafe {
+            windows::Win32::System::Threading::GetProcessId(HANDLE(
+                self.expected_peer.as_raw_handle(),
+            ))
+        };
+        (pid > 1).then_some(pid).ok_or(ENDPOINT)
+    }
+
     pub fn from_connected_pipe(pipe: OwnedHandle, expected_peer: OwnedHandle) -> Self {
         Self {
             pipe,

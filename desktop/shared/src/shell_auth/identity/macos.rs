@@ -475,3 +475,31 @@ unsafe extern "C" {
     fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
     fn acl_free(acl: *mut c_void) -> c_int;
 }
+
+pub(in crate::shell_auth) fn install_peer(
+    release: &VerifiedRelease,
+    socket: &UnixStream,
+    child: Option<u32>,
+) -> Result<(), IdentityError> {
+    let token: [u32; 8] = unix::socket_option(socket, libc::SOL_LOCAL, libc::LOCAL_PEERTOKEN)?;
+    let role = if child.is_some() {
+        PeerRole::Installer
+    } else {
+        PeerRole::Core
+    };
+    if child.is_some() != (token[EUID] == 0) {
+        return Err(IdentityError::EndpointUnverified);
+    }
+    let (_, root) = verified_process(
+        release,
+        role,
+        launch_peer_pid(socket)? as i32,
+        token[EUID],
+        Some(&token),
+    )?;
+    INSTALL_ROOTS
+        .iter()
+        .any(|path| root == std::path::Path::new(path))
+        .then_some(())
+        .ok_or(IdentityError::InstallUntrusted)
+}

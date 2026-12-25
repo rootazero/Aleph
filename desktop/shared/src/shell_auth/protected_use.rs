@@ -163,7 +163,8 @@ impl ReleasedProtectedOperation {
             return None;
         };
         let mut started_at = None;
-        if authentication.operator != &self.operator
+        if !self.protection.current()
+            || authentication.operator != &self.operator
             || authentication.purpose != purpose
             || authentication.reauthenticated_at < self.released_at
             || authentication.reauthenticated_at > Instant::now()
@@ -218,3 +219,6 @@ impl VerifiedKeyUse {
         &self.target == target && self.is_current()
     }
 }
+
+#[cfg(windows)]
+pub(crate) mod fixed;

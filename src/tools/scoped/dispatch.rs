@@ -649,7 +649,8 @@ impl ScopedToolService {
                 || refuse("This session has no eligible route for this protected Shell operation.");
             let native = matches!(
                 action,
-                Interaction::Login { .. }
+                Interaction::SshConnect { .. }
+                    | Interaction::Login { .. }
                     | Interaction::Unlock { .. }
                     | Interaction::Install { .. }
             );
@@ -695,7 +696,7 @@ impl ScopedToolService {
                                 .interact(self, approval, &cancel, action)
                                 .await
                         }
-                        _ => {
+                        Interaction::Install { .. } | Interaction::SshConnect { .. } | Interaction::Login { .. } | Interaction::Unlock { .. } => {
                             crate::gateway::execution_engine::shell_native::execute(
                                 self, approval, &cancel, &action,
                             )
@@ -715,6 +716,7 @@ impl ScopedToolService {
                     Ok(output) if output.value["status"] == "outcome_unknown" => {
                         Settlement::OutcomeUnknown
                     }
+                    Ok(output) if native && output.value["status"] != "verified" => Settlement::Failed,
                     Ok(_) => Settlement::Succeeded,
                     Err(_) => Settlement::Failed,
                 },

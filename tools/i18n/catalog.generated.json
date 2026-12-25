@@ -344,6 +344,7 @@
       "task_id": "string"
     },
     "agents.panel.trace_waiting_for_agent_trace_events": {},
+    "approval.panel.active_grant": {},
     "approval.panel.agent_value": {
       "value": "string"
     },
@@ -353,6 +354,10 @@
     "approval.panel.always_allow": {},
     "approval.panel.approve": {},
     "approval.panel.ask_the_operator_to_open_the_trusted_desktop_on_the": {},
+    "approval.panel.audit": {
+      "date": "string",
+      "uses": "string"
+    },
     "approval.panel.back_to_more": {},
     "approval.panel.binding_value": {
       "value": "string"
@@ -362,12 +367,16 @@
     },
     "approval.panel.cancel_native_authorization": {},
     "approval.panel.channel": {},
+    "approval.panel.choose_device": {},
     "approval.panel.close_alerts": {},
     "approval.panel.confirm_always_allow": {},
     "approval.panel.confirm_denial": {},
+    "approval.panel.connect_device": {},
+    "approval.panel.connect_help": {},
     "approval.panel.connection_value": {
       "value": "string"
     },
+    "approval.panel.consumed": {},
     "approval.panel.could_not_confirm_execution_approvals": {},
     "approval.panel.could_not_confirm_the_decision_review_the_pending_approval_again": {},
     "approval.panel.could_not_load_telecom_approvals": {},
@@ -375,7 +384,13 @@
     "approval.panel.count_count": {
       "count": "string"
     },
+    "approval.panel.create": {},
+    "approval.panel.delegate": {},
+    "approval.panel.delegations": {},
     "approval.panel.deny": {},
+    "approval.panel.device_id": {
+      "value": "string"
+    },
     "approval.panel.disclosure": {},
     "approval.panel.dismiss": {},
     "approval.panel.dismiss_all_system_alerts": {},
@@ -383,30 +398,45 @@
       "name": "string"
     },
     "approval.panel.execution_approval": {},
+    "approval.panel.expired_grant": {},
+    "approval.panel.expires": {
+      "value": "string"
+    },
     "approval.panel.expires_in": {
       "seconds": "integer"
     },
+    "approval.panel.history": {},
     "approval.panel.host_value": {
       "value": "string"
     },
+    "approval.panel.hours": {},
     "approval.panel.impact_value": {
       "value": "string"
     },
     "approval.panel.install_package": {},
+    "approval.panel.limits": {},
     "approval.panel.loading_execution_approvals": {},
     "approval.panel.local_desktop": {},
     "approval.panel.native_authorization_declined_or_canceled": {},
     "approval.panel.native_authorization_is_unavailable_on_this_host": {},
     "approval.panel.native_operation_verified": {},
+    "approval.panel.next_step": {},
     "approval.panel.no_active_system_alerts": {},
     "approval.panel.no_deadline": {},
     "approval.panel.no_execution_approvals_waiting": {},
+    "approval.panel.no_grants": {},
+    "approval.panel.open_enrollment": {},
     "approval.panel.paired_panel": {},
     "approval.panel.phone_execution_approvals": {},
     "approval.panel.private_read": {},
+    "approval.panel.reapply": {},
     "approval.panel.reason_for_denial": {},
     "approval.panel.reason_for_denial_optional": {},
     "approval.panel.refresh_approvals": {},
+    "approval.panel.refused": {},
+    "approval.panel.remaining": {
+      "value": "string"
+    },
     "approval.panel.requested_via_value": {
       "value": "string"
     },
@@ -414,10 +444,23 @@
       "value": "string"
     },
     "approval.panel.retry_desktop_handoff": {},
+    "approval.panel.review": {},
     "approval.panel.review_full_request": {},
+    "approval.panel.revoke": {},
+    "approval.panel.revoked": {},
+    "approval.panel.revoked_date": {
+      "date": "string"
+    },
+    "approval.panel.role_operator": {},
+    "approval.panel.role_requester": {},
+    "approval.panel.roles_both": {},
+    "approval.panel.scope_id": {
+      "value": "string"
+    },
     "approval.panel.scope_value": {
       "value": "string"
     },
+    "approval.panel.select_help": {},
     "approval.panel.session_epoch_value": {
       "value": "string"
     },
@@ -442,9 +485,13 @@
     "approval.panel.turn_value": {
       "value": "string"
     },
+    "approval.panel.unknown_result": {},
     "approval.panel.unlock_credential_use": {},
+    "approval.panel.uses": {},
+    "approval.panel.verify_only": {},
     "approval.panel.verifying_the_native_operation": {},
     "approval.panel.voice": {},
+    "approval.panel.waiting": {},
     "approval.panel.waiting_for_the_bound_desktop_operator": {},
     "approval.panel.waiting_for_the_bound_operator_to_respond_on_the_trusted": {},
     "archive.panel.agent": {},

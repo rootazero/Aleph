@@ -2261,6 +2261,37 @@ impl ResumeCoordinator {
             .get(MODE_SESSION_KEY)
             .and_then(|id| SessionMode::from_id(id))
             == Some(SessionMode::Research);
+        // A submitted native operation has its own receipt. Boundary repair may
+        // close the dangling call, but the generic replay driver must not run it.
+        use crate::gateway::execution_engine::shell_native::{native_resume, NativeResume};
+        let SessionEvent::RunStarted { run_id, .. } = &run_started.event else {
+            self.hold_unspent(
+                session_id,
+                "Missing interrupted run identity".into(),
+                report,
+            );
+            return;
+        };
+        let native = native_resume(self.session_store.as_ref(), session_id, run_id).await;
+        if native == NativeResume::Hold {
+            self.hold_unspent(
+                session_id,
+                "Native operation has no verified continuation".into(),
+                report,
+            );
+            return;
+        }
+        let reduction = if let NativeResume::Verified(calls) = &native {
+            let Some(next) = self
+                .answer_verified_calls(session_id, reduction, calls, report)
+                .await
+            else {
+                return;
+            };
+            next
+        } else {
+            reduction
+        };
         let reduction = if research {
             reduction
         } else {
@@ -2331,6 +2362,15 @@ impl ResumeCoordinator {
             return;
         }
 
+        // Repair can await storage and notifications. A refusal in that interval
+        // invalidates even a previously delivered task event.
+        if matches!(&native, NativeResume::Verified(_))
+            && native_resume(self.session_store.as_ref(), session_id, run_id).await != native
+        {
+            self.hold_unspent(session_id, "Native continuation withdrawn".into(), report);
+            return;
+        }
+
         // §5.1: stamp the intent BEFORE the retrigger. The stamp is what the
         // next boot counts, so a crash anywhere between here and the resumed
         // run's own `RunStarted` (admit / hook / seed) still moves the
@@ -2370,6 +2410,110 @@ impl ResumeCoordinator {
                 report.refused.push((session_id.clone(), refusal));
             }
         }
+    }
+
+    // An admitted foreground turn is already going to dispatch. Repair only
+    // its interrupted predecessor before the runner reads the conversation.
+    pub(crate) async fn answer_online_native(&self, session_id: &SessionId, root: &str) {
+        use crate::gateway::execution_engine::shell_native::{native_resume, NativeResume};
+        let Some(_slot) = self.try_claim_resume(session_id) else {
+            return;
+        };
+        let Ok(events) = self.event_store.load_recovery_events(session_id).await else {
+            return;
+        };
+        let Ok(reduction) = reduce_recovery_run(&events) else {
+            return;
+        };
+        if reduction.open_run.as_ref().map(|r| r.run_id.as_str()) != Some(root) {
+            return;
+        }
+        if let NativeResume::Verified(calls) =
+            native_resume(self.session_store.as_ref(), session_id, root).await
+        {
+            let mut report = ResumeReport::default();
+            if self
+                .answer_verified_calls(session_id, reduction, &calls, &mut report)
+                .await
+                .is_none()
+            {
+                tracing::warn!("Verified native receipt deferred until boundary recovery");
+            }
+        }
+    }
+
+    async fn answer_verified_calls(
+        &self,
+        session_id: &SessionId,
+        reduction: RunReduction,
+        calls: &[String],
+        report: &mut ResumeReport,
+    ) -> Option<RunReduction> {
+        use crate::session::store::RepairWrite;
+        let original = reduction.open_run.as_ref()?.seq;
+        let mut changed = false;
+        for call in &reduction.dangling {
+            if !calls.contains(&call.call_id) {
+                continue;
+            }
+            if call.tool_name != "bash"
+                || reduction
+                    .dangling
+                    .iter()
+                    .filter(|c| c.call_id == call.call_id)
+                    .count()
+                    != 1
+            {
+                self.hold_unspent(session_id, "Ambiguous native receipt".into(), report);
+                return None;
+            }
+            let at = now_ms();
+            let answer = SessionEvent::ToolResult {
+                turn_id: call.turn_id,
+                call_id: call.call_id.clone(),
+                output: crate::session::events::ToolOutput {
+                    value: serde_json::json!({"status":"verified"}),
+                    metadata: Default::default(),
+                },
+                at,
+            };
+            match self
+                .event_store
+                .append_tool_execution_repair(
+                    session_id,
+                    call.seq,
+                    reduction.recovery_cut.map(|cut| cut.retirement_generation),
+                    call.execution,
+                    &answer,
+                    at,
+                )
+                .await
+            {
+                Ok(RepairWrite::Deferred) => {
+                    report.busy += 1;
+                    return None;
+                }
+                Err(error) => {
+                    self.handle_replay_error(session_id, error, report).await;
+                    return None;
+                }
+                Ok(_) => changed = true,
+            }
+        }
+        if !changed {
+            return Some(reduction);
+        }
+        let next = self.reload_replay_reduction(session_id, report).await?;
+        if next.open_run.as_ref().map(|run| run.seq) != Some(original)
+            || next
+                .dangling
+                .iter()
+                .any(|call| calls.contains(&call.call_id))
+        {
+            report.busy += 1;
+            return None;
+        }
+        Some(next)
     }
 
     /// Every reservation uses the cut from which its candidate was derived.
@@ -5246,6 +5390,65 @@ mod tests {
                 ReplayContractFingerprint::parse(&format!("v1:{}", "b".repeat(64))).unwrap(),
             ),
         };
+        use crate::session::events::Durability;
+        use crate::session::tool_execution::{ToolExecutionAttempt, ToolExecutionInputEvidence};
+        let at = now_ms();
+        let key = ToolExecutionKey {
+            turn_id: TurnId::new_v4(),
+            call_id: "native-call".into(),
+        };
+        store
+            .append_batch(
+                &sid,
+                2,
+                &[
+                    (
+                        SessionEvent::ToolCallRequested {
+                            turn_id: key.turn_id,
+                            call_id: key.call_id.clone(),
+                            name: "bash".into(),
+                            input: serde_json::json!({}),
+                            identity: None,
+                            at,
+                        },
+                        at,
+                    ),
+                    (
+                        SessionEvent::ToolExecutionTracked {
+                            key: key.clone(),
+                            parent: None,
+                            operation_owner_user_id: None,
+                            at,
+                        },
+                        at,
+                    ),
+                ],
+                None,
+                Durability::Barrier,
+            )
+            .await
+            .unwrap();
+        store
+            .append_tool_execution(
+                &sid,
+                &SessionEvent::ToolExecutionAdmitted {
+                    key,
+                    attempt: ToolExecutionAttempt {
+                        attempt_id: uuid::Uuid::new_v4(),
+                        target: crate::capability::descriptor::CapabilityId {
+                            namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                            name: "bash".into(),
+                        },
+                        input: ToolExecutionInputEvidence::Withheld,
+                        owner_generation: None,
+                        replay: None,
+                    },
+                    at,
+                },
+                at,
+            )
+            .await
+            .unwrap();
         for (id, name) in [("dangling-1", "refused"), ("dangling-2", "accepted")] {
             append_candidate(
                 &store,
@@ -5262,7 +5465,7 @@ mod tests {
         }
         let reduction =
             reduce_recovery_run(&store.load_recovery_events(&sid).await.unwrap()).unwrap();
-        assert_eq!(reduction.dangling.len(), 2);
+        assert_eq!(reduction.dangling.len(), 3);
 
         let dir = tempfile::tempdir().unwrap();
         let sessions: Arc<dyn SessionStore> = Arc::new(
@@ -5286,6 +5489,14 @@ mod tests {
         }));
 
         let mut report = ResumeReport::default();
+        let reduction = coordinator
+            .answer_verified_calls(&sid, reduction, &["native-call".into()], &mut report)
+            .await
+            .unwrap();
+        assert_eq!(reduction.dangling.len(), 2);
+        assert!(
+            matches!(&store.load_all_events(&sid).await.unwrap().last().unwrap().event, SessionEvent::ToolResult{call_id,output,..} if call_id=="native-call" && output.value["status"]=="verified")
+        );
         let next = coordinator
             .replay_dangling_calls(&sid, reduction, ReplayRunContext::Fixture, &mut report)
             .await

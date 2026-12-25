@@ -7,6 +7,10 @@ on:
         description: "Publish the platform packages to GitHub Releases"
         type: boolean
         default: false
+      guided_install:
+        description: "Include Linux identity and Windows guided Git, GitHub and SSH inputs"
+        type: boolean
+        default: false
       sign_candidate:
         description: "Require a signed updater manifest for the three platform archives"
         type: boolean
@@ -82,6 +86,9 @@ jobs:
             triple: x86_64-pc-windows-msvc
             suffix: .exe
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -149,12 +156,79 @@ jobs:
           name: nsh-web-panel
           path: target/nsh-web-panel
 
-      - name: Build and package NSH with the bundled server and providers
+      - name: Fetch pinned identity deployment from the release operator
+        if: inputs.guided_install && runner.os == 'Linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: aleph-shell-identity-linux-x86_64
+          path: target/guided-identity
+          github-token: ${{ github.token }}
+          run-id: ${{ vars.ALEPH_LINUX_IDENTITY_RUN_ID }}
+
+      - name: Fetch pinned Git, GitHub CLI and SSH host record
+        if: inputs.guided_install && runner.os == 'Windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: aleph-guided-windows-x86_64
+          path: target/guided-input
+          github-token: ${{ github.token }}
+          run-id: ${{ vars.ALEPH_WINDOWS_GUIDED_RUN_ID }}
+
+      - name: Verify Windows inputs and embed public pins before compilation
+        if: inputs.guided_install && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ALEPH_GIT_VERSION: ${{ vars.ALEPH_GIT_VERSION }}
+          ALEPH_GIT_INSTALLER_SHA256: ${{ vars.ALEPH_GIT_INSTALLER_SHA256 }}
+          ALEPH_GIT_SIGNER_THUMBPRINT: ${{ vars.ALEPH_GIT_SIGNER_THUMBPRINT }}
+          ALEPH_GIT_EXE_SHA256: ${{ vars.ALEPH_GIT_EXE_SHA256 }}
+          ALEPH_GITHUB_CLIENT_ID: ${{ vars.ALEPH_GITHUB_CLIENT_ID }}
+          ALEPH_GITHUB_ACCOUNT: ${{ vars.ALEPH_GITHUB_ACCOUNT }}
+          ALEPH_GITHUB_GH_SHA256: ${{ vars.ALEPH_GITHUB_GH_SHA256 }}
+          ALEPH_SSH_HOST: ${{ vars.ALEPH_SSH_HOST }}
+          ALEPH_SSH_ACCOUNT: ${{ vars.ALEPH_SSH_ACCOUNT }}
+          ALEPH_SSH_KNOWN_HOST_SHA256: ${{ vars.ALEPH_SSH_KNOWN_HOST_SHA256 }}
+          ALEPH_SSH_CLIENT_SHA256: ${{ vars.ALEPH_SSH_CLIENT_SHA256 }}
+        run: |
+          python -B -m scripts.guided_release stage-windows
+          if ($LASTEXITCODE) { throw 'Invalid guided inputs' }
+          $git = Get-AuthenticodeSignature -LiteralPath target/guided-signed/Git-64-bit.exe
+          if ($git.Status -ne 'Valid' -or $git.SignerCertificate.Thumbprint -ne $env:ALEPH_GIT_SIGNER_THUMBPRINT) {
+            throw 'Git publisher verification failed'
+          }
+          $gh = Get-AuthenticodeSignature -LiteralPath target/guided-signed/gh.exe
+          if ($gh.Status -ne 'Valid') { throw 'GitHub CLI signature verification failed' }
+
+      - name: Build the bundled server, providers and installation members
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TRIPLE"
+          source scripts/build_release_binaries.sh
+          version=$(tr -d '[:space:]' < VERSION)
+          export ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version"
+          build_release_binaries "$PLATFORM" --features alephcore/bundled-web-panel
+
+      - name: Sign and verify Windows installation members
+        if: inputs.guided_install && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ALEPH_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.ALEPH_WINDOWS_SIGNER_THUMBPRINT }}
+          ALEPH_WINDOWS_SIGNING_PFX: ${{ secrets.ALEPH_WINDOWS_SIGNING_PFX }}
+          ALEPH_WINDOWS_SIGNING_PASSWORD: ${{ secrets.ALEPH_WINDOWS_SIGNING_PASSWORD }}
+        run: ./scripts/sign_guided_windows.ps1
+
+      - name: Package NSH with the bundled server and providers
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
           TRIPLE: ${{ matrix.triple }}
           SUFFIX: ${{ matrix.suffix }}
+          ALEPH_GUIDED_INSTALL: ${{ inputs.guided_install }}
+          ALEPH_LINUX_IDENTITY_BUNDLE: target/guided-identity/identity.tar
+          ALEPH_LINUX_IDENTITY_SHA256: ${{ vars.ALEPH_LINUX_IDENTITY_SHA256 }}
         run: |
           package_platform=${PLATFORM:?}
           package_triple=${TRIPLE:?}
@@ -178,7 +252,6 @@ jobs:
           mcp_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-mcp-provider-ipc/src/lib.rs")"
           browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-browser-provider-ipc/src/lib.rs")"
           export ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version"
-          build_release_binaries "$package_platform" --features alephcore/bundled-web-panel
           server="$(release_server_path "$package_platform" "target/release/aleph-server$SUFFIX")"
           provider="target/release/aleph-terminal-provider$SUFFIX"
           computer_use_provider="target/release/aleph-computer-use-provider$SUFFIX"
@@ -271,6 +344,37 @@ jobs:
               printf '%s %s\n' "$(sha256_file "target/release-assets/$helper_asset")" "$helper_asset"
             fi
           } > "target/release-assets/aleph-checksums-$package_triple.txt"
+
+      - name: Sign the packaged Windows desktop host
+        if: inputs.guided_install && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ALEPH_WINDOWS_SIGNER_THUMBPRINT: ${{ vars.ALEPH_WINDOWS_SIGNER_THUMBPRINT }}
+          ALEPH_WINDOWS_SIGNING_PFX: ${{ secrets.ALEPH_WINDOWS_SIGNING_PFX }}
+          ALEPH_WINDOWS_SIGNING_PASSWORD: ${{ secrets.ALEPH_WINDOWS_SIGNING_PASSWORD }}
+        run: ./scripts/sign_guided_windows.ps1 -HostOnly
+
+      - name: Finalize and verify the release archive
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TRIPLE: ${{ matrix.triple }}
+          ALEPH_GUIDED_INSTALL: ${{ inputs.guided_install }}
+        run: |
+          package_platform=${PLATFORM:?}
+          package_triple=${TRIPLE:?}
+          archives=(target/release-assets/Aleph-*-"$package_platform"-*)
+          archive=${archives[0]}
+          if [[ "$package_platform" == windows && "$ALEPH_GUIDED_INSTALL" == true ]]; then
+            version=$(tr -d '[:space:]' < VERSION)
+            release="$PWD/target/nsh-out/${archive##*/}"
+            bash scripts/nsh_windows_archive.sh "$PWD/target/nsh-out" "$release"
+            python -B -m scripts.guided_release verify "$release" windows "$version" target/guided-signed --signed-host target/nsh-out/Aleph/Aleph.exe
+            cp "$release" "$archive"
+            if [[ -f target/release-assets/Aleph-setup.exe ]]; then
+              cp target/nsh-out/Aleph-setup.exe target/release-assets/
+            fi
+          fi
           smoke="$RUNNER_TEMP/aleph-archive-smoke"
           if [ "$package_platform" = windows ]; then
             smoke="$(cygpath -m "$LOCALAPPDATA")/aleph-archive-smoke"
@@ -409,6 +513,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Verify the Windows installer payload
+        env:
+          ALEPH_GUIDED_INSTALL: ${{ inputs.guided_install }}
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -422,6 +528,10 @@ jobs:
             if ($process.ExitCode -ne 0) { throw "Aleph setup failed ($($process.ExitCode))" }
             python qa/terminal/release_install.py $install target/release-assets x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { throw 'Aleph setup payload verification failed' }
+            if ($env:ALEPH_GUIDED_INSTALL -eq 'true') {
+              python -B -m scripts.guided_release verify-windows-installation $install
+              if ($LASTEXITCODE) { throw 'Guided installation payload verification failed' }
+            }
           }
 
       - name: Exercise the native Terminal provider
@@ -485,7 +595,7 @@ jobs:
         shell: bash
         env:
           NSH_UPDATE_SECRET_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY }}
-          SIGN_CANDIDATE: ${{ inputs.sign_candidate }}
+          SIGN_CANDIDATE: ${{ inputs.sign_candidate || inputs.guided_install }}
         run: |
           version=$(tr -d '[:space:]' < VERSION)
           archives=(

@@ -327,9 +327,9 @@ class DesktopCaptureTest(unittest.TestCase):
         seed_scene(self.root, SCENE)
         sessions = list((self.root / 'data/sessions').glob('*/transcript.jsonl'))
         self.assertEqual(len(sessions), 1)
-        meta = json.loads(sessions[0].with_name('metadata.json').read_text())
+        meta = json.loads(sessions[0].with_name('metadata.json').read_text(encoding='utf-8'))
         self.assertEqual(meta['topic'], '西湖清晨散步路线')
-        messages = [json.loads(line) for line in sessions[0].read_text().splitlines()]
+        messages = [json.loads(line) for line in sessions[0].read_text(encoding='utf-8').splitlines()]
         self.assertEqual(meta['message_count'], 4)
         self.assertEqual([row['role'] for row in messages], ['user', 'assistant', 'user', 'assistant'])
         self.assertEqual([row['content'] for row in messages[:3]], [
