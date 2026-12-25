@@ -7,28 +7,23 @@
 //! invariant "no read-file-marker loop" (`tools::result_processing`) — so the
 //! per-turn spill path offers no protection on this code path specifically.
 //!
-//! This guard closes that gap *mechanically*, not by reasoning about intent
-//! (R7 / P8): it keys on `(session, canonical_path, offset, limit)` and compares the
-//! file's `(mtime, size)`. When a repeat read targets a byte-for-byte unchanged
-//! window, the caller may omit the full rendered content and return a compact
-//! stub — the model already received that content on the first read. A second
-//! consecutive repeat escalates the wording to a firm "stop re-reading" nudge.
-//! Any real change (mtime or size) resets the counter and yields a fresh read.
-//!
-//! The store fails *open*: if the filesystem timestamp can't be read, or the
-//! lock is poisoned, the caller renders normally. A false "fresh" only costs
-//! tokens; a false "unchanged" would starve the model, so the bias is
-//! deliberate.
+//! Only callers with a known session may reuse a prior read. For the same
+//! (session, canonical path, offset, limit), compare the modification time
+//! and a digest of the bytes actually read. Metadata alone can describe a
+//! later write or miss a same-size rewrite within one timestamp tick.
+//! A missing timestamp invalidates the entry and returns full content.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
 
 use crate::sync_primitives::{Arc, Mutex};
 
 /// A shared registry can serve independent conversations.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ReadKey {
-    session: Option<String>,
+    session: String,
     path: String,
     offset: Option<u64>,
     limit: Option<u64>,
@@ -38,7 +33,7 @@ struct ReadKey {
 #[derive(Clone, Copy)]
 struct ReadFingerprint {
     mtime: SystemTime,
-    size: u64,
+    digest: [u8; 32],
     /// Count of *consecutive* unchanged re-reads already served as a stub
     /// (0 means the last observation rendered full content).
     repeats: u32,
@@ -54,9 +49,7 @@ pub(super) enum ReadCacheDecision {
 }
 
 /// Per-instance fingerprint store, shared across `Clone`s of one `FileReadTool`
-/// across sessions. A plain `std::sync::Mutex` is right
-/// here: every critical section is a single map probe/insert, never held across
-/// an `.await`.
+/// across sessions. Hashing and filesystem access occur outside the lock.
 #[derive(Clone, Default)]
 pub(super) struct ReadCache {
     // Pair the map with an `insertion_order` VecDeque so the cap
@@ -73,38 +66,27 @@ struct ReadCacheInner {
     insertion_order: VecDeque<ReadKey>,
 }
 
-/// BT-A-R4-01: cap on the number of distinct `(path, offset, limit)` windows
-/// tracked simultaneously. The map is keyed by the window identity, so a
-/// long-lived session that reads millions of distinct windows accumulates
-/// one row per window — the fingerprint is small (~64 bytes including the
-/// string key + fingerprint), but the map itself, the hash table, and the
-/// Arc/Mutex wrapper all grow linearly. 10 000 entries is ~1 MB of state
-/// and covers the realistic upper end of any one session's distinct read
-/// windows; older windows are evicted when the cap is hit.
-///
-/// Eviction policy: drop the entry that was least-recently *inserted* (no
-/// recency tracking — this is a fingerprint cache, not an LRU; a true LRU
-/// needs `lru::LruCache` which is not currently a direct dep and adds
-/// nontrivial surface for a marginal accuracy gain). Reads of a window that
-/// gets evicted simply re-render in full on the next observe.
+/// Bound the number of windows across all sessions. Evicted windows render
+/// in full the next time they are read.
 const MAX_READ_CACHE_ENTRIES: usize = 10_000;
 
 impl ReadCache {
     /// Record this read and decide whether the caller may skip full rendering.
     ///
-    /// `fingerprint` carries the file's current `(mtime, size)`, or `None` when
-    /// the filesystem metadata could not be read. On `None` we fail open
-    /// (return [`ReadCacheDecision::Fresh`]) and forget any prior entry, so a
-    /// later successful stat starts the counter clean rather than comparing
-    /// against a stale fingerprint.
+    /// Unknown callers never share a cache entry. An unverifiable read
+    /// invalidates both the cached window and its FIFO position.
     pub(super) fn observe(
         &self,
         session: Option<String>,
         path: &str,
         offset: Option<u64>,
         limit: Option<u64>,
-        fingerprint: Option<(SystemTime, u64)>,
+        observation: Option<(SystemTime, &[u8])>,
     ) -> ReadCacheDecision {
+        let Some(session) = session else {
+            return ReadCacheDecision::Fresh;
+        };
+        let fingerprint = observation.map(|(mtime, bytes)| (mtime, Sha256::digest(bytes).into()));
         let key = ReadKey {
             session,
             path: path.to_string(),
@@ -115,50 +97,37 @@ impl ReadCache {
         // Poison-safe per P7: recover the guard rather than panicking.
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
-        let Some((mtime, size)) = fingerprint else {
-            inner.map.remove(&key);
+        let Some((mtime, digest)) = fingerprint else {
+            if inner.map.remove(&key).is_some() {
+                inner.insertion_order.retain(|k| k != &key);
+            }
             return ReadCacheDecision::Fresh;
         };
 
-        match inner.map.get_mut(&key) {
-            Some(fp) if fp.mtime == mtime && fp.size == size => {
+        if let Some(fp) = inner.map.get_mut(&key) {
+            if fp.mtime == mtime && fp.digest == digest {
                 fp.repeats = fp.repeats.saturating_add(1);
-                ReadCacheDecision::Unchanged {
+                return ReadCacheDecision::Unchanged {
                     repeats: fp.repeats,
-                }
+                };
             }
-            _ => {
-                // Refresh the FIFO position BEFORE moving `key` into
-                // the map, so the retain closure can borrow `key`
-                // without conflicting with the insertion.
-                inner.insertion_order.retain(|k| k != &key);
-                inner.insertion_order.push_back(key.clone());
-                inner.map.insert(
-                    key,
-                    ReadFingerprint {
-                        mtime,
-                        size,
-                        repeats: 0,
-                    },
-                );
-                // BT-A-R4-01: enforce the entry cap. When the map is full we
-                // drop one existing entry (arbitrary choice — any is fine
-                // since the cap is a leak guard, not a correctness
-                // requirement) before inserting the new window. The dropped
-                // window simply re-renders in full on its next observe.
-                if inner.map.len() > MAX_READ_CACHE_ENTRIES {
-                    // FIFO eviction: drop the oldest-inserted key.
-                    // The previous `map.keys().next()` shape was
-                    // HashMap-iteration-order-dependent (SipHash
-                    // permutation), which would make the cap test
-                    // order-dependent across runs.
-                    if let Some(evicted) = inner.insertion_order.pop_front() {
-                        inner.map.remove(&evicted);
-                    }
-                }
-                ReadCacheDecision::Fresh
+            inner.insertion_order.retain(|k| k != &key);
+        }
+        inner.insertion_order.push_back(key.clone());
+        inner.map.insert(
+            key,
+            ReadFingerprint {
+                mtime,
+                digest,
+                repeats: 0,
+            },
+        );
+        if inner.map.len() > MAX_READ_CACHE_ENTRIES {
+            if let Some(evicted) = inner.insertion_order.pop_front() {
+                inner.map.remove(&evicted);
             }
         }
+        ReadCacheDecision::Fresh
     }
 }
 
@@ -166,6 +135,8 @@ impl ReadCache {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    const CONTENT: &[u8] = b"one";
 
     fn t0() -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000)
@@ -175,7 +146,7 @@ mod tests {
     fn cloned_tool_keeps_sessions_independent() {
         let cache = ReadCache::default();
         let sibling = cache.clone();
-        let fp = Some((t0(), 42));
+        let fp = Some((t0(), CONTENT));
         let read = |cache: &ReadCache, session: &str| {
             cache.observe(Some(session.to_owned()), "/a.txt", None, None, fp)
         };
@@ -188,26 +159,76 @@ mod tests {
     }
 
     #[test]
+    fn unscoped_reads_never_share_or_populate_the_cache() {
+        let cache = ReadCache::default();
+        for _ in 0..2 {
+            assert!(matches!(
+                cache.observe(None, "/a.txt", None, None, Some((t0(), CONTENT))),
+                ReadCacheDecision::Fresh
+            ));
+        }
+        let inner = cache.inner.lock().unwrap();
+        assert!(inner.map.is_empty());
+        assert!(inner.insertion_order.is_empty());
+    }
+
+    #[test]
+    fn invalidated_window_cannot_consume_a_fifo_eviction() {
+        let cache = ReadCache::default();
+        let read = |offset, fp| cache.observe(Some("s".into()), "/a.txt", Some(offset), None, fp);
+        let fp = Some((t0(), CONTENT));
+        read(0, fp);
+        read(0, None);
+        for offset in 1..=MAX_READ_CACHE_ENTRIES as u64 + 1 {
+            read(offset, fp);
+        }
+        let inner = cache.inner.lock().unwrap();
+        assert_eq!(inner.map.len(), MAX_READ_CACHE_ENTRIES);
+        assert_eq!(inner.insertion_order.len(), MAX_READ_CACHE_ENTRIES);
+        assert_eq!(inner.insertion_order.front().unwrap().offset, Some(2));
+    }
+
+    #[test]
+    fn equal_metadata_cannot_mask_different_bytes() {
+        let cache = ReadCache::default();
+        let read = |bytes: &[u8]| {
+            cache.observe(Some("s".into()), "/a.txt", None, None, Some((t0(), bytes)))
+        };
+        assert!(matches!(read(b"one"), ReadCacheDecision::Fresh));
+        assert!(matches!(read(b"two"), ReadCacheDecision::Fresh));
+        assert!(matches!(
+            read(b"two"),
+            ReadCacheDecision::Unchanged { repeats: 1 }
+        ));
+    }
+
+    #[test]
     fn first_read_is_fresh() {
         let cache = ReadCache::default();
-        let d = cache.observe(None, "/a.txt", None, None, Some((t0(), 42)));
+        let d = cache.observe(
+            Some("s".into()),
+            "/a.txt",
+            None,
+            None,
+            Some((t0(), CONTENT)),
+        );
         assert!(matches!(d, ReadCacheDecision::Fresh));
     }
 
     #[test]
     fn unchanged_repeat_escalates() {
         let cache = ReadCache::default();
-        let fp = Some((t0(), 42));
+        let fp = Some((t0(), CONTENT));
         assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, fp),
+            cache.observe(Some("s".into()), "/a.txt", None, None, fp),
             ReadCacheDecision::Fresh
         ));
         assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, fp),
+            cache.observe(Some("s".into()), "/a.txt", None, None, fp),
             ReadCacheDecision::Unchanged { repeats: 1 }
         ));
         assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, fp),
+            cache.observe(Some("s".into()), "/a.txt", None, None, fp),
             ReadCacheDecision::Unchanged { repeats: 2 }
         ));
     }
@@ -215,16 +236,20 @@ mod tests {
     #[test]
     fn changed_mtime_resets_to_fresh() {
         let cache = ReadCache::default();
-        cache.observe(None, "/a.txt", None, None, Some((t0(), 42)));
-        // Same size, newer mtime ⇒ the file changed.
+        let read = |mtime| {
+            cache.observe(
+                Some("s".into()),
+                "/a.txt",
+                None,
+                None,
+                Some((mtime, CONTENT)),
+            )
+        };
+        read(t0());
         let newer = t0() + Duration::from_secs(5);
+        assert!(matches!(read(newer), ReadCacheDecision::Fresh));
         assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, Some((newer, 42))),
-            ReadCacheDecision::Fresh
-        ));
-        // And the counter restarts from this new baseline.
-        assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, Some((newer, 42))),
+            read(newer),
             ReadCacheDecision::Unchanged { repeats: 1 }
         ));
     }
@@ -232,21 +257,21 @@ mod tests {
     #[test]
     fn changed_size_resets_to_fresh() {
         let cache = ReadCache::default();
-        cache.observe(None, "/a.txt", None, None, Some((t0(), 42)));
-        assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, Some((t0(), 99))),
-            ReadCacheDecision::Fresh
-        ));
+        let read = |bytes: &[u8]| {
+            cache.observe(Some("s".into()), "/a.txt", None, None, Some((t0(), bytes)))
+        };
+        read(b"one");
+        assert!(matches!(read(b"longer"), ReadCacheDecision::Fresh));
     }
 
     #[test]
     fn different_window_is_independent() {
         let cache = ReadCache::default();
-        let fp = Some((t0(), 42));
-        cache.observe(None, "/a.txt", None, None, fp);
+        let fp = Some((t0(), CONTENT));
+        cache.observe(Some("s".into()), "/a.txt", None, None, fp);
         // Same file, different offset ⇒ a different window, tracked separately.
         assert!(matches!(
-            cache.observe(None, "/a.txt", Some(100), None, fp),
+            cache.observe(Some("s".into()), "/a.txt", Some(100), None, fp),
             ReadCacheDecision::Fresh
         ));
     }
@@ -254,16 +279,16 @@ mod tests {
     #[test]
     fn missing_fingerprint_fails_open_and_forgets() {
         let cache = ReadCache::default();
-        let fp = Some((t0(), 42));
-        cache.observe(None, "/a.txt", None, None, fp);
+        let fp = Some((t0(), CONTENT));
+        cache.observe(Some("s".into()), "/a.txt", None, None, fp);
         // An unverifiable stat fails open and clears the prior entry...
         assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, None),
+            cache.observe(Some("s".into()), "/a.txt", None, None, None),
             ReadCacheDecision::Fresh
         ));
         // ...so the next verifiable read is treated as a fresh baseline.
         assert!(matches!(
-            cache.observe(None, "/a.txt", None, None, fp),
+            cache.observe(Some("s".into()), "/a.txt", None, None, fp),
             ReadCacheDecision::Fresh
         ));
     }
