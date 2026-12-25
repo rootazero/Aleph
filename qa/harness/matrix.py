@@ -292,11 +292,23 @@ def run_matrix(servers, cases, out, *, batches=DEFAULT_BATCHES, cold=DEFAULT_COL
             (out / WARMUP_FILE).open("w", encoding="utf-8") as warmup_file:
         for group in groups:
             hosts = {}
+            warmup_counts = dict.fromkeys(servers, 0)
             try:
                 for slot in group["slots"]:
-                    row = _run_slot(slot, servers, out, runner, host_factory, ipc_factory,
-                                    environ, hosts)
+                    role = slot["version"]
+                    completed = warmup_counts[role]
+                    if (slot["phase"] == "hot" and completed < warmup
+                            and (role in hosts or servers[role].is_file())):
+                        row = e2e.new_row(role, slot["scenario"], "hot", "warm", slot["pair_id"],
+                                          replay.STATUS_FAILED, 0, phase="hot", batch=slot["batch"],
+                                          reason=f"insufficient warmup: {completed}/{warmup}")
+                    else:
+                        row = _run_slot(slot, servers, out, runner, host_factory, ipc_factory,
+                                        environ, hosts)
                     if slot["phase"] == "warmup":
+                        # A task failure still exercises the host once it has started.
+                        if role in hosts:
+                            warmup_counts[role] += 1
                         warmup_rows.append(row)
                         stream = warmup_file
                     else:

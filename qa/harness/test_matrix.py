@@ -297,13 +297,16 @@ class RunMatrixTest(unittest.TestCase):
                 in (self.out / matrix.ROWS_FILE).read_text().splitlines() if line.strip()]
         failed = [row for row in rows if row["status"] == replay.STATUS_FAILED]
         self.assertEqual(len(failed), 2)
-        self.assertTrue(all("cannot boot" in row["reason"] for row in failed))
+        self.assertTrue(all("insufficient warmup" in row["reason"] for row in failed))
+        warmup = [json.loads(line) for line in (self.out / matrix.WARMUP_FILE).read_text().splitlines()]
+        failure = next(row for row in warmup if row["version"] == "candidate")
+        self.assertIn("cannot boot", failure["reason"])
         attempts = [host for host in hosts.hosts if host.version == "candidate"]
-        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(attempts), 1)
         self.assertTrue(all(host.started == host.stopped == 1 for host in attempts))
-        self.assertTrue(all(row["duration_ms"] > 0 for row in failed))
+        self.assertTrue(all(row["duration_ms"] == 0 for row in failed))
 
-    def test_boot_failure_is_timed_and_retried_after_warmup(self):
+    def test_boot_failure_is_timed_and_blocks_all_hot_slots_for_that_version(self):
         original_start = FakeHost.start
         with patch("time.monotonic", return_value=10.0) as clock:
             def start(host):
@@ -319,12 +322,49 @@ class RunMatrixTest(unittest.TestCase):
         failed = next(row for row in warmup if row["version"] == "candidate")
         self.assertEqual(failed["duration_ms"], 125.0)
         self.assertEqual(failed["status"], replay.STATUS_FAILED)
-        self.assertEqual(summary["failed"], 0)
-        self.assertEqual(len(runner.calls), 5)
+        self.assertEqual(summary["failed"], 2)
+        self.assertEqual(len(runner.calls), 3)
+        self.assertTrue(all(call["version"] == "baseline" for call in runner.calls))
+        self.assertEqual(len(hosts.hosts), 2)
         self.assertTrue(all(host.stopped == 1 for host in hosts.hosts))
         rows = [json.loads(line) for line in (self.out / matrix.ROWS_FILE).read_text().splitlines()]
-        self.assertEqual([row["startup_ms"] for row in rows if row.get("startup_ms")], [125.0])
-        self.assertTrue(all(row["duration_ms"] == 1.0 for row in rows))
+        self.assertTrue(all("startup_ms" not in row for row in rows))
+        blocked = [row for row in rows if row["version"] == "candidate"]
+        self.assertEqual([row["pair_id"] for row in blocked], ["b1p1", "b1p2"])
+        for row in blocked:
+            self.assertEqual(row["status"], replay.STATUS_FAILED)
+            self.assertIn("insufficient warmup", row["reason"])
+            self.assertEqual(row["duration_ms"], 0)
+
+    def test_late_boot_leaves_incomplete_warmup_only_in_that_batch(self):
+        original_start = FakeHost.start
+
+        def start(host):
+            original_start(host)
+            if host.version == "candidate" and "b1" in host.output.parts and "p1" in host.output.parts:
+                raise RuntimeError("first boot failed")
+
+        with patch.object(FakeHost, "start", start):
+            summary, runner, _ = self.run_controller(batches=2, cold=0, warmup=3)
+        self.assertEqual(summary["failed"], 2)
+        self.assertEqual([call["pair_id"] for call in runner.calls if call["version"] == "candidate"],
+                         ["b1w2", "b1w3", "b2w1", "b2w2", "b2w3", "b2p1", "b2p2"])
+        for failure in summary["failures"]:
+            self.assertIn("insufficient warmup", failure["reason"])
+            self.assertIn("2/3", failure["reason"])
+
+    def test_failed_task_on_started_host_counts_as_warmup(self):
+        runner = FakeRunner()
+
+        def fail_warmup(*args, **kwargs):
+            row = runner(*args, **kwargs)
+            if kwargs["pair_id"] == "b1w1":
+                row.update(status=replay.STATUS_FAILED, reason="task failed")
+            return row
+
+        summary, _, _ = self.run_controller(runner=fail_warmup, cold=0)
+        self.assertEqual(summary["failed"], 0)
+        self.assertEqual(len(runner.calls), 6)
 
     def test_cold_rows_preserve_replay_startup_and_total_duration(self):
         def cold_runner(*args, **kwargs):
@@ -445,7 +485,7 @@ class CommandLineTest(unittest.TestCase):
         code, _ = self.run_main(["--server", "baseline=/nonexistent/aleph-server",
                                  "--server", "candidate=/nonexistent/aleph-server",
                                  "--out", str(out), "--cases", "direct_answer",
-                                 "--batches", "1", "--cold", "1", "--warmup", "0",
+                                 "--batches", "1", "--cold", "1", "--warmup", "1",
                                  "--hot", "1"])
         self.assertEqual(code, 1)
         rows = [json.loads(line) for line
