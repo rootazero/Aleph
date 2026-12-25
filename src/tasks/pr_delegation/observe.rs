@@ -77,6 +77,7 @@ impl Observer {
             namespace: TOOL_NAMESPACE.into(),
             name: name.clone(),
         };
+        let stop = permit.stop.clone();
         let journal = ExecutionJournal::start_tracked_operation(
             self.sessions.clone(),
             &name,
@@ -87,7 +88,9 @@ impl Observer {
         .map_err(|_| Error::Unavailable)?
         .with_entry_authorization(move || {
             // ProviderSession repeats this guard while holding its queue lock.
-            if (start..deadline).contains(&clock()) {
+            if (start..deadline).contains(&clock())
+                && stop.as_ref().is_none_or(|s| s.check().is_ok())
+            {
                 Ok(())
             } else {
                 Err(ToolError::PermissionDenied {

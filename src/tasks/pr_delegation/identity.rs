@@ -79,6 +79,7 @@ pub(crate) struct Permit {
     access: Access,
     read_entry: Option<crate::tools::scoped::McpReadEntry>,
     pipe: Option<uuid::Uuid>,
+    pub(super) stop: Option<Arc<super::runtime::Stop>>,
 }
 
 impl Source {
@@ -346,6 +347,7 @@ impl Permit {
             original: row.binding.clone(),
             read_entry: None,
             pipe: None,
+            stop: None,
             access,
         };
         permit.validate()?;
@@ -442,6 +444,11 @@ impl Permit {
         }
     }
 
+    pub(super) fn until_stop(mut self, stop: &Arc<super::runtime::Stop>) -> Self {
+        self.stop = Some(stop.clone());
+        self
+    }
+
     pub(super) fn for_pipe(mut self, pipe: uuid::Uuid) -> Self {
         self.pipe = Some(pipe);
         self
@@ -456,7 +463,10 @@ impl Permit {
                 AttemptKind::Send => Change::ClaimSend(self.due.clone()),
                 _ => return Err(DelegationError::ScopeMismatch),
             };
-            match self.store.apply_locked(conn, change, clock())? {
+            match self
+                .store
+                .apply_guarded(conn, change, clock(), self.stop.as_deref())?
+            {
                 Outcome::Attempt(attempt) => Ok(attempt),
                 _ => Err(DelegationError::Conflict),
             }
@@ -479,7 +489,9 @@ impl Permit {
                 Some(pipe) => Change::PipeDispatch(attempt.clone(), pipe),
                 None => Change::Dispatched(attempt.clone()),
             };
-            let outcome = self.store.apply_locked(conn, change, clock())?;
+            let outcome = self
+                .store
+                .apply_guarded(conn, change, clock(), self.stop.as_deref())?;
             if !matches!(outcome, Outcome::Projection(_)) {
                 return Err(DelegationError::Conflict);
             }
@@ -487,6 +499,9 @@ impl Permit {
             // enter that exact session without pinning status. Sends retain it through enqueue.
             if kind == AttemptKind::Read {
                 drop(provider);
+            }
+            if let Some(stop) = &self.stop {
+                stop.check()?;
             }
             Ok(enqueue(binding, &self.grant))
         })
@@ -510,6 +525,9 @@ impl Permit {
             .deliver(|| {
                 let submit = || {
                     self.with_lease(source, lease, |binding, conn, provider| {
+                        if let Some(stop) = &self.stop {
+                            stop.check()?;
+                        }
                         f(*kind, binding, conn, provider)
                     })
                 };

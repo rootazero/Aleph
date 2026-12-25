@@ -59,7 +59,7 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    fn current() -> Result<Self> {
+    pub(super) fn current() -> Result<Self> {
         let user = current_session_control_user().ok_or(Error::ScopeMismatch)?;
         let connection = current_caller_conn_id()
             .filter(|s| !s.is_empty())
@@ -154,7 +154,7 @@ impl Control {
             .map(|owner| {
                 owner
                     .upgrade()
-                    .filter(|owner| owner.enabled())
+                    .filter(|owner| owner.permits_control(&op))
                     .ok_or(Error::Unavailable)
             })
             .transpose()?;
@@ -556,7 +556,13 @@ pub(crate) fn failure(error: Error) -> Reply {
         Error::InvalidSnapshot => Reason::InvalidSnapshot,
         Error::ReadFailed { reason, .. } => reason,
         Error::Conflict => Reason::Conflict,
-        Error::Storage(_) | Error::Unavailable | Error::UnsupportedVersion => Reason::Unavailable,
+        Error::SimulationLimit => Reason::RateLimited,
+        Error::Storage(_)
+        | Error::InvalidRow
+        | Error::Stopping
+        | Error::StorageBusy
+        | Error::Unavailable
+        | Error::UnsupportedVersion => Reason::Unavailable,
     };
     Reply::Error {
         version: V1,

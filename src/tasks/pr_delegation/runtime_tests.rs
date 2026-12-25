@@ -1,7 +1,8 @@
 use super::{
+    control::{Caller, MANAGEMENT_CONNECTION},
     domain::{DelegationError as Error, Grant},
     identity::{Action, Authority},
-    identity_tests::{connect, Fixture},
+    identity_tests::{as_owner, connect, Fixture},
     observe::Observer,
     observe_tests::{mounted, report, text},
     runtime::{Boundary, Exclusive, Runtime, Settings},
@@ -9,11 +10,14 @@ use super::{
     transition::{AttemptState, Change, Command, Outcome, Row},
 };
 use crate::{
+    gateway::caller_identity::with_verified_caller_identity,
     mcp::manager::test_support::{BindingFixture, ManagerFixture},
     tools::registration_scope::ToolRegistrationScope,
 };
 use aleph_mcp_provider_ipc::{CoreFrame, Diagnosis, Request, WireFailure};
-use aleph_protocol::pr_delegation::{DelegationId, Delivery, OperationId, Phase, Reason};
+use aleph_protocol::pr_delegation::{
+    DelegationId, Delivery, Operation, OperationId, Phase, Reason, Reply, Version::V1,
+};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -30,6 +34,10 @@ use tokio_util::sync::CancellationToken;
 const RECEIVER: &str = r#"#!/usr/bin/python3 -I
 import json, pathlib, sys, time
 root = pathlib.Path(__file__).parent
+if (root/'mode').read_text()=='exit':
+    sys.stdout.close()
+    (root/'exiting').touch()
+    sys.exit(0)
 for line in sys.stdin:
     req = json.loads(line)
     with (root/'received').open('a') as log:
@@ -539,7 +547,21 @@ async fn rate_limit_survives_pause_and_new_observation_after_restart() {
 }
 
 #[tokio::test]
-async fn global_limit_and_foreign_source_cannot_grant_a_read() {
+async fn zero_global_ceiling_is_separate_from_budget_exhaustion() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let mut settings = rig.settings();
+    settings.read_ceiling = Some(0);
+    let rt = rig.build(settings);
+    rt.recover(1).await.unwrap();
+    rt.tick(1).await.unwrap();
+    assert_eq!(rig.row().reason(), Some(Reason::RateLimited));
+    assert_eq!(rig.row().progress.reads_used, 0);
+    assert!(live.outgoing.try_recv().is_err());
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn foreign_source_cannot_grant_a_read() {
     let (rig, mut live) = Rig::new("ok", 3).await;
     let mut draft = rig.f.grant.draft().clone();
     draft.source = "other-domain".into();
@@ -558,27 +580,7 @@ async fn global_limit_and_foreign_source_cannot_grant_a_read() {
     else {
         panic!()
     };
-    let mut settings = rig.settings();
-    settings.read_ceiling = Some(0);
-    let rt = rig.build(settings);
-    rt.recover(1).await.unwrap();
-    rt.tick(1).await.unwrap();
-    assert_eq!(rig.row().reason(), Some(Reason::BudgetExhausted));
-    assert_eq!(rig.row().progress.reads_used, 0);
-    rt.shutdown().await.unwrap();
-    rig.f
-        .store
-        .apply(
-            Change::Control {
-                principal: "alice".into(),
-                op: OperationId("other-resume".into()),
-                id: other.id.clone(),
-                version: rig.f.store.get(&other.id).unwrap().control_version,
-                command: Command::Resume(other.binding),
-            },
-            1,
-        )
-        .unwrap();
+    rig.control(Command::Pause(Reason::Paused));
     let restarted = rig.start().await;
     restarted.tick(1).await.unwrap();
     let foreign = rig.f.store.get(&other.id).unwrap();
@@ -790,4 +792,394 @@ async fn resume_behind_a_full_page_wakes_the_next_scan() {
         .unwrap();
     assert!(live.outgoing.try_recv().is_err());
     assert!(rig.calls().is_empty());
+}
+
+impl Rig {
+    fn another(&self, op: &str) -> Row {
+        let Outcome::Projection(row) = self
+            .f
+            .store
+            .apply(
+                Change::Confirm {
+                    op: OperationId(op.into()),
+                    grant: self.f.grant.clone(),
+                    binding: self.row().binding,
+                },
+                0,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        *row
+    }
+
+    async fn manage(&self, rt: &Runtime, operation: Operation) -> Reply {
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let reply = with_verified_caller_identity(
+            Some("operator".into()),
+            Some("alice".into()),
+            true,
+            Some("panel".into()),
+            Some("alice".into()),
+            MANAGEMENT_CONNECTION.scope(rx, async {
+                rt.control()
+                    .invoke(Caller::current().unwrap(), operation)
+                    .await
+                    .unwrap()
+            }),
+        )
+        .await;
+        drop(tx);
+        reply
+    }
+
+    async fn revoke(&self, rt: &Runtime) {
+        let Reply::Detail { view, .. } = self
+            .manage(
+                rt,
+                Operation::Revoke {
+                    version: V1,
+                    operation_id: OperationId("revoke-runtime".into()),
+                    delegation_id: self.id.clone(),
+                    control_version: self.row().control_version,
+                },
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(view.phase, Phase::Revoked);
+    }
+}
+
+#[tokio::test]
+async fn malformed_rows_cannot_block_recovery_pagination_delivery_or_control() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let store = &rig.f.store;
+    let mut corrupt = Vec::new();
+    for i in 0..68 {
+        let row = rig.another(&format!("bad{i}"));
+        let damage = match i % 4 {
+            0 => "binding=json_remove(binding,'$.agent_stamp')",
+            1 => "draft=json_set(draft,'$.read_limit',0)",
+            2 => "progress='private-unknown-format'",
+            _ => "control_version='private-invalid-version'",
+        };
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                &format!("UPDATE pr_delegations SET {damage} WHERE id=?"),
+                [&row.id.0],
+            )
+            .unwrap();
+        corrupt.push(row.id);
+    }
+    let rt = rig.start().await;
+    let Reply::List { views, .. } = rig.manage(&rt, Operation::List { version: V1 }).await else {
+        panic!()
+    };
+    assert_eq!(views.len(), 1);
+    for id in &corrupt {
+        let error = store.get(id).unwrap_err();
+        assert_eq!(error.to_string(), "invalid persisted PR delegation row");
+    }
+    rig.revoke(&rt).await;
+    let good = rig.another("healthy");
+    let run = async {
+        for _ in 0..3 {
+            rt.tick(1).await.unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(run, reply(&mut live, report()))
+    })
+    .await
+    .unwrap();
+    assert_eq!(store.get(&good.id).unwrap().delivery(), Delivery::Delivered);
+    rt.shutdown().await.unwrap();
+    let restarted = rig.start().await;
+    for _ in 0..3 {
+        restarted.tick(1).await.unwrap();
+    }
+    assert!(live.outgoing.try_recv().is_err());
+    for id in corrupt {
+        assert!(store.attempts(&id).unwrap().is_empty())
+    }
+    assert_eq!(rig.calls().len(), 1);
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_busy_retries_without_reissuing_side_effects() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.start().await;
+    rig.f
+        .store
+        .connect()
+        .unwrap()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
+    let other = Store::open(&rig.f.manifest.root.join("tasks.db")).unwrap();
+    let conn = other.connect().unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cancel = CancellationToken::new();
+    let run = rt.run(cancel.clone());
+    tokio::pin!(run);
+    tokio::select! {result=&mut run=>panic!("stopped on busy {result:?}"),_=tokio::time::sleep(Duration::from_millis(35))=>()}
+    assert!(live.outgoing.try_recv().is_err());
+    conn.execute_batch("ROLLBACK").unwrap();
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(&mut run, async {
+            let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+                panic!()
+            };
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            live.session().reply_for_test(id, text(report()));
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            conn.execute_batch("ROLLBACK").unwrap();
+            while rig.row().delivery() != Delivery::Delivered {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            cancel.cancel();
+        })
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert_eq!(rig.calls().len(), 1);
+    assert_eq!(rig.row().progress.reads_used, 1);
+    assert!(live.outgoing.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn permanent_storage_error_stops_scheduling_but_keeps_view_and_revoke() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.start().await;
+    rig.f.store.connect().unwrap().execute_batch("CREATE TEMP TRIGGER deny_attempt BEFORE INSERT ON pr_delegation_attempts BEGIN SELECT RAISE(FAIL,'storage fault'); END").unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), rt.run(CancellationToken::new()))
+            .await
+            .unwrap(),
+        Err(Error::Storage(_))
+    ));
+    let Reply::List { views, .. } = rig.manage(&rt, Operation::List { version: V1 }).await else {
+        panic!()
+    };
+    assert_eq!(views.len(), 1);
+    assert!(rt.tick(1).await.is_err());
+    assert!(Exclusive::acquire(&rig.f.store).is_err());
+    rig.revoke(&rt).await;
+    assert!(live.outgoing.try_recv().is_err());
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn dead_receiver_prevents_even_the_first_read() {
+    let (rig, mut live) = Rig::new("exit", 3).await;
+    let mut settings = rig.settings();
+    settings.read_timeout = Duration::from_millis(200);
+    let rt = rig.build(settings);
+    rt.recover(1).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !rig.f.manifest.root.join("exiting").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for now in [1, 500001] {
+        rig.at(now);
+        rt.tick(now).await.unwrap();
+    }
+    assert_eq!(rig.row().progress.reads_used, 0);
+    assert_eq!(rig.row().phase(), Phase::Paused);
+    assert!(live.outgoing.try_recv().is_err());
+    rt.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn simulation_ceiling_is_aggregate_durable_and_preserves_grant() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let peer = rig.another("peer");
+    let mut settings = rig.settings();
+    settings.read_ceiling = Some(1);
+    settings.read_timeout = Duration::from_millis(500);
+    let rt = rig.build(settings);
+    rt.recover(1).await.unwrap();
+    let (result, ()) = tokio::join!(rt.tick(1), reply(&mut live, report()));
+    result.unwrap();
+    let rows = [rig.row(), rig.f.store.get(&peer.id).unwrap()];
+    assert_eq!(rows.iter().map(|r| r.progress.reads_used).sum::<u32>(), 1);
+    let limited = rows.iter().find(|r| r.progress.reads_used == 0).unwrap();
+    assert_eq!(limited.remaining_reads(), 3);
+    assert_eq!(limited.reason(), Some(Reason::RateLimited));
+    assert_eq!(limited.phase(), Phase::Paused);
+    rt.shutdown().await.unwrap();
+    let third = rig.another("third");
+    let mut settings = rig.settings();
+    settings.read_ceiling = Some(10);
+    settings.read_timeout = Duration::from_millis(500);
+    let restarted = rig.build(settings);
+    restarted.recover(1).await.unwrap();
+    restarted.tick(1).await.unwrap();
+    assert_eq!(
+        rig.f.store.get(&third.id).unwrap().reason(),
+        Some(Reason::RateLimited)
+    );
+    assert!(live.outgoing.try_recv().is_err());
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn direct_shutdown_while_waiting_for_the_submission_lock_prevents_dispatch() {
+    use Boundary::*;
+    for stage in [ReadClaimed, SendClaimed, BeforeRead, BeforeSend] {
+        let (rig, mut live) = Rig::new("ok", 3).await;
+        let mut settings = rig.settings();
+        settings.read_timeout = Duration::from_millis(500);
+        let hit = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let (signal, resume) = (hit.clone(), release.clone());
+        settings.barrier = Some(Arc::new(move |at, _| {
+            let (signal, resume) = (signal.clone(), resume.clone());
+            Box::pin(async move {
+                if at == stage {
+                    signal.notify_one();
+                    resume.notified().await;
+                }
+            })
+        }));
+        let rt = rig.build(settings);
+        rt.recover(1).await.unwrap();
+        let shutdown = async {
+            if matches!(stage, BeforeSend | SendClaimed) {
+                reply(&mut live, report()).await;
+            }
+            hit.notified().await;
+            let chat = &rig.f.chat;
+            let params=serde_json::from_value(json!({"message":"hi","session_key":chat.key.to_key_string(),"expected_revision":1})).unwrap();
+            let admission = as_owner(chat.service().send(&params, &chat.key))
+                .await
+                .unwrap();
+            release.notify_one();
+            if stage == ReadClaimed {
+                rig.observer.reserved.notified().await;
+            } else {
+                tokio::task::yield_now().await;
+            }
+            let stopping = rt.shutdown();
+            tokio::pin!(stopping);
+            assert!(futures::poll!(&mut stopping).is_pending());
+            drop(admission);
+            stopping.await.unwrap();
+        };
+        let (_, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(rt.tick(1), shutdown)
+        })
+        .await
+        .unwrap();
+        assert!(
+            live.outgoing.try_recv().is_err(),
+            "unexpected read at {stage:?}"
+        );
+        assert!(rig.calls().is_empty(), "unexpected send at {stage:?}");
+        let attempts = rig.f.store.attempts(&rig.id).unwrap();
+        assert_eq!(
+            attempts.len(),
+            match stage {
+                BeforeRead => 0,
+                ReadClaimed | BeforeSend => 1,
+                SendClaimed => 2,
+                _ => unreachable!(),
+            }
+        );
+        if matches!(stage, ReadClaimed | SendClaimed) {
+            assert_eq!(
+                attempts.last().unwrap().state,
+                AttemptState::NotDispatched(Reason::Restarted)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn direct_shutdown_after_service_read_blocks_send_admission() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.start().await;
+    let stop = async {
+        let Some(CoreFrame::Request { id, .. }) = live.outgoing.recv().await else {
+            panic!()
+        };
+        let stopping = rt.shutdown();
+        tokio::pin!(stopping);
+        assert!(futures::poll!(&mut stopping).is_pending());
+        live.session().reply_for_test(id, text(report()));
+        stopping.await.unwrap();
+    };
+    let _ = tokio::join!(rt.tick(1), stop);
+    assert_eq!(rig.f.store.attempts(&rig.id).unwrap().len(), 1);
+    assert!(rig.calls().is_empty());
+}
+
+#[tokio::test]
+async fn direct_shutdown_after_pipe_write_never_replays() {
+    let (rig, mut live) = Rig::new("late", 3).await;
+    let mut settings = rig.settings();
+    settings.send_timeout = Duration::from_secs(20);
+    let rt = rig.build(settings);
+    rt.recover(1).await.unwrap();
+    let stop = async {
+        reply(&mut live, report()).await;
+        while !rig.f.manifest.root.join("received").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        rt.shutdown().await.unwrap();
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(rt.tick(1), stop)
+    })
+    .await
+    .unwrap();
+    assert_eq!(rig.row().delivery(), Delivery::Unknown);
+    let restarted = rig.start().await;
+    restarted.tick(1).await.unwrap();
+    assert_eq!(rig.calls().len(), 1);
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_initial_recovery_keeps_owner_stop_available() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.build(rig.settings());
+    rig.f.store.connect().unwrap().execute_batch("CREATE TEMP TRIGGER deny_clock BEFORE INSERT ON pr_delegation_clock BEGIN SELECT RAISE(FAIL,'storage fault'); END").unwrap();
+    assert!(matches!(rt.recover(1).await, Err(Error::Storage(_))));
+    rig.revoke(&rt).await;
+    assert!(live.outgoing.try_recv().is_err());
+    assert!(matches!(rt.shutdown().await, Err(Error::Storage(_))));
+}
+
+#[tokio::test]
+async fn permanent_receipt_commit_failure_is_visible_and_does_not_replay() {
+    let (rig, mut live) = Rig::new("ok", 3).await;
+    let rt = rig.start().await;
+    rig.f.store.connect().unwrap().execute_batch("CREATE TEMP TRIGGER deny_receipt BEFORE UPDATE ON pr_delegation_attempts WHEN NEW.record LIKE '%Delivered%' BEGIN SELECT RAISE(FAIL,'storage fault'); END").unwrap();
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(rt.run(CancellationToken::new()), reply(&mut live, report()))
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
+    let Reply::List { views, .. } = rig.manage(&rt, Operation::List { version: V1 }).await else {
+        panic!()
+    };
+    assert_eq!(views.len(), 1);
+    assert!(matches!(rt.shutdown().await, Err(Error::Storage(_))));
+    assert_eq!(rig.row().delivery(), Delivery::Unknown);
+    let restart = rig.start().await;
+    restart.tick(1).await.unwrap();
+    restart.shutdown().await.unwrap();
+    assert_eq!(rig.calls().len(), 1);
 }

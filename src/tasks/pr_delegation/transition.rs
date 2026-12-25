@@ -39,6 +39,7 @@ pub enum Change {
     Dispatched(Attempt),
     PipeDispatch(Attempt, Uuid),
     Blocked(Due, Reason),
+    Suspend(Due, Reason),
     Settle {
         id: DelegationId,
         attempt: AttemptId,
@@ -340,25 +341,34 @@ impl Row {
         Ok(())
     }
 
-    pub(super) fn blocked(&mut self, reason: Reason, now: i64) -> Result<bool> {
+    pub(super) fn suspend(&mut self, reason: Reason, now: i64) -> Result<bool> {
         if self.progress.terminal_at.is_some() || matches!(self.progress.mode, Mode::Paused(_)) {
             return Ok(false);
         }
         self.gap(now, reason);
+        self.progress.mode = Mode::Paused(reason);
+        self.control_version = self
+            .control_version
+            .checked_add(1)
+            .ok_or(DelegationError::Conflict)?;
+        Ok(true)
+    }
+
+    pub(super) fn blocked(&mut self, reason: Reason, now: i64) -> Result<bool> {
+        if self.progress.terminal_at.is_some() || matches!(self.progress.mode, Mode::Paused(_)) {
+            return Ok(false);
+        }
         if matches!(
             reason,
             Reason::Unavailable | Reason::Disconnected | Reason::RateLimited | Reason::Backoff
         ) {
+            self.gap(now, reason);
             self.progress.errors = self.progress.errors.saturating_add(1);
             let previous = self.progress.next_read;
             self.schedule(now, previous);
             self.progress.mode = Mode::Waiting;
         } else {
-            self.progress.mode = Mode::Paused(reason);
-            self.control_version = self
-                .control_version
-                .checked_add(1)
-                .ok_or(DelegationError::Conflict)?;
+            return self.suspend(reason, now);
         }
         Ok(true)
     }

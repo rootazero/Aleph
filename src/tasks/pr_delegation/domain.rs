@@ -3,7 +3,7 @@ use crate::session::events::RunHandoff;
 use aleph_protocol::pr_delegation::{Check, Draft};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DelegationError {
     #[error("invalid PR delegation confirmation")]
     InvalidConfirmation,
@@ -34,6 +34,14 @@ pub enum DelegationError {
     NotFound,
     #[error("unsupported PR delegation schema version")]
     UnsupportedVersion,
+    #[error("invalid persisted PR delegation row")]
+    InvalidRow,
+    #[error("PR delegation storage busy")]
+    StorageBusy,
+    #[error("PR delegation simulation read ceiling reached")]
+    SimulationLimit,
+    #[error("PR delegation service stopping")]
+    Stopping,
     #[error("PR delegation storage error: {0}")]
     Storage(String),
 }

@@ -3,7 +3,7 @@ use super::{
     identity::Permit,
     registration::Registration,
     runtime::{Boundary, Exclusive, Settings},
-    store::Store,
+    store::{retry_busy, Store},
     transition::{Attempt, AttemptState, Change, SendResult, Settlement},
 };
 use aleph_protocol::pr_delegation::{AttemptId, DelegationId, Delivery};
@@ -112,7 +112,14 @@ impl Receiver {
                 .map_err(|_| Error::Unavailable)?;
         let pipe = Uuid::new_v4();
         let (signal, settled) = watch::channel(());
-        let reader = tokio::spawn(read_receipts(stdout, owner, pipe, settings.clone(), signal));
+        let reader_settings = settings.clone();
+        let reader = tokio::spawn(async move {
+            let result = read_receipts(stdout, &owner, pipe, reader_settings, signal).await;
+            if let Err(error) = &result {
+                owner.fail(error);
+            }
+            result
+        });
         Ok(Self {
             store: registration.store.clone(),
             instance: manifest.destination_instance.to_string(),
@@ -192,14 +199,17 @@ impl Receiver {
             .await?;
         if written != Some(frame.len()) {
             if written.unwrap_or_default() == 0 {
-                self.store.apply(
-                    Change::Settle {
-                        id: row.id,
-                        attempt: attempt.id.clone(),
-                        result: Settlement::PipeRefused,
-                    },
-                    self.settings.now(),
-                )?;
+                retry_busy(|| {
+                    self.store.apply(
+                        Change::Settle {
+                            id: row.id.clone(),
+                            attempt: attempt.id.clone(),
+                            result: Settlement::PipeRefused,
+                        },
+                        self.settings.now(),
+                    )
+                })
+                .await?;
             }
             return Err(Error::Unavailable);
         }
@@ -245,7 +255,7 @@ fn nonblocking(_: &ChildStdin) -> Result<()> {
 
 async fn read_receipts(
     stdout: tokio::process::ChildStdout,
-    owner: Arc<Exclusive>,
+    owner: &Exclusive,
     pipe: Uuid,
     settings: Settings,
     signal: watch::Sender<()>,
@@ -272,9 +282,9 @@ async fn read_receipts(
         let reply = serde_json::from_slice::<Reply>(&line);
         line.clear();
         let Ok(reply) = reply else { continue };
-        let row = match owner.store.get(&reply.delegation_id) {
+        let row = match retry_busy(|| owner.store.get(&reply.delegation_id)).await {
             Ok(row) => row,
-            Err(Error::NotFound) => continue,
+            Err(Error::NotFound | Error::InvalidRow) => continue,
             Err(e) => return Err(e),
         };
         let Some(attempt) = row.latest else { continue };
@@ -296,14 +306,20 @@ async fn read_receipts(
             Receipt::Accepted => SendResult::Delivered,
             Receipt::Rejected => SendResult::Rejected,
         };
-        owner.store.apply(
-            Change::Settle {
-                id: reply.delegation_id,
-                attempt: reply.attempt_id,
-                result: Settlement::Send(result),
-            },
-            settings.now(),
-        )?;
+        let settled = retry_busy(|| {
+            owner.store.apply(
+                Change::Settle {
+                    id: reply.delegation_id.clone(),
+                    attempt: reply.attempt_id.clone(),
+                    result: Settlement::Send(result),
+                },
+                settings.now(),
+            )
+        })
+        .await;
+        if !matches!(settled, Err(Error::InvalidRow)) {
+            settled?;
+        }
         signal.send_replace(());
     }
 }

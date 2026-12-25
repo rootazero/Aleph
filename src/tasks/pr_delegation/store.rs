@@ -36,6 +36,12 @@ const SCHEMA: &str = "
         record TEXT NOT NULL,
         UNIQUE(delegation, sequence)
     );
+    CREATE TABLE IF NOT EXISTS pr_delegation_read_meter (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        used INTEGER NOT NULL CHECK(used>=0), ceiling INTEGER CHECK(ceiling>=0)
+    );
+    INSERT OR IGNORE INTO pr_delegation_read_meter(singleton,used)
+        SELECT 1, count(*) FROM pr_delegation_attempts WHERE sending=0;
     CREATE UNIQUE INDEX IF NOT EXISTS pr_pending ON pr_delegation_attempts(delegation) WHERE pending=1;
     CREATE UNIQUE INDEX IF NOT EXISTS pr_send ON pr_delegation_attempts(delegation) WHERE sending=1;
     CREATE TABLE IF NOT EXISTS pr_delegation_operations (
@@ -53,6 +59,12 @@ const SELECT_ROW: &str = "SELECT id, principal, draft, binding, confirmed_at, co
 
 impl From<rusqlite::Error> for DelegationError {
     fn from(error: rusqlite::Error) -> Self {
+        if matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ) {
+            return Self::StorageBusy;
+        }
         Self::Storage(error.to_string())
     }
 }
@@ -123,7 +135,11 @@ impl Store {
         let mut rows = stmt.query([principal])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
-            result.push(decode(row)?);
+            match decode(row) {
+                Ok(row) => result.push(row),
+                Err(DelegationError::InvalidRow) => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok(result)
     }
@@ -147,27 +163,12 @@ impl Store {
     }
 
     pub fn due(&self, now: i64, limit: usize) -> Result<Vec<Due>> {
-        self.page(None, Some(now), limit)
-    }
-
-    pub(super) fn page(
-        &self,
-        after: Option<&str>,
-        now: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<Due>> {
         let conn = self.connect()?;
-        let sql = match (after,now) {
-            (None,Some(_)) => "WHERE due_at <= ?2 ORDER BY due_at,id LIMIT ?3",
-            (Some(_),Some(_)) => "WHERE id > ?1 AND due_at <= ?2 ORDER BY id LIMIT ?3",
-            (_,None) => "WHERE id > ?1 AND (terminal_at IS NULL OR EXISTS (
-                SELECT 1 FROM pr_delegation_attempts WHERE delegation=pr_delegations.id AND pending=1
-            )) ORDER BY id LIMIT ?3",
-        };
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id, control_version, observation_seq FROM pr_delegations {sql}"
-        ))?;
-        let rows = stmt.query_map(params![after.unwrap_or_default(), now, limit], |r| {
+        let mut stmt = conn.prepare(
+            "SELECT id,control_version,observation_seq FROM pr_delegations
+            WHERE due_at<=? ORDER BY due_at,id LIMIT ?",
+        )?;
+        let rows = stmt.query_map(params![now, limit], |r| {
             Ok(Due {
                 id: DelegationId(r.get(0)?),
                 control_version: r.get(1)?,
@@ -177,9 +178,53 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // Only the cursor is read here. Decode each row separately, after advancing the cursor.
+    pub(super) fn page(
+        &self,
+        after: &[u8],
+        now: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>> {
+        let conn = self.connect()?;
+        let predicate = if now.is_some() {
+            "due_at<=?2"
+        } else {
+            "(terminal_at IS NULL OR EXISTS (
+                SELECT 1 FROM pr_delegation_attempts WHERE delegation=pr_delegations.id AND pending=1
+            ))"
+        };
+        let mut stmt = conn.prepare(&format!(
+            "SELECT CAST(id AS BLOB) FROM pr_delegations
+            WHERE typeof(id)='text' AND id>CAST(?1 AS TEXT) AND {predicate} ORDER BY id LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![after, now, limit], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn scheduled(&self, key: &[u8]) -> Result<Option<Row>> {
+        let Ok(id) = std::str::from_utf8(key) else {
+            invalid_row(key);
+            return Ok(None);
+        };
+        match self.get(&DelegationId(id.to_owned())) {
+            Ok(row) => Ok(Some(row)),
+            Err(DelegationError::InvalidRow | DelegationError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn tighten_ceiling(&self, ceiling: u32) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE pr_delegation_read_meter SET ceiling=?1
+            WHERE ceiling IS NULL OR ceiling>?1",
+            [ceiling],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn next_after(&self, now: i64) -> Result<Option<i64>> {
         Ok(self.connect()?.query_row(
-            "SELECT min(due_at) FROM pr_delegations WHERE due_at > ?",
+            "SELECT min(due_at) FROM pr_delegations WHERE typeof(due_at)='integer' AND due_at > ?",
             [now],
             |r| r.get(0),
         )?)
@@ -208,7 +253,20 @@ impl Store {
         change: Change,
         now: i64,
     ) -> Result<Outcome> {
+        self.apply_guarded(conn, change, now, None)
+    }
+
+    pub(super) fn apply_guarded(
+        &self,
+        conn: &mut Connection,
+        change: Change,
+        now: i64,
+        stop: Option<&super::runtime::Stop>,
+    ) -> Result<Outcome> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(stop) = stop {
+            stop.check()?;
+        }
         let notify = matches!(change, Change::Confirm { .. } | Change::Control { .. });
         if matches!(
             change,
@@ -261,6 +319,12 @@ impl Store {
             }
             Change::ClaimRead(due) => claim(&tx, due, AttemptKind::Read, now)?,
             Change::ClaimSend(due) => claim(&tx, due, AttemptKind::Send, now)?,
+            Change::Suspend(due, reason) => update(&tx, &due.id, now, |row| {
+                if row.due() != due {
+                    return Ok(false);
+                }
+                row.suspend(reason, now)
+            })?,
             Change::Blocked(due, reason) => update(&tx, &due.id, now, |row| {
                 if row.due() != due {
                     return Ok(false);
@@ -295,11 +359,30 @@ impl Store {
                     && now >= row.grant.draft().deadline)
             })?,
         };
+        if let Some(stop) = stop {
+            stop.check()?;
+        }
         tx.commit()?;
         if notify {
             self.wake.notify_one();
         }
         Ok(outcome)
+    }
+}
+
+// Only retry local reads and idempotent settlements, never an admission or an external action.
+pub(super) async fn retry_busy<T>(mut operation: impl FnMut() -> Result<T>) -> Result<T> {
+    use std::time::Duration;
+    let mut delay = Duration::from_millis(50);
+    loop {
+        match operation() {
+            Err(DelegationError::StorageBusy) => {
+                tracing::warn!("PR delegation storage busy; delaying local database operation");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(5));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -316,7 +399,25 @@ fn mark(conn: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
+fn invalid_row(id: &[u8]) -> DelegationError {
+    let fingerprint = Sha256::digest(id);
+    tracing::warn!(row_tag=?&fingerprint[..8],"rejected invalid persisted PR delegation row");
+    DelegationError::InvalidRow
+}
+
 fn decode(r: &rusqlite::Row<'_>) -> Result<Row> {
+    // At this point SQLite has already returned the row. A bad field is not a connection failure.
+    decode_fields(r).map_err(|_| {
+        invalid_row(
+            r.get_ref(0)
+                .ok()
+                .and_then(|v| v.as_bytes().ok())
+                .unwrap_or_default(),
+        )
+    })
+}
+
+fn decode_fields(r: &rusqlite::Row<'_>) -> Result<Row> {
     let confirmed_at = r.get(4)?;
     let grant = Grant::validate(serde_json::from_str(&r.get::<_, String>(2)?)?, confirmed_at)?;
     let binding = Binding::restore(serde_json::from_str(&r.get::<_, String>(3)?)?)?;
@@ -410,6 +511,16 @@ fn claim(conn: &Connection, due: Due, kind: AttemptKind, now: i64) -> Result<Out
     let Some(attempt) = row.claim(kind, now) else {
         return Ok(Outcome::Noop);
     };
+    if kind == AttemptKind::Read
+        && conn.execute(
+            "UPDATE pr_delegation_read_meter SET used=used+1
+        WHERE singleton=1 AND (ceiling IS NULL OR used<ceiling)",
+            [],
+        )? != 1
+    {
+        tracing::warn!("aggregate PR delegation simulation read ceiling reached");
+        return Err(DelegationError::SimulationLimit);
+    }
     row.finish(now, true)?;
     save(conn, &row, &due)?;
     conn.execute(
