@@ -180,6 +180,7 @@ name = "alephcore"
 bench = false
 
 [features]
+pr-delegation-qa = []
 default = []
 # Core timing for the isolated handoff fixture.
 handoff-bench = []
