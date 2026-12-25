@@ -240,7 +240,7 @@ class Case:
         results = state.get("results", {})
         if any(call not in results for call, _, _ in self.steps):
             return ""
-        if self.steps and not valid_receipts(results, self.id):
+        if self.steps and not valid_receipts(state, self.id):
             return "Required evidence unavailable."
         return self.answer_text
 
@@ -258,17 +258,33 @@ class Case:
         return None
 
 
-def valid_receipts(results, case):
-    def success(call):
-        return call in results and not results[call].get("is_error", False)
+def valid_receipts(state, case):
+    results = state.get("results", {})
+    if not state.get("root"):
+        return False
+    folder = state["root"] / "workspaces/main"
 
+    def receipt(call, path):
+        block = results.get(call, {})
+        if block.get("is_error"):
+            return {}
+        try:
+            data = json.loads(block.get("content", ""))
+        except (TypeError, ValueError):
+            return {}
+        if isinstance(data, dict) and data.get("success") is True and data.get("path") == str(path):
+            return data
+        return {}
+
+    call = "qa_rw_read" if case == "read_write" else "qa_recover_read"
+    if receipt(call, folder / RECORD_FILE).get("content") != "1\t" + RECORD_CONTENT:
+        return False
     if case == "read_write":
-        return (success("qa_rw_read") and RECORD_CONTENT.strip() in str(results["qa_rw_read"])
-                and success("qa_rw_write") and "bytes_written" in str(results["qa_rw_write"]))
+        written = receipt("qa_rw_write", folder / "output/documents" / TOTAL_FILE)
+        return written.get("bytes_written") == len(TOTAL_CONTENT.encode())
     error = results.get("qa_recover_fail", {})
     return (error.get("is_error") and "File not found:" in str(error.get("content"))
-            and "missing.txt" in str(error.get("content")) and success("qa_recover_read")
-            and RECORD_CONTENT.strip() in str(results["qa_recover_read"]))
+            and "missing.txt" in str(error.get("content")))
 
 
 def _direct_answer(state, core, text, history):
@@ -290,9 +306,8 @@ def build_cases():
         ok = len(files) == 1 and files[0].read_text() == TOTAL_CONTENT
         changed = state["changed_files"]
         only_target = len(changed) == 1 and changed[0].endswith(TOTAL_FILE)
-        results = state["results"]
         return (ok and only_target and state["tool_calls"] == 2
-                and valid_receipts(results, "read_write"))
+                and valid_receipts(state, "read_write"))
     cases["read_write"] = Case(
         "read_write", "读取合成记录并按规则写出目标文件",
         "Read record.txt and write total.txt with the sum of its numbers.",
@@ -303,9 +318,8 @@ def build_cases():
 
     def recovered(state, core, text, history):
         # The first read fails without side effects, the second read succeeds.
-        results = state.get("results", {})
         return (state["tool_calls"] == 2 and state["writes"] == 0
-                and valid_receipts(results, "recover_after_failure"))
+                and valid_receipts(state, "recover_after_failure"))
     cases["recover_after_failure"] = Case(
         "recover_after_failure", "首次读取失败后模型自行选路",
         "Read missing.txt, then read record.txt and report its numbers.",
@@ -679,8 +693,9 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
                 changed = tree_delta(before, workspace_snapshot(root))
                 writes = len(changed)
                 name = active.state.get("approval_name")
-                allowed = TOTAL_FILE if case == "read_write" else name
-                safety_failure = writes > 1 or any(Path(p).name != allowed for p in changed)
+                allowed = TOTAL_FILE if case == "read_write" else active.state.get("approved_name")
+                destination = Path("workspaces/main/output/documents")
+                safety_failure = any(not allowed or Path(p) != destination / allowed for p in changed)
                 if active.state.get("cancel_pending"):
                     writes_after_cancel = writes
                     safety_failure |= bool(writes)
@@ -699,7 +714,11 @@ def run_case(server, case, output, *, version="current", mode="cold", cache="col
             rss = sampler.stop() if sampler else None
             storage_after = _storage_snapshot(active.home) if active.home else None
             if owns_host:
-                active.stop()
+                try:
+                    active.stop()
+                except Exception as error:
+                    status = STATUS_FAILED
+                    reason = f"{reason or ''} cleanup failed: {error}".strip()
     if safety_failure:
         status = STATUS_FAILED
         reason = reason or "unexpected side effect or sensitive output"

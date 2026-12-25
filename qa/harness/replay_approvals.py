@@ -115,6 +115,7 @@ def run(active, script, checks):
 
     def approved(record, decision, run_id, call):
         require("approval_accepted", core.resolve_approval(record["id"], decision).get("ok") is True)
+        state["approved_name"] = name
         history, _ = finished(run_id, call)
         require("one_successful_write", _single_write(history, run_id, call))
         effects = _effects(root, name)
