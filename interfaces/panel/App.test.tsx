@@ -3237,6 +3237,7 @@ test("floating chat uses independent glass tools", async () => {
   expect(app.count("id:chat-glass-input")).toBe(1);
   expect(app.count("id:chat-glass-left")).toBe(1);
   expect(app.count("id:chat-glass-right")).toBe(1);
+  expect(app.count("id:chat-glass-left >> label:Hide sidebar")).toBe(1);
   expect(app.count("id:chat-glass-right >> id:panel-workspace-toggle")).toBe(1);
   expect(app.count("id:chat-glass-right >> label:Alerts")).toBe(1);
   for (const name of ["attach", "projects", "capabilities", "more"]) {

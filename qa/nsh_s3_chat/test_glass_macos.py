@@ -1,11 +1,14 @@
+import subprocess
 import unittest
+from unittest.mock import patch
+import glass_macos
 
 from glass_macos import verified, native_views, key_delays
 
 
 class GlassEvidence(unittest.TestCase):
     def setUp(self):
-        self.report = dict(views=[9, 9], tools=6, changed_pixels=500, under_glass=48,
+        self.report = dict(views=[9, 9], tools=6, placeholder_contrast=4.5, changed_pixels=500, under_glass=48,
                            frames=[dict(frame=i, pts_ms=i * 16.67) for i in range(50)],
                            keys=list(range(20)), key_ms=[37.4] * 20, typed=True, resize=True)
 
@@ -14,6 +17,39 @@ class GlassEvidence(unittest.TestCase):
         self.assertTrue(verified(self.report))
         for views in ([0, 0], [9, 18], [9], [1, 1]):
             self.assertFalse(verified(dict(self.report, views=views)))
+
+    @patch('glass_macos.time.sleep')
+    @patch('glass_macos.subprocess.check_output')
+    def test_resize_retries_only_transient_snapshot_mismatch(self, check, sleep):
+        mismatch = subprocess.CalledProcessError(1, 'snapshot', stderr='No visible Aleph window: AX and CG differ')
+        check.side_effect = [mismatch, '{"width":880}']
+        self.assertEqual(glass_macos.run('p16_mac', 'snapshot'), '{"width":880}')
+        self.assertEqual(check.call_count, 2)
+        for command, error in [('size', mismatch), ('snapshot', subprocess.CalledProcessError(
+                1, 'snapshot', stderr='Missing owned process, console or AX permission'))]:
+            check.side_effect = [error, 'unexpected retry']
+            with self.assertRaises(subprocess.CalledProcessError):
+                glass_macos.run('p16_mac', command)
+
+    def test_faint_placeholder_is_not_accepted(self):
+        for contrast in (3.41, 3.82, 4.49):
+            self.assertFalse(verified(dict(self.report, placeholder_contrast=contrast)))
+        self.report.pop('placeholder_contrast')
+        self.assertFalse(verified(self.report))
+
+    def test_resize_requires_draft_unique_input_and_visible_title_actions(self):
+        def valid(rows, height=620):
+            return glass_macos.resized(dict(width=880, height=height, rows=rows), (880, 620))
+
+        field = dict(role='AXTextArea', labels=['消息', '1' * 20], bounds=[300, 550, 300, 22])
+        buttons = [dict(role='AXButton', labels=[label], bounds=[x, 3, 28, 28])
+                   for label, x in [('隐藏侧栏', 210), ('通知', 816), ('panel-workspace-toggle', 844)]]
+        rows = [field, *buttons]
+        self.assertTrue(valid(rows))
+        self.assertFalse(valid(rows, 815))
+        for bad in (buttons, rows + [field], rows[:-1], [dict(field, labels=['消息']), *buttons],
+                    [dict(field, bounds=[300, 625, 300, 22]), *buttons]):
+            self.assertFalse(valid(bad))
 
     def test_count_only_appkit_views(self):
         self.assertEqual(native_views([

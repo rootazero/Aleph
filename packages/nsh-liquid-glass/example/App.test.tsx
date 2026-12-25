@@ -8,6 +8,29 @@ test("motion and material policy", () => {
   expect(glassStyle(false, true, false).glassEffect).toBe("none");
 });
 
+test("Linux uses a readable solid surface and keeps controls usable", async () => {
+  const app = await open("./App.tsx", { platform: "linux", width: 720, height: 530 });
+  expect(app.shows("Solid")).toBe(true);
+  expect(app.enabled("id:material")).toBe(false);
+  expect(!!app.viewStyle("id:count")?.backgroundColor).toBe(true);
+  await app.press("id:count");
+  expect(app.shows("Count 1")).toBe(true);
+});
+
+test("toolbar disable and re-enable preserve caller styling", async () => {
+  for (const reducedMotion of [false, true]) {
+    const app = await open("./Toolbar.fixture.tsx", { platform: "macos", reducedMotion });
+    expect(app.enabled("id:item")).toBe(true);
+    await app.press("id:switch");
+    expect(app.enabled("id:item")).toBe(false);
+    expect(app.viewStyle("id:item")!.opacity).toBe(0.5);
+    await app.press("id:switch");
+    expect(app.enabled("id:item")).toBe(true);
+    await app.press("id:item");
+    expect(app.shows("Pressed")).toBe(true);
+  }
+});
+
 test("independent controls retain semantics", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 720, height: 530 });
   await app.press("id:count");

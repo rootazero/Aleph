@@ -47,7 +47,7 @@ import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./loc
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { SidebarIdentity } from "./SidebarIdentity";
 import { MoreDrawer } from "./MoreDrawer";
-import { bandWorkspace, chatGlass, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
+import { bandWorkspace, chatGlass, GlassGroup, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { projectPanelView, localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 import { WorkbenchIcon } from "./WorkbenchIcon";
@@ -1322,11 +1322,14 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
             drag={!bandWorkspace()?.mainHandlesWindowDrag?.()}
             left={<If when={!readerMode()}>
-              <PanelAction tone="quiet" icon glass={titleGlass} testID={titleGlass() ? "chat-glass-left" : undefined}
-                class={titleGlass() ? "rounded-full" : undefined} accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
-                expanded={sidebarOpen()} onPress={toggleBandSidebar}>
-                <WorkbenchIcon name="sidebar" />
-              </PanelAction>
+              <GlassGroup enabled={titleGlass()} fallbackColor={null} class="rounded-full"
+                testID={titleGlass() ? "chat-glass-left" : undefined}>
+                <PanelAction tone="quiet" icon class={titleGlass() ? "rounded-full" : undefined}
+                  accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
+                  expanded={sidebarOpen()} onPress={toggleBandSidebar}>
+                  <WorkbenchIcon name="sidebar" />
+                </PanelAction>
+              </GlassGroup>
             </If>}
             right={<>
               <If when={!touchLayout() && !readerMode()}>

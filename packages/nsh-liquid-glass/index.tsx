@@ -40,6 +40,8 @@ export function GlassGroup(props: SurfaceProps): JSX.Element {
 
 /** The button itself owns the material, focus and hit testing. */
 export function GlassButton(props: GlassButtonProps): JSX.Element {
-  const [own, rest] = split(props, ["enabled", "fallbackColor", "style", "children"] as const);
-  return <Button {...rest} style={[material(own, !props.disabled), own.style]}>{own.children}</Button>;
+  const [own, rest] = split(props, ["enabled", "fallbackColor", "style", "disabledStyle", "children"] as const);
+  // NSH also resolves disabled state from parent toolbars and toggle groups.
+  return <Button {...rest} style={[material(own, true), own.style]}
+    disabledStyle={[own.disabledStyle, material(own, false)]}>{own.children}</Button>;
 }

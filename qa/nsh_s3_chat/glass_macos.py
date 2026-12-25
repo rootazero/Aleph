@@ -29,7 +29,7 @@ def complete(report: dict) -> bool:
 def verified(report: dict) -> bool:
     # Six actions plus the input, sidebar button and workspace group.
     return (complete(report) and report.get('tools') == 6 and report.get('views') == [9, 9]
-            and report.get('under_glass', 0) > 10)
+            and report.get('under_glass', 0) > 10 and report.get('placeholder_contrast', 0) >= 4.5)
 
 
 def rows(path):
@@ -37,7 +37,18 @@ def rows(path):
 
 
 def run(*args):
-    return subprocess.check_output(list(map(str, args)), text=True, timeout=60)
+    command = list(map(str, args))
+    if command[-1] != 'snapshot':
+        return subprocess.check_output(command, text=True, timeout=60)
+    # AX can report the new bounds before the onscreen window finishes resizing.
+    for attempt in range(6):
+        try:
+            return subprocess.check_output(command, text=True, timeout=60, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as error:
+            if attempt == 5 or not error.stderr.startswith('No visible Aleph window:'):
+                error.add_note(error.stderr)
+                raise
+            time.sleep(.1)
 
 
 def native_views(lines):
@@ -53,12 +64,40 @@ def count_views(out, pid, stage):
     return native_views(lines)
 
 
+def placeholder_contrast(path):
+    # Isolate the first glyphs of the empty composer in the fixed desktop scene.
+    with Image.open(path) as image:
+        scale = image.width / SCENE['window'][0]
+        rect = tuple(round(n * scale) for n in (370, 754, 430, 773))
+        rgb = np.asarray(image.crop(rect).convert('RGB')) / 255
+    linear = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
+    dark, background, light = np.percentile(linear @ [.2126, .7152, .0722], [1, 50, 99]) + .05
+    return float(max(background / dark, light / background))
+
+
 def changed(first, last, rect):
     def crop(path):
         with Image.open(path) as image:
             scale = image.width / SCENE['window'][0]
             return np.array(image.crop(tuple(round(n * scale) for n in rect)).convert('RGB'), dtype=int)
     return int((np.abs(crop(first) - crop(last)).max(axis=2) >= 3).sum())
+
+
+def resized(snapshot, size):
+    width, height = size
+    if (snapshot['width'], snapshot['height']) != (width, height):
+        return False
+
+    def visible(row):
+        x, y, w, h = row['bounds']
+        return 0 <= x < x + w <= width and 0 <= y < y + h <= height
+
+    fields = [row for row in snapshot['rows'] if row['role'] == 'AXTextArea']
+    buttons = [row for row in snapshot['rows'] if row['role'] == 'AXButton'
+               and visible(row) and row['bounds'][1] < 40]
+    return (len(fields) == 1 and visible(fields[0]) and '1' * 20 in fields[0]['labels']
+            and all(sum(label in row['labels'] for row in buttons) == 1
+                    for label in ('隐藏侧栏', '通知', 'panel-workspace-toggle')))
 
 
 def sample(out, desktop, gateway, pid, before, window):
@@ -96,7 +135,8 @@ def sample(out, desktop, gateway, pid, before, window):
         save(out / 'narrow.json', narrow)
         wide = resize(*SCENE['window'])
         report['resize_end'] = now()
-        report['resize'] = narrow['width'] < wide['width'] == SCENE['window'][0]
+        save(out / 'restored.json', wide)
+        report['resize'] = resized(narrow, (880, 620)) and resized(wide, SCENE['window'])
     report['views'].append(count_views(out, pid, 'after'))
     save(out / 'events.json', report)
     return report
@@ -120,6 +160,7 @@ def analyze(out, report):
     report['over_33ms'] = int((intervals > 33.4).sum())
     report['peak_mib'] = max(r['rss_bytes'] for r in rows(out / 'resources.jsonl')
                              if r['role'] == 'shell') / 2**20
+    report['placeholder_contrast'] = placeholder_contrast(out.parent / 'frame-0.png')
     report['changed_pixels'] = changed(out.parent / 'frame-0.png', out / 'scrolled.png', (360, 180, 1050, 550))
     report['under_glass'] = changed(out.parent / 'frame-0.png', out / 'scrolled.png', (390, 746, 910, 781))
     # Detect the first visible change in the editable region after each key.

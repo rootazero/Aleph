@@ -5,6 +5,11 @@ on:
   push:
     paths:
       - 'rust-toolchain.toml'
+      - 'packages/nsh-liquid-glass/**'
+      - 'scripts/check_nsh_glass.py'
+      - 'scripts/tests/test_check_nsh_glass.py'
+      - 'qa/nsh_s3_chat/*glass_macos.py'
+      - 'qa/nsh_s3_chat/motion_native_macos.py'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/linux/**'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/mac/**'
       - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
@@ -90,6 +95,11 @@ on:
   pull_request:
     paths:
       - 'rust-toolchain.toml'
+      - 'packages/nsh-liquid-glass/**'
+      - 'scripts/check_nsh_glass.py'
+      - 'scripts/tests/test_check_nsh_glass.py'
+      - 'qa/nsh_s3_chat/*glass_macos.py'
+      - 'qa/nsh_s3_chat/motion_native_macos.py'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/linux/**'
       - 'docs/superpowers/runs/assets/2026-12-24-desktop-mac/mac/**'
       - 'docs/superpowers/runs/assets/2026-12-23-desktop-p16/linux/**'
@@ -319,7 +329,7 @@ jobs:
               'test_handoff_live.OracleTests', 'test_handoff_lifecycle.LifecycleOracleTests',
               'test_fixture_provider', 'test_handoff_sampling.SyntheticSessionTests',
               'test_desktop_light', 'test_desktop_light_linux', 'test_desktop_light_macos', 'test_desktop_light_windows',
-              'test_desktop_light_handoff_linux', 'test_sidebar_reverse_linux',
+              'test_desktop_light_handoff_linux', 'test_sidebar_reverse_linux', 'test_glass_macos',
           ):
               suite = unittest.defaultTestLoader.loadTestsFromName(name)
               result = unittest.TextTestRunner(verbosity=2).run(suite)
@@ -1022,12 +1032,13 @@ jobs:
       # Keep these commands aligned with `just panel-tsx-test`.
       - name: Check workspace renderers, references and experiment metrics
         run: |
-          python3 -m unittest scripts.tests.test_nsh_version
+          python3 -m unittest scripts.tests.test_nsh_version scripts.tests.test_check_nsh_glass
           PYTHONPATH=qa python3 -m unittest test_workbench_docs test_research_docs
           PYTHONPATH=qa/workbench python3 -m unittest test_metrics
       - name: Test the shared Panel
         run: |
           export PATH="$HOME/.nsh/bin:$PATH"
+          python3 scripts/check_nsh_glass.py
           nsh test interfaces/panel --junit "$RUNNER_TEMP/panel-junit.xml"
           nsh check interfaces/panel
           node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs

@@ -86,7 +86,7 @@ NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust`
 
 [macOS 聊天玻璃](../../interfaces/panel/ui/Glass.tsx)仅在浮动聊天布局且外观为磨砂或通透时启用。两档都对文字控件使用苹果常规玻璃。macOS 26 起 NSH 优先使用 `NSGlassEffectView`，27 起可加入原生按压反馈。开启减少动态效果时组件只请求静态材质。旧版系统走 NSH 模糊回退。实色、其他平台和普通页面沿用原有样式。消息与侧栏内容不叠加玻璃。
 
-左侧收起按钮独立，右侧工作区与通知共用一块材质，操作和键盘焦点仍然分开。输入框底部保留细边线。不要在原生材质下重新叠加原浮层底色和底部渐隐，否则滚动内容会被挡住。[组件说明](../../packages/nsh-liquid-glass/README.md) · [实测与复验](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)
+左侧收起按钮单独占一块静态玻璃，右侧工作区与通知共用另一块。两侧折叠按钮沿用相同的按压反馈，操作和键盘焦点仍然分开。输入框保留细边线，玻璃上的输入提示使用当前前景色的 75% 不透明度。不要在原生材质下重新叠加原浮层底色和底部渐隐，否则滚动内容会被挡住。[组件说明](../../packages/nsh-liquid-glass/README.md) · [实测与复验](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)
 
 [桌面对话复验](../superpowers/runs/2026-12-24-desktop-mac.md)按构建来源、窗口尺寸和主题分别记录结果。macOS 用 [desktop_light.py](../../qa/nsh_s3_chat/desktop_light.py) 检查光标、遮挡和主题，用 [p16_mac.py](../../qa/nsh_s3_chat/p16_mac.py) 检查连续开合。加 `--pixels` 时另采集测试窗口在两种滚动位置的截图。整行纯色、按钮外异色和两帧变化分别记录，辅助功能坐标不能证明像素没有透出。
 

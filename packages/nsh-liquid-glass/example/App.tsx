@@ -1,11 +1,12 @@
-import { colorScheme, mount, Scroll, signal, Text, View } from "nsh";
+import { colorScheme, mount, platform, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { GlassButton, GlassGroup, GlassSurface } from "../index";
 
 function Gallery() {
   const count = signal(0);
-  const enabled = signal(true);
+  const supported = platform.os === "macos";
+  const enabled = signal(supported);
   const dark = () => colorScheme() === "dark";
   const foreground = () => dark() ? "#f8f9ff" : "#121d32";
   return <View class="flex-1" style={{ backgroundColor: dark() ? "#161921" : "#f3f5f7" }}>
@@ -20,7 +21,7 @@ function Gallery() {
       </View>
     </Scroll>
     <GlassGroup enabled={enabled()} class="absolute top-5 right-8 rounded-full p-1">
-      <Button testID="material" class="px-4 py-2 rounded-full hover:bg-black/10"
+      <Button testID="material" disabled={!supported} class="px-4 py-2 rounded-full hover:bg-black/10"
         onPress={() => enabled.set(!enabled())}><Text style={{ color: foreground() }}>{enabled() ? "Glass" : "Solid"}</Text></Button>
       <Button testID="reset" class="px-4 py-2 rounded-full hover:bg-black/10"
         onPress={() => count.set(0)}><Text style={{ color: foreground() }}>Reset</Text></Button>
