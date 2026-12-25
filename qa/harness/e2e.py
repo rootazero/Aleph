@@ -112,12 +112,8 @@ def _ordered_versions(rows):
 
 def _default_pair(versions):
     """Preferred (baseline, candidate) labels for a two-version set."""
-    if "baseline" in versions and "candidate" in versions:
-        return "baseline", "candidate"
-    if "candidate" in versions:
-        return next(version for version in versions if version != "candidate"), "candidate"
-    if "historical" in versions:
-        return "historical", next(version for version in versions if version != "historical")
+    if set(versions).difference(VERSION_ROLES):
+        raise ValueError("use role labels or specify --baseline for opaque versions")
     return versions[0], versions[1]
 
 

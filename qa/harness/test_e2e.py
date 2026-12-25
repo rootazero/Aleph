@@ -213,6 +213,8 @@ class ThreeVersionTest(unittest.TestCase):
         rows = [row(label, 10) for label in ("9908d56957", "38db376889", "candidate")]
         with self.assertRaisesRegex(ValueError, "role"):
             e2e.summarize_all(rows)
+        with self.assertRaisesRegex(ValueError, "role"):
+            e2e.summarize(rows[:2])
         with self.assertRaisesRegex(ValueError, "different"):
             e2e.summarize(rows, baseline="candidate", candidate="candidate")
 
