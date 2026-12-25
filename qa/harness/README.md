@@ -1,5 +1,9 @@
 # Harness 验证
 
+[2026 年 12 月 26 日的回放与双通道验收](RESULTS-2026-12-26.md)包含会话写入消融、独立复测和当前限制。审批测试支持 macOS 系统默认临时目录及工作树目录。工作区父路径可含别名，目标文件必须存在、不能是符号链接，回执路径必须与规范路径完全一致。
+
+矩阵结束后运行 `python3 -B qa/harness/matrix_details.py <矩阵目录>/rows.jsonl --baseline baseline --candidate candidate`。多版本数据可显式选择 `historical` 或 `current`。按 `cold`、`warm` 查看 `aggregate`、`scenarios` 及以批号为键的 `batches`。预热与停测仍须另查 `warmup.jsonl` 和 `summary.json`。Core 全量日志用 `python3 -B scripts/check_core_regressions.py core <日志> --platform macOS` 复核。
+
 [2026 年 12 月 25 日的验证结果](RESULTS-2026-12-25.md) 包含对照数据、测试范围和已知限制。
 
 ## 迁移

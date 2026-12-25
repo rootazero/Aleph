@@ -1,6 +1,6 @@
 # Harness 真实验收与端到端耗时优化设计
 
-2026-12-25 · 用户已选择方案 A，设计待确认。基线为本地 `main` 的 `7cb87c938f40e77c79556f843863ed22c97c9f9c`。实施和验证均在 `perf/harness-runtime-cost` 工作树内进行。
+2026-12-25 · 用户已批准方案 A 及本设计。基线为本地 `main` 的 `7cb87c938f40e77c79556f843863ed22c97c9f9c`。实施和验证均在 `perf/harness-runtime-cost` 工作树内进行。
 
 ## 要解决的问题
 
