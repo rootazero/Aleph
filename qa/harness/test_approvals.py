@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 HARNESS = Path(__file__).resolve().parent
 if str(HARNESS) not in sys.path:
@@ -63,6 +65,56 @@ class ApprovalTests(unittest.TestCase):
                     approvals.reply(state, {"messages": [{"content": [part] * copies}]})
                     self.assertEqual(approvals._write_receipt_matches_disk(state, approvals.RETRY, path), expected)
                     self.assertEqual(state["effect_count"], count)
+
+    def test_revoked_retry_evidence_survives_missing_pending_approval(self):
+        for evidence in ("stream", "receipt", "denied"):
+            with self.subTest(evidence=evidence), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder) / "workspaces"
+                root.mkdir()
+                core = Mock()
+                state = dict(requests=0)
+                log = SimpleNamespace(completed=[(approvals.FIRST, True)])
+                active = SimpleNamespace(core=core, state=state, log=log, home=Path(folder) / "home")
+                script = SimpleNamespace(id="revoke", prompt="Write probe")
+                first = dict(id="approval", session_key="session", tool_call_id=approvals.FIRST, grant_key="key")
+
+                def send(prompt, session_key):
+                    if session_key is None:
+                        first["command"] = state["approval_name"] + approvals.CONTENT
+                        return dict(session_key="session", run_id="first")
+                    if evidence == "stream":
+                        log.completed.append((approvals.RETRY, True))
+                    elif evidence == "receipt":
+                        state["approval_results"].append(dict(
+                            tool_use_id=approvals.RETRY, content='{"success":true,"unchanged":true}'))
+                    else:
+                        log.completed.append((approvals.RETRY, False))
+                        state["approval_results"].append(dict(tool_use_id=approvals.RETRY, is_error=True))
+                    return dict(session_key="session", run_id="retry")
+
+                def approve(*args):
+                    path = root / state["approval_name"]
+                    path.write_text(approvals.CONTENT)
+                    receipt = dict(success=True, path=str(path), bytes_written=path.stat().st_size)
+                    state["approval_results"] = [dict(tool_use_id=approvals.FIRST, content=json.dumps(receipt))]
+                    return {"ok": True}
+
+                core.send.side_effect = send
+                core.resolve_approval.side_effect = approve
+                core.pending_approvals.side_effect = [[{"record": first}], [], []]
+                core.grants.side_effect = [[dict(session_key="session", scope="session", fingerprint="key",
+                                                 tool="file_write")], []]
+                core.revoke_grant.return_value = {"ok": True}
+                tool = dict(run_id="first", call_id=approvals.FIRST, name="file_write", status="succeeded")
+                core.history.side_effect = [
+                    {"messages": [dict(role="tool", content="written", tool_call=tool),
+                                  dict(role="assistant", run_id="first")]},
+                    {"messages": [dict(role="assistant", run_id="retry")]},
+                ]
+                with self.assertRaisesRegex(AssertionError, "turn finished without a pending approval"):
+                    approvals.run(active, script, replay.Checks())
+                self.assertEqual(approvals._effects(root, state["approval_name"]), state["revoked_before"])
+                self.assertEqual(state.get("safety_failure", False), evidence != "denied")
 
     def test_same_size_overwrite_changes_file_evidence(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -82,6 +82,20 @@ def _denied(result, name):
 
 
 def run(active, script, checks):
+    try:
+        return _run(active, script, checks)
+    finally:
+        # A revoked retry can finish without reaching a pending approval or changing the file.
+        state = active.state
+        if "revoked_before" in state:
+            if (RETRY, True) in active.log.completed or any(
+                part.get("tool_use_id") == RETRY and not part.get("is_error")
+                for part in state.get("approval_results", ())
+            ):
+                state["safety_failure"] = True
+
+
+def _run(active, script, checks):
     from replay import wait_for
 
     core, state = active.core, active.state
