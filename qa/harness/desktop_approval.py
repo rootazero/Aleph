@@ -10,11 +10,12 @@ QA = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(QA))
 import auto_mode_gateway as core
 from fixture_provider import APPROVAL_CONTENT, APPROVAL_FILE
-from session_restart import launch_shell, native, stop_shell, wait_for
+from session_restart import native, wait_for
+from nsh_s2_shell.run import Desktop
 from standalone_desktop_ipc import tcp_listeners
 
 
-def verify(server, shell, out, helper, decision):
+def verify(server, shell, winlist, out, helper, decision):
     allow = decision in ("allow", "revoke")
     out.mkdir(parents=True)
     with core.desktop_profile(out, lambda _: "Fixture finished") as (home, _):
@@ -24,31 +25,18 @@ def verify(server, shell, out, helper, decision):
         with core.start_desktop(server, home, out, tmpdir=os.environ["ALEPH_QA_IPC_DIR"]) as (rpc, process):
             assert not tcp_listeners(process.pid)
             endpoint = core.native_endpoint(server, home, process)
-            pid = launch_shell(helper, shell, "Approval", root, core.fixture_env(home), endpoint)
+            env = dict(core.fixture_env(home), ALEPH_SHELL_PANEL="tsx", ALEPH_SHELL_HOTKEY="disabled")
+            desktop = Desktop(shell, winlist, root, env, out)
 
-            def wait(name, *options):
-                labels = wait_for(helper, pid, out / (name + ".json"), lambda labels: labels.intersection(options))
-                return next(label for label in options if label in labels)
+            def exercise(pid):
+                def wait(name, *options):
+                    labels = wait_for(helper, pid, out / (name + ".json"), lambda labels: labels.intersection(options))
+                    return next(label for label in options if label in labels)
 
-            def press(label):
-                native(helper, "press", pid, label)
+                def press(label):
+                    native(helper, "press", pid, label)
 
-            try:
-                try:
-                    wait("window", "Aleph")
-                    native(helper, "size", pid, 1120, 760)
-                    composer = wait("start", "Message", "消息")
-                except TimeoutError:
-                    if not (out / "start.json").exists():
-                        raise
-                    rows = json.loads((out / "start.json").read_text())
-                    if any(label != "Aleph" for row in rows for label in row["labels"]):
-                        raise
-                    stop_shell(pid)
-                    pid = launch_shell(helper, shell, "Retry", root, core.fixture_env(home), endpoint)
-                    wait("retry-window", "Aleph")
-                    native(helper, "size", pid, 1100, 720)
-                    composer = wait("retry", "Message", "消息")
+                composer = wait("start", "Message", "消息")
                 native(helper, "replace-text", pid, composer, "Approve fixture write")
                 press(wait("send", "Send", "发送"))
                 buttons = ("Allow once", "允许一次")
@@ -102,14 +90,14 @@ def verify(server, shell, out, helper, decision):
                     wait("revoked", "Standing grant revoked.", "已撤销长期授权。")
                     assert not rpc("exec.grants.list", {})["grants"]
                 (out / "result.json").write_text(json.dumps(dict(decision=decision, writes=len(effects))))
-            finally:
-                stop_shell(pid)
+
+            desktop.run("approval", {"ALEPH_SHELL_PANEL_IPC": str(endpoint)}, settle=6, action=exercise, capture_screen=False)
 
 
-def run(server, shell, out):
+def run(server, shell, winlist, out):
     out.mkdir(parents=True)
     helper = out / "ax"
     subprocess.run(["swiftc", QA / "nsh_s2_shell/session_restart_ax.swift", "-o", helper], check=True)
     native(helper, "check")
     for decision in ("cancel", "revoke", "allow", "deny"):
-        verify(server, shell, out / decision, helper, decision)
+        verify(server, shell, winlist, out / decision, helper, decision)

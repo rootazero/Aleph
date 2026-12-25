@@ -98,7 +98,7 @@ python3 -B qa/harness/e2e.py --rows "$V/self_summary/rows.jsonl" \
 
 ## macOS 双通道
 
-按 [Panel 聊天验证](../nsh_s3_chat/README.md) 准备服务器、带 TSX Panel 的 shell、Web 包、窗口探针和浏览器。原生审批操作需辅助功能权限。以下命令要求输出目录不存在。只传 `--server` 和 `--out` 可单独复跑两种 RPC。
+按 [Panel 聊天验证](../nsh_s3_chat/README.md) 准备服务器、带 TSX Panel 的 shell、Web 包、窗口探针和浏览器。原生审批和聊天共用 `qa/nsh_s2_shell/run.py` 的 `Desktop.run`，直接启动指定的 shell，通过窗口探针确认前台窗口。原生操作需辅助功能权限。每个决定的 `approvals/desktop/<决定>/` 保留 shell 日志、控件快照和文件结果。启动或交互超时会使本次命令失败。以下命令要求输出目录不存在。只传 `--server` 和 `--out` 可单独复跑两种 RPC。
 
 ```sh
 python3 -B qa/harness/dual_channel.py \
