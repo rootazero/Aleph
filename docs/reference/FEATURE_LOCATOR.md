@@ -652,6 +652,7 @@ The dictionary below preserves round-specific implementation evidence and earlie
 **③ 纠正/教训即时沉淀 (Correction & Lesson Sedimentation)** ✅（2026-07-14 R7 重构 + 时延反转修复）
 - **写入**：`src/builtin_tools/flag_user_correction.rs`（LLM 调的工具，写 `RawMemorySource::Correction` 到 `aleph://correction/{id}`）；注册在 `src/executor/builtin_registry/builder/optional_tools.rs`（descriptor 与 schema 同一处 `reg(...)`，`memory_runtime` 存在即注册，非死代码），prompt 引导在 `src/thinker/layers/special_actions.rs`。
 - **触发边界**：工具与模型提供沉淀信号；不通过扫描用户文本里的固定关键词决定什么值得沉淀。
+- **蒸馏重放后重复归档**。同路径替换先用原创建时间和更新时间重建目标正文，逐字节相同则返回 `Unchanged`，见 [distill_effect.rs](../../src/memory/notes/indexer/distill_effect.rs) 和[跨秒回归](../../src/memory/notes/indexer/distill_effect_tests.rs)。
 - **蒸馏 / Distillation**：[`FeedbackDistill`](../../src/memory/dreaming/stages/feedback_distill.rs) 在 Consolidate 与 Synthesize 挂载，按语料追加序读取 `aleph://correction/`，High/Critical 绕过批次 quorum。模型必须对呈现的 ID 逐条作出决定；保存计划，核验副作用，最后原子推进游标。旧逻辑曾用秒级 `created_at > watermark` 读数；延伸同秒分组只能缓解，仍可能被 SQL 行数上限截断。首次激活保留旧水位已覆盖的历史状态，不猜测哪些旧行该重放。 / The stage uses a per-corpus append cursor; first activation does not replay ambiguous legacy rows.
 - **召回**：`feedback/` note 由 assembler 表面化（`src/memory/assembler/gather.rs` 的 `FeedbackFloorLoader::load` 分支 + `envelope.rs::SlotKind::Feedback`）；goal 教训另有 `GoalLessonsPromoteStage` → `goal-lessons/` note（类别 `goal-lessons`，已补入 indexer `CATEGORY_DIRS`）。
   - **🔴 常开地板会被查询命中项挤掉（2026-08-01 修复）**：`gather` 把检索命中**先**推进 pool、常开 High/Critical 地板**后**推，而 `hydrate` **严格按序**扣槽位预算并把截断成空的项 `retain` 掉——`run_rerank` 收集 Feedback / UserProfile 槽时**不排序**，于是被钉死的地板项永远排在预算队尾，可被查询命中的 feedback 笔记逐出。**上方那句注释还写着它"can never be dropped"**，这正是它活这么久的原因。确定性 fallback 路径没有此 bug（`skeleton_pack` 有排序）；现在比较器抽成 `fallback::sort_by_pinned_relevance` 由两条路共用（别抄第三份）。
@@ -1861,6 +1862,7 @@ Core starts a managed upstream host for Pi and DeepSeek Harness packages with ex
 
 ### 3.12a 浏览器工作区实时查看器 / Browser Live Viewer
 
+- **模型管理工作树**的 `worktree_manage` 属于“文件与代码”分组，见 [groups.rs](../../src/executor/builtin_registry/groups.rs)。[注册表](../../src/executor/builtin_registry/builder/core_tools.rs) 从 [WorktreeCommand](../../src/capability/worktrees.rs) 生成参数，合并约束相同的动作。按动作展开核对 `worktree_manage_preserves_every_action_payload`，整体字节预算见 `registry_schema_bytes_ratchet`。授权仍由 Core 逐次检查。
 - **任务预览**由 `src/projects/worktrees/preview.rs` 管理进程与端口。`interfaces/panel/modules/worktrees/Preview.tsx` 通过共享查看器打开已批准的服务，只有监听归属和回环 HTTP 就绪均已确认才自动打开。工作树之间隔离浏览器上下文，Provider 无法隔离时明确拒绝。用 `python3 qa/worktrees/dual.py --case preview` 检查端口冲突、服务退出与撤权。
 
 - [真实 Gateway、Provider 与 Chrome 授权 / Real viewer authorization](../../qa/browser_live/provider_authorization.py) · [隔离 Chrome MCP / Isolated Chrome MCP](../../qa/browser_provider/isolated_mcp.py) · [三平台整库与授权复跑 / Library and authorization checks](../superpowers/runs/2026-12-12-browser-provider-verification.md)
@@ -2928,6 +2930,8 @@ Cron 提供四个预设草稿、一次性任务 UTC 日期时间选择、停驻�
 - `SessionRunRegistry` 管会话级运行占用；`src/gateway/execution_engine/gate.rs::admit_run` 结合并发限制准入。队列是否继续推进，沿会话运行占用的释放路径查。
 
 ### 4.11 后台子代理监控与等待 (Background Subagent Monitoring & Wait)
+
+[后台请求创建](../../src/agents/subagent_tool/spawn.rs)在登记前检查新生成的 UUID。若连字符分隔的数字段连起来达到 13 位，重新生成，避免归档时把等待所需的句柄识别为银行卡号。受监管的工作流沿用传入的调度 ID，已有句柄和隐私检查保持不变。
 - **口语关键词**：后台子代理、subagent 后台、结果未出前的监控/等待、wait/poll、check_status、完成通知、主动到达、并行 fan-out 取第一个完成、announce 去重
 - **代码锚点**：`src/agents/background_tracker.rs`（`BackgroundAgentTracker`：running/completed 双表 + 进度 FIFO(50) + **`Notify` 完成信号** + `wait`/`wait_any` + `mark_consumed`/`is_consumed`）、`src/agents/subagent_tool/`（`loop_tool.rs` 动作分发 run/check_status/**wait**/cancel/list · `parse.rs` 动作解析 · `types.rs` `SubagentAction` + `DEFAULT_WAIT_TIMEOUT_SECS`/`MAX_WAIT_TIMEOUT_SECS` · `spawn.rs` `spawn_background` + 完成广播）、`src/gateway/subagent_announce.rs`（`SubAgentCompleted` 订阅 → 主动驱动父轮次 + **consumed 去重守卫**）；对照 `src/builtin_tools/process_registry.rs`（bash 后台的 `wait`+`Notify` 范式，wait 移植自此）
 - **角色选择**　[角色注册表](../../src/agents/registry.rs)定义内置角色。[执行入口](../../src/agents/subagent_tool/loop_tool.rs)从当前项目可委派的角色生成[单项和批量选角说明](MULTI_AGENT_SYSTEM.md#only-spawnable-agents-may-be-spawned-2026-08-08)，派发时再次校验 `agent_type`。角色来源、会话与结果归属见[子代理能力](SUBAGENTS_CAPABILITY.md#角色与执行结果)。

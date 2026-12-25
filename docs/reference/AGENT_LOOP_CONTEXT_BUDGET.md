@@ -8,7 +8,7 @@
 
 [窗口计算](../../src/context/compact/view.rs) 把工具调用及其结果作为完整交互组。固定项保护整组，最近闭合组不能主动折叠。可恢复的超窗组可以整组换成分页引用，无法容纳必需内容时报错。context_status 的 usage 是估算，不能当作提供商实测用量或缓存命中。
 
-模型先查询 context_status，再向 session_compact 传入 revision 和 ranges。前序普通工具组结算后才提交。提交时复核版本与授权，摘要不会退休原文。后续模型请求沿用当前运行。遇到溢出时由 [rescue](../../src/context/compact/rescue.rs) 判断是否能继续，已执行的外部操作由执行日志约束。
+模型先查询 `context_status`，再向 `session_compact` 原样传入 `revision` 和选定的 `ranges`。[版本标识](../../src/context/compact/manual.rs)对摘要字符分组，避免随机连续数字触发银行卡隐私保护。调用方保留下划线，跨版本遇到 `stale context revision` 时重新查询并核对范围。前序普通工具组结算后才提交。提交时复核版本与授权，摘要不会退休原文。后续模型请求沿用当前运行。遇到溢出时由 [rescue](../../src/context/compact/rescue.rs) 判断是否能继续，已执行的外部操作由执行日志约束。
 
 在 `BuiltinAllowed` 下，模型可用 `session_compact` 提交自己的 `summary`，同时提供一个候选范围和对应的 `revision`。正文非空且最多 200 行，与 `instructions` 互斥。摘要按历史助手内容呈现。范围过期、触及保护记录、折叠后没有节省或授权变化时，原记录保持不变。省略 `summary` 仍走既有摘要生成流程。`Off` 和 `PluginOnly` 均不接受直接写入。
 

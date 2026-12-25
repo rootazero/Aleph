@@ -366,7 +366,7 @@ impl<T: AlephTool> AlephToolDyn for T { ... }
 
 [file_read](../../src/builtin_tools/file_ops/read.rs) 生成重复读取提示时，优先取工具准入记录中的实际会话。委派调用缺少准入记录时不沿用父回合的会话键。仅在没有当前 actor 且没有准入记录时才回退到回合会话键。
 
-[读取缓存](../../src/builtin_tools/file_ops/read_cache.rs)按会话、路径、`offset`、`limit` 分开记录。每次仍读取文件，修改时间和本次读取字节的 SHA-256 都相同时才返回未变提示。无法确定会话或指纹时正常渲染窗口。验证时对照 `delegated_reads_use_the_actual_child_session_or_render_in_full` 和 `equal_metadata_cannot_mask_different_bytes`，另见 [Harness 任务验证](../../qa/harness/README.md)。
+[读取缓存](../../src/builtin_tools/file_ops/read_cache.rs)按会话、路径、`offset`、`limit` 分开记录。每次仍读取文件，修改时间和本次读取字节的 SHA-256 都相同时才返回未变提示。无法确定会话或指纹时正常渲染窗口。[研究任务](../../src/research/runtime.rs)记录文件版本时，缓存复用同一次读取的摘要。普通读取只在需要缓存指纹时计算摘要。验证时对照 `delegated_reads_use_the_actual_child_session_or_render_in_full` 和 `equal_metadata_cannot_mask_different_bytes`，另见 [Harness 任务验证](../../qa/harness/README.md)。
 
 | Tool | Description | Args |
 |------|-------------|------|
