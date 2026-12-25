@@ -13,14 +13,12 @@ METRICS = (
 )
 
 
-def describe(rows):
-    if {row["version"] for row in rows} - {"baseline", "candidate"}:
-        raise ValueError("expected baseline and candidate matrix roles")
-    result = {"paired": e2e._breakdown(rows, "baseline", "candidate"), "batches": []}
+def describe(rows, baseline="baseline", candidate="candidate"):
+    result = {"paired": e2e._breakdown(rows, baseline, candidate), "batches": {}}
     for batch in sorted({row["batch"] for row in rows}):
         subset = [row for row in rows if row["batch"] == batch]
-        result["batches"].append(e2e._breakdown(subset, "baseline", "candidate")["speedup"])
-    for version in ("baseline", "candidate"):
+        result["batches"][batch] = e2e._breakdown(subset, baseline, candidate)["speedup"]
+    for version in (baseline, candidate):
         successes = [row for row in rows if row["version"] == version and e2e._status_ok(row)]
         result[version] = {}
         for key in METRICS:
@@ -33,16 +31,32 @@ def describe(rows):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("rows", help="matrix rows.jsonl without warmup rows")
-    rows = e2e.load_rows(parser.parse_args().rows)
+def summarize(rows, baseline, candidate):
+    roles = {baseline, candidate}
+    if len(roles) != 2 or not roles <= {row["version"] for row in rows}:
+        raise ValueError("choose two distinct versions present in the matrix")
+    rows = [row for row in rows if row["version"] in roles]
     output = {}
     for cache in sorted({row["cache"] for row in rows}):
         group = [row for row in rows if row["cache"] == cache]
-        output[cache] = {"aggregate": describe(group)}
+        scenarios = {}
+        output[cache] = {"aggregate": describe(group, baseline, candidate), "scenarios": scenarios}
         for scenario in sorted({row["scenario"] for row in group}):
-            output[cache][scenario] = describe([row for row in group if row["scenario"] == scenario])
+            subset = [row for row in group if row["scenario"] == scenario]
+            scenarios[scenario] = describe(subset, baseline, candidate)
+    return output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rows", help="matrix rows.jsonl without warmup rows")
+    parser.add_argument("--baseline", default="baseline", choices=e2e.VERSION_ROLES)
+    parser.add_argument("--candidate", default="candidate", choices=e2e.VERSION_ROLES)
+    args = parser.parse_args()
+    try:
+        output = summarize(e2e.load_rows(args.rows), args.baseline, args.candidate)
+    except ValueError as error:
+        parser.error(str(error))
     print(json.dumps(output, indent=2, allow_nan=False))
 
 
