@@ -938,6 +938,9 @@ impl SessionStore for FileSessionStore {
         let mut guard = self.lock_metadata(&key_str).await?;
         if let Some(meta) = guard.existing_mut() {
             let now = chrono::Utc::now().timestamp();
+            if meta.state == Some(SessionState::Active) && meta.last_active_at == now {
+                return Ok(meta.clone());
+            }
             meta.last_active_at = now;
             if matches!(
                 meta.state,
@@ -2507,6 +2510,55 @@ mod epoch_tests {
 #[cfg(test)]
 mod default_backend_parity_guards {
     use super::*;
+
+    #[tokio::test]
+    async fn file_session_persists_activation_and_new_activity() {
+        let (store, _dir) = temp_store();
+        let key = SessionKey::main("reactivate");
+        let key_str = key.to_key_string();
+        store.get_or_create(&key).await.unwrap();
+        for state in [
+            SessionState::Created,
+            SessionState::Idle,
+            SessionState::Active,
+        ] {
+            let mut guard = store.lock_metadata(&key_str).await.unwrap();
+            let meta = guard.existing_mut().unwrap();
+            meta.last_active_at = if state == SessionState::Active {
+                0
+            } else {
+                chrono::Utc::now().timestamp()
+            };
+            meta.state = Some(state);
+            guard.commit().await.unwrap();
+            let active = store.get_or_create(&key).await.unwrap();
+            let saved = store.read_metadata(&key_str).await.unwrap().unwrap();
+            assert_eq!(saved.state, Some(SessionState::Active));
+            assert!(saved.last_active_at > 0);
+            assert_eq!(saved.last_active_at, active.last_active_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn same_second_active_session_needs_no_metadata_write() {
+        let (store, _dir) = temp_store();
+        let key = SessionKey::main("active");
+        let path = store.metadata_path(&key.to_key_string());
+        store.get_or_create(&key).await.unwrap();
+        for _ in 0..3 {
+            let active = store.get_or_create(&key).await.unwrap();
+            assert_eq!(active.state, Some(SessionState::Active));
+            meta::failpoint::fail_next_write(&path);
+            let result = store.get_or_create(&key).await;
+            let skipped = meta::failpoint::take(&path);
+            if chrono::Utc::now().timestamp() == active.last_active_at {
+                assert!(skipped);
+                assert_eq!(result.unwrap().last_active_at, active.last_active_at);
+                return;
+            }
+        }
+        panic!("no two session reads completed in the same second");
+    }
 
     fn temp_store() -> (FileSessionStore, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
