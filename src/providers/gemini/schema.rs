@@ -53,6 +53,18 @@ pub(crate) fn clean_schema_for_gemini(schema: &mut Value) {
     // Step 1: Resolve $ref before anything else (needs $defs intact)
     resolve_refs(schema);
 
+    // Preserve all object actions and infer discriminator types before the
+    // recursive fallback selects one variant of an unsupported union.
+    if schema
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .is_some_and(|branches| {
+            !branches.is_empty() && branches.iter().all(|b| b["properties"].is_object())
+        })
+    {
+        crate::providers::protocols::openai_common::openai_strict_schema::flatten_tool_schema_unions(schema);
+    }
+
     // Step 2: Recursive clean (strips keywords, flattens unions)
     clean_recursive(schema);
 

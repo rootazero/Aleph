@@ -505,6 +505,25 @@ mod tests {
     use super::BuiltinToolRegistry;
 
     #[test]
+    fn gemini_exposes_every_worktree_action_and_field() {
+        let original =
+            super::compact_tool_schema::<crate::capability::worktrees::WorktreeCommand>();
+        let mut schema = super::worktree_manage_schema();
+        crate::providers::gemini::schema::clean_schema_for_gemini(&mut schema);
+        let props = &schema["properties"];
+        assert_eq!(props["action"]["type"], "string");
+        let actions = props["action"]["enum"].as_array().unwrap();
+        let branches = original["oneOf"].as_array().unwrap();
+        assert_eq!(actions.len(), branches.len());
+        for branch in branches {
+            assert!(actions.contains(&branch["properties"]["action"]["const"]));
+            for field in branch["properties"].as_object().unwrap().keys() {
+                assert!(props.get(field).is_some(), "missing {field}");
+            }
+        }
+    }
+
+    #[test]
     fn worktree_manage_preserves_every_action_payload() {
         use serde_json::json;
         let original =
