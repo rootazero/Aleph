@@ -1185,7 +1185,7 @@ The dictionary below preserves round-specific implementation evidence and earlie
 
 #### 任务结果验证
 
-环境准备见 [Harness 验证指南](../../qa/harness/README.md)。[版本矩阵](../../qa/harness/matrix.py) 调用 [Desktop IPC 回放](../../qa/harness/replay.py)，用本地脚本模型驱动真实 `aleph-server`。默认八项为直接回答、读写、失败后恢复、长历史、多轮、子代理、取消和撤权。按场景核对答案、文件、历史和执行回执。共享循环微基准无法证明任务完成。回放使用合成模型响应和用量，无法据此推断真实模型成功率或账单成本。
+环境准备见 [Harness 验证指南](../../qa/harness/README.md)。[三版实测报告](../../qa/harness/RESULTS-2026-12-25-e2e.md)给出跨会话读取缺失的复现、单因素对照及验证限制。[版本矩阵](../../qa/harness/matrix.py) 调用 [Desktop IPC 回放](../../qa/harness/replay.py)，用本地脚本模型驱动真实 `aleph-server`。默认八项为直接回答、读写、失败后恢复、长历史、多轮、子代理、取消和撤权。按场景核对答案、文件、历史和执行回执。共享循环微基准无法证明任务完成。回放使用合成模型响应和用量，无法据此推断真实模型成功率或账单成本。
 
 - [文件读取](TOOL_SYSTEM.md#file-operations)按会话隔离重复读取提示。[审批](SECURITY.md)和[子代理](SUBAGENTS_CAPABILITY.md)的权限与会话状态由 Rust Core 裁定。
 - [历史与手动摘要](AGENT_LOOP_CONTEXT_BUDGET.md)分别检查原始记录和模型请求。[上下文插件](CONTEXT_PLUGINS.md)的真实 Wasm guest 与编译缓存隔离另有 Rust 测试，未列入默认八项。
