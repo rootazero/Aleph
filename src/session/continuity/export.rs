@@ -146,20 +146,47 @@ pub trait RecoverySource: Send + Sync {
     ) -> Result<Vec<RecoveryRecord>, SessionError>;
 }
 
+// Keep generation zero byte-compatible with legacy source keys. Every subsequent
+// generation has a distinct native sequence and cannot inherit a retired row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SourceScope {
+    #[serde(flatten)]
+    pub scope: ScopeKey,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub visibility: u64,
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+pub(crate) fn source_key(scope: &ScopeKey, visibility: u64) -> serde_json::Result<String> {
+    serde_json::to_string(&SourceScope {
+        scope: scope.clone(),
+        visibility,
+    })
+}
+
+pub(in crate::session) fn current_visibility(
+    db: &Connection,
+    cursor: i64,
+) -> Result<u64, SessionError> {
+    db.query_row("SELECT visibility FROM session_continuity_batches WHERE scope_cursor=?1 ORDER BY commit_id DESC LIMIT 1",[cursor],|r|r.get(0)).map_err(storage)
+}
+
 tokio::task_local! {
-    static WRITE_SCOPE: Option<ScopeKey>;
+    static WRITE_SCOPE: Option<SourceScope>;
     static SOURCE_DATABASE: Option<(PathBuf, std::cell::Cell<u8>)>;
 }
 
 pub(in crate::session) async fn in_scope<F: std::future::Future>(
-    scope: &ScopeKey,
+    scope: SourceScope,
     source: Option<(PathBuf, u8)>,
     write: F,
 ) -> F::Output {
     SOURCE_DATABASE
         .scope(
             source.map(|(path, mask)| (path, std::cell::Cell::new(mask))),
-            WRITE_SCOPE.scope(Some(scope.clone()), write),
+            WRITE_SCOPE.scope(Some(scope), write),
         )
         .await
 }
@@ -173,12 +200,15 @@ pub fn carry_scope<F: std::future::Future>(
     async move { run_scoped(scope, future).await }
 }
 
-async fn run_scoped<F: std::future::Future>(scope: Option<ScopeKey>, future: F) -> F::Output {
+async fn run_scoped<F: std::future::Future>(scope: Option<SourceScope>, future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     if let Some(scope) = scope {
         if let Some(store) = crate::session::store::global_session_event_store() {
             if let Some(db) = store.recovery_store() {
-                if let Ok(value) = db.with_recovery_scope(&scope, future.as_mut()).await {
+                if let Ok(value) = db
+                    .with_source_scope(&scope.scope, Some(scope.visibility), future.as_mut())
+                    .await
+                {
                     return value;
                 }
                 tracing::warn!("recovery stamp expired before source write");
@@ -205,12 +235,12 @@ pub async fn with_run<F: std::future::Future>(
     run_scoped(scope, future).await
 }
 
-pub(crate) fn bound_scope(session: &str) -> Option<ScopeKey> {
+pub(crate) fn bound_scope(session: &str) -> Option<SourceScope> {
     WRITE_SCOPE
         .try_with(Clone::clone)
         .ok()
         .flatten()
-        .filter(|s| s.session.to_key_string() == session)
+        .filter(|s| s.scope.session.to_key_string() == session)
 }
 
 /// Record first use before taking the native writer lock. A crash after this
@@ -237,7 +267,10 @@ pub(crate) fn mark_source(session: &str, source: Source) -> Result<(), SessionEr
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
-    let cursor = verify_scope(&tx, &scope)?;
+    let cursor = verify_scope(&tx, &scope.scope)?;
+    if current_visibility(&tx, cursor)? != scope.visibility {
+        return Err(invalid());
+    }
     // Older incarnations with unknown usage stay unknown. A repeated mark
     // changes no row and causes no additional durable write.
     tx.execute(
@@ -266,7 +299,7 @@ pub(crate) fn check_start(source: Source, after: Position, limit: u32) -> Result
     if limit == 0
         || after.source != source
         || after.commit > i64::MAX as u64
-        || ((source != Source::Session || after.commit == 0) && after.visibility != 0)
+        || (source == Source::Session && after.commit == 0 && after.visibility != 0)
     {
         return Err(invalid());
     }
@@ -1004,8 +1037,8 @@ impl FileChange<'_> {
                         |r| r.get(0),
                     )
                     .map_err(io::Error::other)?;
-                let stamped: ScopeKey = serde_json::from_str(&key)?;
-                if stamped.session.to_key_string() != self.session
+                let stamped: SourceScope = serde_json::from_str(&key)?;
+                if stamped.scope.session.to_key_string() != self.session
                     || bound.as_ref().is_some_and(|b| b != &stamped)
                 {
                     return Err(io::Error::other("journal binding changed"));
@@ -1050,7 +1083,7 @@ impl RecoverySource for FileRecoverySource {
             let _lock=crate::utils::atomic_io::try_file_lock(&root.join(".continuity.lock")).map_err(storage)?;
             let conn=file_log(&root).map_err(storage)?;
             let source=serde_json::to_string(&after.source)?;
-            let key=serde_json::to_string(&scope)?;
+            let key=source_key(&scope, after.visibility)?;
             if after.commit>0 && !conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM changes WHERE scope=?1 AND source=?2
                  AND commit_id=?3 AND pending=0)",params![key,source,after.commit],|r|r.get::<_,bool>(0),

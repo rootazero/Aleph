@@ -279,7 +279,7 @@ impl RecoverySource for super::SqliteCoordTaskStore {
     ) -> Result<Vec<RecoveryRecord>, SessionError> {
         use crate::session::continuity::export::{check_start, invalid, storage};
         check_start(Source::Task, after, limit)?;
-        let key = serde_json::to_string(scope)?;
+        let key = crate::session::continuity::export::source_key(scope, after.visibility)?;
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction().map_err(storage)?;
         if after.commit!=0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_recovery_batches WHERE scope=?1 AND commit_id=?2)", rusqlite::params![key,after.commit],|r|r.get::<_,bool>(0)).map_err(storage)? {return Err(invalid());}

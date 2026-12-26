@@ -186,11 +186,6 @@ async fn follow(
     if closed || !owner(scope) {
         return Err(invalid());
     }
-    // Non-session journals do not carry a visibility epoch. Do not replay a
-    // pre-rewind row into a later visibility domain.
-    if head.visibility != 0 && kind != Source::Session {
-        return Ok(());
-    }
     let mut after = state
         .iter()
         .flat_map(|m| &m.covered)
@@ -199,8 +194,15 @@ async fn follow(
         .unwrap_or(Position {
             source: kind,
             commit: 0,
-            visibility: 0,
+            visibility: if kind == Source::Session {
+                0
+            } else {
+                head.visibility
+            },
         });
+    if kind != Source::Session && after.visibility != head.visibility {
+        return Err(invalid());
+    }
     if kind == Source::Session && after.commit != 0 {
         // Published prefixes use the current visibility. The native cursor
         // must retain the original visibility of this exact source batch.

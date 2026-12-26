@@ -1211,7 +1211,7 @@ impl SqliteEventStore {
         id: &SessionId,
         seq: Option<EventSeq>,
         run: &str,
-    ) -> Option<ScopeKey> {
+    ) -> Option<continuity::export::SourceScope> {
         let mut db = self.conn.lock().await;
         let tx = db.transaction().ok()?;
         let raw = serde_json::to_string(id).ok()?;
@@ -1221,10 +1221,13 @@ impl SqliteEventStore {
             WHERE c.session_id=?1 AND (?2 IS NULL OR e.seq=?2) AND e.retired_at IS NULL
             AND e.event_type='run_started' AND json_extract(e.payload_json,'$.run_id')=?3
             GROUP BY c.cursor HAVING count(*)=1",rusqlite::params![raw,seq,run],|r|r.get(0)).ok()?;
-        let (current, scope, _) = continuity::page(&tx, cursor.checked_sub(1), 1)
+        let (current, scope, at) = continuity::page(&tx, cursor.checked_sub(1), 1)
             .ok()?
             .pop()?;
-        (cursor == current && &scope.session == id).then_some(scope)
+        (cursor == current && &scope.session == id).then_some(continuity::export::SourceScope {
+            scope,
+            visibility: at.visibility,
+        })
     }
 
     /// Validate the full incarnation before an original source creates a row.
@@ -1234,7 +1237,16 @@ impl SqliteEventStore {
         scope: &ScopeKey,
         write: F,
     ) -> Result<F::Output, SessionError> {
-        let source = {
+        self.with_source_scope(scope, None, write).await
+    }
+
+    pub(super) async fn with_source_scope<F: std::future::Future>(
+        &self,
+        scope: &ScopeKey,
+        expected: Option<u64>,
+        write: F,
+    ) -> Result<F::Output, SessionError> {
+        let (source, visibility) = {
             let mut conn = self.conn.lock().await;
             let tx = conn.transaction().map_err(recovery_sql_error)?;
             let cursor = continuity::export::verify_scope(&tx, scope)?;
@@ -1245,12 +1257,27 @@ impl SqliteEventStore {
                     |r| r.get(0),
                 )
                 .map_err(recovery_sql_error)?;
-            tx.path()
-                .filter(|path| !path.is_empty())
-                .zip(mask)
-                .map(|(path, mask)| (std::path::PathBuf::from(path), mask))
+            let visibility = continuity::export::current_visibility(&tx, cursor)?;
+            if expected.is_some_and(|v| v != visibility) {
+                return Err(continuity::export::invalid());
+            }
+            (
+                tx.path()
+                    .filter(|path| !path.is_empty())
+                    .zip(mask)
+                    .map(|(path, mask)| (std::path::PathBuf::from(path), mask)),
+                visibility,
+            )
         };
-        Ok(continuity::export::in_scope(scope, source, write).await)
+        Ok(continuity::export::in_scope(
+            continuity::export::SourceScope {
+                scope: scope.clone(),
+                visibility,
+            },
+            source,
+            write,
+        )
+        .await)
     }
 }
 
@@ -2101,6 +2128,10 @@ fn bump_retire_generation(
         "INSERT INTO session_retire_generations (session_id, generation) VALUES (?1, 1)
          ON CONFLICT(session_id) DO UPDATE SET generation = generation + 1",
         params![session_key],
+    )?;
+    tx.execute(
+        "UPDATE session_continuity_scopes SET source_mask=0 WHERE session_id=?1",
+        [session_key],
     )?;
     // Retain only a request tombstone, never a stale summary after an edit.
     tx.execute(

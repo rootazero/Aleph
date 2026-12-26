@@ -646,10 +646,11 @@ impl Generation<'_> {
         manifest.validate(scope)?;
         if let Some(visibility) = self.visibility {
             for file in manifest.files() {
-                if file.ranges.iter().any(|r| {
-                    r.source == Source::Session
-                        && (r.first.visibility != visibility || r.last.visibility != visibility)
-                }) {
+                if file
+                    .ranges
+                    .iter()
+                    .any(|r| r.first.visibility != visibility || r.last.visibility != visibility)
+                {
                     return Err(locked());
                 }
             }
@@ -880,10 +881,7 @@ pub(super) fn append(
         .ok_or_else(invalid)?;
     let generation = Generation::open(root, scope, protection, true, checkpoint)?;
     if let Some(visibility) = generation.visibility {
-        if batch.iter().any(|r| match r.at.source {
-            Source::Session => r.at.visibility != visibility,
-            _ => visibility != 0,
-        }) {
+        if batch.iter().any(|r| r.at.visibility != visibility) {
             return Err(locked());
         }
     }

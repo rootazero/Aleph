@@ -196,7 +196,7 @@ impl Head {
     pub(crate) fn facts(&self, instance: Option<uuid::Uuid>) -> Option<Facts> {
         let root = self.root.as_ref()?;
         let data = root.parent()?;
-        let key = serde_json::to_string(&self.scope).ok()?;
+        let key = super::export::source_key(&self.scope, self.at.visibility).ok()?;
         let session = self.scope.session.to_key_string();
         let manifest = covered(root, &self.scope);
         // Every source advances monotonically within this incarnation. Sum the
@@ -214,10 +214,8 @@ impl Head {
             (Source::Process, "process", "background_processes"),
         ] {
             let position = manifest.as_ref().and_then(|v| {
-                v.iter().find(|p| {
-                    p.source == source
-                        && (source != Source::Session || p.visibility == self.at.visibility)
-                })
+                v.iter()
+                    .find(|p| p.source == source && p.visibility == self.at.visibility)
             });
             let covered = position.map_or(0, |p| p.commit);
             let mut lag = SourceLag {
