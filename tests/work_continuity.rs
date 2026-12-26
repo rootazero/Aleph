@@ -9729,6 +9729,7 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
                 for (user, owner, provider, model) in [
                     ("alice", "researcher", "relay", "active"),
                     ("alice", "writer", "old", "initial"),
+                    ("alice", "direct", "direct-actual", "served"),
                     ("bob", "private", "other", "hidden"),
                 ] {
                     let team = recovery_caller(
@@ -9750,24 +9751,28 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
                             description: String::new(),
                             priority: Priority::Normal,
                             blocked_by: vec![],
-                            metadata: json!({"origin_session":key,"managed_by":"dispatcher"}),
+                            metadata: if owner == "direct" {
+                                json!({"origin_session":key,"direct_member_run_id":"direct-dispatch"})
+                            } else {json!({"origin_session":key,"managed_by":"dispatcher"})},
                         }),
                     )
                     .await
                     .unwrap();
+                    let run_id = if owner == "direct" { "direct-dispatch".into() } else {
                     let claim = tasks
                         .claim_scheduled_task(&task, ScheduledClaim::Run)
                         .await
                         .unwrap()
                         .unwrap();
                     assert!(tasks.begin_dispatch(&claim).await.unwrap());
-                    let run_id = tasks
+                    tasks
                         .list_task_runs(&task.id)
                         .await
                         .unwrap()
                         .pop()
                         .unwrap()
-                        .id;
+                        .id
+                    };
                     let member = SessionKey::task(owner, TEAM_TASK_TASK_TYPE, &task.id);
                     events
                         .append_batch(
@@ -10103,9 +10108,13 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
     let params = resume_params(&view);
     if case == Members {
         let rows = view["tasks"].as_array().unwrap();
-        assert_eq!(rows.len(), 2, "{view}");
+        assert_eq!(rows.len(), 3, "{view}");
         assert_eq!(view["tasks"], selected["session"]["recovery"]["tasks"]);
-        for (provider, model) in [("relay", "active"), ("old", "initial")] {
+        for (provider, model) in [
+            ("relay", "active"),
+            ("old", "initial"),
+            ("direct-actual", "served"),
+        ] {
             let task = rows
                 .iter()
                 .find(|t| t["run"]["model_provider"] == provider)
