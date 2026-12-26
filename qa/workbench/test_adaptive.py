@@ -18,14 +18,15 @@ def complete_evidence(folder, run):
     from adaptive import LOAD, SHEET, digest, save
     from PIL import Image, ImageDraw
     conditions = run['conditions']
-    conditions.update(scope='a'*64, observer='b'*64, drag_capture='desktop-title-strip', window={'size': [180, 50], 'dpi': 96})
+    conditions.update(notification_source='driver-only', scope='a'*64, observer='b'*64, drag_capture='desktop-title-strip', window={'size': [180, 50], 'dpi': 96})
     run['build'] = {'revision': run['revision'], 'host_sha256': 'c'*64, 'server_sha256': 'd'*64}
-    run['workbench_get'].update(writes=100, revision=101, driver_reads=2, timing=False)
+    run['workbench_get'].update(notification_source='driver-only', client_notifications=None, writes=100, revision=101, driver_reads=2, timing=False)
     run['workbench_get']['notifications'] = [[i, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
                                                  'revision': str(i)}] for i in range(2, 102)]
+    times = [1500, 13000, 14000, 14100, 16000, 50300, 50800, 51500, 62500, 63000, 65000, 67000]
     for i, name in enumerate(('opened', 'hidden_start', 'hidden_end', 'finished', 'drag_opened', 'drag_finished',
                               'sheet_opened', 'update_start', 'update_end', 'burst_start', 'burst_end', 'sheet_finished')):
-        run[name] = {'time_ms': i*1000, 'handles': 3, 'working_set_bytes': 2048, 'cpu_ms': 1,
+        run[name] = {'time_ms': times[i], 'handles': 3, 'working_set_bytes': 2048, 'cpu_ms': 1,
                      'process_io': {'ReadTransferCount': 100, 'WriteTransferCount': 40}}
     final = 102 + LOAD['update']
     run['final_document'] = {'key': SHEET, 'revision': str(final), 'body': {'cells': {'r': {'c': str(3201+(final-2)%3)}}}}
@@ -37,7 +38,7 @@ def complete_evidence(folder, run):
         pid = {'warm': LOAD['cold'], 'drag': LOAD['cold']+1}.get(name, LOAD['cold']+2)
         if name in ('cold', 'prepare'):
             pid = seq
-        start = {'cold': seq*100, 'warm': 2000+seq*100, 'prepare': seq*100,
+        start = {'cold': seq*100, 'warm': 2000+seq*100, 'prepare': 15000 if seq == LOAD['cold']+1 else 50500,
                  'drag': 20000+seq*300, 'edit': 51000, 'update': 52000+seq*100, 'burst': 64000, 'switch': 66000}[name]
         bounds = [0, 0, 180, 50]
         row.update(pid=pid, start_ms=start, visible_ms=start+duration, bounds=bounds, input_bounds=bounds)
@@ -50,16 +51,17 @@ def complete_evidence(folder, run):
             row['expected'] = '独立会话内容'
         elif name == 'drag':
             row.update(final_bounds=[29, 0, 2, 10], captured_ns=start*1000000+1, move_ns=start*1000000+2,
-                       release=(start+250)*1000000, frames=[[(start+duration)*1000000, 30]])
+                       release=(start+210)*1000000, frames=[[(start-1)*1000000, 15], [(start+duration)*1000000, 30],
+                                                           [(start+260)*1000000, 30]])
         else:
             revision = {'edit': 2, 'update': 2+seq, 'burst': final}[name]
             row.update(resource=SHEET, resource_revision=revision, expected=str(3201+(revision-2)%3), input_ms=start-1)
             if name == 'edit':
-                row.update(typing_ms=1, commit='Enter')
+                row.update(cell_click_ms=start-2, typing_ms=1, commit='Enter')
             else:
                 batch = 1 if name == 'update' else 100
                 writes = [str(n) for n in range(revision-batch+1, revision+1)]
-                row.update(batch=batch, events=batch, revision_bounds=bounds, writes=writes,
+                row.update(notification_source='driver-only', batch=batch, events=batch, revision_bounds=bounds, writes=writes,
                            notifications=[[start, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
                                                    'revision': n}] for n in writes])
         image = Image.new('RGB', (180, 50), 'white')
@@ -182,13 +184,15 @@ class AdaptiveTests(unittest.TestCase):
             receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
             self.assertEqual(receipt['latency']['warm']['p95_ms'], {'ratio': 2, 'gap_100x': 98})
             self.assertEqual(receipt['lines'], {'legacy': -40, 'new': 5, 'total': -35, 'gap_half_lines': 10})
-            self.assertEqual(receipt['burst'][0], {'writes': 100, 'notifications': 100, 'reads': 4})
+            self.assertEqual(receipt['burst'][0], {'writes': 100, 'notifications': None, 'driver_notifications': 100, 'reads': 4})
             burst = next(r for r in rows if r['scenario'] == 'burst')
             edit = next(r for r in rows if r['scenario'] == 'edit')
             warm = next(r for r in rows if r['scenario'] == 'warm')
             for record, key, value in [(rows[0], 'pid', rows[1]['pid']), (warm, 'pid', rows[0]['pid']),
                                        (edit, 'input_ms', edit['visible_ms']), (burst, 'batch', 1),
                                        (burst, 'notifications', burst['notifications'][-1:]),
+                                       (burst, 'notification_source', 'client'),
+                                       (run['workbench_get'], 'notification_source', 'client'),
                                        (burst, 'resource_revision', 3), (rows[0], 'observed', 'wrong'),
                                        (rows[0], 'expected', ''), (run['opened'], 'handles', 0),
                                        (run['workbench_get'], 'notifications', [])]:
@@ -222,7 +226,8 @@ class AdaptiveTests(unittest.TestCase):
             for row in rows:
                 if row['scenario'] == 'drag':
                     end = row['start_ms'] + 200
-                    row.update(visible_ms=end, frames=[[end*1000000, 30]])
+                    row.update(visible_ms=end)
+                    row['frames'][1][0] = end*1000000
             save(after / 'run.json', run)
             self.assertEqual(compare(before, after, out), 0)
             receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
@@ -691,3 +696,90 @@ class AdaptiveTests(unittest.TestCase):
         panel.tree.return_value = [{'name': 'Close conversation files'}]
         panel.expand('warm', 2)
         self.assertEqual(panel.visible.call_args.kwargs['actions'], ['open'])
+
+    def test_validate_clients_binds_group_windows_and_last_drag_frame(self):
+        from unittest.mock import patch
+
+        import adaptive as a
+        with patch.dict(a.LOAD, cold=1, warm=1, drag=1, update=1), temporary() as tmp:
+            run = {'conditions': {'host': 'windows'}, 'run': 'sample', 'revision': 'v', 'workbench_get': {},
+                   'rows': [{'scenario': name, 'seq': 1, 'start_ms': 10, 'visible_ms': 30,
+                             'run': 'sample', 'revision': 'v'} for name in a.LOAD]}
+            complete_evidence(Path(tmp), run)
+            rows = {r['scenario']: r for r in run['rows']}
+            for target, key, value in [(run['sheet_finished'], 'time_ms', 11000),
+                                       (run['drag_opened'], 'time_ms', 20400),
+                                       (run['preparation'][1], 'start_ms', 40000),
+                                       (rows['edit'], 'input_ms', 49000),
+                                       (rows['edit'], 'cell_click_ms', 49000),
+                                       (rows['burst']['notifications'][0], 0, 62000),
+                                       (rows['burst'], 'input_ms', 52000),
+                                       (rows['switch'], 'start_ms', 63000),
+                                       (rows['warm'], 'visible_ms', 15000),
+                                       (rows['drag'], 'frames', rows['drag']['frames'] + [[51000000000, 30]])]:
+                with self.subTest(key=key, value=value):
+                    old = target[key]
+                    target[key] = value
+                    with self.assertRaises(ValueError):
+                        a.validate_clients(run)
+                    target[key] = old
+            a.validate_clients(run)
+
+    def test_driver_only_cannot_claim_client_delivery_or_latency_ratios(self):
+        from unittest.mock import patch
+
+        import adaptive as a
+        with temporary() as tmp:
+            root = Path(tmp)
+            driver = [[i, {'session_key': a.SHEET['session'], 'kind': 'sheet', 'id': a.SHEET['id'],
+                           'revision': str(i)}] for i in range(103, 203)]
+            client = driver[-1:]
+            burst = {'scenario': 'burst', 'notifications': driver, 'writes': driver, 'notification_source': 'driver-only'}
+            run = {'conditions': {'host': 'windows', 'core_options': [], 'notification_source': 'driver-only'},
+                   'revision': 'r', 'scope': {'legacy': 10, 'new': 0, 'total': 10}, 'preparation': [],
+                   'rows': [burst], 'summary': {k: {'passed': True, 'p50_ms': 1, 'p95_ms': 2} for k in a.LOAD},
+                   'workbench_get': {'reads': 4, 'notification_source': 'driver-only', 'notifications': driver}}
+            with patch('adaptive.validated', side_effect=[run | {'run': 'a'}, run | {'run': 'b'}]):
+                self.assertEqual(a.compare(root, root, root), 0)
+            result = a.read(root / 'comparison.json')
+            self.assertNotIn('burst', result['latency'])
+            self.assertNotIn('update', result['latency'])
+            self.assertIn('edit', result['latency'])
+            self.assertEqual(result['burst'][0]['driver_notifications'], 100)
+            self.assertIsNone(result['burst'][0]['notifications'])
+            self.assertFalse(result['notification_load_verified'])
+            self.assertFalse(result['passed'])
+            self.assertEqual(len(a.notification_batch(driver, a.SHEET, 202, 100)), 100)
+            with self.assertRaises(ValueError):
+                a.notification_batch(client, a.SHEET, 202, 100)
+            burst.update(notifications=client, notification_source='client')
+            self.assertEqual(a.burst_counts(run | {'conditions': {'host': 'web'}})['notifications'], 1)
+            burst.update(notifications=driver.copy())
+            run['conditions'].update(host='web', notification_source='client')
+            with patch('adaptive.validated', side_effect=[run | {'run': 'c'}, run | {'run': 'd'}]):
+                self.assertEqual(a.compare(root, root, root), 0)
+            result = a.read(root / 'comparison.json')
+            self.assertTrue(result['notification_load_verified'])
+            self.assertIn('burst', result['latency'])
+            self.assertIn('update', result['latency'])
+
+    def test_drag_timestamp_requires_actual_hit_and_tail_after_release(self):
+        import adaptive as a
+        native = {'scenario': 'drag', 'start_ms': 1, 'visible_ms': 5, 'move_ns': 3000000,
+                  'captured_ns': 2000000, 'release': 6000000, 'position': 30, 'source': 15,
+                  'target': 30, 'final_bounds': [29, 0, 2, 10],
+                  'frames': [[500000, 15], [5000000, 30], [57000000, 30]]}
+        a.validate_operation(native, None, 'windows')
+        with self.assertRaises(ValueError):
+            a.validate_operation(native | {'frames': native['frames'][:-1]}, None, 'windows')
+        with temporary() as tmp:
+            folder = Path(tmp)
+            pairs = [[1000000]*3, [9000000]*3]
+            evidence = {'seq': 1, 'clock_pairs': pairs, 'release_ns': 4000000,
+                        'metadata': [[6000000, {'timestamp': .005}], [8500000, {'timestamp': .008}]]}
+            a.save(folder / 'drag-clock-1.json', evidence)
+            web = native | {'seq': 1, 'frames': [[5000000, 30], [8000000, 30]], 'clock_pairs': pairs,
+                            'release_ns': 4000000, 'received_ns': 6000000, 'compositor_timestamp': .005}
+            a.validate_operation(web, folder, 'web')
+            with self.assertRaises(ValueError):
+                a.validate_operation(web | {'received_ns': 7000000}, folder, 'web')

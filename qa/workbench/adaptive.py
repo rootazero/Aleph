@@ -234,9 +234,18 @@ def package_web(revision, out):
     return 0
 
 
+DRIVER_LIMIT = '仅观测驱动连接，无法验证原生客户端收到的通知。更新、突发时延和读取数不可比较。'
+
+
+def notification_source(host):
+    return 'client' if host == 'web' else 'driver-only'
+
+
 def burst_counts(run):
     row = next(r for r in run['rows'] if r['scenario'] == 'burst')
-    return {'writes': len(row['writes']), 'notifications': len(row['notifications']),
+    client = run['conditions']['host'] == 'web'
+    return {'writes': len(row['writes']), 'notifications': len(row['notifications']) if client else None,
+            'driver_notifications': None if client else len(row['notifications']),
             'reads': run['workbench_get']['reads']}
 
 
@@ -252,8 +261,11 @@ def compare(before: Path, after: Path, out: Path) -> int:
 
         if opening_paths(a) != opening_paths(b):
             raise ValueError('首次工作区或展开操作序列不符')
+        client = a['conditions']['host'] == 'web'
         results = {}
         for scenario in LOAD:
+            if not client and scenario in ('update', 'burst'):
+                continue
             results[scenario] = {}
             for field in ('p50_ms', 'p95_ms'):
                 old, new = a['summary'][scenario][field], b['summary'][scenario][field]
@@ -264,7 +276,12 @@ def compare(before: Path, after: Path, out: Path) -> int:
         drag_passed = [r['summary']['drag']['passed'] for r in (a, b)]
         resolution = [drag_resolution(r['rows']) for r in (a, b)]
         report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
-                      'latency': results, 'lines': delta, 'passed': all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution), 'drag_passed': drag_passed,
+                      'latency': results, 'lines': delta, 'drag_passed': drag_passed,
+                      'passed': client and all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution),
+                      'excluded_scenarios': [] if client else ['update', 'burst'],
+                      'notification_source': notification_source(a['conditions']['host']),
+                      'notification_load_verified': client,
+                      'limitations': [] if client else [DRIVER_LIMIT],
                       'comparable': True, 'drag_resolution': resolution, 'core_options': a['conditions']['core_options'],
                       'burst': [burst_counts(r) for r in (a, b)],
                       'workbench_get': [r.get('workbench_get') for r in (a, b)]}
@@ -297,12 +314,16 @@ def validate_identity(run):
     host = conditions['host']
     if host not in ('windows', 'web') or build.get('revision') != run['revision']:
         raise ValueError('宿主或构建提交不符')
+    if conditions['notification_source'] != notification_source(host):
+        raise ValueError('宿主与通知观测连接不符')
     hashes = [build['server_sha256'], conditions['scope'], conditions['observer']]
     if host == 'windows':
         hashes.append(build['host_sha256'])
         if conditions['drag_capture'] != 'desktop-title-strip' or conditions['connection'] != 'desktop-ipc-only':
             raise ValueError('原生捕获条件不符')
         counts = run['workbench_get']
+        if counts['notification_source'] != 'driver-only' or counts['client_notifications'] is not None:
+            raise ValueError('无法验证原生客户端通知')
         notification_batch(counts['notifications'], SHEET, 101, 100)
         if (len(counts['notifications']) != 100 or counts['writes'] != 100 or counts['revision'] != 101
                 or counts['driver_reads'] != 2 or counts['timing'] is not False):
@@ -329,6 +350,35 @@ def validate_identity(run):
         raise ValueError('隐藏观察不足一秒')
 
 
+def operation_times(row, host):
+    scenario = row['scenario']
+    if scenario == 'cold':
+        yield row['launch_ms']
+    if scenario == 'edit':
+        yield row['cell_click_ms']
+    if scenario in ('edit', 'update', 'burst'):
+        yield row['input_ms']
+    if scenario in ('update', 'burst'):
+        for stamp, _ in row['notifications']:
+            yield stamp
+    if scenario == 'drag':
+        if not row['frames']:
+            raise ValueError('没有拖拽帧')
+        # Native sampling starts before mouse-down. Web position samples start after it.
+        if host == 'windows':
+            yield row['frames'][0][0] / 1e6
+        else:
+            yield row['clock_pairs'][0][0] / 1e6
+    yield row['start_ms']
+    yield row['visible_ms']
+    if scenario == 'drag':
+        if host == 'windows':
+            yield row['release'] / 1e6
+        yield row['frames'][-1][0] / 1e6
+        if host == 'web':
+            yield row['clock_pairs'][1][2] / 1e6
+
+
 def validate_clients(run):
     rows = run['rows']
     cold = sorted((r for r in rows if r['scenario'] == 'cold'), key=lambda r: r['seq'])
@@ -338,10 +388,19 @@ def validate_clients(run):
             or any(r['scenario'] != 'prepare' for r in preparation)):
         raise ValueError('冷开进程重复或缺少分组准备')
     drag, sheet = preparation
-    for name in LOAD:
-        samples = sorted((r for r in rows if r['scenario'] == name), key=lambda r: r['seq'])
-        if any(a['visible_ms'] > b.get('input_ms', b['start_ms']) for a, b in pairwise(samples)):
-            raise ValueError('同场景连续操作时序重叠')
+    timeline = []
+    for phase in ('cold', 'opened', 'warm', 'hidden_start', 'hidden_end', 'finished', drag, 'drag_opened',
+                  'drag', 'drag_finished', sheet, 'sheet_opened', 'edit', 'update_start', 'update', 'update_end',
+                  'burst_start', 'burst', 'burst_end', 'switch', 'sheet_finished'):
+        if isinstance(phase, dict):
+            timeline.extend(operation_times(phase, run['conditions']['host']))
+        elif phase in LOAD:
+            for sample in sorted((r for r in rows if r['scenario'] == phase), key=lambda r: r['seq']):
+                timeline.extend(operation_times(sample, run['conditions']['host']))
+        else:
+            timeline.append(run[phase]['time_ms'])
+    if any(not isfinite(t) or t < 0 for t in timeline) or any(a > b for a, b in pairwise(timeline)):
+        raise ValueError('操作、通知或采样帧超出分组资源时间范围')
     for row in rows + preparation:
         pid = row['pid']
         if type(pid) is not int or pid <= 0:
@@ -369,11 +428,17 @@ def validate_operation(row, folder, host):
             evidence = read(folder / f"drag-clock-{row['seq']}.json")
             before, after = row['clock_pairs']
             stamps = [compositor_stamp(before, after, meta['timestamp'], arrival) for arrival, meta in evidence['metadata']]
+            if not any(arrival == row['received_ns'] and meta['timestamp'] == row['compositor_timestamp']
+                       for arrival, meta in evidence['metadata']):
+                raise ValueError('目标帧到达时间与采集记录不符')
             if (evidence['seq'] != row['seq'] or evidence['clock_pairs'] != row['clock_pairs'] or evidence['release_ns'] != row['release_ns']
                     or not before[2] < row['release_ns'] <= after[2]
                     or [stamp for stamp in stamps if stamp is not None] != [t for t, _ in row['frames']]):
                 raise ValueError('合成帧序列截断或时序不符')
-        elif not start * 1e6 <= row['captured_ns'] <= row['move_ns'] <= row['visible_ms'] * 1e6 <= row['release']:
+        elif not (row['frames'][0][1] == row['source']
+                  and row['frames'][0][0] / 1e6 < start <= row['captured_ns'] / 1e6 <= row['move_ns'] / 1e6
+                  <= row['visible_ms'] <= row['release'] / 1e6
+                  and row['frames'][-1][0] >= row['release'] + 50_000_000):
             raise ValueError('拖拽输入时序不符')
         return
     if scenario in ('cold', 'warm', 'prepare'):
@@ -398,6 +463,8 @@ def validate_operation(row, folder, host):
         else:
             batch = 1 if scenario == 'update' else 100
             revision = 2 + (row['seq'] if batch == 1 else LOAD['update'] + batch)
+            if row['notification_source'] != notification_source(host):
+                raise ValueError('通知来源不符')
             events = notification_batch(row['notifications'], SHEET, revision, batch)
             if (row['batch'] != batch or row['events'] != batch or len(row['notifications']) != batch
                     or row['writes'] != [event['revision'] for _, event in events]
@@ -509,22 +576,27 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
         run['errors'].append(f'{type(exc).__name__} {exc}')
     finally:
         run['summary'] = summaries(run) if host != 'mobile' else {}
+        if host == 'windows':
+            run['limitations'] = [DRIVER_LIMIT]
         for name, stats in run['summary'].items():
-            stats['measurement'] = ('first_correct_frame' if name in ('cold', 'warm') else
+            stats['measurement'] = ('driver_event_to_data' if host == 'windows' and name in ('update', 'burst') else
+                                    'first_correct_frame' if name in ('cold', 'warm') else
                                     'event_to_data' if name in ('update', 'burst') else 'direct_feedback')
         if host != 'mobile':
             run['drag_resolution'] = drag_resolution(run['rows'])
         run['complete'] = (not run['errors'] and bool(run['summary']) and
                            all(not stat['wrong'] and not stat['missing'] for stat in run['summary'].values()) and
                            run.get('workbench_get', {}).get('passed', False))
+        run['notification_load_verified'] = host == 'web' and run['complete']
         run['timing_passed'] = not run['errors'] and bool(run['summary']) and all(s['passed'] for s in run['summary'].values())
-        run['passed'] = (run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
+        run['passed'] = (run['notification_load_verified'] and run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
                          and run['drag_resolution']['product_threshold'] == 'passed')
         save(out / 'run.json', run)
         if (out / run['run']).is_dir():
             save(out / run['run'] / 'run.json', run)
     print(json.dumps({'passed': run['passed'], 'errors': run['errors'], 'summary': run['summary'],
-                          'workbench_get': run.get('workbench_get')}))
+                          'notification_load_verified': run['notification_load_verified'],
+                          'limitations': run.get('limitations', []), 'workbench_get': run.get('workbench_get')}))
     return int(not run['passed'])
 
 
@@ -1000,11 +1072,11 @@ class Panel:
         self.click(self.locate(key['id']))
         cell = self.locate('A 1')
         input_bounds = cell
-        self.click(cell)
+        cell_click = self.click(cell)
         typing, start = self.enter_value()
         cell = self.locate("A 1")
         self.visible('edit', 1, start, cell, '3201', input_bounds=input_bounds, input_ms=typing,
-                     typing_ms=start - typing, commit='Enter', resource=key, resource_revision=2)
+                     cell_click_ms=cell_click, typing_ms=start - typing, commit='Enter', resource=key, resource_revision=2)
 
         def verify(revision, text):
             current = rpc('workbench.get', {'key': key, 'presentation': 'editor'})
@@ -1052,7 +1124,8 @@ class Panel:
                 cell = self.locate('A 1')
                 self.visible(scenario, seq, matches[0], cell, text, batch=batch, resource=key, revision_bounds=revision_bounds,
                              resource_revision=revision, input_ms=start, events=len(notifications),
-                             notifications=notifications, writes=writes)
+                             notifications=notifications, writes=writes,
+                             notification_source=self.run['conditions']['notification_source'])
                 verify(revision, text)
             self.run[scenario + '_end'] = self.resources()
         switch = self.locate('打开聊天 对照会话', 'Open chat 对照会话')
@@ -1518,7 +1591,8 @@ def count_native(panel, rpc, key, instance, log):
     notifications = notification_batch(panel.events[first_event:], key, 101, 100)
     reads = native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 100, 2)
     return {'passed': True, 'reads': reads, 'writes': 100, 'driver_reads': 2, 'revision': 101, 'peak': None,
-                'timing': False, 'log_offset': offset, 'notifications': notifications}
+            'timing': False, 'log_offset': offset, 'notifications': notifications,
+            'notification_source': 'driver-only', 'client_notifications': None}
 
 
 def windows(source, out, run, fresh):
@@ -1546,6 +1620,7 @@ def windows(source, out, run, fresh):
                                  groups=['cold+warm', 'drag', 'sheet'], drag_capture='desktop-title-strip',
                                  workspace_input='uia-invoke',
                                  screen=[ctypes.windll.user32.GetSystemMetrics(i) for i in (0, 1)])
+    run['conditions']['notification_source'] = notification_source(run['conditions']['host'])
     run['core_build'] = read((sibling if web else out) / 'core-build.json')
     run['conditions']['core_options'] = core_options(run['core_build'], run['revision'])
     run['build'] = identity
