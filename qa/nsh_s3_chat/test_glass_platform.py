@@ -130,6 +130,17 @@ class DesktopInput(unittest.TestCase):
         self.assertFalse(floating_action([voice], [voice, send]))
         self.assertFalse(floating_action([voice], [dict(send, extents=[1050, 742, 36, 36])]))
 
+    def test_summary_splits_each_launch_before_pooling(self):
+        from glass_desktop import summarize
+        run = dict(typed=True, draft=True, resources=[dict(stage='open', rss_mib=12)],
+                   key_ms=[60, 50] + [15] * 18, scroll_ms=[40] * 6, popup_ms=[470, 130, 120])
+        report = summarize([run, dict(run, popup_ms=[410, 110, 100])])
+        self.assertEqual(report['popup_ms']['first'], [[470], [410]])
+        self.assertEqual(report['popup_ms']['repeat']['p50'], 115)
+        self.assertEqual(report['key_ms']['first'], [[60, 50]] * 2)
+        self.assertEqual(report['key_ms']['repeat']['count'], 36)
+        self.assertEqual(report['key_ms']['count'], 40)
+
     def test_acceptance_rejects_missing_trigger_timeouts_and_truncated_runs(self):
         from glass_desktop import summarize
         valid = dict(typed=True, draft=True, resources=[dict(stage='open', rss_mib=12)],
