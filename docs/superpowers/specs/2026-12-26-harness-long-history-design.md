@@ -1,6 +1,6 @@
 # 长历史请求的授权读取、预算扫描与双端故障设计
 
-日期 2026-12-26。用户已选择方案 B，本文待审阅。起点为 `1b2acd81ff37aabdcb96d0ed5337817a450473cc`，分支为 `perf/harness-long-history`。沿用[上轮实验约束](2026-12-26-harness-fixed-cost-design.md)、[运行手册](../../../qa/harness/README.md)和[架构红线](../../reference/REDLINES.md)。下文的实验细节为实施建议。
+日期 2026-12-26。用户已批准方案 B 和本文设计。起点为 `1b2acd81ff37aabdcb96d0ed5337817a450473cc`，分支为 `perf/harness-long-history`。沿用[上轮实验约束](2026-12-26-harness-fixed-cost-design.md)、[运行手册](../../../qa/harness/README.md)和[架构红线](../../reference/REDLINES.md)。下文的实验细节为实施建议。
 
 ## 要解决的问题
 
