@@ -574,7 +574,9 @@ impl WakeupControl {
                     aleph_protocol::loop_wakeups::WorkflowSelection::Attach { .. }
                 ) {
                     if !in_session {
-                        return Err(execution("A new workflow requires the originating session"));
+                        return Err(execution(
+                            "A new workflow requires the originating session and its initiating conversation turn",
+                        ));
                     }
                     crate::workflow::launch::check_loop_selection(
                         team_id.as_deref().unwrap_or_default(),
