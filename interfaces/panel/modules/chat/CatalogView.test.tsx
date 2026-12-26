@@ -295,6 +295,100 @@ test("catalog separate frames reach each new revision", async () => {
   }
 });
 
+for (const dependency of ["existing", "added", "removed", "replaced"]) test(`catalog initial recheck resolves ${dependency} source targets`, async () => {
+  const fixture = await survey();
+  const { app, state, reads, change, ref } = fixture;
+  state.unsupported = false;
+  function table(revision: string) {
+    ref.revision = revision;
+    fixture.rows = [["row " + revision]];
+    fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+      components: [{ id: "grid", type: "table", reference: ref.id }] };
+  }
+  if (dependency === "added") fixture.body = surface;
+  else table("2");
+  const first = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  await change();
+  await change(ref.key.kind, ref.key.id, "4");
+  if (dependency === "replaced") state.instance = "two";
+  if (dependency === "removed") fixture.body = surface;
+  else table("3");
+  const second = fixture.hold();
+  first();
+  await app.waitUntil(() => reads.length === 2);
+  expect(app.shows("row 2")).toBe(false);
+  table("4");
+  const third = fixture.hold();
+  second();
+  if (dependency === "removed" || dependency === "replaced") {
+    await app.waitFor(dependency === "removed" ? "label:Name" : "row 3");
+    expect(reads.length).toBe(2);
+    third();
+    return;
+  }
+  await app.waitUntil(() => reads.length === 3);
+  expect(app.shows("row 3")).toBe(false);
+  third();
+  await app.waitFor("row 4");
+  expect(reads.length).toBe(3);
+});
+
+test("catalog initial recheck stops on repeated same-revision invalidations and retries safely", async () => {
+  const fixture = await survey();
+  const { app, state, reads, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  fixture.rows = [["private"]];
+  const first = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  await change(ref.key.kind, ref.key.id, "4");
+  await change();
+  const second = fixture.hold();
+  first();
+  await app.waitUntil(() => reads.length === 2);
+  await change();
+  const third = fixture.hold();
+  second();
+  await app.waitUntil(() => reads.length > 2 || app.shows("Could not load. Check permissions or reconnect."));
+  expect(reads.length).toBe(2);
+  expect(app.shows("private")).toBe(false);
+  await change(ref.key.kind, ref.key.id, "5");
+  ref.revision = "4";
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  await app.press("Reload");
+  await app.waitUntil(() => reads.length === 3);
+  ref.revision = "5";
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  fixture.rows = [["confirmed"]];
+  third();
+  await app.waitFor("confirmed");
+  expect(reads.length).toBe(4);
+});
+
+test("catalog initial recheck cannot schedule a source read after closing", async () => {
+  const fixture = await survey();
+  const { app, state, reads, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [ref] };
+  const first = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  await change();
+  await change(ref.key.kind, ref.key.id, "4");
+  const second = fixture.hold();
+  first();
+  await app.waitUntil(() => reads.length === 2);
+  await app.press("Close");
+  second();
+  await change();
+  expect(reads.length).toBe(2);
+  expect(app.shows("label:Name")).toBe(false);
+});
+
 test("catalog verifies a same-revision replacement during the initial read", async () => {
   const fixture = await survey();
   const { app, state, reads, change } = fixture;

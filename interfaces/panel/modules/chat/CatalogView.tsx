@@ -229,6 +229,13 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const owner = {};
   let memory: SheetMemory | undefined;
   let closed = false, sequence = 0;
+  let candidate: { instance: string; revision: string; targets: Map<string, Change> } | undefined;
+  function deferTarget(event: Change) {
+    // The next instance check covers unversioned events, even after a manual retry.
+    if (!candidate || !isRevision(event.revision)) return;
+    const id = JSON.stringify([event.kind, event.id]);
+    if (!covers(candidate.targets.get(id)?.revision, event.revision)) candidate.targets.set(id, event);
+  }
   const invalidSources = new Map<string, { version?: Change; check?: Change }>();
   function invalidateSource(id: string, event: Change) {
     const prior = invalidSources.get(id) ?? {};
@@ -246,7 +253,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     v.permissions?.includes("workbench.apply") && v.permissions.includes("workbench.review"));
   function clear() {
     if (frame !== undefined) cancelAnimationFrame(frame);
-    frame = undefined; scheduled.length = 0; invalidSources.clear();
+    frame = undefined; scheduled.length = 0; invalidSources.clear(); candidate = undefined;
     ++sequence; draft()?.invalidate(); draft.set(null); state.set(null);
     conflict.set(false); pending.set(false); attempt.set(undefined);
   }
@@ -277,7 +284,9 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   }
   function notify(event: Change) {
     const read = state();
-    if (!current() || !read || !relevant(read, event)) return;
+    if (!current()) return;
+    if (!read) return deferTarget(event);
+    if (!relevant(read, event)) return;
     const body = read.document.body;
     ++reviewEpoch;
     draft()?.invalidate();
@@ -323,14 +332,20 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
           seen.push({ session_key: source.key.session, kind: source.key.kind, id: source.key.id, revision: source.revision });
         }
       }
-      // A surface event during the initial read may replace the instance at the same revision.
+      // A candidate is never displayed. Resolve dependencies only against the confirmed instance.
+      const prior = candidate?.instance === read.session_instance ? candidate : undefined;
       if (!previous && read.changes.some(event => matches(key, event))) {
-        for (const event of read.changes) if (matches(key, event)) queue.push(event);
-        queue.push(root);
+        const stalled = candidate && (!prior || covers(prior.revision, revision));
+        candidate = { instance: read.session_instance, revision, targets: prior?.targets ?? new Map() };
+        for (const event of read.changes) deferTarget(event);
+        if (stalled) {
+          message.set({ key: "chat.panel.catalog_access", args: undefined });
+        } else queue.push(root);
         return seen;
       }
-      // The first editor projection is also the first authoritative dependency list.
-      for (const event of read.changes) {
+      candidate = undefined;
+      const deferred = prior?.targets.values() ?? [];
+      for (const event of [...deferred, ...read.changes]) {
         if (previous && relevant(previous, event)) continue;
         if (!relevant(read, event) || coveredBy(seen, event)) continue;
         if (body.kind === "surface") for (const ref of body.references) {
