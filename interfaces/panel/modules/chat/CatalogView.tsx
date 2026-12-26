@@ -152,7 +152,7 @@ function SourceView(props: { t: Translator; component: Extract<Component, { refe
   </View>;
 }
 
-export function CatalogView(props: { t: Translator; surface: Surface; draft: Draft; readOnly: boolean; onReview(id: string): void;
+export function CatalogView(props: { interact?(): void; t: Translator; surface: Surface; draft: Draft; readOnly: boolean; onReview(id: string): void;
   sources: CatalogRead["sources"]; refresh(id: string, revision: string): void }) {
   const draft = props.draft;
   const locked = () => props.readOnly || !props.surface.complete || draft.busy();
@@ -163,7 +163,7 @@ export function CatalogView(props: { t: Translator; surface: Surface; draft: Dra
       case "text": return <Text class="text-foreground">{c.text}</Text>;
       case "input": return <View class="gap-1"><Text class="text-foreground">{c.label}</Text>
         <PanelInput accessibilityLabel={c.label} disabled={locked()} value={Object.hasOwn(draft.inputs(), c.id) ? draft.inputs()[c.id] : ""}
-          onChange={({value}) => draft.input(c.id, value)} /></View>;
+          onFocus={props.interact} onChange={({value}) => draft.input(c.id, value)} /></View>;
       case "design_selection": return <View class="flex-row flex-wrap gap-1">
         <Each of={c.options}>{option => <PanelAction label={(draft.inputs()[c.id] === option() ? "✓ " : "") + option()}
           disabled={locked()} onPress={() => draft.input(c.id, option())} />}</Each></View>;
@@ -184,7 +184,12 @@ export function CatalogView(props: { t: Translator; surface: Surface; draft: Dra
   </View>;
 }
 
-type PanelProps = { catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+export function catalogMemory(sdk: PanelSdk, session: string, project: string | undefined, id: string) {
+  const { endpoint, subject } = sdk.connection();
+  return sdk.sheetMemory?.(session, JSON.stringify(["surface", endpoint, subject, project, id]));
+}
+
+type PanelProps = { interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -203,7 +208,7 @@ export function CatalogPanel(props: PanelProps) {
     } catch { keys.set([]); message.set({ key: "chat.panel.catalog_unavailable", args: undefined }); }
   }
   effect(() => { if (!props.id) void list(); });
-  return <Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2 p-2">
+  return <Scroll scrollbar class="flex-1 min-h-0" onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><View class="gap-2 p-2">
     <If when={!props.id}><Text class="text-foreground">{resolveMessage(props.t, message())}</Text>
       <PanelAction label={props.t("chat.panel.catalog_refresh")} onPress={() => void list()} />
       <Each of={keys()} key={key => key.id}>{key => <PanelAction label={key().id} onPress={() => props.open(key())} />}</Each>
@@ -370,9 +375,11 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         message.set({ key: "chat.panel.catalog_access", args: undefined });
         return seen;
       }
-      const slot = memory = sdk.sheetMemory?.(session, JSON.stringify(["surface", endpoint, subject, sdk.generation, project, generation, read.session_instance, key.id])) ?? { staged: [] };
+      const slot: SheetMemory = memory = catalogMemory(sdk, session, project, key.id) ?? { staged: [] };
       slot.owner = owner;
-      if (!writable(read)) slot.catalog = undefined;
+      slot.view = "catalog";
+      if (!writable(read) || slot.instance !== read.session_instance) slot.catalog = undefined;
+      slot.instance = read.session_instance;
       if (slot.catalog?.pending) {
         const request_id = slot.catalog.pending;
         const receipt = await sdk.invokeOnConnection("workbench.receipt", { key, request_id }) as { request_id: string; revision: string } | null;
@@ -393,7 +400,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
           message.set({ key: "chat.panel.catalog_unsupported", args: { version: String(body.catalog_version) } });
           return;
         }
-        const editor = draft() ?? catalogDraft(body, ops => { if (memory?.catalog) memory.catalog.ops = ops; });
+        const editor = draft() ?? catalogDraft(body, ops => { if (ops.length) props.panel.interact?.(); if (memory?.catalog) memory.catalog.ops = ops; });
         editor.restore(body, conflict() ? [] : local.ops);
         draft.set(editor);
         message.set(conflict() ? { key: "chat.panel.catalog_conflict", args: undefined } : pending() ? { key: "chat.panel.catalog_save_unknown", args: undefined } :
@@ -523,7 +530,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
-      <CatalogView t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
+      <CatalogView interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
         readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
       <If when={d().dirty()}><PanelAction label={pending() ? props.panel.t("chat.panel.catalog_retry") : props.panel.t("chat.panel.catalog_save")} disabled={!writable() || d().busy()} onPress={() => void save()} /></If>

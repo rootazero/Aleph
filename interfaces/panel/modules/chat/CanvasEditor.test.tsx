@@ -78,6 +78,22 @@ async function openCanvas(host: ReturnType<typeof fixture>) {
   return app;
 }
 
+test("canvas without a session instance requires a fresh manual open after reconnect", async () => {
+  const host = fixture();
+  const app = await openCanvas(host);
+  await app.press("Pin");
+  await app.host.send("aleph.connection", { ...CONNECTION, state: "disconnected", subject: null });
+  await app.waitUntil(() => !app.shows("label:Canvas drawing"));
+  await app.host.send("aleph.connection", CONNECTION);
+  await app.waitFor("label:Open workspace");
+  expect(app.shows("label:Canvas drawing")).toBe(false);
+  await openCanvasWorkspace(app);
+  await app.press("label:Open canvas Canvas fixture");
+  await app.waitFor("label:Canvas drawing");
+  expect(app.shows("Unpin")).toBe(false);
+  expect(host.batches).toEqual([]);
+});
+
 test("CanvasEditor draws ink through revisioned edits and undo", async () => {
   const host = fixture();
   const app = await openCanvas(host);
@@ -536,8 +552,6 @@ async function reconnectDesign(app: App, offline?: () => void) {
     await app.press("label:Open chat Studio");
     await app.waitFor("Studio ready");
   }
-  await app.press("label:Open workspace");
-  await app.press("label:Open canvas Banner");
   await app.waitFor("label:Canvas drawing");
 }
 

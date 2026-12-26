@@ -251,7 +251,6 @@ export function Chat(props: {
   let researchHistory = false;
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
-  let lastCanvasEvent: CanvasReveal | null = null;
   type SendEvents = { canvas?: CanvasReveal; context?: PendingContextFrame; window?: RequestWindow };
   let pendingSendEvents: Map<string, SendEvents> | null = null;
   const holdSendEvent = (run: string, event: SendEvents) => {
@@ -265,7 +264,7 @@ export function Chat(props: {
     fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
-    hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing, dirty: () => !!draft() || attachments.files().length > 0,
+    compact: () => horizontalSizeClass() === "compact", hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing, dirty: () => !!draft() || attachments.files().length > 0,
     focusComposer: () => focusComposer(), openerVisible: view => view === "design" ? showDesignOpener() : view === "approvals" ? awaitingApproval() :
       view === "activity" || view === "files" ? showHistoryTools() : true,
     onShow: () => unreadFiles.set(0),
@@ -275,7 +274,6 @@ export function Chat(props: {
       researchHistory = false;
       browserTab.set(null);
       unreadFiles.set(0);
-      lastCanvasEvent = null;
       pendingSendEvents = null;
     },
   });
@@ -1119,10 +1117,8 @@ export function Chat(props: {
 
   function revealCanvas(event: CanvasReveal) {
     if (!sdk.active() || !sessionKey() || (event.session && event.session !== sessionKey()) || !historyReady() ||
-        recovering() || waitingForAdmission() || fullscreen() || team() || thoughtTarget() ||
-        (lastCanvasEvent?.run === event.run && lastCanvasEvent.seq >= event.seq)) return;
-    lastCanvasEvent = event;
-    workbench.offerResource({ kind: "canvas", session: sessionKey()!, id: event.id }, event.run);
+        recovering() || waitingForAdmission()) return;
+    workbench.offerResource({ kind: "canvas", session: sessionKey()!, id: event.id }, event.run, event.seq);
   }
 
   const onStream = (event: PanelEvent) => {
@@ -1155,7 +1151,7 @@ export function Chat(props: {
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
-        data.event.call?.tool_name === "canvas" && typeof data.seq === "number" && Number.isSafeInteger(data.seq) &&
+        data.event.call?.tool_name === "canvas" && typeof data.seq === "number" && Number.isSafeInteger(data.seq) && data.seq >= 0 &&
         (data.run_id === run || pendingSendEvents) && (!data.session_key || !sessionKey() || data.session_key === sessionKey())) {
       let output = data.event.result?.Success?.output;
       if (typeof output === "string") {
@@ -3122,7 +3118,7 @@ export function Chat(props: {
     const run = researchRun();
     const key = sessionKey();
     const scope = workbench.scope();
-    if (!run || !key || scope?.run !== run || scope.session !== key || !workbench.available("research") || team() || fullscreen() || thoughtTarget() || !sdk.chatForeground()) return;
+    if (!run || !key || scope?.run !== run || scope.session !== key || !workbench.available("research")) return;
     try {
       const items = await listResearch(sdk, key);
       const match = items.find(item => item.run_id === run);
@@ -3134,7 +3130,7 @@ export function Chat(props: {
   };
   effect(() => { void discoverResearch(); });
   effect(() => {
-    if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
+    if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sessionKey()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { session_key: string; run_id?: string; kind: string; id: string };
       if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
@@ -3587,7 +3583,7 @@ export function Chat(props: {
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(closeWorkspace),
-        catalog: () => <CatalogPanel t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}
@@ -3598,9 +3594,9 @@ export function Chat(props: {
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
         trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
-        document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
-        sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
           feedback={text => {
             if (workbench.loaded()?.sheet?.key.session !== sessionKey() || visibleWorkspace() !== "sheet") return;
@@ -3610,7 +3606,7 @@ export function Chat(props: {
         files: () => <ConversationFiles t={props.t} openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
-          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}
+          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           historyOnly={researchHistory} openHistory={explicit => {
             researchHistory = explicit;
             workbench.directory("research");
@@ -3624,11 +3620,11 @@ export function Chat(props: {
         design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
           requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
-          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
         canvas: () => <CanvasLibrary t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
-          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
         browser: () => <BrowserWorkspace t={props.t} sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
           selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}

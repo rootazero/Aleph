@@ -63,6 +63,9 @@ pub struct Activity {
     fullscreen: bool,
     team: bool,
     background: bool,
+    #[serde(default)]
+    compact: bool,
+    instance: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -115,6 +118,7 @@ pub enum WorkspaceEvent {
         preferred: Option<ViewId>,
     },
     Offer {
+        seq: Option<u64>,
         scope: Scope,
         key: ResourceKey,
     },
@@ -130,6 +134,19 @@ pub enum WorkspaceEvent {
         key: ResourceKey,
         revision: u64,
         viewport: serde_json::Value,
+    },
+    InvalidateOffers {
+        scope: Scope,
+    },
+    Interact {
+        scope: Scope,
+    },
+    Pin {
+        scope: Scope,
+        value: bool,
+    },
+    Follow {
+        scope: Scope,
     },
     Dismiss {
         scope: Scope,
@@ -213,6 +230,8 @@ impl Scope {
 
 #[derive(Default)]
 struct Saved {
+    instance: Option<String>,
+    pinned: bool,
     view: Option<ViewId>,
     revision: u64,
     viewport: Option<Viewport>,
@@ -232,7 +251,12 @@ pub struct WorkbenchModel {
     views: Vec<View>,
     next_request: u64,
     manual: Option<Pending>,
-    automatic: Option<Pending>,
+    automatic: HashMap<ResourceKey, Pending>,
+    proposals: Vec<Resource>,
+    following_run: Option<String>,
+    last_shown: u64,
+    invalidated_through: u64,
+    last_seq: Option<u64>,
     active: Option<Resource>,
     directory: Option<ViewId>,
     saved: HashMap<LocalKey, Saved>,
@@ -240,6 +264,26 @@ pub struct WorkbenchModel {
 }
 
 impl WorkbenchModel {
+    pub fn pinned(&self) -> bool {
+        self.scope
+            .as_ref()
+            .zip(self.active.as_ref())
+            .and_then(|(s, a)| self.saved.get(&s.local(&a.key)))
+            .is_some_and(|entry| entry.pinned)
+    }
+
+    pub fn proposals(&self) -> &[Resource] {
+        &self.proposals
+    }
+
+    fn unpin(&mut self, scope: &Scope) {
+        for (k, v) in &mut self.saved {
+            if scope.owns(k) {
+                v.pinned = false;
+            }
+        }
+    }
+
     pub fn reduce(&mut self, event: WorkspaceEvent) -> WorkspaceEffect {
         use WorkspaceEvent::*;
         let library = matches!(event, SwitchLibrary { .. });
@@ -250,6 +294,10 @@ impl WorkbenchModel {
             | Offer { scope, .. }
             | Resolve { scope, .. }
             | Save { scope, .. }
+            | InvalidateOffers { scope }
+            | Interact { scope }
+            | Pin { scope, .. }
+            | Follow { scope }
             | Dismiss { scope }
             | Invalidate { scope }
             | Revoke { scope } => {
@@ -269,7 +317,7 @@ impl WorkbenchModel {
                 self.generation = Some(scope.generation);
                 self.disconnected = false;
                 self.manual = None;
-                self.automatic = None;
+                self.automatic.clear();
                 if [&scope.endpoint, &scope.subject, &scope.connection]
                     .iter()
                     .any(|s| s.trim().is_empty())
@@ -279,6 +327,7 @@ impl WorkbenchModel {
                         scope.session.trim().is_empty()
                     }
                 {
+                    self.proposals.clear();
                     self.scope = None;
                     self.views.clear();
                     self.active = None;
@@ -293,6 +342,9 @@ impl WorkbenchModel {
                         && old.project_generation == scope.project_generation
                         && old.session == scope.session
                 });
+                if !retain || self.scope.as_ref().is_none_or(|old| old.run != scope.run) {
+                    self.last_seq = None;
+                }
                 // A hidden editor can also lose its grant while another view is active.
                 let enabled = |id| {
                     workspace
@@ -301,6 +353,7 @@ impl WorkbenchModel {
                 };
                 self.saved
                     .retain(|k, saved| !scope.owns(k) || saved.view.is_none_or(enabled));
+                self.proposals.retain(|r| retain && enabled(r.view));
                 let close = self
                     .active
                     .as_ref()
@@ -315,6 +368,29 @@ impl WorkbenchModel {
                 }
                 keep()
             }
+            InvalidateOffers { .. } => {
+                self.invalidated_through = self.next_request;
+                self.proposals.clear();
+                keep()
+            }
+            Interact { .. } => {
+                self.following_run = None;
+                keep()
+            }
+            Pin { value, .. } => {
+                if let Some(active) = &self.active {
+                    self.saved
+                        .entry(scope.local(&active.key))
+                        .or_default()
+                        .pinned = value;
+                }
+                keep()
+            }
+            Follow { .. } => {
+                self.unpin(scope);
+                self.following_run = scope.run.clone();
+                keep()
+            }
             Directory { view, .. } => {
                 if view.is_some_and(|id| {
                     !self
@@ -327,22 +403,27 @@ impl WorkbenchModel {
                     };
                 }
                 self.manual = None;
-                self.automatic = None;
+                self.automatic.clear();
                 self.active = None;
+                if view.is_some() {
+                    self.unpin(scope);
+                }
                 self.directory = view;
                 view.map_or(Close, |view| ShowDirectory { view })
             }
             Revoke { .. } | Invalidate { .. } | Dismiss { .. } => {
                 self.manual = None;
-                self.automatic = None;
+                self.automatic.clear();
                 self.active = None;
                 self.directory = None;
+                self.proposals.clear();
                 if matches!(event, Dismiss { .. }) {
                     if let Some(run) = &scope.run {
                         self.dismissed.insert(scope.room(), run.clone());
                     }
                 } else {
                     if matches!(event, Revoke { .. }) {
+                        self.dismissed.remove(&scope.room());
                         self.saved.retain(|k, _| !scope.owns(k));
                     }
                     self.disconnected = matches!(event, Invalidate { .. });
@@ -356,7 +437,17 @@ impl WorkbenchModel {
             Open {
                 ref key, preferred, ..
             } => self.begin(scope, key, false, preferred),
-            Offer { ref key, .. } => self.begin(scope, key, true, None),
+            Offer { ref key, seq, .. } => {
+                if seq.is_some_and(|n| n >= 1 << 53 || self.last_seq.is_some_and(|last| n <= last))
+                {
+                    return keep();
+                }
+                let result = self.begin(scope, key, true, None);
+                if seq.is_some() && matches!(result, Keep { request: Some(_) }) {
+                    self.last_seq = seq;
+                }
+                result
+            }
             Save {
                 ref key,
                 revision,
@@ -416,7 +507,8 @@ impl WorkbenchModel {
         }
         if automatic
             && (scope.run.as_deref().is_none_or(|id| id.trim().is_empty())
-                || self.dismissed.get(&scope.room()) == scope.run.as_ref())
+                || (self.dismissed.get(&scope.room()) == scope.run.as_ref()
+                    && !self.active.as_ref().is_some_and(|a| a.key == *key)))
         {
             return keep();
         }
@@ -432,8 +524,9 @@ impl WorkbenchModel {
             preferred,
         };
         if automatic {
-            self.automatic = Some(pending);
+            self.automatic.insert(key.clone(), pending);
         } else {
+            self.automatic.clear();
             self.manual = Some(pending);
         }
         Keep {
@@ -449,14 +542,15 @@ impl WorkbenchModel {
         result: &ReadResult,
         activity: &Activity,
     ) -> WorkspaceEffect {
-        let auto = self.automatic.as_ref().is_some_and(|p| p.id == request);
-        let pending = if auto {
-            &mut self.automatic
+        let (auto, preferred) = if self.automatic.get(key).is_some_and(|p| p.id == request) {
+            self.automatic.remove(key);
+            if request <= self.invalidated_through && !matches!(result, ReadResult::Denied) {
+                return keep();
+            }
+            (true, None)
+        } else if let Some(p) = self.manual.take_if(|p| p.id == request && p.key == *key) {
+            (false, p.preferred)
         } else {
-            &mut self.manual
-        };
-        let Some(Pending { preferred, .. }) = pending.take_if(|p| p.id == request && p.key == *key)
-        else {
             return keep();
         };
         let requested = key;
@@ -479,7 +573,8 @@ impl WorkbenchModel {
                     p.key == *requested || (singleton.is_some() && p.key.kind == key.kind)
                 };
                 self.manual.take_if(same_resource);
-                self.automatic.take_if(same_resource);
+                self.automatic.retain(|_, p| !same_resource(p));
+                self.proposals.retain(|r| r.key != *key);
                 if self.directory.is_some() || self.active.as_ref().is_some_and(|a| a.key != *key) {
                     return Explain {
                         reason: "access_denied",
@@ -499,7 +594,27 @@ impl WorkbenchModel {
                 reason: "unavailable",
             };
         };
-        let entry = self.saved.entry(local).or_default();
+        let same = self.active.as_ref().is_some_and(|a| a.key == *key);
+        let protected = self.active.as_ref().is_some_and(|a| {
+            self.following_run != scope.run
+                || self.pinned()
+                || self
+                    .saved
+                    .get(&scope.local(&a.key))
+                    .is_some_and(|v| v.viewport.as_ref().is_some_and(|p| p.draft.is_some()))
+        });
+        let entry = self.saved.entry(local.clone()).or_default();
+        if entry.instance != activity.instance {
+            *entry = Saved {
+                instance: activity.instance.clone(),
+                ..Default::default()
+            };
+            self.proposals.retain(|r| r.key != *key);
+            if same {
+                self.active = None;
+                return Close;
+            }
+        }
         if revision < entry.revision {
             return keep();
         }
@@ -524,17 +639,34 @@ impl WorkbenchModel {
             }
             entry.revision = revision;
             entry.offered = Some((run.clone(), revision));
-            if activity.editing
-                || activity.composing
-                || activity.dirty
-                || activity.opening
-                || self.manual.is_some()
-                || self.directory.is_some()
-                || self.active.is_some()
+            entry.view = Some(view);
+            if !same
+                && (activity.compact
+                    || activity.editing
+                    || activity.composing
+                    || activity.dirty
+                    || activity.opening
+                    || self.manual.is_some()
+                    || self.directory.is_some()
+                    || protected
+                    || request < self.last_shown)
             {
+                self.proposals.retain(|r| r.key != *key);
+                self.proposals.push(resource.clone());
                 return Hint { resource };
             }
+            if self.following_run.is_some() || !same {
+                self.following_run = scope.run.clone();
+            }
+        } else {
+            self.following_run = None;
+            if self.active.is_some() && !same {
+                self.unpin(scope);
+            }
         }
+        self.proposals.retain(|r| r.key != *key);
+        self.last_shown = request;
+        let entry = self.saved.entry(local).or_default();
         entry.revision = revision;
         entry.view = Some(view);
         entry.viewport.take_if(|v| !v.is_valid());
@@ -559,6 +691,267 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use WorkspaceEvent::*;
+    #[test]
+    fn workspace_pin_survives_reconnect_not_revoke() {
+        let mut m = WorkbenchModel::default();
+        let mut s = scope("a", "r", 1);
+        let (a, b) = (key(&s, "a"), key(&s, "b"));
+        activate(&mut m, &s);
+        read(&mut m, &s, &a, true, 1);
+        m.reduce(Pin {
+            scope: s.clone(),
+            value: true,
+        });
+        assert!(matches!(read(&mut m, &s, &b, true, 2), Hint { .. }));
+        assert_eq!(m.active.as_ref().map(|r| &r.key), Some(&a));
+        m.reduce(Invalidate { scope: s.clone() });
+        assert!(!m.pinned());
+        s.generation += 1;
+        activate(&mut m, &s);
+        read(&mut m, &s, &a, false, 1);
+        assert!(m.pinned());
+        m.reduce(Revoke { scope: s.clone() });
+        s.generation += 1;
+        activate(&mut m, &s);
+        read(&mut m, &s, &a, false, 1);
+        assert!(!m.pinned());
+    }
+
+    #[test]
+    fn workspace_ime_and_compact_never_steal() {
+        let s = scope("a", "r", 1);
+        for activity in [
+            Activity {
+                composing: true,
+                ..Default::default()
+            },
+            Activity {
+                compact: true,
+                ..Default::default()
+            },
+            Activity {
+                dirty: true,
+                ..Default::default()
+            },
+        ] {
+            let mut m = WorkbenchModel::default();
+            activate(&mut m, &s);
+            let a = key(&s, "a");
+            let id = begin(&mut m, &s, &a, true);
+            assert!(matches!(
+                m.reduce(reply(&s, &a, id, 1, activity)),
+                Hint { .. }
+            ));
+            assert!(m.active.is_none());
+        }
+    }
+
+    #[test]
+    fn workspace_manual_beats_pending() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        let (a, b) = (key(&s, "a"), key(&s, "b"));
+        activate(&mut m, &s);
+        let id = begin(&mut m, &s, &a, true);
+        read(&mut m, &s, &b, false, 2);
+        assert_eq!(m.reduce(reply(&s, &a, id, 1, Activity::default())), keep());
+        assert_eq!(m.active.unwrap().key, b);
+    }
+
+    #[test]
+    fn workspace_offer_priority() {
+        for (case, want) in [
+            ("stage", "show"),
+            ("another run", "hint"),
+            ("reading", "hint"),
+            ("manual", "hint"),
+            ("follow", "show"),
+            ("team", "keep"),
+            ("background", "keep"),
+            ("fullscreen", "keep"),
+            ("compact", "hint"),
+            ("replay", "keep"),
+            ("dismiss", "keep"),
+            ("reopen", "show"),
+            ("idle", "keep"),
+            ("revoke", "keep"),
+        ] {
+            let mut m = WorkbenchModel::default();
+            let mut s = scope("a", "r", 1);
+            let (a, b) = (key(&s, "a"), key(&s, "b"));
+            activate(&mut m, &s);
+            read(&mut m, &s, &a, case != "manual", 1);
+            if matches!(case, "reading" | "follow") {
+                m.reduce(Interact { scope: s.clone() });
+            }
+            if case == "follow" {
+                m.reduce(Follow { scope: s.clone() });
+            }
+            if matches!(case, "another run" | "idle") {
+                s.run = (case != "idle").then(|| "next".into());
+                s.generation += 1;
+                activate(&mut m, &s);
+            }
+            if case == "revoke" {
+                m.reduce(Revoke { scope: s.clone() });
+            }
+            if matches!(case, "dismiss" | "reopen") {
+                m.reduce(Dismiss { scope: s.clone() });
+            }
+            if case == "reopen" {
+                read(&mut m, &s, &a, false, 1);
+            }
+            let k = if matches!(case, "reopen" | "replay") {
+                &a
+            } else {
+                &b
+            };
+            let mut outcome = m.reduce(Offer {
+                seq: None,
+                scope: s.clone(),
+                key: k.clone(),
+            });
+            if let Keep { request: Some(id) } = outcome {
+                outcome = m.reduce(reply(
+                    &s,
+                    k,
+                    id,
+                    if case == "replay" { 1 } else { 2 },
+                    Activity {
+                        team: case == "team",
+                        background: case == "background",
+                        fullscreen: case == "fullscreen",
+                        compact: case == "compact",
+                        ..Default::default()
+                    },
+                ));
+            }
+            assert_eq!(json!(outcome)["effect"], want, "{case}");
+        }
+    }
+
+    #[test]
+    fn workspace_stale_transport_cancels_grants_but_keeps_denials() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b) = (key(&s, "a"), key(&s, "b"));
+        read(&mut m, &s, &a, true, 1);
+        let old = begin(&mut m, &s, &a, true);
+        let next = begin(&mut m, &s, &b, true);
+        m.reduce(InvalidateOffers { scope: s.clone() });
+        assert_eq!(
+            m.reduce(reply(&s, &b, next, 1, Activity::default())),
+            keep()
+        );
+        assert_eq!(
+            m.reduce(Resolve {
+                scope: s,
+                key: a,
+                request: old,
+                result: ReadResult::Denied,
+                activity: Activity::default()
+            }),
+            Close
+        );
+    }
+
+    #[test]
+    fn workspace_proposals_merge_by_key() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        read(&mut m, &s, &key(&s, "a"), false, 1);
+        for (id, v) in [("b", 1), ("c", 2), ("b", 3)] {
+            read(&mut m, &s, &key(&s, id), true, v);
+        }
+        assert_eq!(
+            m.proposals()
+                .iter()
+                .map(|r| (&*r.key.id, r.revision))
+                .collect::<Vec<_>>(),
+            [("c", 2), ("b", 3)]
+        );
+        m.reduce(InvalidateOffers { scope: s });
+        assert!(m.proposals().is_empty());
+    }
+
+    #[test]
+    fn workspace_offer_requires_fresh_sequence_and_authorized_scope() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let k = key(&s, "canvas");
+        let offer = |seq| {
+            json!({
+                "type":"offer", "key":k, "seq":seq,
+                "scope": {"endpoint":s.endpoint, "subject":s.subject, "connection":s.connection,
+                    "project":s.project, "project_generation":s.project_generation,
+                    "session":s.session, "run":s.run, "generation":s.generation}
+            })
+        };
+        for seq in [json!(-1), json!(3.5), json!("NaN")] {
+            assert!(serde_json::from_value::<WorkspaceEvent>(offer(seq)).is_err());
+        }
+        for (seq, accepted) in [
+            (2_u64, true),
+            (1, false),
+            (2, false),
+            (1 << 53, false),
+            (3, true),
+        ] {
+            let event = serde_json::from_value(offer(json!(seq))).unwrap();
+            assert_eq!(
+                matches!(m.reduce(event), Keep { request: Some(_) }),
+                accepted
+            );
+        }
+        for id in ["", " "] {
+            assert!(matches!(
+                m.reduce(Offer {
+                    scope: s.clone(),
+                    key: key(&s, id),
+                    seq: None
+                }),
+                Explain { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn workspace_dirty_cancel() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let a = key(&s, "a");
+        read(&mut m, &s, &a, true, 1);
+        m.reduce(Save {
+            scope: s.clone(),
+            key: a.clone(),
+            revision: 1,
+            viewport: json!({"draft":"mine","selection":"1..3","scroll":0,"zoom":1}),
+        });
+        assert!(matches!(
+            read(&mut m, &s, &key(&s, "b"), true, 2),
+            Hint { .. }
+        ));
+        assert!(matches!(
+            m.reduce(Save {
+                scope: s.clone(),
+                key: a.clone(),
+                revision: 1,
+                viewport: json!({"draft":"changed", "scroll":0,"zoom":0})
+            }),
+            Explain {
+                reason: "invalid_viewport"
+            }
+        ));
+        m.reduce(Interact { scope: s.clone() });
+        assert_eq!(m.active.unwrap().key, a);
+        let v = m.saved[&s.local(&a)].viewport.as_ref().unwrap();
+        assert_eq!(v.selection.as_deref(), Some("1..3"));
+        assert_eq!(v.draft.as_deref(), Some("mine"));
+    }
 
     fn scope(session: &str, run: &str, generation: u64) -> Scope {
         Scope {
@@ -599,6 +992,7 @@ mod tests {
     fn begin(m: &mut WorkbenchModel, s: &Scope, k: &ResourceKey, auto: bool) -> u64 {
         let event = if auto {
             Offer {
+                seq: None,
                 scope: s.clone(),
                 key: k.clone(),
             }
@@ -665,6 +1059,7 @@ mod tests {
         });
         assert_eq!(
             m.reduce(Offer {
+                seq: None,
                 scope: s.clone(),
                 key: k.clone()
             }),
@@ -797,6 +1192,7 @@ mod tests {
         activate(&mut m, &back);
         assert_eq!(
             m.reduce(Offer {
+                seq: None,
                 scope: back,
                 key: k.clone()
             }),

@@ -1989,7 +1989,6 @@
     "chat.panel.sheet_editor_saved": {},
     "chat.panel.sheet_editor_saving": {},
     "chat.panel.sheet_editor_selection_note": {},
-    "chat.panel.sheet_editor_session_replaced_copy_or_discard_the": {},
     "chat.panel.sheet_editor_sheet_changed_refresh_selection": {},
     "chat.panel.sheet_editor_the_original_export_may_already_exist": {},
     "chat.panel.sheet_editor_unconfirmed": {},
@@ -6237,6 +6236,7 @@
     },
     "workbench.panel.file_tray": {},
     "workbench.panel.files": {},
+    "workbench.panel.follow": {},
     "workbench.panel.forms": {},
     "workbench.panel.forms_and_dashboards": {},
     "workbench.panel.go": {},
@@ -6300,6 +6300,7 @@
     "workbench.panel.save_as_filename": {
       "filename": "string"
     },
+    "workbench.panel.save_failed": {},
     "workbench.panel.save_filename": {
       "filename": "string"
     },

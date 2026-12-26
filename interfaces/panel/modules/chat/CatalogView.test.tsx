@@ -114,7 +114,7 @@ async function survey(width = 1320, manualClock = false) {
         }
       },
     } } });
-  async function directory() {
+  async function enterChat() {
     await app.setLocaleSettings({ languages: ["en-US"] });
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("label:Open chat Catalog room") || app.shows("Catalog ready"));
     if (!app.shows("Catalog ready")) {
@@ -123,6 +123,9 @@ async function survey(width = 1320, manualClock = false) {
       await app.press("label:Open chat Catalog room");
       await app.waitFor("Catalog ready");
     }
+  }
+  async function directory() {
+    await enterChat();
     await app.press("label:Choose chat model");
     await app.press("label:Choose Fixture First");
     if (width === 540) await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · First");
@@ -132,7 +135,7 @@ async function survey(width = 1320, manualClock = false) {
     await app.waitFor("survey");
   }
   await directory();
-  return { app, state, reads, change, connection, directory, ref, sent, attempts, requests, receipts, edits,
+  return { app, state, reads, change, connection, enterChat, ref, sent, attempts, requests, receipts, edits,
     get body() { return body; }, set body(value: Surface) { body = value; }, set rows(value: string[][]) { rows = value; },
     hold() { let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
 }
@@ -447,16 +450,39 @@ test("catalog stalled refresh keeps the last authorized form and retries on requ
   expect(reads.length).toBe(4);
 });
 
+test("catalog reconnect restores local fields only after a fresh read", async () => {
+  const fixture = await survey();
+  const { app, state, connection, enterChat, reads, edits, sent } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = surface;
+  await app.press("survey");
+  await app.waitFor("label:Name");
+  await app.type("label:Name", "local");
+  const value = app.value("label:Name");
+  const before = reads.length;
+  const release = fixture.hold();
+  await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", connection());
+  await enterChat();
+  await app.waitUntil(() => reads.length > before);
+  expect(app.shows("label:Name")).toBe(false);
+  release();
+  await app.waitFor("label:Name");
+  expect(app.value("label:Name")).toBe(value);
+  expect(edits).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
 test("catalog lost event recovers", async () => {
-  const { app, reads, state, connection, directory } = await survey();
+  const { app, reads, state, connection, enterChat } = await survey();
   await app.press("survey");
   await app.waitFor("survey · v1");
   const before = reads.length;
   await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
   state.revision = "2";
   await app.host.send("aleph.connection", connection());
-  await directory();
-  await app.press("survey");
+  await enterChat();
   await app.waitFor("survey · v2");
   expect(reads.length - before).toBe(1);
 });

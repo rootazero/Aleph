@@ -23,6 +23,7 @@ export function CanvasLibrary(props: {
   onSelect(id: string | null): void;
   initial?: unknown;
   viewport?: Viewport | null;
+  interact?(): void;
   capture?(fn: () => Viewport): void;
   designSession?: string;
   designInstance?: string;
@@ -224,7 +225,7 @@ export function CanvasLibrary(props: {
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <CanvasEditor t={props.t} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
-              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} capture={props.capture}
+              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={props.capture}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
           </View>
         )}

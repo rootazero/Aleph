@@ -83,6 +83,8 @@
     "published_files": "Published files",
     "project_workspace": "Project workspace",
     "import_to_edit": "Import to edit",
+    "save_failed": "Could not keep your draft. Save it before leaving?",
+    "follow": "Follow",
     "pin": "Pin",
     "could_not_load_the_conversation_files": "Could not load the conversation files.",
     "could_not_preview_this_file": "Could not preview this file.",

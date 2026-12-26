@@ -46,6 +46,18 @@ impl WorkbenchModel {
                 }
             }
         }
+        response["pinned"] = JsonValue::Bool(self.state.pinned());
+        let proposals = self.state.proposals();
+        let mut items = serde_json::json!(proposals);
+        for (item, resource) in items.as_array_mut().unwrap().iter_mut().zip(proposals) {
+            if matches!(
+                item["key"]["kind"].as_str(),
+                Some("research" | "sheet" | "document" | "surface")
+            ) {
+                item["revision"] = JsonValue::String(resource.revision.to_string());
+            }
+        }
+        response["proposals"] = items;
         response
     }
 }

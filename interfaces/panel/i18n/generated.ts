@@ -1625,7 +1625,6 @@ export type Args = {
   "chat.panel.sheet_editor_saved": undefined;
   "chat.panel.sheet_editor_saving": undefined;
   "chat.panel.sheet_editor_selection_note": undefined;
-  "chat.panel.sheet_editor_session_replaced_copy_or_discard_the": undefined;
   "chat.panel.sheet_editor_sheet_changed_refresh_selection": undefined;
   "chat.panel.sheet_editor_the_original_export_may_already_exist": undefined;
   "chat.panel.sheet_editor_unconfirmed": undefined;
@@ -4834,6 +4833,7 @@ export type Args = {
   "workbench.panel.exported_filename": { "filename": string };
   "workbench.panel.file_tray": undefined;
   "workbench.panel.files": undefined;
+  "workbench.panel.follow": undefined;
   "workbench.panel.forms": undefined;
   "workbench.panel.forms_and_dashboards": undefined;
   "workbench.panel.go": undefined;
@@ -4880,6 +4880,7 @@ export type Args = {
   "workbench.panel.save": undefined;
   "workbench.panel.save_as": undefined;
   "workbench.panel.save_as_filename": { "filename": string };
+  "workbench.panel.save_failed": undefined;
   "workbench.panel.save_filename": { "filename": string };
   "workbench.panel.sheets": undefined;
   "workbench.panel.simulated_trading": undefined;
@@ -16441,13 +16442,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Selection note";
           case "zh-Hans": return "选区说明";
-        }
-        throw new RangeError("Unknown locale");
-      case "chat.panel.sheet_editor_session_replaced_copy_or_discard_the":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Session replaced. Copy or discard the old draft.";
-          case "zh-Hans": return "会话已重建，请复制或放弃旧草稿";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.sheet_editor_sheet_changed_refresh_selection":
@@ -38906,6 +38900,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "文件";
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.follow":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Follow";
+          case "zh-Hans": return "跟随";
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.forms":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -39226,6 +39227,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Save " + String(args["filename"]);
           case "zh-Hans": return "另存为 " + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.save_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not keep your draft. Save it before leaving?";
+          case "zh-Hans": return "未能保留草稿。离开前要保存吗？";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.save_filename":

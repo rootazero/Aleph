@@ -103,6 +103,7 @@ export function CanvasEditor(props: {
   designInstance?: string;
   initial?: unknown;
   viewport?: Viewport | null;
+  interact?(): void;
   capture?(fn: () => Viewport): void;
   canvasId: string;
   sdk: PanelSdk;
@@ -468,6 +469,7 @@ export function CanvasEditor(props: {
   });
 
   function adjust(dx: number, dy: number, dw = 0, dh = 0) {
+    props.interact?.();
     const shape = selected();
     if (design && shape && shape.type !== "html" && ready() && !slide()) {
       upsert({ ...shape, x: shape.x + dx, y: shape.y + dy, w: Math.max(1, shape.w + dw), h: Math.max(1, shape.h + dh) });
@@ -886,6 +888,7 @@ export function CanvasEditor(props: {
         <View class="flex-row flex-wrap items-center gap-2">
           <PanelInput accessibilityLabel={props.t("chat.panel.canvas_prompt")} value={promptFor(frame())}
             onChange={({ value }) => {
+              props.interact?.();
               const id = frame().id;
               const draft = generationDraft();
               // Adding a frame can advance the canvas after the workspace opened.
@@ -901,7 +904,7 @@ export function CanvasEditor(props: {
       }</If>
       <If when={editingText()}>{draft =>
         <View class="flex-row items-center gap-2">
-          <PanelInput accessibilityLabel={props.t("chat.panel.canvas_shape_text")} value={draft().text} onChange={({ value }) => editingText.set({ ...draft(), text: value })} />
+          <PanelInput accessibilityLabel={props.t("chat.panel.canvas_shape_text")} value={draft().text} onChange={({ value }) => { props.interact?.(); editingText.set({ ...draft(), text: value }); }} />
           <PanelAction disabled={!ready() || !textTarget() || saving()} onPress={() => {
             const shape = textTarget();
             if (!shape || !ready() || saving()) return;
@@ -914,19 +917,19 @@ export function CanvasEditor(props: {
       </If>
       <If when={slide()}>{current => <View class="flex-row flex-wrap items-center gap-2">
         <Text>{props.t("chat.panel.canvas_slide", { index: String(slideIndex() + 1), total: String(slides().length), title: String(current().title || current().id) })}</Text>
-        <PanelAction disabled={slideIndex() === 0} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() - 1 })} label={props.t("chat.panel.canvas_previous")} />
-        <PanelAction disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })} label={props.t("chat.panel.canvas_next")} />
+        <PanelAction disabled={slideIndex() === 0} onPress={() => { props.interact?.(); presentation.set({ ...presentation()!, index: slideIndex() - 1 }); }} label={props.t("chat.panel.canvas_previous")} />
+        <PanelAction disabled={slideIndex() >= slides().length - 1} onPress={() => { props.interact?.(); presentation.set({ ...presentation()!, index: slideIndex() + 1 }); }} label={props.t("chat.panel.canvas_next")} />
         <PanelAction onPress={() => presentation.set(null)} label={props.t("chat.panel.canvas_exit")} />
       </View>}</If>
       <View class="flex-1 min-h-0 overflow-hidden" focusable={design} ref={view => { drawingSurface = view; }}
-        onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onLayout={({ bounds }) => viewport.set(bounds.size)}>
+        onFocus={() => { props.interact?.(); focused.set(true); }} onBlur={() => focused.set(false)} onLayout={({ bounds }) => viewport.set(bounds.size)}>
       <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel={props.t("chat.panel.canvas_drawing")}
         onStartShouldSetResponder={() => loaded() && !slide()}
-        onResponderGrant={grant}
+        onResponderGrant={event => { props.interact?.(); grant(event); }}
         onResponderMove={move}
         onResponderRelease={release}
         onResponderTerminate={cancelGesture}
-        onWheel={(event) => { if (!slide()) offset.set({ x: offset().x - event.delta.x, y: offset().y - event.delta.y }); }}
+        onWheel={(event) => { props.interact?.(); if (!slide()) offset.set({ x: offset().x - event.delta.x, y: offset().y - event.delta.y }); }}
         draw={(cx, size) => {
           frame = size;
           cx.fillStyle = "#f5f7fb";

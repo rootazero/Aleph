@@ -82,6 +82,8 @@
     "published_files": "已发布文件",
     "project_workspace": "项目工作区",
     "import_to_edit": "导入编辑",
+    "save_failed": "未能保留草稿。离开前要保存吗？",
+    "follow": "跟随",
     "pin": "固定",
     "could_not_load_the_conversation_files": "无法加载会话文件。",
     "could_not_preview_this_file": "无法预览此文件。",
