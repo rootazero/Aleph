@@ -1218,7 +1218,7 @@ async fn receipt_writer() {
     });
     wait_for_barrier(&admission).await;
     release_barrier();
-    send(json!({"admission":admission.await.unwrap()}));
+    send(json!({"admission":admission.await.unwrap().map_err(|e| e.to_string())}));
     let _front = alephcore::gateway::busy_queue::register(lane, 8, "front").unwrap();
     assert!(enqueue(&root, "sync-failed").is_err());
     assert!(alephcore::gateway::busy_queue::session_of_queued_run("sync-failed").is_none());
@@ -5923,6 +5923,8 @@ async fn restore_native_case(case: &str, allowed: bool) {
     if matches!(case, "wake" | "seed") {
         events.push((
             SessionEvent::SeedProvenance {
+                local_only: false,
+                handoff: None,
                 turn_id,
                 at,
                 source_run_id: None,
@@ -9984,7 +9986,8 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
         .await;
     let calls = Arc::new(Dispatches::default());
     if !providerless {
-        use alephcore::config::types::resume::{RecoveryKind, ResumeConfig, ResumeMode};
+        use alephcore::session::continuity::policy::{RecoveryKind, ResumeMode};
+        use alephcore::ResumeConfig;
         let mut policy = ResumeConfig::default();
         if case == SeedDisabled {
             policy.enabled = false;
