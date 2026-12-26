@@ -28,6 +28,44 @@ def matches_text(expected, observed):
     return bool(expected) and (observed == expected if expected.isdigit() else expected in observed)
 
 
+def clock_pair():
+    return [time.monotonic_ns(), time.time_ns(), time.monotonic_ns()]
+
+
+def compositor_stamp(before, after, timestamp, received):
+    if type(timestamp) not in (int, float) or not isfinite(timestamp):
+        raise ValueError('合成帧缺少有效时间')
+    offsets = []
+    for lo, wall, hi in (before, after):
+        if not 0 <= hi - lo <= 1_000_000:
+            raise ValueError('壁钟采样跨度过大')
+        offsets.append((lo + hi) // 2 - wall)
+    stamp = round(timestamp * 1e9) + offsets[0]
+    if abs(offsets[1] - offsets[0]) > 1_000_000 or stamp > received or received > after[2]:
+        raise ValueError('合成帧校准漂移或时序错误')
+    return stamp if stamp > before[2] else None
+
+
+def drag_resolution(rows):
+    lower, upper = [], []
+    for row in rows:
+        if row['scenario'] != 'drag':
+            continue
+        margin = 2 if 'clock_pairs' in row else 0
+        elapsed = row['visible_ms'] - row['start_ms']
+        bounds = [stamp / 1e6 - row['start_ms'] for stamp, pos in row['frames']
+                  if pos == row['source'] and stamp / 1e6 <= row['visible_ms']]
+        lower.append(max(0, max(bounds, default=0) - margin))
+        upper.append(elapsed + margin)
+    lo, hi = metrics.p95(lower), metrics.p95(upper)
+    verdict = 'indeterminate'
+    if hi is not None and hi < 100:
+        verdict = 'passed'
+    elif lo is not None and lo >= 100:
+        verdict = 'failed'
+    return {'lower_p95_ms': lo, 'upper_p95_ms': hi, 'product_threshold': verdict}
+
+
 def summarize_run(rows: list[dict], expected: int) -> dict:
     times, seen, events = [], set(), []
     wrong = missing = 0
@@ -54,6 +92,15 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
             if not all(k in row for k in ('source', 'target', 'position')):
                 missing += 1
                 continue
+            if 'clock_pairs' in row:
+                try:
+                    before, after = row['clock_pairs']
+                    stamp = compositor_stamp(before, after, row['compositor_timestamp'], row['received_ns'])
+                    if stamp is None or stamp / 1e6 != end or before[2] / 1e6 != start:
+                        raise ValueError('合成帧与时钟不匹配')
+                except (KeyError, TypeError, ValueError, IndexError):
+                    wrong += 1
+                    continue
             events.append({'start': start * 1e6, 'source': row['source'], 'target': row['target'],
                                'frames': row.get('frames', [(end * 1e6, row['position'])])})
             frame_ms = metrics.measure(events[-1])['ms']
@@ -158,9 +205,10 @@ def compare(before: Path, after: Path, out: Path) -> int:
         delta = {key: b['scope'][key] - a['scope'][key] for key in ('legacy', 'new', 'total')}
         delta['gap_half_lines'] = b['scope']['legacy'] - a['scope']['legacy'] / 2
         drag_passed = [r['summary']['drag']['passed'] for r in (a, b)]
+        resolution = [drag_resolution(r['rows']) for r in (a, b)]
         report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
-                      'latency': results, 'lines': delta, 'passed': all(drag_passed), 'drag_passed': drag_passed,
-                      'comparable': True, 'core_options': a['conditions']['core_options'],
+                      'latency': results, 'lines': delta, 'passed': all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution), 'drag_passed': drag_passed,
+                      'comparable': True, 'drag_resolution': resolution, 'core_options': a['conditions']['core_options'],
                       'workbench_get': [r.get('workbench_get') for r in (a, b)]}
     except (ValueError, KeyError, OSError, TypeError) as exc:
         report = {'passed': False, 'error': str(exc)}
@@ -205,6 +253,9 @@ def validated(folder):
     if conditions['host'] == 'web':
         validate_cold_clients(run['rows'], [read(f) for f in (folder / run['run']).glob('launch-*.json')])
     for row in run['rows']:
+        if (conditions.get('drag_capture') == 'cdp-screencast-png' and row['scenario'] == 'drag'
+                and 'clock_pairs' not in row):
+            raise ValueError('合成帧缺少校准证据')
         if (row['run'], row['revision'], row['device']) != (run['run'], run['revision'], conditions['device']):
             raise ValueError('样本身份不一致')
         shot = folder / row['shot']
@@ -270,11 +321,14 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
         for name, stats in run['summary'].items():
             stats['measurement'] = ('first_correct_frame' if name in ('cold', 'warm') else
                                     'event_to_data' if name in ('update', 'burst') else 'direct_feedback')
+        if host != 'mobile':
+            run['drag_resolution'] = drag_resolution(run['rows'])
         run['complete'] = (not run['errors'] and bool(run['summary']) and
                            all(not stat['wrong'] and not stat['missing'] for stat in run['summary'].values()) and
                            run.get('workbench_get', {}).get('passed', False))
         run['timing_passed'] = not run['errors'] and bool(run['summary']) and all(s['passed'] for s in run['summary'].values())
-        run['passed'] = run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
+        run['passed'] = (run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
+                         and run['drag_resolution']['product_threshold'] == 'passed')
         save(out / 'run.json', run)
         if (out / run['run']).is_dir():
             save(out / run['run'] / 'run.json', run)
@@ -431,10 +485,14 @@ class Panel:
     def hit(self, x, y):
         self.check()
         point = self.origin[0] + x, self.origin[1] + y
-        if (not (0 <= x < self.size[0] and 0 <= y < self.size[1]) or
-                self.gui.GetAncestor(self.gui.WindowFromPoint(point), 2) != self.hwnd or
-                last_input() != self.input_stamp or self.gui.GetCursorPos() != self.pointer):
-            raise RuntimeError('窗口被遮挡或有外部输入，停止操作')
+        if not (0 <= x < self.size[0] and 0 <= y < self.size[1]):
+            raise RuntimeError('输入位置超出客户区')
+        if self.gui.GetAncestor(self.gui.WindowFromPoint(point), 2) != self.hwnd:
+            raise RuntimeError('输入位置被其他窗口遮挡')
+        if self.gui.GetCursorPos() != self.pointer:
+            raise RuntimeError('检测到外部指针移动')
+        if last_input() != self.input_stamp:
+            raise RuntimeError('检测到外部输入时间变化')
         return point
 
     def mouse(self, message, x, y, pressed=False):
@@ -489,7 +547,10 @@ class Panel:
             image = self.screen()
             stamp = now()
             crop = image.crop((x, y, x + w, y + h))
-            if isinstance(self, WebPanel):
+            if scenario == "switch" and not isinstance(self, WebPanel):
+                from PIL import ImageOps
+                crop = ImageOps.expand(crop, 10, "white")
+            if isinstance(self, WebPanel) or expected.isdigit():
                 scale = 4 if expected.isdigit() else 2
                 crop = crop.resize((scale * w, scale * h))
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -556,50 +617,137 @@ class Panel:
         # Match the title glyphs at the two split positions, not the cursor.
         left, top, _, h = self.title
         left += source - origin + 8
-        rect = (left, top, left + 220, top + h)
-        template = self.screen().crop(rect)
+        offset = min(source, target) - source
+        x = left + offset
+        width = 220 + abs(target - source)
+        template = self.screen().crop((left, top, left + 220, top + h))
         if template.convert('L').getextrema()[1] - template.convert('L').getextrema()[0] < 50:
             raise RuntimeError('标题没有可追踪标记')
         hit = []
 
         def screen():
-            image = self.screen()
+            image = self.strip(x, top, width, h)
             for pos in (source, target):
                 delta = pos - source
-                region = image.crop((left + delta, top, left + 220 + delta, top + h))
+                region = image.crop((delta - offset, 0, 220 + delta - offset, h))
                 if not ImageChops.difference(template, region).getbbox():
                     if pos == target and not hit:
                         hit.append(image)
                     return pos
             return -1
 
+        timings = {}
+
         def release():
-            time.sleep(.01)
+            deadline = now() + 1500
+            while not self.has_capture():
+                self.hit(source, middle)
+                if now() >= deadline:
+                    raise RuntimeError('按下后没有捕获鼠标')
+                time.sleep(.002)
+            timings['captured_ns'] = time.monotonic_ns()
             self.mouse(0x200, target, middle, True)
-            time.sleep(.018)
+            timings['move_ns'] = time.monotonic_ns()
+            while not hit:
+                self.hit(target, middle)
+                if now() >= deadline or not self.has_capture():
+                    raise RuntimeError('捕获结束前未观测到目标帧')
+                time.sleep(.004)
             self.mouse(0x202, target, middle)
             return time.monotonic_ns()
 
         self.mouse(0x200, source, middle)
+        time.sleep(.2)
+        self.hit(source, middle)
+        rect = self.locate('调整工作区宽度', 'Resize workspace')
+        if rect[0] + rect[2] // 2 != source or rect[1] + rect[3] // 2 != middle:
+            raise RuntimeError('按下前分隔条位置改变')
         event = capture_drag(screen, lambda: self.mouse(0x201, source, middle, True), release, source, target)
         stamp = next((t for t, pos in event['frames'] if t > event['start'] and pos == target), None)
-        if not stamp or not hit:
+        rect = self.locate('调整工作区宽度', 'Resize workspace')
+        event.update(final_bounds=rect, **timings)
+        if not stamp or not hit or rect[0] + rect[2] // 2 != target:
             save(self.folder / 'drag-failed.json', event)
+            self.screen().save(self.folder / 'drag-failed.png')
             raise RuntimeError('拖拽未到目标位置')
-        self.record('drag', seq, event['start'] / 1e6, stamp / 1e6,
-                    [left + target - source, top, 220, h], hit[0], position=target, **event)
+        self.record('drag', seq, event.pop('start') / 1e6, stamp / 1e6,
+                    [target - source - offset, 0, 220, h], hit[0], position=target,
+                    capture_bounds=[x, top, width, h], **event)
+
+    def has_capture(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class ThreadInfo(ctypes.Structure):
+            _fields_ = [('size', wintypes.DWORD), ('flags', wintypes.DWORD),
+                        ('active', wintypes.HWND), ('focus', wintypes.HWND),
+                        ('capture', wintypes.HWND), ('menu', wintypes.HWND),
+                        ('move', wintypes.HWND), ('caret', wintypes.HWND), ('rect', wintypes.RECT)]
+
+        info = ThreadInfo()
+        info.size = ctypes.sizeof(info)
+        window = self.gui.WindowFromPoint(self.pointer)
+        thread, pid = self.process.GetWindowThreadProcessId(window)
+        if self.gui.GetAncestor(window, 2) != self.hwnd or pid != self.child.pid:
+            raise RuntimeError('命中窗口不属于测试进程')
+        if not ctypes.windll.user32.GetGUIThreadInfo(thread, ctypes.byref(info)):
+            raise ctypes.WinError()
+        capture = info.capture
+        if not capture:
+            return False
+        if (self.process.GetWindowThreadProcessId(capture)[1] != self.child.pid
+                or self.gui.GetAncestor(capture, 2) != self.hwnd
+                or not (capture == window or self.gui.IsChild(window, capture) or self.gui.IsChild(capture, window))):
+            raise RuntimeError('鼠标捕获窗口与测试控件不符')
+        return True
+
+    def strip(self, x, y, width, height):
+        import win32ui
+        from PIL import Image
+        self.check()
+        ox, oy = self.origin
+        if not (0 <= x < x + width <= self.size[0] and 0 <= y < y + height <= self.size[1]):
+            raise RuntimeError('拖拽截图超出客户区')
+        for px, py in ((x, y), (x + width - 1, y + height - 1), (x + width // 2, y + height // 2)):
+            if self.gui.GetAncestor(self.gui.WindowFromPoint((ox + px, oy + py)), 2) != self.hwnd:
+                raise RuntimeError('拖拽标记被遮挡')
+        handle = self.gui.GetDC(0)
+        dc = win32ui.CreateDCFromHandle(handle)
+        surface = dc.CreateCompatibleDC()
+        bmp = win32ui.CreateBitmap()
+        try:
+            bmp.CreateCompatibleBitmap(dc, width, height)
+            previous = surface.SelectObject(bmp)
+            try:
+                surface.BitBlt((0, 0), (width, height), dc, (ox + x, oy + y), 0x00CC0020)
+                image = Image.frombytes('RGB', (width, height), bmp.GetBitmapBits(True), 'raw', 'BGRX')
+            finally:
+                surface.SelectObject(previous)
+        finally:
+            surface.DeleteDC()
+            del dc
+            self.gui.ReleaseDC(0, handle)
+            self.gui.DeleteObject(bmp.GetHandle())
+        self.check()
+        return image
 
     def enter_value(self):
-        for char in '3201':
-            self.hit(*self.gui.ScreenToClient(self.hwnd, self.pointer))
-            self.gui.PostMessage(self.hwnd, 0x102, ord(char), 0)
-        self.hit(*self.gui.ScreenToClient(self.hwnd, self.pointer))
-        self.gui.PostMessage(self.hwnd, 0x100, 13, 0)
-        try:
-            self.check()
-        finally:
-            if self.child.poll() is None and self.process.GetWindowThreadProcessId(self.hwnd)[1] == self.child.pid:
-                self.gui.PostMessage(self.hwnd, 0x101, 13, 0)
+        import win32api
+        time.sleep(.25)
+        for key in [ord(c) for c in '3201'] + [13]:
+            point = self.gui.ScreenToClient(self.hwnd, self.pointer)
+            self.hit(*point)
+            if any(win32api.GetAsyncKeyState(k) < 0 for k in (key, 16, 17, 18, 91, 92)):
+                raise RuntimeError('检测到外部按键')
+            try:
+                win32api.keybd_event(key, 0, 0, 0)
+                self.input_stamp = last_input()
+                self.hit(*point)
+            finally:
+                win32api.keybd_event(key, 0, 2, 0)
+            self.input_stamp = last_input()
+            self.hit(*point)
+            time.sleep(.055)
 
     def sheet(self, rpc, key, instance):
         from workbench_dual import sheet_edit
@@ -886,44 +1034,71 @@ class WebPanel(Panel):
         self.page.keyboard.press('Enter')
 
     def drags(self):
-        from PIL import ImageChops
         for seq in range(1, LOAD['drag'] + 1):
-            x, y, w, h = self.locate('Resize workspace')
-            source, middle = x + w // 2, y + h // 2
-            dx = -48 if seq % 2 else 48
-            left, top, _, height = self.locate('Conversation files')
-            height = min(58, height)
-            before = self.screen().crop((left, top, left + 160, top + height))
+            self.drag_frame(seq)
+
+    def drag_frame(self, seq):
+        from base64 import b64decode
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+        x, y, w, h = self.locate('Resize workspace')
+        source, middle = x + w // 2, y + h // 2
+        dx = -48 if seq % 2 else 48
+        left, top, _, height = self.locate('Conversation files')
+        height = min(58, height)
+        template = self.screen().crop((left, top, left + 160, top + height))
+        session = self.capture_session
+        received = []
+
+        def collect(frame):
+            received.append((time.monotonic_ns(), frame))
+            session.send('Page.screencastFrameAck', {'sessionId': frame['sessionId']})
+
+        session.on('Page.screencastFrame', collect)
+        try:
+            session.send('Page.startScreencast', {'format': 'png', 'everyNthFrame': 1})
             self.page.mouse.move(source, middle)
-            start = time.monotonic_ns()
+            self.page.wait_for_timeout(220)
+            before = clock_pair()
             self.page.mouse.down()
-            self.page.mouse.move(source + dx, middle)
-            self.page.mouse.up()
+            try:
+                self.page.mouse.move(source + dx, middle)
+            finally:
+                self.page.mouse.up()
             release = time.monotonic_ns()
-            captures = []
-            frames = []
-            while not frames or now() < start / 1e6 + 1200:
-                capture = time.monotonic_ns()
-                image = self.screen()
-                stamp = time.monotonic_ns()
-                captures.append([capture, stamp])
-                pos = -1
-                for delta in (0, dx):
-                    region = image.crop((left + delta, top, left + delta + 160, top + height))
-                    if not ImageChops.difference(before, region).getbbox():
-                        pos = source + delta
-                        break
-                frames.append([stamp, pos])
-                if pos == source + dx:
-                    self.record('drag', seq, start / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
-                                position=pos, source=source, target=source + dx, frames=frames,
-                                release_ns=release, captures_ns=captures)
+            self.page.wait_for_timeout(450)
+        finally:
+            session.send('Page.stopScreencast')
+            session.remove_listener('Page.screencastFrame', collect)
+        after = clock_pair()
+        evidence = {'seq': seq, 'clock_pairs': [before, after], 'release_ns': release,
+                    'metadata': [[arrival, frame['metadata']] for arrival, frame in received]}
+        save(self.folder / f'drag-clock-{seq}.json', evidence)
+        frames = []
+        for arrival, frame in received:
+            stamp = compositor_stamp(before, after, frame['metadata'].get('timestamp'), arrival)
+            if stamp is None:
+                continue
+            if frames and stamp <= frames[-1][0]:
+                raise ValueError('合成帧时钟未递增')
+            image = Image.open(BytesIO(b64decode(frame['data']))).convert('RGB')
+            pos = -1
+            for delta in (0, dx):
+                region = image.crop((left + delta, top, left + delta + 160, top + height))
+                if not ImageChops.difference(template, region).getbbox():
+                    pos = source + delta
                     break
-            else:
-                save(self.folder / 'drag-failed.json', {'start': start, 'release': release, 'frames': frames,
-                                                         'seq': seq, 'source': source, 'target': source + dx})
-                image.save(self.folder / 'drag-failed.png')
-                raise RuntimeError('Web 拖拽未到目标位置')
+            frames.append([stamp, pos])
+            if pos == source + dx:
+                self.record('drag', seq, before[2] / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
+                            position=pos, source=source, target=source + dx, frames=frames,
+                            release_ns=release, clock_pairs=[before, after], received_ns=arrival,
+                            compositor_timestamp=frame['metadata']['timestamp'], first_frame_upper_bound=True)
+                return
+            image.save(self.folder / f'drag-{seq}-prior-{len(frames)}.png', compress_level=1)
+        save(self.folder / 'drag-failed.json', evidence | {'frames': frames})
+        raise RuntimeError('未观测到目标位置的有效合成帧，门槛不可判定')
 
     def resources(self):
         import win32api
@@ -1083,7 +1258,7 @@ def windows(source, out, run, fresh):
         if not (web / 'index.html').is_file():
             raise ValueError('Web 打包产物缺失')
         run['web_package'] = {str(file.relative_to(web)): digest(file) for file in web.rglob('*') if file.is_file()}
-        run['conditions'].update(connection='https-loopback-paired', cold_interval_s=22, groups=['cold+warm', 'drag', 'sheet'])
+        run['conditions'].update(connection='https-loopback-paired', cold_interval_s=22, groups=['cold+warm', 'drag', 'sheet'], drag_capture='cdp-screencast-png')
     else:
         server, host, identity = release(source, out, run['revision'], fresh)
         runtime = windows_runtime(identity)
@@ -1092,6 +1267,7 @@ def windows(source, out, run, fresh):
         ctypes.windll.user32.SetProcessDPIAware()
         import pywinauto
         run['conditions'].update(connection='desktop-ipc-only', automation=pywinauto.__version__,
+                                 groups=['cold+warm', 'drag', 'sheet'], drag_capture='desktop-title-strip',
                                  screen=[ctypes.windll.user32.GetSystemMetrics(i) for i in (0, 1)])
     run['core_build'] = read((sibling if web else out) / 'core-build.json')
     run['conditions']['core_options'] = core_options(run['core_build'], run['revision'])
@@ -1140,7 +1316,7 @@ def session(server, host, identity, web, folder, run, counting=False):
                 rpc('workbench.create', {'document': {'key': key, 'revision': '0', 'body': body},
                                              'request_id': str(uuid.uuid4()), 'session_instance': instance})
                 launch = None
-                groups = ['cold'] * LOAD['cold'] + (['drag', 'sheet'] if web else [])
+                groups = ['cold'] * LOAD['cold'] + ['drag', 'sheet']
                 for seq, group in enumerate(groups, 1):
                     # Pairing and WebSocket upgrades share the ten-per-minute auth window.
                     if web and launch is not None:
@@ -1163,8 +1339,9 @@ def session(server, host, identity, web, folder, run, counting=False):
                                 panel.drags()
                             else:
                                 panel.sheet(rpc, key, instance)
-                                start, end = [run[k]['websocket'] for k in ('burst_start', 'burst_end')]
-                                run['workbench_get'] = web_reads(start, end)
+                                if web:
+                                    start, end = [run[k]['websocket'] for k in ('burst_start', 'burst_end')]
+                                    run['workbench_get'] = web_reads(start, end)
                             run[group + '_finished'] = panel.resources()
                             continue
                         panel.expand('cold', seq)
@@ -1184,12 +1361,6 @@ def session(server, host, identity, web, folder, run, counting=False):
                             time.sleep(1)
                         panel.check()
                         run['hidden_end'] = panel.resources()
-                        if not web:
-                            panel.click(panel.locate('打开会话文件', '展开工作区'))
-                            panel.locate('关闭会话文件')
-                            time.sleep(.3)
-                            panel.drags()
-                            panel.sheet(rpc, key, instance)
                         run['finished'] = panel.resources()
         finally:
             try:

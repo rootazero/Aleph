@@ -335,3 +335,63 @@ class AdaptiveTests(unittest.TestCase):
                       valid | {'original_sha256': 'a'*63}, valid | {'presence_sha256': 'a'*64}]:
             with self.assertRaises(ValueError):
                 windows_runtime({'runtime': value})
+
+    def test_screencast_uses_compositor_time_and_rejects_drift_or_stale_frames(self):
+        from adaptive import compositor_stamp
+        before = [1_000_000_000, 6_000_000_000, 1_000_002_000]
+        after = [1_300_000_000, 6_300_000_000, 1_300_002_000]
+        self.assertEqual(compositor_stamp(before, after, 6.080, 1_190_000_000), 1_080_001_000)
+        self.assertIsNone(compositor_stamp(before, after, 5.990, 1_090_000_000))
+        for bad in (None, float('nan'), 6.25):
+            with self.assertRaises(ValueError):
+                compositor_stamp(before, after, bad, 1_190_000_000)
+        with self.assertRaises(ValueError):
+            compositor_stamp(before, [1_300_000_000, 6_305_000_000, 1_300_002_000], 6.08, 1_190_000_000)
+
+    def test_drag_threshold_requires_observation_on_right_side_of_deadline(self):
+        from adaptive import drag_resolution
+        for lower, upper, verdict in [(70, 135, 'indeterminate'), (0, 195, 'indeterminate'),
+                                     (115, 180, 'failed'), (12, 79, 'passed')]:
+            rows = [{'scenario': 'drag', 'start_ms': 0, 'visible_ms': upper, 'source': 10,
+                     'frames': [[lower*1000000, 10], [upper*1000000, 90]]}]
+            self.assertEqual(drag_resolution(rows)['product_threshold'], verdict)
+
+    def test_screencast_summary_cannot_accept_unbound_or_altered_timestamp(self):
+        row = {'seq': 1, 'scenario': 'drag', 'correct': True, 'source': 10, 'target': 20,
+               'start_ms': 1000, 'visible_ms': 1080, 'position': 20, 'frames': [[1080000000, 20]],
+               'clock_pairs': [[10**9, 6*10**9, 10**9], [2*10**9, 7*10**9, 2*10**9]],
+               'compositor_timestamp': 6.08, 'received_ns': 1190000000}
+        self.assertTrue(summarize_run([row], 1)['passed'])
+        for replacement in ({'compositor_timestamp': 6.09}, {'received_ns': 1050000000}, {'clock_pairs': []}):
+            self.assertFalse(summarize_run([row | replacement], 1)['passed'])
+
+    def test_native_drag_moves_only_after_capture_and_releases_on_visible_target(self):
+        from unittest.mock import Mock, call
+
+        from adaptive import Panel
+        from PIL import Image
+        panel = Panel.__new__(Panel)
+        panel.title = [100, 0, 220, 20]
+        panel.hit = Mock()
+        panel.locate = Mock(side_effect=[[99, 10, 2, 10], [51, 10, 2, 10]])
+        image = Image.new('RGB', (400, 20), 'white')
+        image.putpixel((125, 5), (0, 0, 0))
+        panel.screen = Mock(return_value=image)
+        panel.has_capture = Mock(side_effect=[False, True] + [True] * 500)
+        panel.mouse = Mock()
+        panel.record = Mock()
+
+        def strip(x, y, width, height):
+            moved = call(0x200, 52, 15, True) in panel.mouse.call_args_list
+            return image.crop((x + 48 * moved, y, x + width + 48 * moved, y + height))
+
+        panel.strip = strip
+        panel.drag(1, 100, 52, 15, 100)
+        self.assertEqual(panel.mouse.call_args_list, [call(0x200, 100, 15), call(0x201, 100, 15, True),
+                                                      call(0x200, 52, 15, True), call(0x202, 52, 15)])
+        fields = panel.record.call_args.kwargs
+        self.assertLessEqual(fields['captured_ns'], fields['move_ns'])
+        self.assertEqual(fields['final_bounds'], [51, 10, 2, 10])
+        self.assertEqual(fields['frames'][0][1], 100)
+        self.assertEqual(fields['frames'][-1][1], 52)
+        self.assertNotIn('start', fields)
