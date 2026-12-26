@@ -129,7 +129,7 @@ Android [录像](../../../.superpowers/verification/phase4/android/final/demo.mp
 
 ### macOS 起点与候选内嵌字节校验
 
-在当前工作树执行 `source target/qa/env.sh` 后运行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle "$Q/start/bundle.js" --shell "$Q/start/aleph-nsh-shell"`，退出码 0，输出摘要 `5362120d159d24e167dba67156c5c6ae5db7040e10e53314f4ed9f4fee8ecbe6`，与本报告引用的起点摘要一致，起点内嵌 Panel 字节匹配的本地归档见 `.superpowers/verification/phase4/macos/verify-bundle-start.log`。将两个路径中的 `start` 换成 `sidebar2` 复查候选，退出码 0，摘要 `b4b378ef0f12123518097c8b146ca268993393f0adc7eea4ed0c7e4c566482f7`。见 `macos/verify-bundle-candidate.log` 和同名 `.exit` 文件。以上命令在清理构建目录前执行。
+在当前工作树执行 `source target/qa/env.sh` 后运行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle "$Q/start/bundle.js" --shell "$Q/start/aleph-nsh-shell"`，起点未单独归档退出码，输出摘要 `5362120d159d24e167dba67156c5c6ae5db7040e10e53314f4ed9f4fee8ecbe6`，与本报告引用的起点摘要一致，起点内嵌 Panel 字节匹配的本地归档见 `.superpowers/verification/phase4/macos/verify-bundle-start.log`。将两个路径中的 `start` 换成 `sidebar2` 复查候选，退出码 0，摘要 `b4b378ef0f12123518097c8b146ca268993393f0adc7eea4ed0c7e4c566482f7`。见 `macos/verify-bundle-candidate.log` 和同名 `.exit` 文件。以上命令在清理构建目录前执行。
 
 ### Linux 与 Windows 标题栏下缘和空白正文取样
 
@@ -145,5 +145,5 @@ Android [录像](../../../.superpowers/verification/phase4/android/final/demo.mp
 ### 结论与未决项
 
 - 正文底色：Windows 候选空白正文为纯白 [255, 255, 255]、起点为 [252, 252, 255]，Linux 两者同为 [254, 254, 255]。Linux 与 Windows 由此获得与 macOS 同类的正文底色像素对照，但只能证明底色取值，不能证明“窗口”底层确为宿主窗口背景。
-- 淡出：Windows 候选在 y=31 出现横跨 x=694–983 的连续差异带，起点同行为分离片段、连续带自 y=32 才开始；Linux 标题栏下缘各行的内容像素计数与起点逐行相同。两端数据都不足以判定 `mask-image` 淡出是否实际生效，该项仍按未验证保留。
+- 淡出：Windows 标题栏下缘的中位颜色发生变化。Linux 的 y=29 和 y=31 两行内容像素计数分别从 20 变为 22、从 63 变为 64。两端数据都不足以判定 `mask-image` 淡出是否实际生效，该项仍按未验证保留。
 - Android 两档下缘折射仍未达标。
