@@ -1,5 +1,7 @@
 # Harness 验证
 
+[固定成本实测](RESULTS-2026-12-26-fixed-cost.md)给出文件持久化、上下文构建、启动、冷暖回放及双通道复验结果。
+
 [2026 年 12 月 26 日的回放与双通道验收](RESULTS-2026-12-26.md)包含会话写入消融、独立复测和当前限制。审批测试支持 macOS 系统默认临时目录及工作树目录。工作区父路径可含别名，目标文件必须存在、不能是符号链接，回执路径必须与规范路径完全一致。
 
 矩阵结束后运行 `python3 -B qa/harness/matrix_details.py <矩阵目录>/rows.jsonl --baseline baseline --candidate candidate`。多版本数据可显式选择 `historical` 或 `current`。按 `cold`、`warm` 查看 `aggregate`、`scenarios` 及以批号为键的 `batches`。预热与停测仍须另查 `warmup.jsonl` 和 `summary.json`。Core 全量日志用 `python3 -B scripts/check_core_regressions.py core <日志> --platform macOS` 复核。
@@ -70,6 +72,17 @@
 `--cases all` 只含直接回答、读写、失败恢复、长历史、多轮、子代理、取消和撤权。历史版缺少自写摘要接口，`self_summary` 单独配对。按种子轮换版本，每批每版每场景冷跑 5 次，另起服务预热 3 次再暖跑 30 次。冷跑计入启动耗时，暖跑复用服务。冷跑未清空系统页缓存。
 
 `progress_only`、`stale_approval`、`duplicate_side_effect` 是检验判据的负例，单独诊断，绝不计入成功率分母。需要时在上述暂存目录清理前单独运行 `python3 -B qa/harness/replay.py --server "$D/baseline/aleph-server" --version baseline --cases progress_only --mode cold --repeats 1 --out "$V/progress_only" --rows "$V/progress_only/rows.jsonl"`，换用其他负例时同步更换输出路径。单版回放直接传程序路径，矩阵用重复的 `--server ROLE=PATH` 选择版本。
+
+### 冷启动端点发现诊断
+
+在上面的私有暂存目录回收前，用与矩阵相同的 `--server` 路径执行以下命令。输出目录必须是新目录。
+
+```sh
+python3 -B qa/harness/fixed_cost.py --server "$D/baseline/aleph-server" \
+  --case direct_answer --pairs 20 --out "$V/discovery"
+```
+
+每对交替先后顺序，分别开启和关闭父进程计时。检查 `discovery.jsonl` 中的 `status` 和配对号。计时开启时，`status_ns` 统计所有状态查询，`between_queries_ns` 统计查询间隔。两者都可能和 Core 初始化重叠。假设同一进程从未就绪变为就绪后保持可用，发现滞后的上界为最后一次阴性查询开始至成功查询结束的时间。首次查询成功时这个上界记为 `null`。这些数据只用于解释回放耗时，不计作产品收益。
 
 ### 核查失败和配对评分
 
