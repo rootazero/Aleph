@@ -525,6 +525,7 @@ pub(in crate::session) fn project(event: SessionEvent) -> PublicFact {
         } if crate::context::compact::is_summary_text(&content) => {
             message(turn_id, "summary", &content, Vec::new())
         }
+        ScratchpadReconcile { .. } => boundary("scratchpad_reconcile"),
         SystemMessage { .. } => boundary("system"),
         SessionWoken { .. } => boundary("wake"),
         RunStarted { run_id, .. } => PublicFact::Run {
