@@ -389,15 +389,23 @@ async fn desktop_wakeups(
     let mut keys = Vec::new();
     let mut task_id = None;
     for (index, batch) in [false, true, true, false].into_iter().enumerate() {
-        let create =
-            serde_json::from_value(json!({"message":"start", "independent_chat":true})).unwrap();
-        let key = runs
-            .admit_chat(&create, &SessionKey::main("main"))
-            .await
-            .unwrap()
-            .unwrap()
-            .session()
-            .clone();
+        // A first-send admission is only a draft. Switching needs a published chat binding.
+        let created = alephcore::gateway::handlers::session::handle_create_db(
+            alephcore::gateway::protocol::JsonRpcRequest::with_id(
+                "session.create",
+                Some(json!({"independent_chat":true})),
+                json!(index),
+            ),
+            sessions.clone(),
+            Some(runs.clone()),
+        )
+        .await;
+        let key = created
+            .result
+            .as_ref()
+            .and_then(|result| result["session_key"].as_str())
+            .and_then(SessionKey::from_key_string)
+            .unwrap_or_else(|| panic!("desktop chat not created: {created:?}"));
         let switch = |agent: &str, revision: u64| aleph_protocol::chat_handoff::SwitchAgent {
             session_key: key.to_key_string(),
             agent_id: agent.to_owned(),
