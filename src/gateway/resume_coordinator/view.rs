@@ -312,7 +312,7 @@ async fn snapshot(
     {
         return None;
     }
-    let reason = match (coordinator, reduction) {
+    let reason = match (coordinator, reduction.as_ref()) {
         (_, None) => Some(HoldReason::Incomplete),
         (Some(c), _) if c.is_running(&id) => {
             if agent_allowed {
