@@ -1,5 +1,6 @@
 import { type Translator, messageSignal } from "../../i18n";
 import { catalogMemory, readCatalog, type CatalogRead } from "./CatalogView";
+import { covers } from "./workspaceReads";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, Text, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
@@ -163,6 +164,11 @@ export function createWorkbench(ctx: Context) {
   const contextAvailable = () => ctx.fullTranscript() && available("files");
   const selectedTab = (view: ViewId): WorkspaceTab =>
     view === "files" && contextSelected() && ctx.fullTranscript() ? "context" : view;
+  // A background editor with a failed capture stays mounted behind the hidden pane.
+  const mountedView = () => {
+    const view = current();
+    return view && selectedTab(view);
+  };
   const visible = () => {
     const view = visibleViewer(current(), views(), !ctx.hidden() && !ctx.fullscreen() && !ctx.team() && sdk.chatForeground());
     return view && selectedTab(view);
@@ -217,13 +223,22 @@ export function createWorkbench(ctx: Context) {
     contextSelected.set(false);
     if (wasOpen && sdk.active() && sdk.chatForeground() && !ctx.hidden() && !ctx.team() && !ctx.fullscreen()) ctx.focusComposer();
   }
-  function hide(dismiss = false) {
-    if (!dismiss) save();
+  function release(dismiss = false) {
     if (scope) dispatch({ type: dismiss ? "dismiss" : "directory", scope });
     clear();
   }
-  function reset() {
-    hide();
+  function hide(after?: () => void, discard = false) {
+    if (!save(next => hide(after, next), discard)) return;
+    release();
+    after?.();
+  }
+  function reset(after?: () => void, discard = false) {
+    if (!save(next => reset(after, next), discard)) return;
+    clearContext();
+    after?.();
+  }
+  function clearContext() {
+    release();
     contextSelected.set(false);
     remembered.clear();
     last = opener = null;
@@ -234,7 +249,7 @@ export function createWorkbench(ctx: Context) {
     if (continuity?.workspace) continuity.workspace.open = false;
     restoring = undefined;
     const origin = opener;
-    hide(true);
+    release(true);
     const version = revision;
     frame = requestAnimationFrame(() => {
       if (!sdk.active() || !sdk.chatForeground() || version !== revision || ctx.fullscreen() || ctx.team() || ctx.hidden()) return;
@@ -273,7 +288,9 @@ export function createWorkbench(ctx: Context) {
   function invalidateOffers() {
     if (scope) dispatch({ type: "invalidate_offers", scope });
   }
-  const opening = new Map<string, { scope: Scope; request: number }>();
+  type Opening = { scope: Scope; changed?: { revision?: string } };
+  const opening = new Map<string, Opening>();
+  const openingId = (key: ResourceKey) => JSON.stringify([key.kind, key.id]);
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
     restore?: SheetMemory["workspace"], seq?: number, discard = false) {
     const origin = scope;
@@ -290,16 +307,28 @@ export function createWorkbench(ctx: Context) {
       pendingLeave.set(null);
       restoring = undefined;
     }
-    if (key.kind === "surface") opening.set(key.id, { scope: origin, request: begin.request });
+    const slot: Opening = { scope: origin };
+    const id = openingId(key);
+    if (key.kind === "surface" || key.kind === "sheet" || key.kind === "document") opening.set(id, slot);
     let data: Read | null = null;
     let status = "denied";
     try {
       data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
+      // Coalesce notifications into the existing owner. Never mount the stale first read.
+      while (slot.changed && data?.sheet && data.sheet.current() && scope === origin && opening.get(id) === slot) {
+        const expected = slot.changed.revision;
+        slot.changed = undefined;
+        if (covers(data.sheet.document()?.revision, expected)) break;
+        await data.sheet.recover(false, true);
+        const doc = data.sheet.document();
+        if (!doc && data.sheet.status() === "unknown") throw new Error("Cannot read sheet");
+        data = doc ? { sheet: data.sheet, revision: doc.revision } : null;
+      }
       if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
-    if (key.kind === "surface" && opening.get(key.id)?.request === begin.request) opening.delete(key.id);
+    if (opening.get(id) === slot) opening.delete(id);
     if (!sdk.active() || scope !== origin || !available(view)) return;
     if (restore && restoring !== restore) return;
     const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance;
@@ -341,6 +370,15 @@ export function createWorkbench(ctx: Context) {
       }
     }
     if (result.effect !== "show" || !data) return;
+    const sheet = data.sheet;
+    sheet?.onInvalidated(() => {
+      if (!scope || loaded()?.sheet !== sheet) return;
+      if (dispatch({ type: "revoke_resource", scope, key }).effect !== "close") return;
+      remembered.delete(view);
+      forget();
+      closeUnavailable();
+      error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
+    });
     if (restore?.pinned) pin(true);
     if (continuity) continuity.workspace = identity ? { key, view: result.resource.view, instance: identity, pinned: pinned(), open: true } : undefined;
     if (run !== undefined && resource()?.key.kind === key.kind && resource()?.key.id === key.id) {
@@ -404,7 +442,7 @@ export function createWorkbench(ctx: Context) {
       if (signature === prior) return;
       prior = signature;
       untracked(() => {
-        save();
+        const saved = save();
         if (!connected || !workspace.length || (room && room.sessionKey !== session)) {
           if (scope) dispatch({ type: connected ? "revoke" : "invalidate", scope });
           if (connected) forget();
@@ -421,7 +459,7 @@ export function createWorkbench(ctx: Context) {
             scope.connection !== next.connection || scope.subject !== next.subject || scope.endpoint !== next.endpoint)) {
           continuity = undefined;
           restoring = undefined;
-          reset();
+          clearContext();
           suspended = null;
         }
         scope = { ...next, generation: ++generation };
@@ -441,23 +479,29 @@ export function createWorkbench(ctx: Context) {
         }
         if (foreground && restoring) {
           void resolve(restoring.key, restoring.view, undefined, undefined, restoring);
-        } else if (!foreground && current()) { suspended = current(); hide(); }
+        } else if (!foreground && current() && saved) { suspended = current(); release(); }
         else if (foreground && suspended) { const id = suspended; suspended = null; select(selectedTab(id)); }
       });
     });
     cleanup(() => { save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
-  function hasResource(key: ResourceKey) {
+  function handleChange(key: ResourceKey, run: string, revision?: string) {
+    const slot = opening.get(openingId(key));
+    if (slot && slot.scope === scope && slot.scope.session === key.session) {
+      if (key.kind !== "surface" && !covers(slot.changed?.revision, revision)) slot.changed = { revision };
+      return;
+    }
     const active = resource()?.key;
-    return (active?.session === key.session && active.kind === key.kind && active.id === key.id) ||
-      (key.kind === "surface" && opening.get(key.id)?.scope === scope);
+    if (active?.session === key.session && active.kind === key.kind && active.id === key.id) return;
+    offerResource(key, run);
   }
   function catalog() {
     const data = loaded()?.catalog, active = resource();
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, hasResource, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+  return { focusOnOpen, catalog, handleChange, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+    clearContext, saveBeforeSwitch: save, mountedView,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },
@@ -492,7 +536,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     ...(controller.contextAvailable() ? [{ key: "context" as const, label: props.t("chat.panel.context") }] : []),
   ];
   const mounted = () => {
-    const view = controller.visible();
+    const view = controller.mountedView();
     return view ? [{ view, instance: controller.instance() }] : [];
   };
   const notices = () => <View class="shrink-0">

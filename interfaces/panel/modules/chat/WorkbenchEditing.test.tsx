@@ -171,8 +171,12 @@ const declaration = {
 for (const { width, resume, replace } of [
   { width: 1300, resume: undefined, replace: false },
   ...[true, false].map(replace => ({ width: 540, resume: undefined, replace })),
-  ...["submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume, replace: false })),
-]) test(resume ? `native sheet submits restored B1 then A1 via ${resume}` : `native sheet from chat at ${width}${replace ? " after replacement" : ""}`, async () => {
+  ...["mounted replacement", "manual early", "manual late", "restore early", "restore late",
+    "submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume, replace: false })),
+]) test(!resume ? `native sheet from chat at ${width}${replace ? " after replacement" : ""}`
+  : resume === "mounted replacement" ? "native sheet retires the focused cell when its instance changes"
+  : /^(manual|restore) /.test(resume) ? `native sheet coalesces same-key notifications during ${resume}`
+  : `native sheet submits restored B1 then A1 via ${resume}`, async () => {
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
   let revision = 1;
@@ -180,6 +184,7 @@ for (const { width, resume, replace } of [
   const writes: string[] = [];
   const bases: string[] = [];
   let instance = "one";
+  const racing = resume?.startsWith("manual") || resume?.startsWith("restore");
   let denied = false;
   let checking: Promise<void> | undefined;
   let reads = 0;
@@ -196,7 +201,7 @@ for (const { width, resume, replace } of [
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
-          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: racing ? "run" : null });
           case "workbench.list": return ok({ session_instance: instance, keys: doc ? [doc.key] : [] });
           case "workbench.create":
             if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
@@ -261,12 +266,42 @@ for (const { width, resume, replace } of [
   await app.press("New sheet");
   await app.waitFor("label:A 1");
   const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
+  const changed = () => app.host.send("aleph.event", { topic: "workbench.changed", data: {
+    session_key: "s", kind: "sheet", id: doc!.key.id, revision: doc!.revision, run_id: "run",
+  } });
+  function advance() {
+    doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: "fresh" } } } };
+  }
+  if (resume === "mounted replacement") {
+    await app.press("Pin");
+    await app.type("label:A 1", "private");
+    instance = "recreated";
+    advance();
+    await changed();
+    await app.waitUntil(() => !app.shows("label:A 1") || app.shows("Saved v2"));
+    expect(app.shows("label:A 1")).toBe(false);
+    expect(app.shows("Unpin")).toBe(false);
+    expect(attempted).toBe(0);
+    await app.press("label:Open workspace");
+    await app.press(doc!.key.id);
+    await app.waitFor("label:A 1");
+    expect(app.shows("Unpin")).toBe(false);
+    await app.type("label:B 1", "new");
+    expect(app.value("label:A 1")).toBe("fresh");
+    expect(attempted).toBe(0);
+    return;
+  }
   async function reconnect() {
     const before = reads;
     let release!: () => void;
     checking = new Promise<void>(resolve => { release = resolve; });
-    await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
-    await app.host.send("aleph.connection", connected);
+    if (resume?.startsWith("manual")) {
+      await app.press("All sheets");
+      await app.press(doc!.key.id);
+    } else {
+      await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+      await app.host.send("aleph.connection", connected);
+    }
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Sheet ready"));
     if (!app.shows("Sheet ready")) {
       if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
@@ -276,6 +311,23 @@ for (const { width, resume, replace } of [
     }
     await app.waitUntil(() => reads > before);
     expect(app.shows("label:A 1")).toBe(false);
+    if (racing) {
+      advance();
+      let releaseOther!: () => void;
+      checking = resume?.endsWith("early") ? undefined : new Promise<void>(resolve => { releaseOther = resolve; });
+      await changed();
+      const concurrent = reads - before;
+      checking = undefined;
+      release();
+      releaseOther?.();
+      expect(concurrent).toBe(1);
+      await app.waitFor("Saved v2");
+      expect(reads - before).toBe(2);
+      expect(app.value("label:A 1")).toBe("fresh");
+      expect(attempted).toBe(0);
+      expect(app.shows("Cannot open this resource")).toBe(false);
+      return;
+    }
     checking = undefined;
     release();
     if (denied || instance === "recreated") {
@@ -287,6 +339,7 @@ for (const { width, resume, replace } of [
     }
     await app.waitFor("label:A 1");
   }
+  if (racing) { await reconnect(); return; }
   if (width === 1300) {
     await app.press("Pin");
     await app.type("label:A 1", "unsaved");

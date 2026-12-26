@@ -165,3 +165,33 @@ test("failed capture close can discard without saving old content", async () => 
   expect(app.value("label:Draft")).toBe("");
   expect(app.shows("Reads 0 writes 0")).toBe(true);
 });
+
+for (const action of ["Hide", "Reset"]) test(`failed capture ${action} can be cancelled before leaving`, async () => {
+  const app = await failedCapture(action);
+  expect(app.shows("Transitions 0")).toBe(true);
+  await app.press("Cancel");
+  expect(app.shows("Editor A")).toBe(true);
+  expect(app.value("label:Draft")).toBe("private");
+  expect(app.shows("Selected shape")).toBe(true);
+  expect(app.shows("Transitions 0")).toBe(true);
+  await app.press(action);
+  await app.press("Repair capture");
+  await app.press("Save");
+  await app.waitUntil(() => !app.shows("Editor A"));
+  expect(app.shows("Transitions 1")).toBe(true);
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  expect(app.value("label:Draft")).toBe("private");
+  expect(app.shows("Reads 0 writes 0")).toBe(true);
+});
+
+test("failed capture background suspension keeps the editor until foreground returns", async () => {
+  const app = await failedCapture();
+  await app.press("Cancel");
+  await app.press("Background");
+  await app.waitUntil(() => !app.shows("Editor A"));
+  await app.press("Foreground");
+  await app.waitFor("Editor A");
+  expect(app.value("label:Draft")).toBe("private");
+  expect(app.shows("Selected shape")).toBe(true);
+});

@@ -228,6 +228,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const document = signal<Document | null>(null);
   const editable = signal(false);
   let instance: string | undefined;
+  let invalidated: (() => void) | undefined;
   const status = signal<"loading" | "saved" | "unsaved" | "saving" | "unknown" | "conflict" | "denied" | "rejected">("loading");
   const undo = signal<Change[]>([]);
   const redo = signal<Change[]>([]);
@@ -380,7 +381,15 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     const next = await readSheet(sdk, key, "editor");
     if (!current()) return;
     const revision = next.document.revision;
+    const previous = instance;
     instance = typeof next.session_instance === "string" && next.session_instance.trim() ? next.session_instance : undefined;
+    if (previous && previous !== instance) {
+      // A mounted input may still have a local value. Retire its owner before blur can submit it.
+      memory.owner = undefined;
+      clearLocal(); editable.set(false); document.set(null); status.set("denied");
+      invalidated?.();
+      return;
+    }
     if (!instance) {
       document.set(null); editable.set(false); status.set("unknown");
       return;
@@ -520,6 +529,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
   return { key, document, selected, blocked, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
+    onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);

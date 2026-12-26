@@ -7,6 +7,8 @@ import { createWorkbench, Workbench } from "./Workbench";
 function Fixture() {
   const { t } = createPanelI18n(locale);
   const enabled = signal(true);
+  const foreground = signal(true);
+  const transitions = signal(0);
   const reads = signal(0);
   const writes = signal(0);
   let release: (() => void) | undefined;
@@ -19,7 +21,7 @@ function Fixture() {
     return { canvas: { id, revision: 1 } };
   }
   const sdk = {
-    active: () => true, chatForeground: () => true, generation: 1, workspaceGeneration: () => 1,
+    active: () => true, chatForeground: foreground, generation: 1, workspaceGeneration: () => 1,
     connection: () => ({ endpoint: "ipc", subject: "owner", state: "connected" }),
     workspaceViews: () => enabled() ? [{ id: "canvas", status: "enabled", documentKind: "canvas", accepts: ["canvas"] }] : [],
     invoke, invokeOnConnection: invoke,
@@ -32,8 +34,13 @@ function Fixture() {
   const open = (id: string) => controller.openResource({ session: "s", kind: "canvas", id });
   const main = <View class="flex-1">
     <PanelAction label="Open A" onPress={() => open("A")} />
+    <PanelAction label="Background" onPress={() => foreground.set(false)} />
+    <PanelAction label="Foreground" onPress={() => foreground.set(true)} />
+    <PanelAction label="Hide" onPress={() => { controller.hide(() => transitions.update(n => n + 1)); }} />
+    <PanelAction label="Reset" onPress={() => { controller.reset(() => transitions.update(n => n + 1)); }} />
     <PanelAction label="Revoke" onPress={() => enabled.set(false)} />
     <PanelAction label="Finish read" onPress={() => release?.()} />
+    <Text>{`Transitions ${transitions()}`}</Text>
     <Text>{`Reads ${reads()} writes ${writes()}`}</Text>
   </View>;
   function Editor() {

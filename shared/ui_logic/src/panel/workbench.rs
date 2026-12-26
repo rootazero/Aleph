@@ -154,6 +154,10 @@ pub enum WorkspaceEvent {
     Invalidate {
         scope: Scope,
     },
+    RevokeResource {
+        scope: Scope,
+        key: ResourceKey,
+    },
     Revoke {
         scope: Scope,
     },
@@ -236,6 +240,7 @@ struct Saved {
     revision: u64,
     viewport: Option<Viewport>,
     offered: Option<(String, u64)>,
+    offer_order: u64,
 }
 struct Pending {
     id: u64,
@@ -300,6 +305,7 @@ impl WorkbenchModel {
             | Follow { scope }
             | Dismiss { scope }
             | Invalidate { scope }
+            | RevokeResource { scope, .. }
             | Revoke { scope } => {
                 if self.scope.as_ref() != Some(scope)
                     || (self.disconnected && !matches!(event, Revoke { .. }))
@@ -410,6 +416,17 @@ impl WorkbenchModel {
                 }
                 self.directory = view;
                 view.map_or(Close, |view| ShowDirectory { view })
+            }
+            RevokeResource { ref key, .. } => {
+                if !self.active.as_ref().is_some_and(|r| r.key == *key) {
+                    return keep();
+                }
+                self.saved.remove(&scope.local(key));
+                self.manual.take_if(|p| p.key == *key);
+                self.automatic.remove(key);
+                self.proposals.retain(|r| r.key != *key);
+                self.active = None;
+                Close
             }
             Revoke { .. } | Invalidate { .. } | Dismiss { .. } => {
                 self.manual = None;
@@ -651,8 +668,12 @@ impl WorkbenchModel {
                     || protected
                     || request < self.last_shown)
             {
+                entry.offer_order = request;
                 self.proposals.retain(|r| r.key != *key);
-                self.proposals.push(resource.clone());
+                let index = self
+                    .proposals
+                    .partition_point(|r| self.saved[&scope.local(&r.key)].offer_order < request);
+                self.proposals.insert(index, resource.clone());
                 return Hint { resource };
             }
             if self.following_run.is_some() || !same {
@@ -854,6 +875,29 @@ mod tests {
             }),
             Close
         );
+    }
+
+    #[test]
+    fn workspace_proposals_keep_request_order_after_reverse_completion() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b, c) = (key(&s, "a"), key(&s, "b"), key(&s, "c"));
+        read(&mut m, &s, &a, true, 1);
+        m.reduce(Pin {
+            scope: s.clone(),
+            value: true,
+        });
+        let earlier = begin(&mut m, &s, &b, true);
+        let latest = begin(&mut m, &s, &c, true);
+        for (k, request) in [(&c, latest), (&b, earlier)] {
+            assert!(matches!(
+                m.reduce(reply(&s, k, request, 1, Activity::default())),
+                Hint { .. }
+            ));
+        }
+        assert_eq!(m.proposals().last().unwrap().key, c);
+        assert_eq!(m.proposals().len() - 1, 1);
     }
 
     #[test]

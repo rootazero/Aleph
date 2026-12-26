@@ -281,12 +281,13 @@ export function Chat(props: {
     button: workspaceButtonRef, close: closeWorkspace, toggle: toggleWorkspace, hide: hideWorkspace,
     reset: resetWorkspace, select: selectWorkspace } = workbench;
   const setFullscreen = (key: string | null) => {
-    if (key) {
-      showContext.set(false);
-      hideWorkspace();
-    }
-    fullscreen.set(key);
-    props.setReaderMode(key !== null);
+    const apply = () => {
+      if (key) showContext.set(false);
+      fullscreen.set(key);
+      props.setReaderMode(key !== null);
+    };
+    if (key) hideWorkspace(apply);
+    else apply();
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
@@ -854,7 +855,7 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       showContext.set(false);
-      resetWorkspace();
+      workbench.clearContext();
       thoughtTarget.set(null);
       setFullscreen(null);
     });
@@ -1269,8 +1270,12 @@ export function Chat(props: {
   const canChangeConversation = () => !composing && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
     { name = null, preparedHistory, restoreDraft, fresh }: { name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean } = {},
-  ) => {
-    if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
+    discard = false,
+  ): boolean => {
+    if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey())) return false;
+    if (!force && !workbench.saveBeforeSwitch(next => switchConversation(key, false,
+      { name, preparedHistory, restoreDraft, fresh }, next), discard)) return false;
+    if (!sdk.rememberChat(key)) return false;
     ++conversationEpoch;
     exporting.set(null);
     submittingFollowUp = false;
@@ -1298,7 +1303,7 @@ export function Chat(props: {
     const restored = key === null ? retained?.firstTurn : sessionDraft;
     if (key !== null) desktopDrafts.delete(key);
     composing = false;
-    resetWorkspace();
+    workbench.clearContext();
     invalidateHistory();
     ++titleRequest;
     firstMode = null;
@@ -2461,12 +2466,12 @@ export function Chat(props: {
   };
   const requestedTask = signal<{ id: string; runId: string } | undefined>(undefined);
   const openTeam = (selected: TeamConversation, task?: { id: string; runId: string }) => {
-    requestedTask.set(task);
-    exporting.set(null);
-    resetWorkspace();
-    thoughtTarget.set(null);
-    team.set(selected);
-    hideWorkspace();
+    resetWorkspace(() => {
+      requestedTask.set(task);
+      exporting.set(null);
+      thoughtTarget.set(null);
+      team.set(selected);
+    });
   };
   const canCreateTeam = () => canChangeConversation() && (!desktopHost || sessionKey() === null ||
     (historyReady() && !historyFailed() && !recovering() && sessionAgent() !== null &&
@@ -2488,10 +2493,8 @@ export function Chat(props: {
     selected: sessionKey, localRun,
     disabled: () => !canChangeConversation(),
     select: (key, name) => {
-      if (key === sessionKey() || switchConversation(key, false, { name })) {
-        team.set(null);
-        hideWorkspace();
-      }
+      if (key === sessionKey()) hideWorkspace(() => team.set(null));
+      else if (switchConversation(key, false, { name })) team.set(null);
     },
     deleted: (key) => {
       desktopDrafts.delete(key);
@@ -2504,9 +2507,10 @@ export function Chat(props: {
   const startConversation = () => {
     if (!canChangeConversation()) return;
     if (desktopHost ? switchConversation(null, false, { fresh: true }) : !needsNewDraft() || switchConversation(null)) {
-      team.set(null);
-      resetWorkspace();
-      focusComposer();
+      resetWorkspace(() => {
+        team.set(null);
+        focusComposer();
+      });
     }
   };
   effect(() => {
@@ -3132,11 +3136,11 @@ export function Chat(props: {
   effect(() => {
     if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sessionKey()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
-      const event = data as { session_key: string; run_id?: string; kind: string; id: string };
+      const event = data as { session_key: string; run_id?: string; kind: string; id: string; revision?: string };
       if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
           !event.run_id || event.run_id !== activeRun() || !event.id) return;
       const key = { session: event.session_key, kind: event.kind, id: event.id } as const;
-      if (!workbench.hasResource(key)) workbench.offerResource(key, event.run_id);
+      workbench.handleChange(key, event.run_id, event.revision);
     });
   });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
@@ -3265,7 +3269,7 @@ export function Chat(props: {
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {
               const session = sessionKey();
-              if (session && sdk.active()) thoughtTarget.set({ session, run });
+              if (session && sdk.active()) hideWorkspace(() => thoughtTarget.set({ session, run }));
             }}
             retryLastPrompt={retryLastPrompt}
             scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
