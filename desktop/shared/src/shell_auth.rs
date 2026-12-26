@@ -8,10 +8,13 @@ mod identity_tests;
 pub mod install;
 mod proof;
 mod protected_use;
+mod ssh;
 pub use github::{GitHubGrantReadback, GitHubReadback, PendingGitHubReadback, ReleasedGitHubLogin};
 pub use proof::{
     verify_account, Artifact, InstallPlan, InstallPrivileges, InstalledInventory, PackageTrust,
 };
+#[cfg(windows)]
+pub use protected_use::fixed::{FixedKeyApproval, FixedKeyConsumer};
 pub use protected_use::{
     ProtectedKeyAuthentication, ProtectedKeyReadback, ReleasedProtectedOperation,
     WaitingProtectedOperation,
@@ -118,6 +121,10 @@ impl TargetLabel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeRequest {
     Install(Box<InstallPlan>),
+    SshConnect {
+        host: TargetLabel,
+        account: TargetLabel,
+    },
     GitHubLogin {
         host: TargetLabel,
         account: TargetLabel,
@@ -128,6 +135,13 @@ pub enum NativeRequest {
     Unlock {
         purpose: TargetLabel,
     },
+}
+
+impl NativeRequest {
+    /// These workers may report an explicit refusal before creating a release.
+    pub fn can_refuse_before_release(&self) -> bool {
+        matches!(self, Self::Install(_) | Self::Unlock { .. })
+    }
 }
 
 /// Only an authenticated desktop source can offer a concrete target.
@@ -141,6 +155,7 @@ pub struct NativeTarget {
 pub enum NativeProof {
     Installed(proof::VerifiedInstall),
     Account(github::VerifiedAccount),
+    Connected(ssh::VerifiedConnection),
     Unlocked(protected_use::VerifiedKeyUse),
 }
 
@@ -150,6 +165,7 @@ impl NativeProof {
         match self {
             Self::Installed(installation) => installation.current(),
             Self::Account(account) => account.is_current(),
+            Self::Connected(connection) => connection.current(),
             Self::Unlocked(key) => key.is_current(),
         }
     }
@@ -241,6 +257,9 @@ impl NativeTarget {
                 )
                 .ok()?;
             }
+            NativeRequest::SshConnect { host, account } => {
+                write!(text, "Check SSH connectivity for {} on {} once using the system agent. No remote command or forwarding.", account.as_str(), host.as_str()).ok()?;
+            }
             NativeRequest::Unlock { purpose } => {
                 write!(
                     text,
@@ -264,7 +283,7 @@ impl NativeTarget {
                 let verified = match value {
                     NativeProof::Account(account) => account.matches(self, false),
                     NativeProof::Installed(_) => self.verifies(value),
-                    NativeProof::Unlocked(_) => false,
+                    NativeProof::Connected(_) | NativeProof::Unlocked(_) => false,
                 };
                 Break(if verified {
                     NativeStatus::Verified
@@ -293,6 +312,9 @@ impl NativeTarget {
                     && *profile_digest != [0; 32]
                     && proof::distinct_scopes(scopes.iter().map(TargetLabel::as_str), 32).is_some()
             }
+            NativeRequest::SshConnect { host, account } => {
+                ssh::valid(host.as_str(), account.as_str())
+            }
             NativeRequest::Unlock { .. } => true,
         }
     }
@@ -305,6 +327,9 @@ impl NativeTarget {
                 }
                 (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
                     account.matches(self, true)
+                }
+                (NativeRequest::SshConnect { .. }, NativeProof::Connected(connection)) => {
+                    connection.matches(self)
                 }
                 (NativeRequest::Unlock { .. }, NativeProof::Unlocked(key_use)) => {
                     key_use.matches(self)
@@ -362,9 +387,19 @@ pub struct NativeRelease {
     rendezvous: Arc<Rendezvous>,
     attempted: bool,
     protection: Option<protected_use::Protection>,
+    refusal: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl NativeRelease {
+    /// Only an authenticated refusal can cross retirement. This cannot authorize a release.
+    pub fn take_refusal(&mut self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.refusal.take()
+    }
+    fn refusal_sender(&mut self) -> tokio::sync::oneshot::Sender<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.refusal = Some(receiver);
+        sender
+    }
     pub fn is_waiting(&self) -> bool {
         self.protection.as_ref().is_none_or(protected_use::Protection::current)
             && self.rendezvous.state.try_lock().is_ok_and(|state| {
@@ -470,6 +505,7 @@ pub fn native_rendezvous() -> (NativeRelease, WaitingNativeExecutor) {
             rendezvous: Arc::clone(&rendezvous),
             attempted: false,
             protection: None,
+            refusal: None,
         },
         WaitingNativeExecutor(rendezvous),
     )

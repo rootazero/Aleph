@@ -36,7 +36,7 @@ def verify_signature(key, raw, encoded):
         )
 
 
-def peer_digests(stream, platform, shell_version=None):
+def peer_digests(stream, platform, shell_version=None, *, guided=False):
     """Identify IPC executables and optional Shell peers without extracting them."""
     windows = platform == "windows-x86_64"
     prefix = "Aleph.app/Contents/MacOS/" if platform == "macos-aarch64" else "Aleph/"
@@ -50,6 +50,18 @@ def peer_digests(stream, platform, shell_version=None):
             peers[provider + "AlephBridge"] = "helper"
         elif platform == "linux-x86_64":
             peers["Aleph/aleph-shell-identity"] = "helper"
+    if guided:
+        if not shell_version or platform not in ("linux-x86_64", "windows-x86_64"):
+            raise ValueError("unsupported guided package")
+        peers[prefix + "aleph-install-helper" + suffix] = "installer"
+        if windows:
+            peers[prefix + "Git-64-bit.exe"] = "payload"
+            peers[prefix + "gh.exe"] = "github"
+            peers[prefix + "ssh_known_hosts"] = "hosts"
+        else:
+            peers[prefix + "aleph-release-info-package"] = "payload"
+            peers[prefix + "aleph-shell-identity.service"] = "service"
+            peers[prefix + "ai.aleph.ShellIdentity1.conf"] = "policy"
     found = {}
     with zipfile.ZipFile(stream) if windows else tarfile.open(fileobj=stream, mode="r|gz") as archive:
         for member in archive.infolist() if windows else archive:

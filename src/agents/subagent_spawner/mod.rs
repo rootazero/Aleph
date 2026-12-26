@@ -847,10 +847,14 @@ pub(crate) async fn spawn_with_provider(
             )),
             None => base.parent_tools.clone(),
         };
-        let scoped_tools: Arc<dyn ToolService> = Arc::new(AllowlistToolService::new(
-            parent_tools_with_scope,
-            agent_def_arc.clone(),
-        ));
+        let mut scoped_tools =
+            AllowlistToolService::new(parent_tools_with_scope, agent_def_arc.clone());
+        if archive.is_some() {
+            scoped_tools = scoped_tools
+                .with_guided_child(child_id.to_key_string(), turn.to_string())
+                .await;
+        }
+        let scoped_tools: Arc<dyn ToolService> = Arc::new(scoped_tools);
 
         // B15 — the spawn path used to hand `AgentDef.max_iterations` straight
         // to `HarnessDeps`, where `None` means *unbounded* (deps.rs). The

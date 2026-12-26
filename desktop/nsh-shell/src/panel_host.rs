@@ -71,6 +71,7 @@ const FUNCTIONS: &[&str] = &[
     "aleph.connect",
     "aleph.disconnect",
     "aleph.connection",
+    "aleph.shellEnrollment",
     VOICE_AVAILABILITY,
     artifact_save::BINDING_METHOD,
     layout_storage::READ,
@@ -668,6 +669,17 @@ impl Shared {
             layout_storage::READ | layout_storage::WRITE => {
                 layout_storage::dispatch(&self.runtime, call)
             }
+            "aleph.shellEnrollment" => {
+                if call.data().is_null()
+                    && self.target.uses_desktop_ipc()
+                    && !self.link().closed
+                    && crate::shell_operator::request_enrollment()
+                {
+                    call.resolve(json!({"opened":true}));
+                } else {
+                    call.reject("Local enrollment unavailable");
+                }
+            }
             "aleph.connection" => {
                 let state = self.connection();
                 call.resolve(state);
@@ -742,6 +754,7 @@ impl Shared {
         }
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
+            state["shell_enrollment"] = json!(true);
             if link
                 .client
                 .as_ref()

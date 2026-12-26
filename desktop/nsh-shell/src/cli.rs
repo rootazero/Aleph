@@ -11,7 +11,13 @@ use crate::{autostart, ipc_status};
 use std::io::Write;
 use std::process::ExitCode;
 
-const HELP: &str = "Usage: aleph-nsh-shell [--connect <origin> | --autostart-status | --desktop-ipc-status <socket>]\n\nLaunches Aleph. The packaged native Local shell can start or reuse Core over Desktop IPC on macOS and Linux.\n--connect opens an existing Gateway for this launch. Use HTTPS for a remote origin. The override is not saved.\n--autostart-status reads the current app login item without changing it.\n--desktop-ipc-status reads health over Desktop IPC from an already-running Gateway without opening the Panel. It does not start, stop or reconfigure a service.";
+const HELP: &str = "Usage: aleph-nsh-shell [--gateway-http | --connect <origin> | --autostart-status | --desktop-ipc-status <socket>]\n\nLaunches Aleph. The packaged native Local shell can start or reuse Core over Desktop IPC on macOS and Linux.\n--gateway-http starts the local HTTP Gateway with private enrollment instead of Desktop IPC (embedded TSX builds only).\n--connect opens an existing Gateway for this launch. Use HTTPS for a remote origin. The override is not saved.\n--autostart-status reads the current app login item without changing it.\n--desktop-ipc-status reads health over Desktop IPC from an already-running Gateway without opening the Panel. It does not start, stop or reconfigure a service.";
+
+static HTTP_GATEWAY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+pub(crate) fn http_gateway() -> bool {
+    HTTP_GATEWAY.get().is_some()
+}
 
 pub fn run() -> ExitCode {
     let Ok(args) = std::env::args_os()
@@ -68,7 +74,19 @@ pub fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let panel_mode = std::env::var_os("ALEPH_SHELL_PANEL");
-    let (settings, rejected_address) = if args.is_empty()
+    let (settings, rejected_address) = if args.as_slice() == ["--gateway-http"]
+        && cfg!(all(feature = "embedded-core", feature = "tsx-panel"))
+        && endpoint.is_none()
+        && nonce.is_none()
+        && std::env::var_os("ALEPH_SHELL_PANEL_IPC").is_none()
+    {
+        let _ = HTTP_GATEWAY.set(());
+        (
+            shell_host::HostSettings::for_target(aleph_client::ConnectionTarget::Local, None)
+                .expect("local Gateway uses loopback HTTP"),
+            None,
+        )
+    } else if args.is_empty()
         && endpoint.is_none()
         && nonce.is_none()
         && cfg!(feature = "tsx-panel")

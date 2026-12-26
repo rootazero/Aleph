@@ -49,6 +49,10 @@ pub(crate) enum Interaction {
         package: String,
         version: String,
     },
+    SshConnect {
+        host: String,
+        account: String,
+    },
     Login {
         account: String,
     },
@@ -315,6 +319,10 @@ impl Interaction {
             (3, None, Some("github_login")) if args["host"] == "github.com" => Ok(Self::Login {
                 account: identifier(&args["account"])?,
             }),
+            (3, None, Some("ssh_connect")) => Ok(Self::SshConnect {
+                host: identifier(&args["host"])?,
+                account: identifier(&args["account"])?,
+            }),
             (2, None, Some("unlock")) => Ok(Self::Unlock {
                 purpose: identifier(&args["purpose"])?,
             }),
@@ -457,6 +465,7 @@ mod tests {
             json!({"process_action":"write_stdin", "process_id":1, "prompt_id":prompt, "answer":{"choice":"first"}}),
             json!({"process_action":"close_stdin", "process_id":1}),
             json!({"native_action":"install", "package":"jq", "source":"system", "version":"1.7.1"}),
+            json!({"native_action":"ssh_connect", "account":"fixture", "host":"127.0.0.1"}),
             json!({"native_action":"github_login", "account":"alice", "host":"github.com"}),
             json!({"native_action":"unlock", "purpose":"git-read"}),
         ] {
@@ -484,6 +493,7 @@ mod tests {
         for value in [
             json!({"process_action":"write_stdin", "process_id":1, "answer":"yes"}),
             json!({"process_action":"close_stdin", "process_id":0}),
+            json!({"native_action":"ssh_connect", "account":"fixture", "host":"127.0.0.1", "command":"extra"}),
             json!({"native_action":"github_login", "account":"alice", "host":"github.com.attacker.invalid"}),
             json!({"native_action":"install", "package":"--script", "source":"system", "version":"1"}),
             json!({"native_action":"unlock", "purpose":"../file"}),

@@ -654,6 +654,116 @@ class ReleaseInstallVerification(unittest.TestCase):
 @unittest.skipUnless(shutil.which("nsh") and openssl_pkeyutl_supports_rawin(),
                      "requires NSH and OpenSSL pkeyutl with -rawin for fixture signature verification")
 class ReleaseManifestSelection(unittest.TestCase):
+    def test_guided_linux_deployment_is_pinned_and_present_in_final_archive(self):
+        from scripts.guided_release import stage_linux, verify_members
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = root / "Aleph"
+            app.mkdir()
+            broker = root / "identity.tar"
+            with tarfile.open(broker, "w") as archive:
+                for name, data in (("aleph-shell-identity", b"broker"),
+                                   ("aleph-shell-identity.service", b"[Service]\nExecStart=/opt/Aleph/aleph-shell-identity\n"),
+                                   ("ai.aleph.ShellIdentity1.conf", b"dbus policy")):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
+            with self.assertRaises(ValueError):
+                stage_linux(broker, "0" * 64, app)
+            self.assertFalse(list(app.iterdir()))
+            digest = hashlib.sha256(broker.read_bytes()).hexdigest()
+            stage_linux(broker, digest, app)
+            self.assertEqual((app / "aleph-shell-identity").read_bytes(), b"broker")
+            for name in ("Aleph", "aleph-server", "aleph-install-helper", "aleph-release-info-package",
+                         f"aleph-providers/computer-use/{VERSION}/aleph-computer-use-provider"):
+                member = app / name
+                member.parent.mkdir(parents=True, exist_ok=True)
+                member.write_bytes(name.encode())
+            final = root / "linux.tar.gz"
+            with tarfile.open(final, "w:gz") as archive:
+                archive.add(app, "Aleph")
+            verify_members(final, "linux", VERSION, app)
+            (app / "aleph-shell-identity.service").unlink()
+            with tarfile.open(final, "w:gz") as archive:
+                archive.add(app, "Aleph")
+            with self.assertRaises(ValueError):
+                verify_members(final, "linux", VERSION, app)
+
+    def test_guided_windows_inputs_are_pinned_before_build(self):
+        from scripts.guided_release import stage_windows
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pins = dict(ALEPH_GIT_SIGNER_THUMBPRINT="a" * 40, ALEPH_GIT_VERSION="2.47.1.windows.1",
+                        ALEPH_GIT_EXE_SHA256="b" * 64, ALEPH_GITHUB_ACCOUNT="alice",
+                        ALEPH_GITHUB_CLIENT_ID="0123456789", ALEPH_SSH_ACCOUNT="tester",
+                        ALEPH_SSH_HOST="host.example", ALEPH_SSH_CLIENT_SHA256="c" * 64)
+            record = "host.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "a" * 43
+            for name, pin, data in (("Git-64-bit.exe", "GIT_INSTALLER", b"git"),
+                                    ("gh.exe", "GITHUB_GH", b"gh"),
+                                    ("ssh_known_hosts", "SSH_KNOWN_HOST", (record + "\r\n").encode())):
+                (root / name).write_bytes(data)
+                pins["ALEPH_" + pin + "_SHA256"] = hashlib.sha256(data).hexdigest()
+            for key in pins:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    stage_windows(root, root / "stage", pins | {key: ""})
+            for key, bad in (("SSH_HOST", "other.example"), ("GIT_INSTALLER_SHA256", "1" * 64),
+                             ("GITHUB_GH_SHA256", "2" * 64), ("SSH_KNOWN_HOST_SHA256", "3" * 64),
+                             ("GITHUB_ACCOUNT", "a--b"), ("GIT_VERSION", "1\nFLAG=x")):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    stage_windows(root, root / "stage", pins | {"ALEPH_" + key: bad})
+            embedded = stage_windows(root, root / "stage", pins)
+            self.assertEqual(embedded["ALEPH_SSH_KNOWN_HOST"], record)
+            self.assertEqual(set(p.name for p in (root / "stage").iterdir()),
+                             {"Git-64-bit.exe", "gh.exe", "ssh_known_hosts"})
+
+    def test_guided_windows_installer_must_preserve_every_required_member(self):
+        from scripts.guided_release import verify_windows_installation
+
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "app"
+            installed = Path(temp) / "installed"
+            for name in ("Aleph.exe", "aleph-server.exe", "aleph-install-helper.exe", "Git-64-bit.exe",
+                         "gh.exe", "ssh_known_hosts",
+                         f"aleph-providers/computer-use/{VERSION}/aleph-computer-use-provider.exe"):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_bytes(name.encode())
+            shutil.copytree(source, installed)
+            verify_windows_installation(installed, source, VERSION)
+            (installed / "gh.exe").write_bytes(b"replacement")
+            with self.assertRaises(ValueError):
+                verify_windows_installation(installed, source, VERSION)
+
+    def test_guided_windows_archive_matches_all_staged_files(self):
+        from scripts.guided_release import verify_members
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            final = root / "windows.zip"
+            staged = root / "guided-signed"
+            staged.mkdir()
+            release = root / "release"
+            release.mkdir()
+            binaries = ("aleph-install-helper.exe", "Git-64-bit.exe", "gh.exe", "ssh_known_hosts")
+            peers = ("Aleph.exe", "aleph-server.exe",
+                     f"aleph-providers/computer-use/{VERSION}/aleph-computer-use-provider.exe")
+            for name in binaries:
+                (staged / name).write_bytes(name.encode())
+            for name in peers:
+                (release / Path(name).name).write_bytes(name.encode())
+            for replaced in (None, *binaries, *peers, "example"):
+                with zipfile.ZipFile(final, "w") as archive:
+                    for name in (*binaries, *peers):
+                        if replaced == "example" and name == "Git-64-bit.exe":
+                            name = "aleph-release-info-package.exe"
+                        archive.writestr("Aleph/" + name, b"changed" if name == replaced else name.encode())
+                if replaced:
+                    with self.assertRaises(ValueError):
+                        verify_members(final, "windows", VERSION, staged, release / "Aleph.exe")
+                else:
+                    verify_members(final, "windows", VERSION, staged, release / "Aleph.exe")
+
     def test_member_proof_needs_one_regular_copy_of_each_peer(self):
         from scripts.verify_nsh_release import peer_digests
 

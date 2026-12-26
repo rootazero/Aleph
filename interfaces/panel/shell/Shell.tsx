@@ -195,6 +195,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
+  const approvalSession = signal<string | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   function createEmbeddingRecovery(): EmbeddingDraftRecovery {
@@ -291,6 +292,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
+    approvalSession.set(null);
     observationPositions.clear();
     researchDrafts.clear();
     teamCommands.clear();
@@ -609,6 +611,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             intents.set(key, intent);
           }
         } else intents.set(key, intent);
+        if (key === CHAT && typeof intent.session_key === "string") approvalSession.set(intent.session_key);
       }
       batch(() => {
         if (key === "aleph:projects" && current.layout.active === key && intent?.worktree_id) {
@@ -651,6 +654,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
+      approvalSession.set(sessionKey);
       if (sessionKey === null) intents.delete("aleph:chat");
       else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
         intents.set("aleph:chat", { session_key: sessionKey });
@@ -1229,7 +1233,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     }
     const activeGeneration = generation();
     const sdk = createSdk("shell:alerts", activeGeneration, access);
-    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk), sdk });
+    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk, () =>
+      view()?.layout.active === CHAT && horizontalSizeClass() === "compact" ? approvalSession() : undefined), sdk });
     return () => sdk.dispose();
   });
 

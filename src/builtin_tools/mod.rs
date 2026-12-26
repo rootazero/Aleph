@@ -128,6 +128,8 @@ pub mod session_complete;
 pub mod session_search;
 pub mod sessions;
 pub(crate) mod shell_access;
+#[cfg(windows)]
+pub use shell_access::fixed_key_consumers;
 pub mod skill_install;
 pub mod skill_manage;
 pub mod skill_reader;

@@ -68,7 +68,13 @@ class ApprovalTests(unittest.TestCase):
             real, alias, other = root / "actual", root / "aliasx", root / "other"
             real.mkdir()
             other.mkdir()
-            alias.symlink_to(real, target_is_directory=True)
+            try:
+                alias.symlink_to(real, target_is_directory=True)
+            except OSError as error:
+                if getattr(error, "winerror", None) != 1314:
+                    raise
+                # Exercise canonicalization even without Windows symlink privileges.
+                alias = other / ".." / real.name
             name = "probe.txt"
             for directory in (real, other):
                 (directory / name).write_bytes(approvals.CONTENT.encode())
@@ -84,9 +90,15 @@ class ApprovalTests(unittest.TestCase):
             (real / name).unlink()
             self.assertFalse(matches(alias / name, real / name))
             self.assertFalse(matches(root / "gone" / name, real / name))
-            (real / name).symlink_to(other / name)
-            self.assertFalse(matches(alias / name, real / name))
-            self.assertFalse(matches(alias / name, other / name))
+            with self.subTest(target="file symlink"):
+                try:
+                    (real / name).symlink_to(other / name)
+                except OSError as error:
+                    if getattr(error, "winerror", None) != 1314:
+                        raise
+                    self.skipTest("Windows requires symlink creation privileges")
+                self.assertFalse(matches(alias / name, real / name))
+                self.assertFalse(matches(alias / name, other / name))
 
     def test_single_disk_file_does_not_hide_duplicate_or_skipped_receipts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -136,7 +148,7 @@ class ApprovalTests(unittest.TestCase):
 
                 def approve(*args):
                     path = root / state["approval_name"]
-                    path.write_text(approvals.CONTENT)
+                    path.write_bytes(approvals.CONTENT.encode())
                     receipt = dict(success=True, path=str(path.resolve()), bytes_written=path.stat().st_size)
                     state["approval_results"] = [dict(tool_use_id=approvals.FIRST, content=json.dumps(receipt))]
                     return {"ok": True}

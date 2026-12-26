@@ -1,8 +1,10 @@
 import { type Translator } from "../../i18n";
-import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, host, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
-import type { PanelSdk } from "../../shell/sdk";
+import { AuthorizationCard, readGuided, type GuidedAction, type GuidedApproval, type Limits } from "./AuthorizationCard";
+import { DelegationSettings } from "./DelegationSettings";
+import { approvalSnapshot, type PanelSdk } from "../../shell/sdk";
 
 const DECISIONS = {
   "allow-once": (t: Translator) => t("approval.panel.allow_once"),
@@ -35,8 +37,9 @@ const NATIVE_STATES = {
 const NATIVE_OPERATIONS = { install: (t: Translator) => t("approval.panel.install_package"), github_login: (t: Translator) => t("approval.panel.sign_in_to_github"), unlock: (t: Translator) => t("approval.panel.unlock_credential_use") };
 const NATIVE_ORIGINS = { paired_panel: (t: Translator) => t("approval.panel.paired_panel"), channel: (t: Translator) => t("approval.panel.channel"), local_desktop: (t: Translator) => t("approval.panel.local_desktop") };
 type NativeStatus = keyof typeof NATIVE_STATES;
-type NativeAction = "retry" | "cancel";
-type NativeApproval = {
+type NativeAction = "retry" | "cancel" | GuidedAction;
+type NativeApproval = LegacyApproval | GuidedApproval;
+type LegacyApproval = {
   id: string;
   session_key: string;
   host: string;
@@ -56,12 +59,15 @@ function hasLabel<T extends object>(labels: T, value: unknown): value is keyof T
 
 export function readNativeApprovals(records: unknown, session: string | null | undefined): NativeApproval[] {
   if (session === null || !Array.isArray(records)) return [];
-  return records.flatMap((card: unknown) => {
+  return records.flatMap((card: unknown): NativeApproval[] => {
     if (card === null || typeof card !== "object") return [];
     const { id, session_key, host, operation, source, scope, origin, status, requester, target, impact } = card as Record<string, unknown>;
     if (typeof id !== "string" || id.length === 0
-      || typeof session_key !== "string" || (session !== undefined && session_key !== session)
-      || typeof host !== "string" || typeof source !== "string" || typeof scope !== "string"
+      || typeof session_key !== "string" || (session !== undefined && session_key !== session)) return [];
+    if ("revision" in card || "actions" in card || status === "Unknown" || status === "AwaitingConsent") {
+      return readGuided(card as Record<string, unknown>, id, session_key);
+    }
+    if (typeof host !== "string" || typeof source !== "string" || typeof scope !== "string"
       || !hasLabel(NATIVE_STATES, status) || !hasLabel(NATIVE_OPERATIONS, operation)
       || !hasLabel(NATIVE_ORIGINS, origin)) return [];
 
@@ -80,18 +86,24 @@ export function nativeApprovalActions(status: NativeStatus): NativeAction[] {
   return status === "awaiting_consent" ? ["cancel"] : [];
 }
 
-export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string | null) {
+export function availableActions(view: NativeApproval): readonly NativeAction[] {
+  if (!("revision" in view)) return nativeApprovalActions(view.status);
+  return Number.isSafeInteger(view.revision) && view.revision >= 0 ? view.actions : [];
+}
+
+export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string | null | undefined) {
   const entries = signal<Entry[]>([]);
   const nativeEntries = signal<NativeApproval[]>([]);
   const retryKeys = new Map<string, { payload: string; key: string }>();
   const now = signal(Date.now());
-  let nativeAvailable = false;
-  let fetching = false;
-  let pollTicks = 0;
-  const clock = setInterval(() => {
-    now.set(Date.now());
-    if (++pollTicks % 3 === 0 && nativeAvailable && !fetching && writing() === null) void refresh();
-  }, 1000);
+  const guidance = signal<string | null>(null);
+  const grantsRevision = signal(0);
+  const verified = signal(new Map<string, number>());
+  const isVerified = (card: GuidedApproval) => verified().get(card.id) === card.revision;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let delay = 3000;
+  let pendingUntil = 0;
+  const clock = setInterval(() => now.set(Date.now()), 1000);
   const loaded = signal(false);
   const failed = signal(false);
   const writing = signal<string | null>(null);
@@ -106,12 +118,12 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     const session = sessionKey?.();
     const ticket = ++request;
     if (session === null || !current(session)) return;
-    fetching = true;
+    clearTimeout(timer);
     try {
-      const result = await sdk.invoke("exec.approvals.pending") as {
+      const result = await approvalSnapshot(sdk) as {
         pending?: { record: Approval; remaining_ms: number }[];
         native?: unknown;
-        native_available?: boolean;
+        guided_version?: unknown; guided?: unknown; guidance?: unknown;
       } | null;
       if (!current(session) || ticket !== request) return;
       if (!Array.isArray(result?.pending)) throw new Error("Missing pending approvals");
@@ -122,18 +134,32 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
           ? null : record.expires_at_ms ?? Date.now() + Math.max(0, remaining_ms);
         return [{ ...record, deadline_ms }];
       }));
-      nativeAvailable = result.native_available === true;
-      nativeEntries.set(readNativeApprovals(result.native, session));
+      const guided = result.guided_version === 1;
+      guidance.set(guided && typeof result.guidance === "string" ? result.guidance : null);
+      const cards = readNativeApprovals(result.native, session).filter(card => !("revision" in card));
+      if (guided) cards.push(...readNativeApprovals(result.guided, session).filter(card => "revision" in card));
+      pendingUntil = Math.max(0, ...entries().map(entry => entry.deadline_ms ?? Infinity), ...cards.map(card =>
+        "revision" in card ? card.deadline_ms ?? 0 : ["needs_operator", "awaiting_consent", "verifying"].includes(card.status) ? Infinity : 0));
+      nativeEntries.set(cards);
+      const currentChecks = new Map<string, number>();
+      for (const card of cards) {
+        if (card.status === "Unknown" && isVerified(card)) currentChecks.set(card.id, card.revision);
+      }
+      verified.set(currentChecks);
       loaded.set(true);
       failed.set(false);
     } catch {
       if (current(session) && ticket === request) {
         entries.set([]);
         nativeEntries.set([]);
+        guidance.set(null);
         failed.set(true);
       }
     } finally {
-      if (ticket === request) fetching = false;
+      if (current(session) && ticket === request && sdk.connection().live_events !== true &&
+        pendingUntil > Date.now()) {
+        timer = setTimeout(() => { delay = Math.min(30000, delay * 2); void refresh(); }, delay);
+      } else if (ticket === request) delay = 3000;
     }
   }
 
@@ -182,18 +208,35 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     }
   }
 
-  async function controlNative(approval: NativeApproval, action: NativeAction) {
+  async function controlNative(approval: NativeApproval, action: NativeAction, limits?: Limits, device?: string) {
     const session = sessionKey?.();
     const selection = generation;
     const stillSelected = () => selection === generation && current(session);
     if (writing() || !stillSelected() || !nativeEntries().includes(approval)
-      || !nativeApprovalActions(approval.status).includes(action)) return;
+      || !availableActions(approval).includes(action)) return;
+    if ("revision" in approval && (isVerified(approval) || (approval.deadline_ms !== null && approval.deadline_ms <= Date.now()))) return;
     writing.set(approval.id);
     try {
-      const result = await sdk.invoke("exec.native.control", {
-        id: approval.id, action, idempotency_key: newIdempotencyKey(),
-      }) as { ok?: boolean } | null;
-      if (result?.ok !== true) throw new Error("Native control rejected");
+      if ("revision" in approval) {
+        const base = { guided_version: 1, id: approval.id, revision: approval.revision };
+        const result = await (action === "delegate"
+          ? sdk.invoke("exec.native.delegations.create", { ...base, ...limits })
+          : sdk.invoke("exec.native.control", { ...base, action, ...(device ? { device } : {}) })) as { id?: string; revision?: number; ok?: boolean; status?: string };
+        if (!stillSelected()) return;
+        if (action === "verify") {
+          if (result.revision !== approval.revision || !["Verified", "Unknown"].includes(result.status ?? "")) throw new Error("Invalid verification");
+          if (result.status === "Verified") verified.set(new Map(verified()).set(approval.id, approval.revision));
+        } else if (result.revision !== approval.revision + 1 || (action === "delegate" ? !result.id : result.ok !== true)) {
+          throw new Error("Invalid decision");
+        } else if (action === "delegate") {
+          grantsRevision.set(grantsRevision() + 1);
+        }
+      } else {
+        const result = await sdk.invoke("exec.native.control", {
+          id: approval.id, action, idempotency_key: newIdempotencyKey(),
+        }) as { ok?: boolean } | null;
+        if (result?.ok !== true) throw new Error("Native control rejected");
+      }
       if (stillSelected()) await refresh();
     } catch {
       if (stillSelected()) {
@@ -203,59 +246,122 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     } finally {
       if (stillSelected()) writing.set(null);
     }
+    return stillSelected();
   }
 
   effect(() => {
-    sessionKey?.();
-    untracked(() => {
-      ++generation;
+    const session = sessionKey?.();
+    return untracked(() => {
+      const selection = ++generation;
+      ++request;
+      retryKeys.clear();
       entries.set([]);
       nativeEntries.set([]);
-      nativeAvailable = false;
-      fetching = false;
+      guidance.set(null);
+      verified.set(new Map());
+      delay = 3000;
+      pendingUntil = 0;
       loaded.set(false);
       failed.set(false);
       writing.set(null);
       confirming.set(null);
       denial.set(null);
+      if (session === null) return;
       void refresh();
+      const stopApprovals = sdk.on("approval.", ({ data }) => {
+        const key = (data as { session_key?: string } | null)?.session_key;
+        if (selection === generation && (!key || session === undefined || key === session)) void refresh();
+      });
+      const stopNative = sdk.on("exec.native.changed", ({ topic, data }) => {
+        const change = data as { session_key?: string; id?: string; revision?: number | null } | null;
+        if (selection !== generation || topic !== "exec.native.changed" || !change?.id
+          || (session !== undefined && change.session_key !== session)) return;
+        const previous = nativeEntries().find(card => card.id === change.id && "revision" in card);
+        if (previous && "revision" in previous && typeof change.revision === "number" && change.revision <= previous.revision) return;
+        nativeEntries.set(nativeEntries().filter(card => card !== previous));
+        void refresh();
+      });
+      const stopConnection = sdk.on("connection.", ({ topic }) => {
+        if (selection === generation && (topic === "connection.warning" || topic === "connection.stale")) void refresh();
+      });
+      return () => { clearTimeout(timer); stopApprovals(); stopNative(); stopConnection(); };
     });
-  });
-  const stopApprovals = sdk.on("approval.", ({ data }) => {
-    const session = (data as { session_key?: string } | null)?.session_key;
-    if (!session || !sessionKey || session === sessionKey()) void refresh();
-  });
-  const stopConnection = sdk.on("connection.", ({ topic }) => {
-    if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
   cleanup(() => {
     disposed = true;
     clearInterval(clock);
+    clearTimeout(timer);
     retryKeys.clear();
-    stopApprovals();
-    stopConnection();
   });
-  const pendingCount = () => entries().length + nativeEntries().filter((entry) => nativeApprovalActions(entry.status).length > 0).length;
-  return { entries, nativeEntries, pendingCount, loaded, failed, writing, confirming, denial, refresh, options,
+  const pendingCount = () => entries().length + nativeEntries().filter(entry =>
+    availableActions(entry).length > 0 && (!("revision" in entry) || (!isVerified(entry)
+      && (entry.deadline_ms === null || entry.deadline_ms > now())))).length;
+  return { entries, nativeEntries, pendingCount, sdk, guidance, isVerified, grantsRevision, now, loaded, failed, writing, confirming, denial, refresh, options,
     resolve, controlNative, remainingSeconds, expired, showEmpty: !sessionKey };
 }
 
-export function ExecutionApprovalList(props: { t: Translator; state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean }) {
+export function ExecutionApprovalList(props: { t: Translator; state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean; returnFocus?: () => void }) {
   const { entries, nativeEntries, loaded, failed, writing, confirming, denial, refresh, options, resolve,
     controlNative, remainingSeconds, expired, showEmpty } = props.state;
+  const { guidance, isVerified, now } = props.state;
+  const overview = () => props.showEmpty ?? showEmpty;
+  const localEnrollment = () => props.state.sdk.connection().shell_enrollment === true;
+  const enrolling = () => (overview() && localEnrollment() && guidance() === "unavailable") || guidance() === "connect_device" || guidance() === "select_device" ||
+    nativeEntries().some(card => card.status === "SelectDevice" && card.devices?.some(item => !item.enrolled));
+  const opening = signal(false);
+  const enrollmentFailed = signal(false);
+  async function enroll() {
+    if (opening() || !localEnrollment() || !props.state.sdk.active()) return;
+    opening.set(true);
+    enrollmentFailed.set(false);
+    try {
+      const result = await host.call("aleph.shellEnrollment", null) as { opened?: boolean };
+      if (!result?.opened) enrollmentFailed.set(true);
+    } catch { enrollmentFailed.set(true); }
+    finally { opening.set(false); }
+  }
+  const hasGuidedCard = () => nativeEntries().some(card => "revision" in card);
+  let refreshButton: ViewRef | undefined;
   cleanup(() => { confirming.set(null); denial.set(null); });
   return (
     <View class="gap-1">
-      <If when={(props.showEmpty ?? showEmpty) && !failed() && entries().length === 0 && nativeEntries().length === 0}>
+      <If when={overview() && !failed() && entries().length === 0 && nativeEntries().length === 0}>
         <PanelStatus message={loaded() ? props.t("approval.panel.no_execution_approvals_waiting") : props.t("approval.panel.loading_execution_approvals")} />
       </If>
       <If when={failed()}>
         <View class="flex-row flex-wrap items-center gap-2">
           <PanelStatus error message={props.t("approval.panel.could_not_confirm_execution_approvals")} />
-          <PanelAction onPress={() => void refresh()} label={props.t("approval.panel.refresh_approvals")} />
+          <PanelAction ref={node => { refreshButton = node; }} onPress={() => void refresh()} label={props.t("approval.panel.refresh_approvals")} />
         </View>
       </If>
-      <Each of={nativeEntries()} key={(entry) => entry.id}>
+      <If when={enrolling()}>
+        <PanelSection title={props.t("approval.panel.connect_device")}>
+          <If when={localEnrollment()}>
+            <PanelAction disabled={opening()} label={props.t("approval.panel.open_enrollment")} onPress={() => void enroll()} />
+            <If when={enrollmentFailed()}><PanelStatus error message={props.t("approval.panel.native_authorization_is_unavailable_on_this_host")} /></If>
+          </If>
+          <PanelStatus message={guidance() !== "select_device" ? props.t("approval.panel.connect_help") : props.t("approval.panel.select_help")} />
+        </PanelSection>
+      </If>
+      <If when={guidance() && overview()}>
+        <If when={guidance() === "unavailable" && !localEnrollment()}><PanelStatus message={props.t("approval.panel.native_authorization_is_unavailable_on_this_host")} /></If>
+        <DelegationSettings sdk={props.state.sdk} t={props.t} revision={props.state.grantsRevision()} />
+      </If>
+      <If when={guidance() && !failed() && (overview() || enrolling() || hasGuidedCard())}>
+        <PanelAction ref={node => { refreshButton = node; }} disabled={writing() !== null} label={props.t("approval.panel.refresh_approvals")} onPress={() => void refresh()} />
+      </If>
+      <Each of={nativeEntries().filter((entry): entry is GuidedApproval => "revision" in entry)} key={entry => entry.id + ":" + entry.revision}>
+        {entry => <View class="gap-1">
+          <AuthorizationCard entry={entry()} t={props.t} busy={writing() !== null} verified={isVerified(entry())}
+            seconds={entry().deadline_ms === null ? null : Math.max(0, Math.ceil((entry().deadline_ms! - now()) / 1000))}
+            submit={async (action, limits, device) => {
+              if (!await controlNative(entry(), action, limits, device)) return;
+              if (!overview() && !enrolling() && !hasGuidedCard()) props.returnFocus?.();
+              else requestAnimationFrame(() => refreshButton?.focus());
+            }} />
+        </View>}
+      </Each>
+      <Each of={nativeEntries().filter((entry): entry is LegacyApproval => !("revision" in entry))} key={(entry) => entry.id}>
         {(entry) => (
           <PanelSection title={props.t("approval.panel.shell_authorization_request")}>
             <Text class="whitespace-normal text-base text-foreground">{NATIVE_OPERATIONS[entry().operation](props.t)}</Text>

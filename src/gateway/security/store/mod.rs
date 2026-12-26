@@ -24,6 +24,7 @@ use tracing::{debug, info};
 
 mod bootstrap_tickets;
 mod devices;
+pub(crate) mod guided;
 mod identity;
 mod shell_operators;
 pub(crate) mod slot;
@@ -46,13 +47,15 @@ pub use users::{UserRecord, UserRole, UserStatus, OWNER_USER_ID};
 
 /// Schema version for migrations
 pub(crate) use users::ActiveUser;
-const SCHEMA_VERSION: i32 = 22;
+const SCHEMA_VERSION: i32 = 27;
 
 /// Unified security storage backed by `SQLite`
 pub struct SecurityStore {
     pub(crate) conn: Mutex<Connection>,
     // Desktop and paired Shell effects reserve the same SQLite writer.
     pub(crate) shell_queue: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub(crate) guided_tasks:
+        std::sync::OnceLock<std::sync::Weak<crate::tasks::coordination::runtime::CoordRuntime>>,
 }
 
 impl SecurityStore {
@@ -62,6 +65,7 @@ impl SecurityStore {
         let store = Self {
             conn: Mutex::new(conn),
             shell_queue: Default::default(),
+            guided_tasks: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -73,6 +77,7 @@ impl SecurityStore {
         let store = Self {
             conn: Mutex::new(conn),
             shell_queue: Default::default(),
+            guided_tasks: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -444,6 +449,71 @@ impl SecurityStore {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             users::migrate_authority(&tx)?;
             tx.pragma_update(None, "user_version", 22)?;
+            tx.commit()?;
+        }
+
+        if version < 23 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(guided::SCHEMA)?;
+            tx.pragma_update(None, "user_version", 23)?;
+            tx.commit()?;
+        }
+
+        if version < 24 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(guided::INTENT_CONTEXT_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 24)?;
+            tx.commit()?;
+        }
+
+        if version < 25 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            for column in ["refused", "cancelled"] {
+                if !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('guided_attempts') WHERE name=?1)",
+                    [column], |row| row.get::<_, bool>(0),
+                )? {
+                    tx.execute_batch(&format!("ALTER TABLE guided_attempts ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;"))?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS guided_native(
+                attempt TEXT PRIMARY KEY REFERENCES guided_attempts(id), target BLOB NOT NULL
+            );",
+            )?;
+            tx.pragma_update(None, "user_version", 25)?;
+            tx.commit()?;
+        }
+
+        if version < 26 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS guided_delegation_details(
+                grant_id TEXT PRIMARY KEY REFERENCES guided_delegations(id) ON DELETE CASCADE,
+                installation BLOB NOT NULL, impact TEXT NOT NULL, issued_at_ms INTEGER NOT NULL,
+                initial_uses INTEGER NOT NULL
+            );",
+            )?;
+            tx.pragma_update(None, "user_version", 26)?;
+            tx.commit()?;
+        }
+
+        if version < 27 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS guided_device_choices(
+                    id TEXT PRIMARY KEY, root TEXT NOT NULL, requester TEXT NOT NULL,
+                    resource BLOB NOT NULL, session TEXT NOT NULL, impact TEXT NOT NULL,
+                    expires_at_ms INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(root, requester, resource)
+                );",
+            )?;
+            tx.pragma_update(None, "user_version", 27)?;
             tx.commit()?;
         }
 

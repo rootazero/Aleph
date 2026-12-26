@@ -159,6 +159,17 @@ Linux 使用 GTK 选中的 Pango 字体及其 Fontconfig 家族别名判断可�
 
 [命令语法 / Grammar](../../shared/ui_logic/src/prefs/config.rs) · [本机存储 / Native storage](../../shared/ui_logic/src/prefs/store.rs) · [独立 TUI 字体与重开 / TUI fonts and reopen](TUI_THEMES.md#terminal-font)
 
+### 桌面聊天验证
+
+在仓库根目录运行以下检查。Python 环境需要 NumPy 和 Pillow。完整视频测试和 Windows 实窗采集还要求 `PATH` 中可找到 `ffmpeg` 与 `ffprobe`。缺少视频工具时，部分单元测试会跳过。第一条命令检查样例、布局判定和采集记录，第二条命令用支持直接加载 TypeScript 的 Node.js 回放文本显示与滚动跟随。默认回放脚本所在工作树的代码，也可在命令末尾传入另一工作树的根目录。回放统计的是模拟帧和写入次数，无法衡量原生窗口帧率。
+
+```sh
+python -B -m unittest discover -s qa/nsh_s3_chat -p "test_desktop_light*.py"
+node qa/nsh_s3_chat/motion_bench.mjs
+```
+
+实窗采集按[复跑步骤](../superpowers/runs/2026-12-20-desktop-chat.md#复跑)构建同版本的 Gateway 和桌面宿主。Windows 还需要 pywinauto、pywin32 和可交互桌面。[Windows 采集器](../../qa/nsh_s3_chat/desktop_light_windows.py)与其他平台共用[本地样例](../../qa/nsh_s3_chat/desktop_light_fixture.py)。在 Windows 上，样例目录名用下划线替换冒号，会话元数据仍保留原键。
+
 ### 窗口顶栏 / Window title band
 
 原生宿主隐藏独立的系统标题栏，将宽屏 Panel 的 40 pt 顶栏作为顶部内容。`aleph.windowChrome` 读取 `{ top, left, right }`，`aleph.windowChrome.changed` 发布后续几何变化。Panel 在系统按钮占位之外预留 8 pt，并用 `top > 0` 启用空白区拖动。宽屏 Web 使用零几何，按钮仍可操作，空白点击传给内容。 / The native host hides the separate system title bar and places the wide Panel's 40 pt band at the top of the content. `aleph.windowChrome` reads `{ top, left, right }`, and `aleph.windowChrome.changed` publishes later geometry changes. The Panel leaves 8 pt outside the caption controls and enables blank-area dragging when `top > 0`. Wide Web uses zero geometry. Band buttons remain interactive, and blank clicks reach the content. [Panel 布局 / Panel layout](../../interfaces/panel/ui/titleBandModel.ts) · [宿主通道 / Host channels](../../desktop/nsh-shell/src/panel_surface.rs)

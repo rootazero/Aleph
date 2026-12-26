@@ -99,7 +99,12 @@ function deferredReply<T>() {
   let resolve!: (value: T) => void;
   const started = new Promise<void>(done => { enter = done; });
   const reply = new Promise<T>(done => { resolve = done; });
-  return { started, resolve, wait() { enter(); return reply; } };
+  let entered = false;
+  return {
+    started, resolve,
+    hasStarted: () => entered,
+    wait() { entered = true; enter(); return reply; },
+  };
 }
 
 class FixtureRefusal {
@@ -7852,7 +7857,9 @@ test("Skills reconciles changes on the current connection", async () => {
   writing.resolve({ skill: { ...skill, scope: "standalone" } });
   await change;
   await app.waitFor("Scope: standalone");
-  await app.waitUntil(() => rpcCalls(app, "skills.status") === 2);
+  await app.waitUntil(() => statuses >= 2);
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  expect(app.shows("Scope: standalone")).toBe(true);
   finishRead({ skills: [{ ...skill, scope: "tool" }], catalog: "ready" });
   await app.waitFor("Scope: tool");
   await app.waitFor("Loading skill status…", { state: "gone" });
@@ -14756,13 +14763,18 @@ for (const refresh of ["pending", "failed", "empty", "successful", "superseded"]
   }
 });
 
-// Keep the NSH driver running until the coalesced read reaches the host. The
-// driver itself can block on the held reply, so the test observes light.started.
-async function requestSessionOptions(app: Awaited<ReturnType<typeof openPanel>>, session_key: string, origin_run_id: string) {
+// NSH records a call before it dispatches the handler. For held reads, keep
+// driving the host until the fixture itself has entered wait().
+async function requestSessionOptions(
+  app: Awaited<ReturnType<typeof openPanel>>,
+  session_key: string,
+  origin_run_id: string,
+  hasStarted?: () => boolean,
+) {
   const reads = () => rpcParams(app, "chat.history").filter(p => p.session_key === session_key && p.limit === 1).length;
   const before = reads();
   await app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key, origin_run_id } });
-  await app.waitUntil(() => reads() > before);
+  await app.waitUntil(() => reads() > before && (!hasStarted || hasStarted()));
 }
 
 for (const later of ["empty", "chosen", "reopened"]) test(`desktop light delivery overlap thinking_picker delayed run after ${later} history`, async () => {
@@ -14794,17 +14806,15 @@ for (const later of ["empty", "chosen", "reopened"]) test(`desktop light deliver
   await app.press("Send");
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.type("label:Message", "Retained draft");
-  const update = () => requestSessionOptions(app, "s-2", "external");
-  const delayed = update();
   try {
-    await Promise.race([light.started, delayed]);
+    await requestSessionOptions(app, "s-2", "external", light.hasStarted);
     if (later === "reopened") {
       await app.press("label:Open chat Release notes");
       await app.waitFor("Earlier answer");
       await app.press("label:Open chat Draft notes");
     } else {
       if (later === "chosen") mode = "auto";
-      await update();
+      await requestSessionOptions(app, "s-2", "external");
       if (later === "chosen") {
         await app.press("Mode · Auto");
         await app.press("label:Mode Chat");
@@ -14813,8 +14823,8 @@ for (const later of ["empty", "chosen", "reopened"]) test(`desktop light deliver
     }
   } finally {
     light.resolve();
-    await delayed;
   }
+  await app.wait(0);
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.press("Send");
   const [sent] = rpcParams(app, "chat.send");
@@ -14846,9 +14856,8 @@ for (const action of ["refused", "reopened", "mode", "tier"] as const) test(`des
   await app.press("Send");
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.type("label:Message", "Retained draft");
-  const updating = requestSessionOptions(app, "s-2", "external");
   try {
-    await Promise.race([light.started, updating]);
+    await requestSessionOptions(app, "s-2", "external", light.hasStarted);
     if (action === "mode") {
       await app.press("Mode · Work");
       await app.press("label:Mode Chat");
@@ -14869,8 +14878,8 @@ for (const action of ["refused", "reopened", "mode", "tier"] as const) test(`des
     }
   } finally {
     light.resolve();
-    await updating;
   }
+  await app.wait(0);
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.press("Send");
   const sends = rpcParams(app, "chat.send");
@@ -14902,20 +14911,18 @@ test("desktop light delivery option order thinking_picker shows session options 
   await app.press("Send");
   await app.waitUntil(() => app.enabled("label:Team chats"));
   await app.type("label:Message", "Retained draft");
-  const updating = requestSessionOptions(app, "s-2", outcomeA.result.run_id);
   try {
-    await Promise.race([light.started, updating]);
+    await requestSessionOptions(app, "s-2", outcomeA.result.run_id, light.hasStarted);
     await app.press("Send");
     await app.waitFor("First turn rejected");
     expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work", exec_tier: "ask" });
   } finally {
     reloading = true;
     light.resolve();
-    await updating;
   }
   let retry;
   try {
-    await app.waitUntil(() => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
+    await app.waitUntil(() => full.hasStarted() && rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
     await app.waitUntil(() => app.enabled("Send"));
     expect([app.shows("Mode · Chat"), app.shows("Execution permissions · Auto")]).toEqual([true, true]);
     retry = app.press("Send");
@@ -15760,12 +15767,11 @@ test("inline filter searches Chat across agents and preserves the selected conve
   expect(app.value(filter)).toBe("校准");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   expect(app.shows("label:Open chat Shared title")).toBe(false);
-  // Enter commits the marked text without submitting the filter.
+  // Enter commits the current IME candidate without submitting the filter.
+  await app.compose(filter, "中文");
   await app.keyboard.press("enter");
   expect(rpcCalls(app, "chat.history")).toBe(0);
-  expect(app.value(filter)).toBe("校准zhongwen");
-  await app.clear(filter);
-  await app.type(filter, "校准中文");
+  expect(app.value(filter)).toBe("校准中文");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   await app.clear(filter);
   await app.type(filter, " SHARED ");
@@ -20710,16 +20716,15 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
-  const retry = app.press("label:Retry plan sync").then(() => app.waitUntil(() => rpcCalls(app, "chat.history") >= 2));
   try {
-    await correction.started;
+    await app.press("label:Retry plan sync");
+    await app.waitUntil(correction.hasStarted);
     expect(rpcCalls(app, "chat.history")).toBe(2);
     await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
     await app.waitFor("Settled");
     expect(app.shows("4 more")).toBe(true);
   } finally {
     correction.resolve(new FixtureRefusal("Unavailable", code));
-    await retry;
   }
   await app.type("label:Message", "Follow up");
   expect(app.shows("Settled")).toBe(true);
@@ -20747,9 +20752,9 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
   await app.press("label:Show 5 more tasks");
   await app.waitFor("Task 5");
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
-  const retry = app.press("label:Retry plan sync").then(() => app.waitUntil(() => rpcCalls(app, "chat.history") >= 2));
   try {
-    await correction.started;
+    await app.press("label:Retry plan sync");
+    await app.waitUntil(correction.hasStarted);
     expect(rpcCalls(app, "chat.history")).toBe(2);
     await app.press("label:Open chat Beta notes");
     await app.waitFor("Beta answer");
@@ -20758,7 +20763,6 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
     await app.waitFor("Earlier answer");
   } finally {
     correction.resolve({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
-    await retry;
   }
   await app.waitFor("5 more");
   expect(app.shows("Task 5")).toBe(false);
@@ -21631,6 +21635,42 @@ test("action_parity /new closes the named session and loads its replacement", as
   expect(newSessionWrites(app)).toEqual([{ session_key: "s-1", topic: "closing topic" }]);
   expect(app.shows("Earlier answer")).toBe(false);
   expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const width of [1024, 390]) test(`guided_discards_late_session_response after /new at ${width}px`, async () => {
+  const held = deferredReply<void>();
+  let delayNext = false;
+  const app = await openChat(chatGateway({
+    "sessions.new": () => ({ new_session_key: "s-2" }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, messages: [{ role: "assistant", content: session_key === "s-2" ? "New epoch" : "Earlier answer" }] };
+    },
+    "exec.approvals.pending": async () => {
+      const snapshot = { pending: [], guidance: "ready", guided_version: 1 };
+      if (!delayNext) return { ...snapshot, guided: [] };
+      delayNext = false;
+      await held.wait();
+      return { ...snapshot, guided: [{ id: "old-check", session_key: "s-1", revision: 2, status: "Unknown", actions: ["verify"] }] };
+    },
+  }).handlers, { width, height: 844, platform: width === 390 ? "web" : "macos" });
+  await app.waitUntil(() => rpcCalls(app, "exec.approvals.pending") > 0);
+  delayNext = true;
+  const stale = app.host.send("aleph.event", { topic: "exec.native.changed", data: { session_key: "s-1", id: "old-check", revision: 2 } });
+  await held.started;
+  try {
+    await submitLocal(app, "/new closing topic");
+    await app.waitFor("New epoch");
+  } finally {
+    held.resolve();
+    await stale;
+  }
+  await app.wait(32);
+  expect(app.shows("Check result only")).toBe(false);
+  expect(app.shows("Waiting for approval")).toBe(false);
+  const reads = rpcCalls(app, "exec.approvals.pending");
+  await app.host.send("aleph.event", { topic: "exec.native.changed", data: { session_key: "s-1", id: "old-check", revision: 3 } });
+  expect(rpcCalls(app, "exec.approvals.pending")).toBe(reads);
 });
 
 test("action_parity /requests opens only current approvals", async () => {
@@ -23576,13 +23616,11 @@ for (const order of ["light first", "terminal first", "missing", "stale work"] a
   await app.submit("label:Message");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work" });
   const warning = "Could not persist work mode. Choose the mode again for the next turn.";
-  const updating = requestSessionOptions(app, "s-1", "r-1");
-  let completing;
   try {
-    await Promise.race([light.started, updating]);
+    await requestSessionOptions(app, "s-1", "r-1", light.hasStarted);
     finished = true;
-    completing = app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
-    await terminal.started;
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+    await app.waitUntil(terminal.hasStarted);
     if (order === "terminal first") {
       terminal.resolve();
       await app.waitFor("Confirmed answer");
@@ -23594,7 +23632,6 @@ for (const order of ["light first", "terminal first", "missing", "stale work"] a
   } finally {
     light.resolve();
     terminal.resolve();
-    await Promise.all([updating, completing]);
   }
   await app.waitFor("Confirmed answer");
   expect(app.shows(missing ? "Mode · Chat" : "Mode · Work")).toBe(true);

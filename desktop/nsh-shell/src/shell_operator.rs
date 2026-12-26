@@ -130,7 +130,10 @@ impl NativeEnrollmentSelection {
 
     #[cfg(any(
         test,
-        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+        all(
+            feature = "tsx-panel",
+            any(target_os = "linux", target_os = "macos", windows)
+        )
     ))]
     pub(crate) fn check_unlock(active: bool, deadline: Instant) -> Result<(), IdentityError> {
         if !active {
@@ -144,7 +147,10 @@ impl NativeEnrollmentSelection {
 
     #[cfg(any(
         test,
-        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+        all(
+            feature = "tsx-panel",
+            any(target_os = "linux", target_os = "macos", windows)
+        )
     ))]
     pub(crate) fn after_ready(
         menu: Result<Vec<Self>, IdentityError>,
@@ -160,7 +166,10 @@ impl NativeEnrollmentSelection {
 
     #[cfg(any(
         test,
-        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+        all(
+            feature = "tsx-panel",
+            any(target_os = "linux", target_os = "macos", windows)
+        )
     ))]
     pub(crate) fn retry_only() -> Self {
         let retired = CancellationToken::new();
@@ -176,7 +185,10 @@ impl NativeEnrollmentSelection {
 
     #[cfg(any(
         test,
-        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+        all(
+            feature = "tsx-panel",
+            any(target_os = "linux", target_os = "macos", windows)
+        )
     ))]
     pub(crate) fn allow_reopen(
         &mut self,
@@ -339,7 +351,7 @@ impl NativeEnrollmentSelection {
     #[cfg(all(
         feature = "embedded-core",
         feature = "tsx-panel",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     pub(crate) fn launch_token(&self) -> Option<CancellationToken> {
         Some(self.reopen.as_ref()?.owner.clone())
@@ -363,6 +375,116 @@ impl NativeEnrollmentSelection {
             refresh();
         });
     }
+}
+
+// The Panel can open a native review. Only the visible desktop owns the choices and permit.
+static ENROLLMENT: std::sync::LazyLock<tokio::sync::broadcast::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(1).0);
+
+pub(crate) fn request_enrollment() -> bool {
+    ENROLLMENT.send(()).is_ok()
+}
+
+pub(crate) fn listen_enrollment(
+    read: impl Fn() -> Vec<NativeEnrollmentSelection> + 'static,
+    visible: impl Fn() -> bool + 'static,
+    publish: impl Fn(Vec<NativeEnrollmentSelection>) + 'static,
+    refresh: impl Fn() + 'static,
+) {
+    use aleph_i18n::native;
+    let mut requests = ENROLLMENT.subscribe();
+    spawn(async move {
+        while !matches!(
+            requests.recv().await,
+            Err(tokio::sync::broadcast::error::RecvError::Closed)
+        ) {
+            if !visible() {
+                continue;
+            }
+            let locale = crate::host_locale();
+            let mut group = read();
+            if let Some(exchange) = group.first().and_then(|s| s.take_reopen()) {
+                refresh();
+                if let Ok(Ok(fresh)) = blocking(exchange).await {
+                    if !visible() || !group[0].can_report(true) {
+                        continue;
+                    }
+                    publish(fresh);
+                    group = read();
+                }
+            }
+            let mut sheet = nsh_base::alert_dialog()
+                .title(native::authority(locale))
+                .action_sheet();
+            let mut choices = Vec::new();
+            for selection in group {
+                let Some((review, _)) = &selection.choice else {
+                    continue;
+                };
+                if !matches!(review.action, BindingAction::Enroll)
+                    || !selection
+                        .permit
+                        .lock()
+                        .is_ok_and(|p| p.as_ref().is_some_and(Permit::is_current))
+                {
+                    continue;
+                }
+                let (title, _, details) = review.details(locale);
+                sheet = sheet.action(choices.len().to_string(), title.clone());
+                choices.push((selection, title, details));
+            }
+            let message = if choices.is_empty() {
+                native::unconfirmed(locale)
+            } else {
+                let Ok(result) = sheet
+                    .cancel("close", aleph_i18n::common::cancel(locale))
+                    .show()
+                    .await
+                else {
+                    continue;
+                };
+                let Some(index) = result.action.and_then(|id| id.parse::<usize>().ok()) else {
+                    continue;
+                };
+                let Some((selection, title, details)) = choices.get(index) else {
+                    continue;
+                };
+                if !selection.can_report(visible()) {
+                    continue;
+                }
+                let answer = nsh_base::alert_dialog()
+                    .title(title.clone())
+                    .description(details.join("\n"))
+                    .cancel("close", aleph_i18n::common::cancel(locale))
+                    .action("enroll", native::enroll_binding(locale))
+                    .show()
+                    .await;
+                if !matches!(answer,Ok(result) if result.action.as_deref()==Some("enroll")) {
+                    continue;
+                }
+                let Some(permit) = selection.take(visible()) else {
+                    continue;
+                };
+                refresh();
+                let result = blocking(permit).await;
+                if !selection.can_report(visible()) {
+                    continue;
+                }
+                match result {
+                    Ok(Ok(generation)) => native::enrolled(locale, &generation.to_string()),
+                    _ => native::unconfirmed(locale),
+                }
+            };
+            if visible() {
+                let _ = nsh_base::alert_dialog()
+                    .title(native::authority(locale))
+                    .description(message)
+                    .action("close", native::ok(locale))
+                    .show()
+                    .await;
+            }
+        }
+    });
 }
 
 pub(crate) fn menu_visibility(
@@ -509,7 +631,7 @@ impl Review {
         }
     }
 
-    fn item(&self, locale: aleph_i18n::Locale, select: impl Fn() + 'static) -> MenuItem {
+    fn details(&self, locale: aleph_i18n::Locale) -> (String, String, Vec<String>) {
         use aleph_i18n::native;
         let (verb, binding) = match self.action {
             BindingAction::Enroll => (native::enroll(locale), native::enroll_binding(locale)),
@@ -518,7 +640,7 @@ impl Review {
                 (native::revoke(locale), native::revoke_binding(locale))
             }
         };
-        let detail = |label: String| MenuItem::new(label).disabled(true);
+        let detail = |label: String| label;
         let mut items = vec![
             detail(native::operator(locale, &self.operator)),
             detail(native::requester(locale, &self.requester)),
@@ -535,6 +657,10 @@ impl Review {
                 items.push(detail(native::unlock_purpose(locale)));
                 items.push(detail(native::credential(locale, purpose)));
                 native::unlock(locale)
+            }
+            EnrollmentPurpose::SshConnect { host, account } => {
+                items.push(detail(native::target(locale, account, host)));
+                "SSH".to_owned()
             }
             EnrollmentPurpose::Login {
                 host,
@@ -561,14 +687,24 @@ impl Review {
                 &binding_generation.to_string(),
             )));
         }
+        (
+            native::review(locale, &purpose, &self.requester, &verb),
+            binding,
+            items,
+        )
+    }
+
+    fn item(&self, locale: aleph_i18n::Locale, select: impl Fn() + 'static) -> MenuItem {
+        let (title, binding, details) = self.details(locale);
+        let mut items: Vec<_> = details
+            .into_iter()
+            .map(|label| MenuItem::new(label).disabled(true))
+            .collect();
         items.extend([
             MenuItem::separator(),
             MenuItem::new(binding).on_select(select),
         ]);
-        MenuItem::submenu(
-            native::review(locale, &purpose, &self.requester, &verb),
-            items,
-        )
+        MenuItem::submenu(title, items)
     }
 }
 

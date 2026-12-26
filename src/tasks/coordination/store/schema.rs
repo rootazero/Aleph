@@ -19,6 +19,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
         .map_err(db_err)?;
 
     super::archive::migrate(conn)?;
+    guided_schema(conn).map_err(db_err)?;
 
     // --- Legacy schema migration -------------------------------------------
     // Detect old `coord_teams` table whose FK on `coord_tasks.team_id`
@@ -617,4 +618,16 @@ mod tests {
             "found no r#\"…\"# literals — the migrations moved and this guard is blind"
         );
     }
+}
+
+pub(super) fn guided_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS guided_steps(
+ attempt TEXT PRIMARY KEY,tenant TEXT NOT NULL,requester TEXT NOT NULL,session TEXT NOT NULL,
+ root TEXT NOT NULL,step TEXT NOT NULL,task_id TEXT,expires_at_ms INTEGER NOT NULL,
+ state TEXT NOT NULL DEFAULT 'waiting',revision INTEGER,
+ UNIQUE(tenant,requester,session,root,step));
+ CREATE TABLE IF NOT EXISTS guided_claims(
+ task_id TEXT PRIMARY KEY, claim TEXT NOT NULL, child TEXT NOT NULL, target BLOB NOT NULL);",
+    )
 }

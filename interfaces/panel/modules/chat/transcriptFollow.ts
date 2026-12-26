@@ -90,7 +90,9 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       if (!following) {
         const gap = end - next;
         closestGap = Math.min(closestGap, gap);
-        if (mayResume && stableEnd && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
+        const closedGap = target - offset - gap;
+        if (mayResume && end >= target - POSITION_EPSILON && next > offset &&
+            closedGap > (stableEnd ? 0 : POSITION_EPSILON) && gap <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       // Reflow can report an anchor beyond the pending write before its own scroll event arrives.

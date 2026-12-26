@@ -42,6 +42,15 @@ pub enum BundledMode {
 /// Keep the child handle even if the subsequent readiness check fails.
 #[cfg(feature = "gateway-admission")]
 pub async fn ensure_compatible_ready(owned: &mut Option<BundledServer>) -> Result<(), String> {
+    ensure_compatible_ready_with_enrollment(owned, || None).await
+}
+
+/// Only a newly spawned child may receive the private endpoint.
+#[cfg(feature = "gateway-admission")]
+pub async fn ensure_compatible_ready_with_enrollment(
+    owned: &mut Option<BundledServer>,
+    enrollment: impl FnOnce() -> Option<PathBuf>,
+) -> Result<(), String> {
     admission::ensure(DAEMON_PORT, async || {
         if let Some(previous) = owned {
             match previous.child.try_wait() {
@@ -54,7 +63,11 @@ pub async fn ensure_compatible_ready(owned: &mut Option<BundledServer>) -> Resul
         }
         let bin = bundled_daemon_binary()
             .ok_or_else(|| "could not locate the bundled aleph-server binary".to_string())?;
-        *owned = Some(BundledServer::spawn(&bin, BundledMode::Http, None)?);
+        *owned = Some(BundledServer::spawn(
+            &bin,
+            BundledMode::Http,
+            enrollment().as_deref(),
+        )?);
         Ok(())
     })
     .await
@@ -103,24 +116,36 @@ pub struct BundledServer {
 
 #[cfg(feature = "gateway-admission")]
 impl BundledServer {
-    fn spawn(bin: &Path, mode: BundledMode, enrollment: Option<&Path>) -> Result<Self, String> {
-        use std::process::{Command, Stdio};
+    fn launch_command(
+        bin: &Path,
+        mode: BundledMode,
+        enrollment: Option<&Path>,
+    ) -> std::process::Command {
+        use std::process::Command;
 
         let mut command = Command::new(bin);
         command.args(["--bundled-content-only", "--desktop-shutdown-stdin"]);
-        let stderr = match mode {
-            BundledMode::Http => None,
-            #[cfg(any(unix, windows))]
-            BundledMode::DesktopIpc => {
-                command.args(["--desktop-ipc-auto", "--desktop-local"]);
-                Some(tempfile::tempfile().map_err(|error| {
-                    format!("could not capture Aleph startup diagnostics: {error}")
-                })?)
-            }
-        };
+        #[cfg(any(unix, windows))]
+        if matches!(mode, BundledMode::DesktopIpc) {
+            command.args(["--desktop-ipc-auto", "--desktop-local"]);
+        }
         if let Some(endpoint) = enrollment {
             command.arg("--desktop-enrollment").arg(endpoint);
         }
+        command.arg("start");
+        command
+    }
+
+    fn spawn(bin: &Path, mode: BundledMode, enrollment: Option<&Path>) -> Result<Self, String> {
+        use std::process::Stdio;
+        let mut command = Self::launch_command(bin, mode, enrollment);
+        let stderr = match mode {
+            BundledMode::Http => None,
+            #[cfg(any(unix, windows))]
+            BundledMode::DesktopIpc => Some(tempfile::tempfile().map_err(|error| {
+                format!("could not capture Aleph startup diagnostics: {error}")
+            })?),
+        };
         let stderr_target =
             match &stderr {
                 Some(file) => Stdio::from(file.try_clone().map_err(|error| {
@@ -129,7 +154,6 @@ impl BundledServer {
                 None => Stdio::null(),
             };
         command
-            .arg("start")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(stderr_target);
@@ -196,6 +220,23 @@ impl BundledServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "gateway-admission", any(unix, windows)))]
+    #[test]
+    fn guided_private_endpoint_is_independent_of_bundled_listener() {
+        for (mode, ipc) in [(BundledMode::Http, false), (BundledMode::DesktopIpc, true)] {
+            let endpoint = std::env::temp_dir().join("test-enrollment");
+            let command =
+                BundledServer::launch_command(Path::new("aleph-server"), mode, Some(&endpoint));
+            let args: Vec<_> = command.get_args().collect();
+            assert!(args.iter().any(|arg| *arg == "--desktop-shutdown-stdin"));
+            assert_eq!(args.iter().any(|arg| *arg == "--desktop-ipc-auto"), ipc);
+            assert_eq!(args.iter().any(|arg| *arg == "--desktop-local"), ipc);
+            assert!(args
+                .windows(2)
+                .any(|pair| pair[0] == "--desktop-enrollment" && pair[1] == endpoint));
+        }
+    }
 
     #[test]
     fn connect_errors_are_not_free_port_evidence() {

@@ -444,6 +444,24 @@ fn subagent_tree_root_session(data: Option<&Value>) -> Option<String> {
 /// module doc).
 #[must_use]
 pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdentity> {
+    if topic == "exec.native.changed" {
+        let principal = data
+            .and_then(|v| v.get("user_id"))
+            .and_then(Value::as_str)
+            .filter(|u| !u.trim().is_empty());
+        return Some(match principal {
+            Some(user)
+                if data
+                    .and_then(|v| v.get("session_key"))
+                    .and_then(Value::as_str)
+                    .and_then(SessionKey::from_key_string)
+                    .is_some() =>
+            {
+                SessionIdentity::ByUserId(user.to_owned())
+            }
+            _ => SessionIdentity::Withheld,
+        });
+    }
     // `team.<id>.*` first, and structurally: these topics are raw strings from
     // `publish_team_event` / `CoordTaskStore`, so no exhaustive match downstream
     // can catch a suffix added later. Everything under a non-empty team id is
@@ -1625,6 +1643,33 @@ mod tests {
         })
         .unwrap();
         (store, temp)
+    }
+
+    #[tokio::test]
+    async fn shell_guided_actor_scope_does_not_allow_admin_override() {
+        let (store, _dir) = test_store();
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let data = serde_json::json!({"user_id":"alice","session_key":SessionKey::main("guided").to_key_string()});
+        let index = EventVisibilityIndex::new();
+        for (caller, expected) in [
+            (Some("alice"), true),
+            (Some("operator"), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                index
+                    .event_admits(
+                        "exec.native.changed",
+                        Some(&data),
+                        caller,
+                        true,
+                        &store,
+                        None
+                    )
+                    .await,
+                expected
+            );
+        }
     }
 
     async fn stamp_owner(store: &FileSessionStore, key: &SessionKey, owner: &str) {
@@ -4731,5 +4776,21 @@ mod tests {
             "a bare {{topic, data}} RunningSetChanged puts the un-narrowed \
              array back on the wire under `params.data`"
         );
+    }
+}
+
+#[cfg(test)]
+mod guided_tests {
+    use super::*;
+    #[test]
+    fn shell_guided_actor_scope_requires_a_principal_and_session() {
+        let frame = serde_json::json!({"user_id":"alice","session_key":SessionKey::main("main").to_key_string()});
+        assert!(
+            matches!(session_identity_of("exec.native.changed",Some(&frame)),SessionIdentity::ByUserId(u) if u=="alice")
+        );
+        assert!(matches!(
+            session_identity_of("exec.native.changed", None),
+            SessionIdentity::Withheld
+        ));
     }
 }

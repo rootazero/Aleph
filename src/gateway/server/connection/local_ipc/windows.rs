@@ -15,6 +15,7 @@ pub(in crate::gateway::server) struct Listener {
 }
 
 pub(in crate::gateway::server) fn bind(path: &Path) -> io::Result<Listener> {
+    aleph_client::local_ipc::windows::validate_endpoint(path)?;
     let account = StdArc::new(PipeAccount::current()?);
     let first = account.create(path, true, MAX_CONNECTIONS)?;
     Ok(Listener {

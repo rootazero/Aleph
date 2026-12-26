@@ -14,6 +14,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod catalog;
+pub use catalog::ShellCatalog;
 mod platform;
 mod transport;
 
@@ -226,7 +228,7 @@ impl ComputerUseProvider {
         host: Arc<dyn ShellAuthCapability>,
     ) -> Self {
         let mut provider = Self::bundled(server, intent);
-        provider.shell_host = Some(host);
+        provider.shell_host = Some(ShellCatalog::from_private_host(host));
         provider
     }
 
@@ -354,9 +356,13 @@ impl ComputerUseProvider {
         start_cold: bool,
     ) -> Result<(), ComputerUseError> {
         let p = self.clone();
-        tokio::spawn(async move { p.apply(version, start_cold).await })
-            .await
-            .map_err(|e| ComputerUseError::Unavailable(e.to_string()))?
+        tokio::spawn(async move {
+            let result = p.apply(version, start_cold).await;
+            crate::gateway::execution_engine::shell_native::guided_changed();
+            result
+        })
+        .await
+        .map_err(|e| ComputerUseError::Unavailable(e.to_string()))?
     }
     async fn apply(
         self: &Arc<Self>,
