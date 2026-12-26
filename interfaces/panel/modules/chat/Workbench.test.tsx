@@ -195,3 +195,26 @@ test("failed capture background suspension keeps the editor until foreground ret
   expect(app.value("label:Draft")).toBe("private");
   expect(app.shows("Selected shape")).toBe(true);
 });
+
+for (const choice of ["Cancel", "Save", "Discard", "Revoke", "Change session"]) test(`new command waits for workbench leave before ${choice}`, async () => {
+  const app = await open("./WorkbenchLeave.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  await app.type("label:Draft", "private");
+  await app.press("Break capture");
+  await app.press("Submit new");
+  await app.waitUntil(() => app.shows("Discard") || app.shows("Command finished"));
+  expect(app.shows("Created 0 selected 0")).toBe(true);
+  expect(app.shows("/new topic")).toBe(true);
+  if (choice === "Save") {
+    await app.press("Save");
+    expect(app.shows("Created 0 selected 0")).toBe(true);
+    await app.press("Repair capture");
+  }
+  await app.press(choice);
+  await app.waitFor("Command finished");
+  const accepted = choice === "Save" || choice === "Discard";
+  expect(app.shows(accepted ? "Created 1 selected 1" : "Created 0 selected 0")).toBe(true);
+  expect(app.shows("/new topic")).toBe(!accepted);
+  if (choice === "Cancel") expect(app.value("label:Draft")).toBe("private");
+});

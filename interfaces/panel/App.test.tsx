@@ -21624,6 +21624,14 @@ async function submitLocal(app: Awaited<ReturnType<typeof openChat>>, text: stri
   await app.waitUntil(() => app.value("label:Message") === "");
 }
 
+test("action_parity /new --help does not create a session", async () => {
+  const app = await openChat(chatGateway().handlers);
+  await submitLocal(app, "/new --help");
+  await app.waitFor("/new [closing topic]");
+  expect(rpcCalls(app, "sessions.new")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("action_parity /new closes the named session and loads its replacement", async () => {
   const app = await openChat(chatGateway({
     "sessions.new": () => ({ new_session_key: "s-2" }),

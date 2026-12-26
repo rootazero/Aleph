@@ -171,7 +171,7 @@ const declaration = {
 for (const { width, resume, replace } of [
   { width: 1300, resume: undefined, replace: false },
   ...[true, false].map(replace => ({ width: 540, resume: undefined, replace })),
-  ...["mounted replacement", "manual early", "manual late", "restore early", "restore late",
+  ...["mounted replacement", "manual early", "manual late", "manual error", "manual stale", "restore early", "restore late",
     "submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume, replace: false })),
 ]) test(!resume ? `native sheet from chat at ${width}${replace ? " after replacement" : ""}`
   : resume === "mounted replacement" ? "native sheet retires the focused cell when its instance changes"
@@ -184,6 +184,7 @@ for (const { width, resume, replace } of [
   const writes: string[] = [];
   const bases: string[] = [];
   let instance = "one";
+  let supplement: "error" | "stale" | undefined;
   const racing = resume?.startsWith("manual") || resume?.startsWith("restore");
   let denied = false;
   let checking: Promise<void> | undefined;
@@ -209,6 +210,8 @@ for (const { width, resume, replace } of [
           case "workbench.receipt": return ok(null);
           case "workbench.get": {
             reads++;
+            if (supplement === "error") return { error: { code: -32000, message: "Read failed" } };
+            if (supplement === "stale") return ok({ session_instance: instance, document: { ...doc, revision: "1" }, can_edit: true });
             const response = denied ? { error: { code: -32008, message: "Denied" } } : ok({ session_instance: instance, document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
             return checking ? checking.then(() => response) : response;
           }
@@ -317,12 +320,27 @@ for (const { width, resume, replace } of [
       checking = resume?.endsWith("early") ? undefined : new Promise<void>(resolve => { releaseOther = resolve; });
       await changed();
       const concurrent = reads - before;
+      if (resume === "manual error") supplement = "error";
+      if (resume === "manual stale") supplement = "stale";
       checking = undefined;
       release();
       releaseOther?.();
       expect(concurrent).toBe(1);
+      const retry = !!supplement;
+      if (retry) {
+        await app.waitUntil(() => app.shows("Cannot open this resource") || app.shows("label:A 1"));
+        expect(app.shows("label:A 1")).toBe(false);
+        expect(reads - before).toBe(2);
+        if (supplement === "stale") {
+          await app.press("Retry");
+          await app.waitUntil(() => reads - before === 3);
+          expect(app.shows("label:A 1")).toBe(false);
+        }
+        supplement = undefined;
+        await app.press("Retry");
+      }
       await app.waitFor("Saved v2");
-      expect(reads - before).toBe(2);
+      expect(reads - before).toBe(resume === "manual stale" ? 4 : retry ? 3 : 2);
       expect(app.value("label:A 1")).toBe("fresh");
       expect(attempted).toBe(0);
       expect(app.shows("Cannot open this resource")).toBe(false);

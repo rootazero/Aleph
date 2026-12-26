@@ -2,11 +2,13 @@ import { locale, mount, signal, Text, View } from "nsh";
 import { createPanelI18n } from "../../i18n";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelInput } from "../../ui";
+import { dispatchAction } from "./chatActions";
 import { createWorkbench, Workbench } from "./Workbench";
 
 function Fixture() {
   const { t } = createPanelI18n(locale);
   const enabled = signal(true);
+  const session = signal("s");
   const foreground = signal(true);
   const transitions = signal(0);
   const reads = signal(0);
@@ -27,12 +29,39 @@ function Fixture() {
     invoke, invokeOnConnection: invoke,
   } as unknown as PanelSdk;
   const idle = () => false;
-  const controller = createWorkbench({ sdk, t, session: () => "s", project: () => "p", run: () => "r", ready: () => true,
+  const controller = createWorkbench({ sdk, t, session, project: () => "p", run: () => "r", ready: () => true,
     fullscreen: idle, fullTranscript: idle, team: idle, hidden: idle, compact: idle, editing: idle, composing: idle, dirty: idle,
     focusComposer() {}, openerVisible: idle, onShow() {}, onReset() {} });
   controller.activate();
   const open = (id: string) => controller.openResource({ session: "s", kind: "canvas", id });
+  const command = signal("/new topic");
+  const created = signal(0);
+  const selected = signal(0);
+  const finished = signal(false);
+  async function submit() {
+    const origin = session();
+    const unexpected = (): never => { throw new Error("Unexpected command"); };
+    const result = await dispatchAction({
+      session: origin, current: () => origin === session(),
+      beforeNew: () => controller.beforeNew(),
+      async invoke(method: string) {
+        if (method !== "sessions.new") throw new Error(method);
+        created.update(n => n + 1);
+        return { new_session_key: "next" };
+      },
+      select(key: string) { selected.update(n => n + 1); session.set(key); },
+      reload: unexpected, checkedPrompt: unexpected, retry: unexpected, retryReceipt: unexpected,
+      stop: unexpected, quit: unexpected, providers: unexpected, view: unexpected,
+    }, { id: "chat.new", names: ["new"], target: "local", argument_hint: "topic", contexts: ["chat"], default_keys: [] }, "topic");
+    if (result !== false) command.set("");
+    finished.set(true);
+  }
   const main = <View class="flex-1">
+    <PanelAction label="Submit new" onPress={() => void submit()} />
+    <PanelAction label="Change session" onPress={() => session.set("other")} />
+    <Text>{`Created ${created()} selected ${selected()}`}</Text>
+    <Text>{command()}</Text>
+    <Text>{finished() ? "Command finished" : "Command ready"}</Text>
     <PanelAction label="Open A" onPress={() => open("A")} />
     <PanelAction label="Background" onPress={() => foreground.set(false)} />
     <PanelAction label="Foreground" onPress={() => foreground.set(true)} />

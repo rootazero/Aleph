@@ -1,6 +1,6 @@
 import { type Translator, messageSignal } from "../../i18n";
 import { catalogMemory, readCatalog, type CatalogRead } from "./CatalogView";
-import { covers } from "./workspaceReads";
+import { covers, isRevision } from "./workspaceReads";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, Text, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
@@ -121,7 +121,7 @@ export function createWorkbench(ctx: Context) {
   let continuity: SheetMemory | undefined;
   let restoring: SheetMemory["workspace"];
   const error = messageSignal(ctx.t);
-  const retry = signal<ResourceKey | null>(null);
+  const retry = signal<(() => void) | null>(null);
   const loaded = signal<ViewData | null>(null);
   const resource = signal<Resource | null>(null);
   const openers = new Map<ViewId, ViewRef>();
@@ -174,8 +174,13 @@ export function createWorkbench(ctx: Context) {
     return view && selectedTab(view);
   };
   type ResumeLeave = (discard: boolean) => void;
-  const pendingLeave = signal<ResumeLeave | null>(null);
-  function save(resume?: ResumeLeave, discard = false): boolean {
+  type Leave = { resume: ResumeLeave; cancel?: () => void };
+  const pendingLeave = signal<Leave | null>(null);
+  function replaceLeave(next: Leave | null) {
+    pendingLeave()?.cancel?.();
+    pendingLeave.set(next);
+  }
+  function save(resume?: ResumeLeave, discard = false, cancel?: () => void): boolean {
     const item = resource();
     if (!scope || !item || !capture) return true;
     try {
@@ -190,20 +195,35 @@ export function createWorkbench(ctx: Context) {
     }
     if (resume) {
       interact();
-      pendingLeave.set(resume);
+      replaceLeave({ resume, cancel });
     }
     return false;
   }
   function finishLeave(choice: "save" | "discard" | "cancel") {
     const action = pendingLeave();
     pendingLeave.set(null);
-    if (!action || choice === "cancel") return;
-    action(choice === "discard");
+    if (choice === "cancel") action?.cancel?.();
+    else action?.resume(choice === "discard");
+  }
+  // A confirmed leave is valid only for this editor and its captured input.
+  function beforeNew(): Promise<(() => boolean) | null> {
+    const origin = scope, editor = revision;
+    const current = () => sdk.active() && scope === origin && revision === editor;
+    return new Promise(resolve => {
+      const cancel = () => resolve(null);
+      const attempt = (discard: boolean) => {
+        if (!current()) return cancel();
+        if (!save(attempt, discard, cancel)) return;
+        const savedAt = interaction;
+        resolve(() => current() && interaction === savedAt);
+      };
+      attempt(false);
+    });
   }
   function clear() {
     ++revision;
     cancelAnimationFrame(frame);
-    pendingLeave.set(null);
+    replaceLeave(null);
     current.set(null);
     retry.set(null);
     error.set("");
@@ -292,19 +312,19 @@ export function createWorkbench(ctx: Context) {
   const opening = new Map<string, Opening>();
   const openingId = (key: ResourceKey) => JSON.stringify([key.kind, key.id]);
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
-    restore?: SheetMemory["workspace"], seq?: number, discard = false) {
+    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string) {
     const origin = scope;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
     const view = key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
     const manual = run === undefined && !restore;
-    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next);
+    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next, minimum);
     if (manual && !save(resume, discard)) return;
     const leavingAt = interaction;
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
     if (begin.effect !== "keep" || !begin.request) return;
     if (manual) {
-      pendingLeave.set(null);
+      replaceLeave(null);
       restoring = undefined;
     }
     const slot: Opening = { scope: origin };
@@ -318,12 +338,15 @@ export function createWorkbench(ctx: Context) {
       while (slot.changed && data?.sheet && data.sheet.current() && scope === origin && opening.get(id) === slot) {
         const expected = slot.changed.revision;
         slot.changed = undefined;
+        if (isRevision(expected) && !covers(minimum, expected)) minimum = expected;
         if (covers(data.sheet.document()?.revision, expected)) break;
-        await data.sheet.recover(false, true);
-        const doc = data.sheet.document();
-        if (!doc && data.sheet.status() === "unknown") throw new Error("Cannot read sheet");
-        data = doc ? { sheet: data.sheet, revision: doc.revision } : null;
+        const actual = await data.sheet.recover(false, true);
+        if (data.sheet.status() === "denied") { data = null; break; }
+        // A failed refresh may leave a readable but obsolete document in the draft.
+        if (!actual || (minimum && !covers(actual, minimum))) throw new Error("Sheet revision not confirmed");
+        data = { sheet: data.sheet, revision: actual };
       }
+      if (minimum && data?.sheet && !covers(data.sheet.document()?.revision, minimum)) throw new Error("Sheet revision not confirmed");
       if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
@@ -354,7 +377,7 @@ export function createWorkbench(ctx: Context) {
         fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if (blocked && result.effect === "explain") {
       interact();
-      pendingLeave.set(resume);
+      replaceLeave({ resume });
       return;
     }
     if (restore) restoring = undefined;
@@ -366,7 +389,11 @@ export function createWorkbench(ctx: Context) {
       }
       if (!run) {
         error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
-        retry.set(status === "failed" ? key : null);
+        retry.set(status === "failed" ? () => {
+          if (scope !== origin) return;
+          if (restore) restoring = restore;
+          void resolve(key, preferred, undefined, undefined, restore, undefined, false, minimum);
+        } : null);
       }
     }
     if (result.effect !== "show" || !data) return;
@@ -483,7 +510,7 @@ export function createWorkbench(ctx: Context) {
         else if (foreground && suspended) { const id = suspended; suspended = null; select(selectedTab(id)); }
       });
     });
-    cleanup(() => { save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
+    cleanup(() => { replaceLeave(null); save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
   function handleChange(key: ResourceKey, run: string, revision?: string) {
     const slot = opening.get(openingId(key));
@@ -501,7 +528,7 @@ export function createWorkbench(ctx: Context) {
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
   return { focusOnOpen, catalog, handleChange, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
-    clearContext, saveBeforeSwitch: save, mountedView,
+    clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },
@@ -549,8 +576,8 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
       </View>
     </If>
     <If when={controller.error()}>{(message) => <PanelStatus message={message()} />}</If>
-    <If when={controller.retry()}>{key => <PanelAction label={props.t("workbench.panel.retry")}
-      onPress={() => controller.openResource(key())} />}</If>
+    <If when={controller.retry()}>{again => <PanelAction label={props.t("workbench.panel.retry")}
+      onPress={() => again()()} />}</If>
     <If when={controller.resource()}>
       <View class="flex-row gap-2">
         <PanelAction class="flex-1" label={controller.pinned() ? props.t("workbench.panel.unpin") : props.t("workbench.panel.pin")} onPress={() => controller.pin(!controller.pinned())} />

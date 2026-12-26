@@ -437,6 +437,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     else if (memory.rejected) status.set("rejected");
     else if (memory.pending) status.set("unknown");
     else status.set(memory.staged.length ? "saving" : memory.inputs?.size ? "unsaved" : "saved");
+    return revision;
   }
   function checkReceipt(value: Receipt, pending: Pending) {
     if (!sameKey(value?.key, key) || value.request_id !== pending.edit.request_id || typeof value.revision !== "string" || !/^[1-9]\d*$/.test(value.revision)) throw new Error("Invalid receipt");
@@ -490,7 +491,8 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     running = send(direction, history).finally(() => { running = null; });
     return running;
   }
-  async function recover(retry = key.kind === "sheet", passive = false): Promise<void> {
+  async function recover(retry = key.kind === "sheet", passive = false): Promise<string | undefined> {
+    let readRevision: string | undefined;
     while (running) await running;
     if (!current()) return;
     if (!sheetPermission(sdk, key.session, "workbench.apply", key.kind)) clearLocal();
@@ -499,7 +501,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
         const pending = memory.pending;
         const receipt = !passive && pending && !memory.rejected ? await sdk.invokeOnConnection("workbench.receipt", { key, request_id: pending.edit.request_id }) as Receipt | null : null;
         if (!current()) return null;
-        await refresh(receipt && pending ? checkReceipt(receipt, pending) : undefined);
+        readRevision = await refresh(receipt && pending ? checkReceipt(receipt, pending) : undefined);
         if (passive || !current() || memory.rejected || !instance) return null;
         // A passive read must drain fresh input, but never replay an uncertain request.
         if (!retry && pending && memory.pending === pending && !receipt) return null;
@@ -509,6 +511,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       } catch (error) { failure(error); return null; }
     })().finally(() => { running = null; });
     await running;
+    return readRevision;
   }
   function inputTargetsExist() {
     const body = document()?.body;

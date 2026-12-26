@@ -1269,13 +1269,16 @@ export function Chat(props: {
 
   const canChangeConversation = () => !composing && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
-    { name = null, preparedHistory, restoreDraft, fresh }: { name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean } = {},
-    discard = false,
+    { name = null, preparedHistory, restoreDraft, fresh, newCommand }: {
+      name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean; newCommand?: () => boolean;
+    } = {}, discard = false,
   ): boolean => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey())) return false;
-    if (!force && !workbench.saveBeforeSwitch(next => switchConversation(key, false,
+    if (newCommand && !newCommand()) return false;
+    if (!force && !newCommand && !workbench.saveBeforeSwitch(next => switchConversation(key, false,
       { name, preparedHistory, restoreDraft, fresh }, next), discard)) return false;
     if (!sdk.rememberChat(key)) return false;
+    if (newCommand) draft.set("");
     ++conversationEpoch;
     exporting.set(null);
     submittingFollowUp = false;
@@ -2320,14 +2323,17 @@ export function Chat(props: {
               throw failure;
             }
           },
-          select: key => { draft.set(""); if (!switchConversation(key)) throw new MessageError(props.t, { key: "chat.panel.open_failed", args: undefined }); },
+          beforeNew: async () => canChangeConversation() ? workbench.beforeNew() : null,
+          select: (key, current) => {
+            if (!switchConversation(key, false, { newCommand: current })) throw new MessageError(props.t, { key: "chat.panel.open_failed", args: undefined });
+          },
           retryReceipt: () => retryProvenance()?.receipt,
           retry: async (text, receipt) => {
             if (receipt) await sendMessageInternal(text, undefined, undefined, { receipt });
             else { draft.set(text); await sendMessage(text); }
           },
         }, action, match[2]?.trim() ?? "");
-        if (unchanged()) { draft.set(""); if (result) notice.set(result); }
+        if (result !== false && unchanged()) { draft.set(""); if (result) notice.set(result); }
       } catch (failure) {
         if (sdk.active() && epoch === conversationEpoch) report(failure);
       } finally { actionPending = false; }
