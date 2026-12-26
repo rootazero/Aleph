@@ -115,6 +115,8 @@ pub(crate) struct Control {
     pub(super) owner: Option<std::sync::Weak<super::runtime::Exclusive>>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     operations: KeyedAsyncLocks,
+    restricted: std::sync::OnceLock<()>,
+    accepting: tokio::sync::RwLock<bool>,
     tickets: Mutex<HashMap<(String, OperationId), Ticket>>,
 }
 
@@ -137,8 +139,30 @@ impl Control {
             owner: None,
             clock: Arc::new(clock),
             operations: Default::default(),
+            restricted: Default::default(),
+            accepting: tokio::sync::RwLock::new(true),
             tickets: Default::default(),
         })
+    }
+
+    pub(super) fn restrict(&self) {
+        let _ = self.restricted.set(());
+    }
+
+    pub(super) async fn drain(&self) {
+        *self.accepting.write().await = false;
+    }
+
+    fn permits(&self, op: &Operation) -> bool {
+        self.restricted.get().is_none()
+            || matches!(
+                op,
+                Operation::Get { .. }
+                    | Operation::List { .. }
+                    | Operation::Lookup { .. }
+                    | Operation::Revoke { .. }
+                    | Operation::Pause { .. }
+            )
     }
 
     pub(super) fn source(&self, grant: &Grant) -> Result<&Authority> {
@@ -148,6 +172,9 @@ impl Control {
     }
 
     pub(crate) async fn invoke(&self, caller: Caller, op: Operation) -> Result<Reply> {
+        if !self.permits(&op) {
+            return Err(Error::Unavailable);
+        }
         let _owner = self
             .owner
             .as_ref()
@@ -388,7 +415,13 @@ impl Control {
         let Ok(source) = self.source(&row.grant) else {
             return Ok(view);
         };
-        if row.can_resume(now).is_ok() && source.authorize(&row, Action::Resume(user)).await.is_ok()
+        if self.restricted.get().is_none()
+            && self
+                .owner
+                .as_ref()
+                .is_none_or(|weak| weak.upgrade().is_some_and(|owner| owner.enabled()))
+            && row.can_resume(now).is_ok()
+            && source.authorize(&row, Action::Resume(user)).await.is_ok()
         {
             view.available_actions.push(Button::Resume);
         }
@@ -513,7 +546,7 @@ impl Control {
         {
             return Err(Error::ScopeMismatch);
         }
-        proof.revalidate(None).await?;
+        let agents = proof.revalidate(None).await?;
         let now = (self.clock)();
         match op {
             ToolOperation::Draft { mut draft } => {
@@ -533,6 +566,7 @@ impl Control {
                     || b.session != proof.chat_key.to_key_string()
                     || b.handoff.agent_id != proof.binding.agent_id
                     || b.handoff.revision != proof.binding.revision
+                    || b.agent_stamp != agents.delegation_stamp(&proof.binding.agent_id).await
                 {
                     return Err(Error::ScopeMismatch);
                 }
@@ -587,6 +621,10 @@ impl CapabilityHandler for Control {
         let request = serde_json::from_value(input).map_err(|_| {
             CapabilityDispatchError::InvalidInput("invalid PR delegation request".into())
         })?;
+        let accepting = self.accepting.read().await;
+        if !*accepting {
+            return Err(CapabilityDispatchError::Unavailable);
+        }
         let context = call.context();
         let run = async {
             match request {

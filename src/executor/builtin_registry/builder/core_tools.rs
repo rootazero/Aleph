@@ -87,6 +87,9 @@ impl BuiltinToolRegistry {
             tools.insert(name.to_string(), ut);
         }
 
+        if crate::tasks::pr_delegation::bootstrap::registering_tools() {
+            reg(tools,"pr_delegation","Draft a PR check delegation for personal confirmation or inspect its status. Only the owner can authorize it in Scheduled tasks.",None,tool_schema::<crate::tasks::pr_delegation::control::ToolOperation>("pr_delegation"));
+        }
         reg(
             tools,
             "project_manage",

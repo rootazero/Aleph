@@ -1,3 +1,4 @@
+pub mod bootstrap;
 pub(crate) mod control;
 mod delivery;
 pub mod domain;

@@ -13,6 +13,11 @@ use std::{
 use uuid::Uuid;
 
 /// Only the isolated launcher supplies these values. No management request can import a manifest.
+#[cfg_attr(
+    all(target_os = "linux", feature = "pr-delegation-qa"),
+    derive(serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 #[derive(Clone)]
 pub(crate) struct Manifest {
     pub root: PathBuf,

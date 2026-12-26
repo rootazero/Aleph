@@ -133,7 +133,7 @@ impl Exclusive {
         }
     }
 
-    fn enabled(&self) -> bool {
+    pub(super) fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire) && self.stop.failure.get().is_none()
     }
 

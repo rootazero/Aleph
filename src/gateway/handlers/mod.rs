@@ -1399,6 +1399,26 @@ impl HandlerRegistry {
         }
     }
 
+    pub fn register_pr_delegation(
+        &mut self,
+        _running: &crate::tasks::pr_delegation::bootstrap::Running,
+    ) {
+        self.register("pr.delegation.manage", |request| async move {
+            use crate::tasks::pr_delegation::control;
+            let Ok(op) = serde_json::from_value(request.params.unwrap_or_default()) else {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Invalid PR delegation version, action or parameters",
+                );
+            };
+            let result = control::invoke_rpc(op)
+                .await
+                .unwrap_or_else(control::failure);
+            JsonRpcResponse::success(request.id, serde_json::json!(result))
+        });
+    }
+
     /// Register a handler for a method
     ///
     /// # Arguments

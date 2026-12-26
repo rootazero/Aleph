@@ -221,7 +221,7 @@ async fn serve_peer(
         feed
     });
     let desktop_long_history = granted.contains(&Feature::DesktopLongHistory);
-    let peer = DispatchPeer::desktop(
+    let mut peer = DispatchPeer::desktop(
         state.connections.clone(),
         id.clone(),
         store,
@@ -229,6 +229,7 @@ async fn serve_peer(
         events.is_some(),
     )
     .with_features(granted);
+    let _management = peer.bind_management();
     let executor = rpc::RpcExecutor {
         middleware: ctx.middleware_chain.clone(),
         lanes: ctx.lane_manager.clone(),

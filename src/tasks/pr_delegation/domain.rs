@@ -93,7 +93,8 @@ impl Binding {
     pub(super) fn can_resume_with(&self, other: &Self) -> bool {
         let old = &self.0.handoff;
         let new = &other.0.handoff;
-        if new.revision < old.revision
+        if (new.agent_id == old.agent_id && self.0.agent_stamp != other.0.agent_stamp)
+            || new.revision < old.revision
             || (new.revision == old.revision && new.agent_id != old.agent_id)
         {
             return false;

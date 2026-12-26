@@ -1088,6 +1088,16 @@ impl BuiltinToolRegistry {
                 })?;
                 tool.call_json(arguments).await
             }),
+            "pr_delegation" if self.tools.contains_key("pr_delegation") => Box::pin(async move {
+                use crate::tasks::pr_delegation::control;
+                let op = serde_json::from_value(arguments).map_err(|_| {
+                    AlephError::tool("Invalid PR delegation draft or status request")
+                })?;
+                let reply = control::invoke_tool(op)
+                    .await
+                    .unwrap_or_else(control::failure);
+                Ok(serde_json::json!(reply))
+            }),
             "task_list" => Box::pin(async move {
                 let tool = self.task_list_tool.as_ref().ok_or_else(|| {
                     AlephError::tool("task_list not available: no CoordTaskStore configured")

@@ -193,6 +193,10 @@ impl Authority {
         })
     }
 
+    pub(super) fn check_catalog(&self) -> Result<()> {
+        self.source.with_catalog(|_, _, _| Ok(()))
+    }
+
     pub(super) fn registration(&self) -> &Registration {
         &self.source.registration
     }

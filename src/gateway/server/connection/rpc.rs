@@ -117,6 +117,7 @@ pub(super) fn prepare(
             | "workbench.import"
             | "workbench.export"
             | "workbench.trade"
+            | "pr.delegation.manage"
             | "chat.switch_agent"
     );
     let raw_key = req

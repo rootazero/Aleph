@@ -35,6 +35,8 @@ pub(in crate::commands::start) struct StartupResources {
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
+    pub(in crate::commands::start) delegation:
+        Option<alephcore::tasks::pr_delegation::bootstrap::Running>,
     mcp_manager: Option<alephcore::mcp::McpManagerHandle>,
     mcp_workers: Vec<tokio::task::JoinHandle<()>>,
     subagents: Option<Arc<alephcore::gateway::subagents::SubagentsCapability>>,
@@ -77,6 +79,7 @@ impl StartupResources {
             computer_use: None,
             terminal_source: None,
             browser_provider: None,
+            delegation: None,
             mcp_manager: None,
             mcp_workers: Vec::new(),
             subagents: None,
@@ -604,6 +607,11 @@ impl StartupResources {
         // A ready Gateway can now announce its stop while the hook's Runtime
         // binding is still live. Startup-failure cleanup has no announcement.
         gateway_stop.await;
+        if let Some(running) = self.delegation.take() {
+            if let Err(error) = running.shutdown().await {
+                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+            }
+        }
         let mcp_failure = self.shutdown_mcp().await.err();
         observation_failure = observation_failure.or(mcp_failure);
         if !self.runtime_withdrawn {

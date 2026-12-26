@@ -1088,7 +1088,7 @@ async fn serve(
     });
     let cancellation = CancellationToken::new();
     let _cancel_on_close = cancellation.clone().drop_guard();
-    let peer = DispatchPeer::web(
+    let mut peer = DispatchPeer::web(
         gateway.connections.clone(),
         conn_id.clone(),
         expected,
@@ -1097,6 +1097,7 @@ async fn serve(
         events.is_some(),
     )
     .with_features(granted);
+    let _management = peer.bind_management();
     let executor = rpc::RpcExecutor {
         middleware: ctx.middleware_chain.clone(),
         lanes: ctx.lane_manager.clone(),
