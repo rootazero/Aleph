@@ -37,6 +37,7 @@
     }
   },
   "web": {
-    "host": "./web/host.generated.js"
+    "host": "./web/host.generated.js",
+    "history": false
   }
 }
