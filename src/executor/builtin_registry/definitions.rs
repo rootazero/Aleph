@@ -3720,7 +3720,12 @@ mod tests {
     // twelve other tools net -1,826 B). Surface schemas add 4,028 B to workspace_document.
     // Explicit same-source revision refresh adds 209 B to workspace_document.
     // worktree_manage adds 4,822 measured bytes for the shared typed commands.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 121_828;
+    // 2026-12-26: the merged worktree lifecycle and review commands add 1,823 B.
+    // Context tools save 402 B net and list_models saves 11 B. Even a stronger
+    // model needs each action's distinct field names and required parameters.
+    // These are wire contracts owned by the respective tools, with no examples
+    // or strategy added. Total measured across 69 tools: +1,410 B.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 123_238;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3767,8 +3772,9 @@ mod tests {
         ("code_worker_start", 859),
         ("code_worker_status", 209),
         ("codemode", 270),
-        ("context_plugin", 638),
-        ("ctx_search", 548),
+        ("context_plugin", 981),
+        ("context_status", 69),
+        ("ctx_search", 373),
         ("desktop", 16617),
         ("file_edit", 2480),
         ("file_ops", 2989),
@@ -3781,7 +3787,7 @@ mod tests {
         ("heartbeat_report", 764),
         ("hooks_manage", 2151),
         ("initiate_call", 288),
-        ("list_models", 597),
+        ("list_models", 586),
         ("loop", 3105),
         ("loop_graph", 8235),
         ("media", 1045),
@@ -3805,7 +3811,7 @@ mod tests {
         ("search", 2411),
         ("self_config", 2931),
         ("self_manage", 328),
-        ("session_decompress", 1101),
+        ("session_decompress", 462),
         ("session_list", 931),
         ("session_send", 827),
         ("shell_access", 521),
@@ -3816,7 +3822,7 @@ mod tests {
         ("voice_mode_set", 717),
         ("web_fetch", 791),
         ("workspace_document", 12047),
-        ("worktree_manage", 4822),
+        ("worktree_manage", 6645),
     ];
 
     /// The tool map with nothing wired — the deterministic half of what the

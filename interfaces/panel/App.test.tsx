@@ -14702,7 +14702,8 @@ test("desktop light delivery option order thinking_picker shows session options 
   }
   let retry;
   try {
-    await waitForView("outcome history reload", () => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
+    // The previous driver step has finished. Drive NSH to deliver the light reply and serve the reload.
+    await app.waitUntil(() => rpcParams(app, "chat.history").filter(p => p.session_key === "s-2" && p.limit !== 1).length === 2);
     await app.waitUntil(() => app.enabled("Send"));
     expect([app.shows("Mode · Chat"), app.shows("Execution permissions · Auto")]).toEqual([true, true]);
     retry = app.press("Send");
