@@ -2323,7 +2323,7 @@ export function Chat(props: {
               throw failure;
             }
           },
-          beforeNew: async () => canChangeConversation() ? workbench.beforeNew() : null,
+          beforeNew: async (topic, create) => canChangeConversation() ? workbench.beforeNew(topic, create) : null,
           select: (key, current) => {
             if (!switchConversation(key, false, { newCommand: current })) throw new MessageError(props.t, { key: "chat.panel.open_failed", args: undefined });
           },

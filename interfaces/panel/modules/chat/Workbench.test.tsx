@@ -218,3 +218,41 @@ for (const choice of ["Cancel", "Save", "Discard", "Revoke", "Change session"]) 
   expect(app.shows("/new topic")).toBe(!accepted);
   if (choice === "Cancel") expect(app.value("label:Draft")).toBe("private");
 });
+
+for (const choice of ["Wheel", "Save", "Cancel", "Revoke", "Change session"]) test(`new command delayed response after ${choice}`, async () => {
+  const app = await open("./WorkbenchLeave.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  await app.press("Delay new");
+  await app.waitFor("Created 1 selected 0");
+  await app.wheel("label:Drawing", { y: 80 });
+  await app.waitFor("Scrolled 1");
+  const prompt = choice === "Save" || choice === "Cancel";
+  if (prompt) {
+    await app.type("label:Draft", "later");
+    await app.press("Break capture");
+  } else if (choice !== "Wheel") await app.press(choice);
+  await app.press("Complete new");
+  if (prompt) {
+    await app.waitUntil(() => app.shows("Discard") || app.shows("Command finished"));
+    expect(app.shows("Discard")).toBe(true);
+    if (choice === "Cancel") {
+      await app.press("Cancel");
+      await app.waitFor("Command finished");
+      expect(app.value("label:Draft")).toBe("later");
+      expect(app.shows("Created 1 selected 0")).toBe(true);
+      await app.press("Submit new");
+      await app.waitFor("Discard");
+    }
+    await app.press("Repair capture");
+    await app.press("Save");
+  }
+  await app.waitFor("Command finished");
+  if (choice === "Revoke" || choice === "Change session") {
+    expect(app.shows("Created 1 selected 0")).toBe(true);
+    return;
+  }
+  expect(app.shows("Created 1 selected 1")).toBe(true);
+  expect(app.shows(prompt ? "Captured 1 later" : "Captured 1")).toBe(true);
+  expect(app.shows("/new topic")).toBe(false);
+});

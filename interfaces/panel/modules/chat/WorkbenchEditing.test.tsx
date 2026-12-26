@@ -171,7 +171,7 @@ const declaration = {
 for (const { width, resume, replace } of [
   { width: 1300, resume: undefined, replace: false },
   ...[true, false].map(replace => ({ width: 540, resume: undefined, replace })),
-  ...["mounted replacement", "manual early", "manual late", "manual error", "manual stale", "restore early", "restore late",
+  ...["mounted replacement", "manual early", "manual late", "manual error", "manual stale", "manual higher", "manual unversioned", "manual first failure", "restore early", "restore late",
     "submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume, replace: false })),
 ]) test(!resume ? `native sheet from chat at ${width}${replace ? " after replacement" : ""}`
   : resume === "mounted replacement" ? "native sheet retires the focused cell when its instance changes"
@@ -210,8 +210,14 @@ for (const { width, resume, replace } of [
           case "workbench.receipt": return ok(null);
           case "workbench.get": {
             reads++;
-            if (supplement === "error") return { error: { code: -32000, message: "Read failed" } };
-            if (supplement === "stale") return ok({ session_instance: instance, document: { ...doc, revision: "1" }, can_edit: true });
+            if (supplement === "error") {
+              const failed = { error: { code: -32000, message: "Read failed" } };
+              return checking ? checking.then(() => failed) : failed;
+            }
+            if (supplement === "stale") {
+              const stale = ok({ session_instance: instance, document: { ...doc, revision: "1" }, can_edit: true });
+              return checking ? checking.then(() => stale) : stale;
+            }
             const response = denied ? { error: { code: -32008, message: "Denied" } } : ok({ session_instance: instance, document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
             return checking ? checking.then(() => response) : response;
           }
@@ -269,8 +275,8 @@ for (const { width, resume, replace } of [
   await app.press("New sheet");
   await app.waitFor("label:A 1");
   const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
-  const changed = () => app.host.send("aleph.event", { topic: "workbench.changed", data: {
-    session_key: "s", kind: "sheet", id: doc!.key.id, revision: doc!.revision, run_id: "run",
+  const changed = (version: string | null = doc!.revision) => app.host.send("aleph.event", { topic: "workbench.changed", data: {
+    session_key: "s", kind: "sheet", id: doc!.key.id, revision: version ?? undefined, run_id: "run",
   } });
   function advance() {
     doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: "fresh" } } } };
@@ -300,6 +306,7 @@ for (const { width, resume, replace } of [
     checking = new Promise<void>(resolve => { release = resolve; });
     if (resume?.startsWith("manual")) {
       await app.press("All sheets");
+      if (resume === "manual first failure") supplement = "error";
       await app.press(doc!.key.id);
     } else {
       await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
@@ -320,6 +327,38 @@ for (const { width, resume, replace } of [
       checking = resume?.endsWith("early") ? undefined : new Promise<void>(resolve => { releaseOther = resolve; });
       await changed();
       const concurrent = reads - before;
+      const initialFailure = resume === "manual first failure";
+      if (initialFailure || resume === "manual higher" || resume === "manual unversioned") {
+        if (resume !== "manual higher") {
+          await changed("3");
+          await changed(null);
+        }
+        supplement = "stale";
+        release();
+        if (!initialFailure) {
+          await app.waitUntil(() => reads - before === 2);
+          if (resume === "manual higher") await changed("3");
+        }
+        checking = undefined;
+        releaseOther();
+        await app.waitFor("Cannot open this resource");
+        const failedReads = initialFailure ? 1 : 2;
+        expect(reads - before).toBe(failedReads);
+        supplement = "error";
+        await app.press("Retry");
+        await app.waitUntil(() => reads - before === failedReads + 1);
+        supplement = undefined;
+        await app.press("Retry");
+        await app.waitUntil(() => reads - before === failedReads + 2);
+        expect(app.shows("label:A 1")).toBe(false);
+        expect(app.shows("Cannot open this resource")).toBe(true);
+        advance();
+        await app.press("Retry");
+        await app.waitFor("Saved v3");
+        expect(reads - before).toBe(failedReads + 3);
+        expect(attempted).toBe(0);
+        return;
+      }
       if (resume === "manual error") supplement = "error";
       if (resume === "manual stale") supplement = "stale";
       checking = undefined;

@@ -205,20 +205,30 @@ export function createWorkbench(ctx: Context) {
     if (choice === "cancel") action?.cancel?.();
     else action?.resume(choice === "discard");
   }
-  // A confirmed leave is valid only for this editor and its captured input.
-  function beforeNew(): Promise<(() => boolean) | null> {
-    const origin = scope, editor = revision;
-    const current = () => sdk.active() && scope === origin && revision === editor;
-    return new Promise(resolve => {
+  let newSession: { topic: string; key?: string } | undefined;
+  async function beforeNew(topic: string, create: () => Promise<string | undefined>) {
+    // A cancelled second leave keeps the already-created destination for the same command.
+    const intent = newSession?.topic === topic ? newSession : (newSession = { topic });
+    const active = () => sdk.active() && newSession === intent;
+    const confirm = () => new Promise<(() => boolean) | null>(resolve => {
       const cancel = () => resolve(null);
       const attempt = (discard: boolean) => {
-        if (!current()) return cancel();
+        if (!active()) return cancel();
         if (!save(attempt, discard, cancel)) return;
-        const savedAt = interaction;
-        resolve(() => current() && interaction === savedAt);
+        const editor = revision, savedAt = interaction;
+        resolve(() => active() && revision === editor && interaction === savedAt);
       };
       attempt(false);
     });
+    let current = await confirm();
+    if (!current?.()) return null;
+    if (!intent.key) {
+      const key = await create();
+      if (!key || !active()) return null;
+      intent.key = key;
+      if (!current()) current = await confirm();
+    }
+    return current?.() ? { key: intent.key, current } : null;
   }
   function clear() {
     ++revision;
@@ -238,6 +248,7 @@ export function createWorkbench(ctx: Context) {
     restoring = undefined;
   }
   function closeUnavailable() {
+    newSession = undefined;
     const wasOpen = current() !== null;
     clear();
     contextSelected.set(false);
@@ -258,6 +269,7 @@ export function createWorkbench(ctx: Context) {
     after?.();
   }
   function clearContext() {
+    newSession = undefined;
     release();
     contextSelected.set(false);
     remembered.clear();
@@ -308,7 +320,7 @@ export function createWorkbench(ctx: Context) {
   function invalidateOffers() {
     if (scope) dispatch({ type: "invalidate_offers", scope });
   }
-  type Opening = { scope: Scope; changed?: { revision?: string } };
+  type Opening = { scope: Scope; minimum?: string; changed?: boolean; unversioned?: boolean };
   const opening = new Map<string, Opening>();
   const openingId = (key: ResourceKey) => JSON.stringify([key.kind, key.id]);
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
@@ -327,7 +339,7 @@ export function createWorkbench(ctx: Context) {
       replaceLeave(null);
       restoring = undefined;
     }
-    const slot: Opening = { scope: origin };
+    const slot: Opening = { scope: origin, minimum };
     const id = openingId(key);
     if (key.kind === "surface" || key.kind === "sheet" || key.kind === "document") opening.set(id, slot);
     let data: Read | null = null;
@@ -336,17 +348,16 @@ export function createWorkbench(ctx: Context) {
       data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
       // Coalesce notifications into the existing owner. Never mount the stale first read.
       while (slot.changed && data?.sheet && data.sheet.current() && scope === origin && opening.get(id) === slot) {
-        const expected = slot.changed.revision;
-        slot.changed = undefined;
-        if (isRevision(expected) && !covers(minimum, expected)) minimum = expected;
-        if (covers(data.sheet.document()?.revision, expected)) break;
+        const expected = slot.minimum;
+        if (!slot.unversioned && covers(data.sheet.document()?.revision, expected)) break;
+        slot.changed = slot.unversioned = false;
         const actual = await data.sheet.recover(false, true);
         if (data.sheet.status() === "denied") { data = null; break; }
         // A failed refresh may leave a readable but obsolete document in the draft.
-        if (!actual || (minimum && !covers(actual, minimum))) throw new Error("Sheet revision not confirmed");
+        if (!actual || (expected && !covers(actual, expected))) throw new Error("Sheet revision not confirmed");
         data = { sheet: data.sheet, revision: actual };
       }
-      if (minimum && data?.sheet && !covers(data.sheet.document()?.revision, minimum)) throw new Error("Sheet revision not confirmed");
+      if (slot.minimum && data?.sheet && !covers(data.sheet.document()?.revision, slot.minimum)) throw new Error("Sheet revision not confirmed");
       if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
@@ -392,7 +403,7 @@ export function createWorkbench(ctx: Context) {
         retry.set(status === "failed" ? () => {
           if (scope !== origin) return;
           if (restore) restoring = restore;
-          void resolve(key, preferred, undefined, undefined, restore, undefined, false, minimum);
+          void resolve(key, preferred, undefined, undefined, restore, undefined, false, slot.minimum);
         } : null);
       }
     }
@@ -510,12 +521,17 @@ export function createWorkbench(ctx: Context) {
         else if (foreground && suspended) { const id = suspended; suspended = null; select(selectedTab(id)); }
       });
     });
-    cleanup(() => { replaceLeave(null); save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
+    cleanup(() => { newSession = undefined; replaceLeave(null); save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
   function handleChange(key: ResourceKey, run: string, revision?: string) {
     const slot = opening.get(openingId(key));
     if (slot && slot.scope === scope && slot.scope.session === key.session) {
-      if (key.kind !== "surface" && !covers(slot.changed?.revision, revision)) slot.changed = { revision };
+      if (key.kind !== "surface") {
+        // Keep the highest known revision even if the in-flight read fails before draining changes.
+        slot.changed = true;
+        if (!isRevision(revision)) slot.unversioned = true;
+        else if (!covers(slot.minimum, revision)) slot.minimum = revision;
+      }
       return;
     }
     const active = resource()?.key;

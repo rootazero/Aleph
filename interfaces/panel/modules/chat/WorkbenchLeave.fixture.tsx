@@ -1,4 +1,4 @@
-import { locale, mount, signal, Text, View } from "nsh";
+import { Canvas, locale, mount, signal, Text, View } from "nsh";
 import { createPanelI18n } from "../../i18n";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelInput } from "../../ui";
@@ -38,15 +38,19 @@ function Fixture() {
   const created = signal(0);
   const selected = signal(0);
   const finished = signal(false);
-  async function submit() {
+  const captured = signal("");
+  let complete: (() => void) | undefined;
+  async function submit(delayed = false) {
+    finished.set(false);
     const origin = session();
     const unexpected = (): never => { throw new Error("Unexpected command"); };
     const result = await dispatchAction({
       session: origin, current: () => origin === session(),
-      beforeNew: () => controller.beforeNew(),
+      beforeNew: controller.beforeNew,
       async invoke(method: string) {
         if (method !== "sessions.new") throw new Error(method);
         created.update(n => n + 1);
+        if (delayed) await new Promise<void>(resolve => { complete = resolve; });
         return { new_session_key: "next" };
       },
       select(key: string) { selected.update(n => n + 1); session.set(key); },
@@ -57,6 +61,9 @@ function Fixture() {
     finished.set(true);
   }
   const main = <View class="flex-1">
+    <PanelAction label="Delay new" onPress={() => void submit(true)} />
+    <PanelAction label="Complete new" onPress={() => complete?.()} />
+    <Text>{`Captured ${captured()}`}</Text>
     <PanelAction label="Submit new" onPress={() => void submit()} />
     <PanelAction label="Change session" onPress={() => session.set("other")} />
     <Text>{`Created ${created()} selected ${selected()}`}</Text>
@@ -77,9 +84,17 @@ function Fixture() {
     const draft = signal(controller.viewport()?.draft ?? "");
     const selection = signal(controller.viewport()?.selection ?? "none");
     const valid = signal(true);
-    controller.capture(() => ({ scroll: 12, zoom: valid() ? 1 : 0, draft: draft(), selection: selection() }));
+    const scroll = signal(0);
+    controller.capture(() => {
+      if (valid()) captured.set(`${scroll()} ${draft()}`.trimEnd());
+      return { scroll: scroll(), zoom: valid() ? 1 : 0, draft: draft(), selection: selection() };
+    });
     return <View class="flex-1">
       <Text>{`Editor ${id}`}</Text>
+      <Canvas accessibilityLabel="Drawing" class="h-12" draw={() => {}} onWheel={() => {
+        controller.interact(); scroll.update(n => n + 1);
+      }} />
+      <Text>{`Scrolled ${scroll()}`}</Text>
       <PanelInput accessibilityLabel="Draft" value={draft()} onChange={({ value }) => { controller.interact(); draft.set(value); }} />
       <Text>{`Selected ${selection()}`}</Text>
       <PanelAction label="Select shape" onPress={() => { controller.interact(); selection.set("shape"); }} />
