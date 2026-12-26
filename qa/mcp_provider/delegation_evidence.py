@@ -111,6 +111,7 @@ def verify_sink(tick, rows, view, instance, send, draft, obs):
                     instance=instance, location=draft['destination'])
     facts = dict(ARGS, head=obs['head'], run=obs['run'], observed_at=obs['observed_at'], **obs['check'])
     check(rows and same_record(rows[0]['request'], dict(identity, facts=facts)), 'wrong received facts')
+    check(not any('request' in row for row in rows[1:]), 'duplicate receive')
     mode = tick['sink']
     check(mode in ('accepted', 'rejected', 'duplicate', 'mismatch', 'disconnect', 'lost'), 'unknown sink mode')
     expected = dict(identity, result='rejected' if mode == 'rejected' else 'accepted')
@@ -174,8 +175,9 @@ def verify_effects(logs, instance):
             aid = a['attempt_id']
             check(isinstance(aid, str) and aid and aid not in ids and not sends, 'duplicate or late attempt')
             ids.add(aid)
-            check(details['confirmed_at'] <= a['admitted_at'] == a['settled_at'] == now < draft['deadline'],
+            check(details['confirmed_at'] <= a['admitted_at'] == a['settled_at'] == now,
                   'attempt outside fixed clock')
+            check(now < draft['deadline'], f"{a['kind']} at or after deadline")
             if a['kind'] == 'read':
                 reads += 1
                 obs = observation(tick, draft, a, obs)

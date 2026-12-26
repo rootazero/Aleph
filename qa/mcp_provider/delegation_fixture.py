@@ -87,6 +87,7 @@ async def capture(reader, writer, ledger):
     try:
         async with asyncio.timeout(40):
             first = True
+            # Drain pipelined requests even though the fixture only serves one response.
             while initial := await reader.read(1):
                 ledger.wire += 1
                 seq = ledger.wire
@@ -117,7 +118,6 @@ async def capture(reader, writer, ledger):
                     await writer.drain()
                     writer.write_eof()
                     first = False
-                # Drain pipelined bytes even though the fixture only serves one response.
                 log('end', seq=seq)
     except Exception as exc:
         log('error', reason=type(exc).__name__)

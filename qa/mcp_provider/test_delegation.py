@@ -8,6 +8,7 @@ from pathlib import Path
 from baseline_evidence import ARGS, EXPECTED, MESSAGE
 from delegation_evidence import verify_delegation
 from delegation_fixture import Ledger, capture
+from drive import digest
 
 
 def message(prefix='', system=None):
@@ -118,7 +119,7 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         wire, parsed = ledger.wire, ledger.parsed
         self.assertEqual((wire, parsed), (7, 5))
         self.assertEqual(ledger.roles, dict(planner=1, mode=1, title=1, decision=1, unknown=1, retry=0))
-        with self.assertRaisesRegex(AssertionError, 'wait'):
+        with self.assertRaisesRegex(AssertionError, 'wait: unknown role'):
             verify_delegation(self.root)
 
     async def test_each_extra_fails_alone(self):
@@ -132,7 +133,9 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
                 await post(self.port, http(body, 10 if i == 6 else 0))
                 await self.wait_phase()
                 self.assertEqual(ledger.roles['retry'], int(body == TITLE))
-                with self.assertRaisesRegex(AssertionError, 'wait'):
+                reason = ('unexpected model requests' if i < 4 else
+                          'unknown role' if i == 4 else 'unmatched error')
+                with self.assertRaisesRegex(AssertionError, f'wait: {reason}'):
                     verify_delegation(self.root)
 
     async def test_title_barrier(self):
@@ -167,36 +170,41 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
             while not ledger.wire:
                 await asyncio.sleep(0)
         self.assertEqual(ledger.parsed, 0)
-        with self.assertRaises(AssertionError):
-            verify_delegation(self.root)
         writer.write_eof()
         await reader.read()
         writer.close()
         await writer.wait_closed()
         await self.wait_phase()
         self.assertIn('IncompleteReadError', (self.root / 'model.jsonl').read_text())
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, 'wait: unmatched error'):
             verify_delegation(self.root)
 
-    async def test_unattributed_and_pipelined(self):
-        ledger = await self.start(['title'])
+    async def test_unattributed_connection(self):
+        ledger = await self.start()
         await post(self.port, b'')
+        await ledger.advance(done(), done())
+        await self.wait_phase()
+        with self.assertRaisesRegex(AssertionError, 'create: unmatched close'):
+            verify_delegation(self.root)
+
+    async def test_pipelined_requests(self):
+        ledger = await self.start(['title'])
         await post(self.port, http(TITLE) + http(TITLE))
         await ledger.advance(done(), done())
         await self.wait_phase()
         self.assertEqual(ledger.wire, 2)
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, 'create: unmatched request'):
             verify_delegation(self.root)
 
-    async def scenario(self, sink='accepted', delivery='delivered', *, frame=FRAME, extra=None):
-        ledger = await self.start(['title'] if extra == 'create' else [], hit=True)
-        if extra == 'create':
-            await post(self.port, http(TITLE).replace(b'POST', b'JUNK'))
+    async def scenario(self, sink='accepted', delivery='delivered', *, frames=(FRAME,), extra=None):
+        ledger = await self.start(['title'], hit=True)
+        title = http(TITLE)
+        await post(self.port, title.replace(b'POST', b'JUNK') if extra == 'create' else title)
         await ledger.advance(done(), done())
         await self.wait_phase()
         ledger.tick(61000, FAILED, sink=sink, receive=True, delay_ms=1)
         await self.read(FAILED)
-        replies = await self.fixture('sink', frame)
+        replies = await self.fixture('sink', *frames)
         if extra == 'hit':
             await post(self.port, http(message()))
         ledger.record(view(True, delivery))
@@ -205,8 +213,29 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         await ledger.advance(done(), done())
         return replies
 
-    async def test_tamper_fact_or_receipt(self):
+    def reseal(self, path):
+        seal = self.root / 'seal.json'
+        data = json.loads(seal.read_text())
+        data['files'][path.stem] = digest(path)
+        seal.write_text(json.dumps(data))
+
+    async def test_pending_connection_at_create_barrier(self):
         await self.scenario()
+        self.assertEqual(verify_delegation(self.root)['create_http'], 1)
+        path = self.root / 'model.jsonl'
+        lines = path.read_text().splitlines(True)
+        index, = [i for i, row in enumerate(map(json.loads, lines))
+                  if row['phase'] == 'create' and row['event'] == 'close']
+        del lines[index]
+        path.write_text(''.join(lines))
+        self.reseal(path)
+        with self.assertRaisesRegex(AssertionError, 'create: pending connection'):
+            verify_delegation(self.root)
+
+    async def test_tamper_fact_or_receipt(self):
+        replies = await self.scenario()
+        self.assertEqual(replies, [dict(delegation_id='d', attempt_id='send', instance=INSTANCE,
+                                       location='local', result='accepted')])
         result = verify_delegation(self.root)
         self.assertEqual([result[k] for k in ('reads', 'sends', 'wait_http', 'hit_http', 'query_http')],
                          [2, 1, 0, 0, 1])
@@ -216,17 +245,17 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
             path = self.root / (name + '.jsonl')
             text = path.read_text()
             self.assertIn(original, text)
-            path.write_text(text.replace(original, replacement))
-            with self.assertRaises(AssertionError):
+            path.write_text(text.replace(original, replacement, 1))
+            with self.assertRaisesRegex(AssertionError, f'{name}: changed evidence'):
                 verify_delegation(self.root)
             path.write_text(text)
         for path in self.root.glob('*.jsonl'):
             text = path.read_text()
             path.unlink()
-            with self.assertRaises(AssertionError):
+            with self.assertRaisesRegex(AssertionError, rf'incomplete delegation evidence: .*{path.stem}\.jsonl'):
                 verify_delegation(self.root)
             path.write_text(''.join(text.splitlines(True)[:-1]))
-            with self.assertRaises(AssertionError):
+            with self.assertRaisesRegex(AssertionError, f'{path.stem}: changed evidence'):
                 verify_delegation(self.root)
             path.write_text(text)
         self.assertEqual(verify_delegation(self.root), result)
@@ -242,36 +271,64 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_is_not_success(self):
         await self.scenario('mismatch', 'delivered')
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, 'receipt does not prove delivery'):
             verify_delegation(self.root)
 
-    async def test_duplicate_receive_and_wrong_fact(self):
-        ledger = await self.start()
-        await ledger.advance(done(), done())
-        ledger.tick(1000, PENDING)
-        await self.read(PENDING)
-        self.assertEqual(len(await self.fixture('sink', FRAME, FRAME)), 2)
-        ledger.record(view())
-        await ledger.advance(done(), done())
-        with self.assertRaises(AssertionError):
+    async def test_duplicate_receive(self):
+        replies = await self.scenario(frames=(FRAME, FRAME))
+        self.assertEqual(len(replies), 2)
+        with self.assertRaisesRegex(AssertionError, 'duplicate receive'):
             verify_delegation(self.root)
+
+    async def test_send_at_deadline(self):
+        deadline = DRAFT['deadline']
+        for now in (deadline - 1, deadline):
+            with self.subTest(now=now):
+                self.root = Path(self.tmp.name) / str(now)
+                self.root.mkdir()
+                ledger = await self.start(hit=True)
+                await ledger.advance(done(), done())
+                await self.wait_phase()
+                ledger.tick(61000, FAILED)
+                await self.read(FAILED)
+                candidate = view(True)
+                candidate.update(phase='candidate', delivery='unused')
+                candidate['details']['attempts'].pop()
+                candidate['details']['terms']['notifications_remaining'] = 1
+                ledger.record(candidate)
+                ledger.tick(now, FAILED, read=False, receive=True)
+                await self.fixture('sink', FRAME)
+                sent = view(True)
+                sent['as_of'] = now
+                sent['details']['attempts'][-1].update(admitted_at=now, settled_at=now)
+                ledger.record(sent)
+                await ledger.advance(done(), done())
+                await post(self.port, http(message()))
+                await ledger.advance(done(), done())
+                if now < deadline:
+                    self.assertEqual(verify_delegation(self.root)['sends'], 1)
+                else:
+                    with self.assertRaisesRegex(AssertionError, 'send at or after deadline'):
+                        verify_delegation(self.root)
 
     async def test_wait_requires_evidence(self):
         ledger = await self.start()
         await self.wait_phase()  # Simulate shifting the entire wait into creation.
         await ledger.advance(done(), done())
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, 'empty wait or hit phase'):
             verify_delegation(self.root)
 
     async def test_replay_checks_relations_without_relying_on_digest(self):
-        from drive import digest
-
         await self.scenario()
-        seal = self.root / 'seal.json'
-        original = json.loads(seal.read_text())
-        for name, field, value in [('model', 'phase', 'wait'), ('sink', 'reply.attempt_id', 'other'),
-                                   ('service', 'tick', 1), ('core', 'view.details.observation.head', 'h3'),
-                                   ('clock', 'now', 3), ('phases', 'ready', 0)]:
+        result = verify_delegation(self.root)
+        for name, field, value, reason in [
+                ('model', 'phase', 'wait', 'query: crossed barrier'),
+                ('sink', 'reply.attempt_id', 'other', 'wrong receipt'),
+                ('sink', 'reply.result', 'rejected', 'wrong receipt'),
+                ('service', 'tick', 1, 'unattributed effect'),
+                ('core', 'view.details.observation.head', 'h3', 'Core result mismatch'),
+                ('clock', 'now', 3, 'clock mismatch'),
+                ('phases', 'ready', 0, 'query: invalid barrier')]:
             with self.subTest(field=field):
                 file = self.root / (name + '.jsonl')
                 old = file.read_text()
@@ -282,12 +339,12 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
                     row = row[parent]
                 row[key] = value
                 file.write_text(''.join(json.dumps(r) + '\n' for r in rows))
-                changed = dict(original, files={**original['files'], name: digest(file)})
-                seal.write_text(json.dumps(changed))
-                with self.assertRaises(AssertionError):
+                self.reseal(file)
+                with self.assertRaisesRegex(AssertionError, reason):
                     verify_delegation(self.root)
                 file.write_text(old)
-                seal.write_text(json.dumps(original))
+                self.reseal(file)
+        self.assertEqual(verify_delegation(self.root), result)
 
     async def test_manual_and_rate_limit(self):
         ledger = await self.start()
@@ -323,25 +380,27 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verify_delegation(self.root)['business'], 1)
 
     async def test_extra_hit_and_malformed_http(self):
-        for phase in ('create', 'hit'):
+        for phase, reason in [('create', 'unmatched error'), ('hit', 'unexpected model requests')]:
             with self.subTest(phase=phase):
                 self.root = Path(self.tmp.name) / phase
                 self.root.mkdir()
                 await self.scenario(extra=phase)
-                with self.assertRaisesRegex(AssertionError, phase):
+                with self.assertRaisesRegex(AssertionError, f'{phase}: {reason}'):
                     verify_delegation(self.root)
 
     async def test_effect_before_first_tick_is_not_dropped(self):
-        ledger = await self.start()
         params = dict(name='pr_checks', arguments=ARGS)
-        await self.fixture('service', dict(id=1, method='tools/call', params=params))
-        await self.fixture('sink', FRAME)
-        for name in ('service', 'sink'):
-            self.assertEqual(json.loads((self.root / f'{name}.jsonl').read_text())['tick'], 0)
-        await ledger.advance(done(), done())
-        await self.wait_phase()
-        with self.assertRaises(AssertionError):
-            verify_delegation(self.root)
+        for name, request in [('service', dict(id=1, method='tools/call', params=params)), ('sink', FRAME)]:
+            with self.subTest(name=name):
+                self.root = Path(self.tmp.name) / name
+                self.root.mkdir()
+                ledger = await self.start()
+                await self.fixture(name, request)
+                self.assertEqual(json.loads((self.root / f'{name}.jsonl').read_text())['tick'], 0)
+                await ledger.advance(done(), done())
+                await self.wait_phase()
+                with self.assertRaisesRegex(AssertionError, 'missing or unattributed business evidence'):
+                    verify_delegation(self.root)
 
     async def test_receipt_lost_before_core_commit(self):
         replies = await self.scenario('lost', 'unknown')
@@ -349,8 +408,8 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verify_delegation(self.root)['received'], 1)
 
     async def test_wrong_receipt_facts_are_not_hidden_by_sealing(self):
-        await self.scenario(frame=dict(FRAME, facts=dict(FRAME['facts'], head='h1')))
-        with self.assertRaisesRegex(AssertionError, 'received facts'):
+        await self.scenario(frames=(dict(FRAME, facts=dict(FRAME['facts'], head='h1')),))
+        with self.assertRaisesRegex(AssertionError, 'wrong received facts'):
             verify_delegation(self.root)
 
     async def test_hit_cannot_be_relabelled_wait(self):
@@ -364,7 +423,7 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         await self.fixture('sink', FRAME)
         ledger.record(view(True))
         await ledger.advance(done(), done())
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, 'hit outside hit phase'):
             verify_delegation(self.root)
 
     async def test_recovery_discards_candidate_and_reads_again(self):
