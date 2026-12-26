@@ -1539,3 +1539,23 @@ async fn process_request_with_context(
     }
     serde_json::to_string(&value).unwrap_or_default()
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn model_policy_admin_only_on_both_methods() {
+    use crate::gateway::{caller_identity::with_caller_identity, protocol::JsonRpcRequest};
+    for method in [
+        "providers.model_policy.get",
+        "providers.model_policy.update",
+    ] {
+        let request = JsonRpcRequest::with_id(method, None, serde_json::json!(1));
+        for (role, denied) in [("member", true), ("operator", false)] {
+            let error = with_caller_identity(Some(role.into()), None, false, None, async {
+                authorization_error(method, request.id.clone())
+            })
+            .await;
+            assert_eq!(error.is_some(), denied, "{role} {method}");
+        }
+        assert!(super::v1_request_mounted(&request), "{method}");
+    }
+}

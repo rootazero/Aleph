@@ -83,7 +83,7 @@ Windows Desktop IPC has [passed same-account named pipe checks](docs/superpowers
 
 ## Build from source
 
-The repository [pins Rust 1.99.1](rust-toolchain.toml) with the `wasm32-unknown-unknown` target. Install [just](https://github.com/casey/just), [NSH CLI 0.10.0](https://github.com/longbridge/nsh), Bash, Python 3, and Clang with WebAssembly support. Panel tests use Node.js, and the native macOS bridge requires Swift. See the [CI configuration](.github/workflows/aleph-core-ci.yml) for platform dependencies and toolchain setup.
+The repository [pins Rust 1.101.0](rust-toolchain.toml) with the `wasm32-unknown-unknown` target. Install [just](https://github.com/casey/just), [NSH CLI 0.11.0](https://github.com/longbridge/nsh), Bash, Python 3, and Clang with WebAssembly support. Panel tests use Node.js, and the native macOS bridge requires Swift. See the [CI configuration](.github/workflows/aleph-core-ci.yml) for platform dependencies and toolchain setup.
 
 ```bash
 git clone --recurse-submodules https://github.com/rootazero/Aleph.git

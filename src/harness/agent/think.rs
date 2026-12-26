@@ -389,32 +389,6 @@ fn may_stream_deltas(
     has_http_seam && !output_guarded
 }
 
-/// Build a fresh `RequestPayload` borrowing the current message vec, system
-/// prompt, and tool schema. Extracted to a free function (was a stack-local
-/// closure capturing `&messages`) so the reactive-compaction rescue can take
-/// `&mut messages` between consecutive LLM calls without NLL conflicts. The
-/// returned payload's references stay alive only for the duration of the
-/// awaited `.process()` call; once dropped, `messages` is freely mutable
-/// again.
-fn build_request_payload<'a>(
-    system_prompt: Option<&'a str>,
-    system_blocks: Option<&'a [crate::thinker::prompt_builder::SystemPromptPart]>,
-    messages: &'a [UnifiedMessage],
-    tools_ref: Option<&'a [crate::tool_metadata::ToolDefinition]>,
-    session_id: &SessionId,
-) -> RequestPayload<'a> {
-    // Carry the session id as provider metadata: cost metering keys on it for
-    // per-session attribution; OpenAI adapters use it only as the fallback
-    // `prompt_cache_key` (openai_common::prompt_cache content-addresses).
-    let mut metadata = std::collections::HashMap::with_capacity(1);
-    metadata.insert("session_id".to_string(), session_id.to_string());
-    RequestPayload::new(messages)
-        .with_system(system_prompt)
-        .with_system_blocks(system_blocks)
-        .with_tools(tools_ref)
-        .with_metadata(Some(metadata))
-}
-
 /// Plain-text tool-call promotion (openclaw `tool-call-repair` parity).
 ///
 /// Weaker / proxied models sometimes emit a tool call as assistant **text**
@@ -504,6 +478,27 @@ struct ModelReply {
 }
 
 impl AgentHarness {
+    /// Apply the same run restrictions to streaming, rescue and grace calls.
+    /// Borrow messages only until dispatch so compaction can replace them between attempts.
+    fn build_request_payload<'a>(
+        &'a self,
+        messages: &'a [UnifiedMessage],
+        tools: Option<&'a [crate::tool_metadata::ToolDefinition]>,
+        session_id: &SessionId,
+    ) -> RequestPayload<'a> {
+        // Session identity is also used for metering and the fallback cache key.
+        let mut metadata =
+            std::collections::HashMap::from([("session_id".into(), session_id.to_string())]);
+        if self.local_only {
+            metadata.insert("local_only".into(), "true".into());
+        }
+        RequestPayload::new(messages)
+            .with_system(self.deps.system_prompt.as_deref())
+            .with_system_blocks(self.deps.system_prompt_parts.as_deref())
+            .with_tools(tools)
+            .with_metadata(Some(metadata))
+    }
+
     /// Fold a single provider response's billed tokens into the run totals.
     ///
     /// Used for *intermediate* responses that never reach the once-per-turn
@@ -645,16 +640,20 @@ impl AgentHarness {
                     },
                 };
                 let watermark = history.events.last().map_or(0, |r| r.seq);
-                if let Some(registry) = self.deps.guardrails.as_deref() {
-                    if let Err(reason) = history.screen(registry).await {
-                        if !history.current(service, session_id).await.map_err(failed)? {
-                            continue;
-                        }
-                        // The follow-up scan must skip this blocked input but see later arrivals.
-                        self.last_prompt_seq.store(watermark, Ordering::Relaxed);
-                        callback.on_safety_block(&reason);
-                        return Ok(None);
+                if let Err(reason) = history
+                    .screen(
+                        self.deps.guardrails.as_deref(),
+                        self.pending_media.as_deref(),
+                    )
+                    .await
+                {
+                    if !history.current(service, session_id).await.map_err(failed)? {
+                        continue;
                     }
+                    // The follow-up scan must skip this blocked input but see later arrivals.
+                    self.last_prompt_seq.store(watermark, Ordering::Relaxed);
+                    callback.on_safety_block(&reason);
+                    return Ok(None);
                 }
                 let (mut messages, mut transient_tail) = history.render_for_request();
                 let mut omitted = Vec::new();
@@ -837,6 +836,7 @@ impl AgentHarness {
         // the first call's time budget, schema and projection policy.
         let started = std::time::Instant::now();
         let mut rescue_cx = RescueCx {
+            pending_media: self.pending_media.as_deref(),
             session_id,
             service,
             guardrails: self.deps.guardrails.as_deref(),
@@ -1274,13 +1274,8 @@ impl AgentHarness {
         );
         let initial = async {
             if provider_streams {
-                let payload = build_request_payload(
-                    self.deps.system_prompt.as_deref(),
-                    self.deps.system_prompt_parts.as_deref(),
-                    &request.messages,
-                    rescue_cx.tools,
-                    session_id,
-                );
+                let payload =
+                    self.build_request_payload(&request.messages, rescue_cx.tools, session_id);
                 self.stream_llm_call(payload, callback, parent_cancel, rescue_cx.started)
                     .await
             } else {
@@ -1505,12 +1500,13 @@ impl AgentHarness {
                 if last_assistant_has_text(&history.events) {
                     return anyhow::Ok(None);
                 }
-                if let Some(registry) = self.deps.guardrails.as_deref() {
-                    history
-                        .screen_grace(registry)
-                        .await
-                        .map_err(anyhow::Error::msg)?;
-                }
+                history
+                    .screen_grace(
+                        self.deps.guardrails.as_deref(),
+                        self.pending_media.as_deref(),
+                    )
+                    .await
+                    .map_err(anyhow::Error::msg)?;
                 if let Some(request) = history
                     .prepare_grace(
                         service,
@@ -1525,14 +1521,11 @@ impl AgentHarness {
                     .await?
                 {
                     let turn_id = super::current_turn_id(&history.events);
-                    let payload = build_request_payload(
-                        self.deps.system_prompt.as_deref(),
-                        self.deps.system_prompt_parts.as_deref(),
-                        &request.messages,
-                        (!grace_tools.is_empty()).then(|| grace_tools.as_ref()),
-                        session_id,
-                    )
-                    .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
+                    // Keep the warmed schema prefix but prohibit further actions.
+                    let tools = (!grace_tools.is_empty()).then(|| grace_tools.as_ref());
+                    let payload = self
+                        .build_request_payload(&request.messages, tools, session_id)
+                        .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
                     let call = async {
                         self.race_llm_call(
                             self.deps.llm.process(payload),
@@ -1714,13 +1707,7 @@ impl RescueHost for AgentHarness {
         // Non-streaming by construction: a rescued response replaces one whose
         // deltas were never emitted (or were discarded), so the caller re-arms
         // its one-shot `on_delta` via `response_was_streamed = false`.
-        let payload = build_request_payload(
-            self.deps.system_prompt.as_deref(),
-            self.deps.system_prompt_parts.as_deref(),
-            messages,
-            cx.tools,
-            cx.session_id,
-        );
+        let payload = self.build_request_payload(messages, cx.tools, cx.session_id);
         self.race_llm_call(self.deps.llm.process(payload), parent_cancel, cx.started)
             .await
     }

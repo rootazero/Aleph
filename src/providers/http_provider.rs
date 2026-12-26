@@ -407,6 +407,15 @@ impl HttpProvider {
             && self.config.base_url == other.config.base_url
     }
 
+    pub(crate) fn model_mount(&self) -> crate::providers::model_policy::ModelMount {
+        crate::providers::model_policy::ModelMount::new(
+            &self.name,
+            self.config.base_url.as_deref(),
+            &self.config.protocol(),
+            self.config.api_key.as_deref(),
+        )
+    }
+
     pub(crate) fn matches_configured_transport(
         &self,
         provider: &str,

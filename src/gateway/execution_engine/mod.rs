@@ -510,6 +510,17 @@ impl RunRequest {
             .unwrap_or_else(|| self.session_key.clone())
     }
 
+    pub(crate) fn turn_envelope(&self) -> crate::thinker::TurnEnvelope {
+        crate::thinker::TurnEnvelope {
+            local_only: crate::providers::model_policy::local_only(Some(&self.metadata)),
+            btw: self
+                .metadata
+                .get(crate::gateway::btw::BTW_METADATA_KEY)
+                .cloned(),
+            ..Default::default()
+        }
+    }
+
     /// Revalidate queued user selections against the live mounted-route publication.
     pub(crate) fn run_model_directive(
         &self,

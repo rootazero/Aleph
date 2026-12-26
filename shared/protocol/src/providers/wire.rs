@@ -170,6 +170,107 @@ const fn default_timeout_seconds() -> u64 {
     300
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ModelTarget {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingMode {
+    Auto,
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackChoice {
+    Automatic,
+    Ordered(Vec<ModelTarget>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ModelNote {
+    pub target: ModelTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specialty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantScope {
+    Manual,
+    Automatic,
+    Delegation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantBinding {
+    pub scope: GrantScope,
+    pub target: ModelTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyIssue {
+    #[serde(flatten)]
+    pub binding: GrantBinding,
+    pub reason: String,
+}
+
+/// A legacy grant covers the provider's whole ladder, including future models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyGrantIssue {
+    pub provider: String,
+    pub models: Vec<String>,
+    pub reason: String,
+}
+
+/// A null selection preserves a legacy provider ladder. Only an explicit
+/// automatic selection clears that preference. Mount identities stay in Core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateModelPolicy {
+    pub version: String,
+    pub mode: RoutingMode,
+    pub selection: Option<FallbackChoice>,
+    pub excluded: Vec<ModelTarget>,
+    pub automatic_grants: Vec<ModelTarget>,
+    pub delegation_grants: Vec<ModelTarget>,
+    pub notes: Vec<ModelNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rebind: Vec<GrantBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_rebind: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPolicyView {
+    #[serde(flatten)]
+    pub policy: UpdateModelPolicy,
+    pub primary: Option<ModelTarget>,
+    pub legacy: Vec<String>,
+    #[serde(default)]
+    pub legacy_invalid: Vec<LegacyGrantIssue>,
+    pub choices: Vec<ModelTarget>,
+    pub candidates: Vec<ModelTarget>,
+    pub invalid: Vec<PolicyIssue>,
+}
+
+#[cfg(test)]
+#[test]
+fn model_policy_wire_preserves_empty_order_and_scoped_rebind() {
+    let value = serde_json::json!({
+        "version":"v1", "mode":"default", "selection":{"ordered":[]}, "excluded":[],
+        "automatic_grants":[], "delegation_grants":[{"provider":"b", "model":"org/m"}],
+        "notes":[], "rebind":[{"scope":"delegation","target":{"provider":"b", "model":"org/m"}}]
+    });
+    let update: UpdateModelPolicy = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(update.selection, Some(FallbackChoice::Ordered(vec![])));
+    assert_eq!(serde_json::to_value(update).unwrap(), value);
+}
+
 /// One usable chat model. Both IDs are opaque and must travel together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatModelChoice {

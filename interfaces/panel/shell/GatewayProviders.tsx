@@ -5,6 +5,7 @@ import {
   AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow,
   ProviderPresetPicker, ProviderSectionTitle, type ModelSettingsPresentation,
 } from "./ModelSettingsLayout";
+import { ModelPolicySettings } from "./ModelPolicySettings";
 import { ProviderModelOverrides, modelDefinitions, type ModelOverride } from "./ProviderModelOverrides";
 import { PanelAction, PanelCheck, PanelDialog, PanelEmpty, PanelInput, PanelPopover, PanelRow, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
@@ -453,7 +454,9 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   const requestBack = () => navigate(closeDetail);
 
   void list();
+  const policyOpen = signal(false);
   const directory = () => <View class="gap-4">
+    <PanelAction label={t.locale() === "zh-Hans" ? "模型策略" : "Model policy"} disabled={locked() || !providers()} onPress={() => navigate(() => policyOpen.set(true))} />
     <If when={catalogUnavailable()}><Text class="text-sm text-muted-foreground">{t("providers.panel.providers_provider_presets_are_unavailable")}</Text></If>
     <If when={!providers() && busy()}><Text class="text-sm text-muted-foreground">{t("providers.panel.providers_loading_model_providers")}</Text></If>
     <ProviderPresetPicker expanded={browse()} disabled={locked()} title={t("providers.panel.providers_browse_provider_presets")}
@@ -651,8 +654,10 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   }
 
   return <View class="min-h-0 flex-1">
-    <ModelSettingsLayout page="providers" t={props.t} wide={props.wide} detailOpen={detailOpen}
-      onBack={requestBack} backLabel={backLabel} backDisabled={locked} list={directory} detail={detail} />
+    <If when={policyOpen()} else={<ModelSettingsLayout page="providers" t={props.t} wide={props.wide} detailOpen={detailOpen}
+      onBack={requestBack} backLabel={backLabel} backDisabled={locked} list={directory} detail={detail} />}>
+      <ModelPolicySettings sdk={sdk} chinese={() => t.locale() === "zh-Hans"} back={() => policyOpen.set(false)} />
+    </If>
     <If when={status()}>{(notice) => <View class="border-t border-border px-6 py-2">
       <PanelStatus error={notice().error} message={noticeText(notice())} />
     </View>}</If>

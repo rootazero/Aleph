@@ -3,6 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::providers::failover::health::SelectionHealth;
+use crate::providers::failover::FailoverProvider;
+use crate::providers::model_catalog::{ModelRecord, ModelSource};
+use crate::providers::model_policy::{ModelMount, ModelPolicy};
+use crate::sync_primitives::{Arc, Weak};
+use aleph_protocol::providers::ModelTarget;
 use serde::Serialize;
 
 use super::SessionModelPref;
@@ -47,12 +53,26 @@ impl std::fmt::Display for ModelSelectionError {
 
 #[derive(Clone, Debug)]
 struct SelectableProvider {
-    models: BTreeSet<String>,
-    discovered: BTreeSet<String>,
+    ladder: Vec<String>,
+    models: BTreeMap<String, ModelRecord>,
+    discovered: BTreeMap<String, ModelRecord>,
+    mount: ModelMount,
+    wire_family: String,
+    mounted: bool,
     discovery_transport_current: bool,
     discovery_vault_backed: bool,
     authenticated: bool,
     available: bool,
+}
+
+impl SelectableProvider {
+    fn set_mount(&mut self, mount: ModelMount) {
+        let endpoint = model_catalog::endpoint_kind_for_base_url(mount.base_url.as_deref());
+        self.mount = mount;
+        for model in self.models.values_mut() {
+            model.endpoint = endpoint;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +81,11 @@ pub struct SelectableModelsSnapshot {
     // grant a newly registered provider absent from that routing map.
     pub(super) routable: BTreeSet<String>,
     providers: BTreeMap<String, SelectableProvider>,
+    pub(crate) policy: ModelPolicy,
+    pub(crate) health: Option<SelectionHealth>,
+    // Read the same swappable primary as the next request without keeping a
+    // retired chain or its transports alive through the catalog.
+    chain: Option<Weak<FailoverProvider>>,
 }
 
 impl SelectableModelsSnapshot {
@@ -96,25 +121,53 @@ impl SelectableModelsSnapshot {
                         base.push(preset.default_model.clone());
                     }
                 }
-                let models = presets::model_roster(
+                let protocol = pc
+                    .protocol
+                    .as_deref()
+                    .or_else(|| preset.as_ref().map(|p| p.protocol.as_str()));
+                let endpoint = model_catalog::endpoint_kind_for_base_url(base_url);
+                let roster = presets::model_roster(
                     name,
                     base,
                     model_catalog::ModelSource::Configured,
                     &[],
                     base_url,
-                    pc.protocol
-                        .as_deref()
-                        .or_else(|| preset.as_ref().map(|p| p.protocol.as_str())),
+                    protocol,
                     &pc.model_defs,
-                )
-                .into_iter()
-                .map(|model| model.id)
-                .collect();
+                );
+                let ladder = roster.iter().map(|model| model.id.clone()).collect();
+                let models = roster
+                    .into_iter()
+                    .map(|model| {
+                        (
+                            model.id.clone(),
+                            ModelRecord {
+                                provider: name.clone(),
+                                model: model.id,
+                                source: model.source,
+                                capabilities: model.capabilities,
+                                cost: model.cost,
+                                cost_tiers: model.cost_tiers,
+                                lifecycle: model.lifecycle,
+                                endpoint,
+                            },
+                        )
+                    })
+                    .collect();
                 (
                     name.clone(),
                     SelectableProvider {
+                        ladder,
                         models,
-                        discovered: BTreeSet::new(),
+                        discovered: BTreeMap::new(),
+                        mount: ModelMount::new(
+                            name,
+                            base_url,
+                            protocol.unwrap_or("openai"),
+                            pc.api_key.as_deref(),
+                        ),
+                        wire_family: protocol.unwrap_or("openai").to_owned(),
+                        mounted: false,
                         discovery_transport_current: false,
                         discovery_vault_backed: pc.api_key.as_ref().is_none_or(String::is_empty),
                         authenticated: authenticated(name),
@@ -128,6 +181,9 @@ impl SelectableModelsSnapshot {
         Self {
             routable,
             providers,
+            policy: ModelPolicy::from_config(config),
+            health: None,
+            chain: None,
         }
     }
 
@@ -149,7 +205,20 @@ impl SelectableModelsSnapshot {
         let mut next = self.clone();
         if let Some(entry) = next.providers.get_mut(provider) {
             if entry.available && entry.authenticated && entry.discovery_transport_current {
-                entry.discovered = models.iter().map(|model| model.id.clone()).collect();
+                entry.discovered = models
+                    .iter()
+                    .map(|model| {
+                        let record = ModelRecord::resolve_with_protocol(
+                            provider,
+                            &model.id,
+                            entry.mount.base_url.as_deref(),
+                            Some(&entry.mount.protocol),
+                            ModelSource::Discovered,
+                            None,
+                        );
+                        (model.id.clone(), record)
+                    })
+                    .collect();
             }
         }
         next
@@ -168,11 +237,16 @@ impl SelectableModelsSnapshot {
     }
 
     pub(super) fn preserve_mounted_routes(&mut self, previous: &Self) {
+        self.health.clone_from(&previous.health);
+        self.chain.clone_from(&previous.chain);
         for (name, entry) in &mut self.providers {
             // Registry refresh alone does not replace the run builder's named
             // transports. Only a new boot publication certifies them again.
             if let Some(prior) = previous.providers.get(name) {
                 entry.available &= prior.available;
+                entry.mounted = prior.mounted;
+                entry.set_mount(prior.mount.clone());
+                entry.wire_family.clone_from(&prior.wire_family);
                 entry.authenticated = prior.authenticated;
                 entry.discovery_vault_backed = prior.discovery_vault_backed;
                 entry.discovery_transport_current = prior.discovery_transport_current;
@@ -190,6 +264,8 @@ impl SelectableModelsSnapshot {
         for (name, entry) in &mut self.providers {
             if affected(name) && (!vault_only || entry.discovery_vault_backed) {
                 entry.available = false;
+                entry.mounted = false;
+                entry.mount.identity = uuid::Uuid::new_v4().to_string();
                 entry.discovered.clear();
                 entry.discovery_transport_current = false;
             }
@@ -215,16 +291,252 @@ impl SelectableModelsSnapshot {
             let provider_label = presets::get_preset(provider)
                 .and_then(|preset| preset.display_name)
                 .unwrap_or(provider);
-            choices.extend(entry.models.union(&entry.discovered).map(|model| {
-                aleph_protocol::providers::ChatModelChoice {
-                    provider: provider.clone(),
-                    model: model.clone(),
-                    provider_label: provider_label.to_owned(),
-                    model_label: model.clone(),
-                }
-            }));
+            choices.extend(
+                entry
+                    .models
+                    .keys()
+                    .chain(
+                        entry
+                            .discovered
+                            .keys()
+                            .filter(|id| !entry.models.contains_key(*id)),
+                    )
+                    .map(|model| aleph_protocol::providers::ChatModelChoice {
+                        provider: provider.clone(),
+                        model: model.clone(),
+                        provider_label: provider_label.to_owned(),
+                        model_label: model.clone(),
+                    }),
+            );
         }
+        choices.sort_by(|a, b| (&a.provider, &a.model).cmp(&(&b.provider, &b.model)));
         choices
+    }
+
+    pub(crate) fn legacy_provider(&self, key: &str) -> Option<&str> {
+        self.routable
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(key))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn fallback_targets(
+        &self,
+        origin: &ModelTarget,
+        req: &crate::providers::capability_gate::RequestRequirements,
+        local_only: bool,
+        strict: bool,
+    ) -> (crate::providers::model_policy::Purpose, Vec<ModelTarget>) {
+        use crate::orchestrator::deps_builder::provider_chain::FallbackScope;
+        use crate::providers::model_policy::{ModelHealth, Purpose};
+        let scope = self.policy.scope.as_ref().filter(|_| !strict);
+        let automatic = matches!(scope, Some(FallbackScope::Automatic));
+        let purpose = if automatic {
+            Purpose::AutomaticFallback
+        } else {
+            Purpose::ManualFallback
+        };
+        let mut targets = match scope {
+            Some(FallbackScope::Ordered(targets)) => targets.clone(),
+            Some(FallbackScope::Legacy(names)) => {
+                let mut seen = std::collections::HashSet::new();
+                std::iter::once(&origin.provider)
+                    .chain(names)
+                    .filter_map(|key| self.legacy_provider(key))
+                    .filter(|name| seen.insert(*name))
+                    .flat_map(|provider| {
+                        self.ladder(provider).iter().map(move |model| ModelTarget {
+                            provider: provider.to_owned(),
+                            model: model.clone(),
+                        })
+                    })
+                    .collect()
+            }
+            Some(FallbackScope::Automatic) => self
+                .choices()
+                .into_iter()
+                .map(|choice| ModelTarget {
+                    provider: choice.provider,
+                    model: choice.model,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        targets.retain(|target| {
+            self.eligible_except_health(origin, target, purpose, req, local_only)
+                .is_ok()
+                && self.model_health(target) != ModelHealth::Cooling
+        });
+        if automatic {
+            targets.sort_by_cached_key(|target| {
+                let caps = self.record(target).and_then(|record| record.capabilities);
+                let coverage = caps.map_or(0, |caps| {
+                    1 + u8::from(caps.supports_vision) + u8::from(caps.supports_tools)
+                });
+                let index = self
+                    .ladder(&target.provider)
+                    .iter()
+                    .position(|id| id == &target.model)
+                    .unwrap_or(usize::MAX);
+                (
+                    target.model != origin.model,
+                    std::cmp::Reverse(coverage),
+                    index,
+                    self.providers[&target.provider].wire_family
+                        != self.providers[&origin.provider].wire_family,
+                    target.provider.clone(),
+                    target.model.clone(),
+                )
+            });
+        }
+        (purpose, targets)
+    }
+
+    pub(crate) fn ladder(&self, provider: &str) -> &[String] {
+        self.providers
+            .get(provider)
+            .map_or(&[], |entry| &entry.ladder)
+    }
+
+    pub(crate) fn is_local_mount(&self, name: &str) -> bool {
+        self.providers.get(name).is_some_and(|entry| {
+            model_catalog::endpoint_kind_for_base_url(entry.mount.base_url.as_deref())
+                == model_catalog::EndpointKind::Local
+        })
+    }
+
+    pub(crate) fn matches_transport(
+        &self,
+        name: &str,
+        provider: &dyn crate::providers::AiProvider,
+    ) -> bool {
+        let Some(identity) = self.mount(name) else {
+            return false;
+        };
+        let mounted = provider
+            .as_http_provider()
+            .map(|http| http.model_mount())
+            .or_else(|| {
+                provider
+                    .as_ollama_provider()
+                    .map(|ollama| ollama.model_mount())
+            });
+        mounted.map_or_else(
+            || !self.providers[name].mounted,
+            |mount| mount.identity == identity,
+        )
+    }
+
+    pub(crate) fn record(&self, target: &ModelTarget) -> Option<&ModelRecord> {
+        let entry = self.providers.get(&target.provider)?;
+        entry
+            .models
+            .get(&target.model)
+            .or_else(|| entry.discovered.get(&target.model))
+    }
+
+    pub(crate) fn mount(&self, provider: &str) -> Option<&str> {
+        self.providers
+            .get(provider)
+            .filter(|p| p.available && p.authenticated)
+            .map(|p| p.mount.identity.as_str())
+    }
+
+    pub(crate) fn policy_primary(&self, config: &Config) -> Option<ModelTarget> {
+        if let Some(chain) = &self.chain {
+            return chain.upgrade()?.policy_primary(self);
+        }
+        let provider = config.general.default_provider.as_ref()?;
+        self.mount(provider)?;
+        Some(ModelTarget {
+            provider: provider.clone(),
+            model: self.ladder(provider).first()?.clone(),
+        })
+    }
+
+    pub fn with_mounted_routes(
+        mut self,
+        chain: &Arc<FailoverProvider>,
+        transport: impl Fn(&str) -> Option<std::sync::Arc<dyn crate::providers::AiProvider>>,
+    ) -> Self {
+        self.chain = Some(Arc::downgrade(chain));
+        self.health = Some(chain.selection_health());
+        for (name, entry) in &mut self.providers {
+            let mount = transport(name).and_then(|route| {
+                // Custom protocols may extend a different wire family.
+                entry.wire_family = route.protocol().into_owned();
+                if let Some(http) = route.as_http_provider() {
+                    Some(http.model_mount())
+                } else {
+                    route
+                        .as_ollama_provider()
+                        .map(|ollama| ollama.model_mount())
+                }
+            });
+            if let Some(mount) = mount {
+                entry.mounted = mount.base_url.is_some();
+                entry.set_mount(mount);
+            } else {
+                entry.mounted = false;
+                entry.mount.identity = uuid::Uuid::new_v4().to_string();
+            }
+        }
+        self
+    }
+
+    /// Bind pre-existing manual preferences once, before publishing a boot snapshot.
+    pub async fn migrate_manual_grants(
+        &mut self,
+        config: &Config,
+        live: &tokio::sync::RwLock<Config>,
+        path: &std::path::Path,
+    ) -> crate::error::Result<()> {
+        use crate::config::types::ManualGrant;
+        use crate::orchestrator::deps_builder::provider_chain::{
+            fallback_preferences, FallbackScope,
+        };
+
+        if config
+            .fallback_provider
+            .as_ref()
+            .is_some_and(|policy| policy.manual_grants.is_some())
+        {
+            return Ok(());
+        }
+        let grant = |name: &str, model: Option<&str>| {
+            let entry = self.providers.get(name)?;
+            if !entry.mounted || model.is_some_and(|id| !entry.models.contains_key(id)) {
+                return None;
+            }
+            Some(ManualGrant {
+                provider: name.to_owned(),
+                model: model.map(str::to_owned),
+                mount: self.mount(name)?.to_owned(),
+            })
+        };
+        let grants: Vec<_> = match fallback_preferences(config) {
+            FallbackScope::Ordered(targets) if !targets.is_empty() => targets
+                .iter()
+                .filter_map(|target| grant(&target.provider, Some(&target.model)))
+                .collect(),
+            FallbackScope::Legacy(names) => self
+                .providers
+                .keys()
+                .filter(|name| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+                .filter_map(|name| grant(name, None))
+                .collect(),
+            _ => return Ok(()),
+        };
+        config.save_initial_manual_grants(path, &grants)?;
+        let mut live = live.write().await;
+        if !config.same_manual_grant_inputs(&live) {
+            return Err(crate::error::AlephError::invalid_config(
+                "Fallback configuration changed during migration",
+            ));
+        }
+        live.fallback_provider.get_or_insert_default().manual_grants = Some(grants.clone());
+        self.policy.manual = grants;
+        Ok(())
     }
 
     /// Runtime readiness in this publication, used when another provider reloads.
@@ -262,8 +574,10 @@ impl SelectableModelsSnapshot {
             .providers
             .iter()
             .filter(|(_, entry)| {
-                entry.models.contains(model)
-                    || (entry.available && entry.authenticated && entry.discovered.contains(model))
+                entry.models.contains_key(model)
+                    || (entry.available
+                        && entry.authenticated
+                        && entry.discovered.contains_key(model))
             })
             .map(|(name, _)| name.as_str())
             .collect();
@@ -296,7 +610,9 @@ impl SelectableModelsSnapshot {
                 provider: provider.into(),
             });
         }
-        if !entry.available || !(entry.models.contains(model) || entry.discovered.contains(model)) {
+        if !entry.available
+            || !(entry.models.contains_key(model) || entry.discovered.contains_key(model))
+        {
             return Err(ModelSelectionError::Unsupported {
                 provider: provider.into(),
                 model: model.into(),

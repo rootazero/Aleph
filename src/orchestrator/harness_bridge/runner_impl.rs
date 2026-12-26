@@ -180,17 +180,54 @@ impl HarnessRunner for AgentHarnessRunner {
         let _ = events.send(FlowStreamEvent::ModelResolved(
             crate::providers::health::ModelInfo {
                 model: initial_model.clone().unwrap_or_default(),
-                provider: initial_provider,
+                provider: initial_provider.clone(),
                 is_fallback: binding.ignored_pin.is_some(),
                 original_model: binding.ignored_pin.clone(),
+                fallback_reason: None,
             },
         ));
+        let pending_media = match &input {
+            FlowInput::PendingAttachments { media, .. }
+            | FlowInput::ResumeWithAttachments(media) => Some(media.clone()),
+            _ => None,
+        };
+        let local_only = envelope.local_only
+            || pending_media
+                .as_ref()
+                .is_some_and(|media| media.local_only());
+        if local_only
+            && !crate::providers::session_model_handle::selectable_models()
+                .is_some_and(|models| models.is_local_mount(&initial_provider))
+        {
+            return Err(FlowError::ProviderUnavailable(initial_provider));
+        }
+        let mut notice = None;
         let input = match input {
             FlowInput::PendingAttachments { mut message, media } => {
+                let target = aleph_protocol::providers::ModelTarget {
+                    provider: initial_provider,
+                    model: initial_model.clone().unwrap_or_default(),
+                };
+                let snapshot = crate::providers::session_model_handle::selectable_models();
+                let supports_vision = snapshot
+                    .as_ref()
+                    .and_then(|models| models.record(&target))
+                    .and_then(|record| record.capabilities)
+                    .or_else(|| crate::providers::capabilities_for(&target.model))
+                    .is_none_or(|caps| caps.supports_vision);
+                if !supports_vision {
+                    notice = media.image_instructions(
+                        &target,
+                        &session_pref_key,
+                        &run_id,
+                        &cancel,
+                        snapshot,
+                    );
+                }
                 let mut blocks = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(FlowError::Cancelled),
-                    blocks = media.blocks(initial_model.as_deref(), &run_id) => blocks.to_vec(),
+                    blocks = media.persistent_blocks(initial_model.as_deref(), supports_vision, &run_id) => blocks,
                 };
                 blocks.append(&mut message.blocks);
                 message.blocks = blocks;
@@ -238,6 +275,13 @@ impl HarnessRunner for AgentHarnessRunner {
             Some((&run_id, envelope.human_turn)),
         )
         .await?;
+        if let (Some(media), Some(turn)) = (&pending_media, seeded_turn.framed_turn_id) {
+            if let Some(text) = notice {
+                media.bind_notice(turn, text);
+            } else {
+                media.bind_local_images(turn);
+            }
+        }
 
         // Phase 4 (F2): resolve the per-run Think→Act iteration cap once
         // here so the same value flows into both the system prompt
@@ -705,7 +749,7 @@ impl HarnessRunner for AgentHarnessRunner {
             turn_timeout = deps.turn_timeout.is_some(),
             "harness deps assembled"
         );
-        let harness = AgentHarness::new(deps);
+        let harness = AgentHarness::for_run(deps, pending_media, local_only);
         // Fans HarnessCallback events onto the FlowStreamEvent broadcast
         // channel so downstream Gateway sinks see delta / tool_call cadence
         // equivalent to the retiring AgentLoop StreamingSink.

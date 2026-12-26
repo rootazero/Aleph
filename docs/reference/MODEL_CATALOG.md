@@ -81,6 +81,12 @@ ModelRecord {
 
 ---
 
+### 选模与委派
+
+`src/providers/session_model_handle.rs` 发布可用快照。`chat.models.list` 供成员选择器使用。`list_models` 按需返回可委派模型，`all` 可浏览目录，`refresh` 发起发现。发现、可选择、可委派与暂时冷却是不同状态。档案提供来源、能力、窗口、价格依据、端点本地性、生命周期和健康摘要。用户备注以供应商和原始模型 ID 为键，不能提升能力或扩大授权。
+
+当前选择和旧链迁移见 [FEATURE_LOCATOR §3.6](FEATURE_LOCATOR.md#36-providermodel-binding-and-failure-only-fallback-current)。`CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p alephcore --lib -- builtin_tools::list_models model_policy_` 覆盖目录投影、授权和端点替换。
+
 ## 3. 生命周期契约 (`lifecycle.rs`)
 
 ```rust
@@ -161,7 +167,7 @@ scoped 行**先查**，所以一家宿主可以早于厂商退役某个 id 而�
 
 ⚠️ **那张表在 `canonicalize_model` 之后被读，所以条目必须写成 canonical 形式**（2026-08-13 round-3）。`k2p5` 是**线上**拼法，归一会把 Fireworks 式 `<digit>p<digit>` 还原成 `k2.5` —— 写线上拼法就是一行**从写下之日起从未命中**的规则。同一个 id 在 `reasoning_effort::is_other_moonshot` 里被字面比较且**是对的**（那个模块另一套归一：小写 + 剥日期戳，不折分隔符），把它跨过那条边界抄过来正是成因。端到端测试看不见这件事：`k2.5` 恰好也不匹配任何价格前缀，所以结论对而理由错。守卫 `quota_billed_ids_are_stated_in_lookup_form` 钉在表自身上。
 
-两个配套结论：① 该端点的模型报 `CostStatus::Unknown` → failover 层映射成 `u64::MAX` "unpriced cloud" 哨兵 → `cost_aware` 把它们排在**最后**。对一个报不出价的成本，这是诚实的排序，且在这份清单存在之前就已经是它默认模型 `k3` 的处境。② **配额端点不需要逐 id 的价格豁免**：整个 preset 一个模型都不定价 ⇒ `advertised_models_of_priced_vendors_have_rates` 的 `vendor_is_priced` 自然为假、整条跳过。真留了逐 id 豁免，反而会让将来**误加**到 Kimi Code 上的一个 rate 静默通过——所以 `ENDPOINT_LOCAL_ALIASES` 现在只管 capability（仅剩 `k2p5`，厂商没公布窗口）。
+该端点的模型报告 `CostStatus::Unknown`。未知价格单列，不按免费结算。当前回退按故障和授权范围执行，价格不参与候选排序。历史 `cost_aware` 的排序见 §4.1。该 preset 整体不定价，`advertised_models_of_priced_vendors_have_rates` 通过 `vendor_is_priced` 跳过它。保留逐 ID 豁免会掩盖误加的费率。`ENDPOINT_LOCAL_ALIASES` 只处理能力信息。
 
 ### 4.3 长上下文 tier
 
@@ -334,7 +340,7 @@ openclaw 把整份目录放在每个 provider 插件的 `openclaw.plugin.json` �
 | `p` 分隔符（Fireworks） | 每个 provider 自带 id 表，不需要归一 | canonicalise 还原（§5） | **映射到归一层**——Aleph 是共享前缀表，必须归一 |
 | 同一模型的多种拼写 | 每个 provider 目录各写各的 | 单一前缀表 + 比较时折叠分隔符 | **已闭合**（§5.1，2026-08-03） |
 | 价格粒度 | `cost{input,output,cacheRead,cacheWrite}` | 同上 + reasoning 独立费率 + 长上下文 tier | **超越** |
-| 订阅端点的 `cost: 0` | 照登 `0` | 记 `None`（未记录） | **有意不同**：`0` 会被读成"免费"并让 `cost_aware` 把它排第一 |
+| 订阅端点的 `cost: 0` | 照登 `0` | 记 `None`（未记录） | 未知价格单列，避免误报免费 |
 | 远端目录 overlay | `remote-overlay.ts` / `remote-refresh.ts`（可拉线上目录覆盖本地） | 无 | **有意不移植**（R3，见 §9） |
 
 ### 8.2 opencode / kimi-cli（2026-07-25 round-1）
@@ -367,12 +373,12 @@ pi 的目录是**生成期 hydrate**：模型生成脚本（审计时 2762 行�
 | 并发 refresh 去重 | per-provider `inflightRefresh ??=` 共享 promise | `REFRESH_LOCKS` per-provider 锁 + 赢家清单直接服务 | **映射**（round-3 补） |
 | 刷新失败回退 | 恢复持久化快照 + 静态基线 | 磁盘旧快照（stale 标注），两个触发面都接 | **映射**（round-3 补） |
 | 条件请求 | `ModelsStoreEntry` 预留 etag/lastModified 字段**无人写入**，纯 schema | 无 | **有意不移植**（pi 自己也没实现；厂商 `/models` 基本不发 ETag） |
-| 订阅端点定价 | 隐含定价（用等价 API 费率回填，"估算订阅用量的价值"） | `QUOTA_BILLED_MODELS` 显式 Unknown | **有意不同**：pi 估的是"价值"，Aleph 的数字喂 `cost_aware` 排序与 run 成本，编一个价会让订阅端点在成本排序里插队（§4.2） |
+| 订阅端点定价 | 隐含定价（用等价 API 费率回填） | `QUOTA_BILLED_MODELS` 显式 Unknown | Aleph 按实际调用估算费用，缺失的价格单列（§4.2） |
 | reasoning 档位 | `thinkingLevelMap` 三态（原生值/null/缺省）+ 就近夹取 | `supported_efforts` + `clamp_effort`，空集 fail-closed（§5.3） | **对齐** |
 | 长上下文跳档 | `tiers[].inputTokensAbove` 整请求跳档 | `TIER_TABLE` 输入轴 | **对齐** |
-| failover / 成本路由 | ❌ 完全外包给网关（请求体里塞路由偏好） | failover walk + `cost_aware` + 断路器 | **Aleph 超越** |
+| 故障回退 | 网关处理请求体中的路由偏好 | `Auto` 或 `Default`、授权范围、冷却与断路器 | 见 [FEATURE_LOCATOR §3.6](FEATURE_LOCATOR.md#36-providermodel-binding-and-failure-only-fallback-current) |
 | 溢出检测 | 20+ provider 的错误文案正则库（`utils/overflow.ts`） | 无 | **评估为不移植**：属错误分类层（§2.x 语境），非目录层；且正则启发式与 R8 的适用范围有张力 |
-| 模型可见性过滤 | `filterModels(credential)` + `getAvailable()` | `list_models` 默认只列已配置 provider | **对齐** |
+| 模型可见性过滤 | `filterModels(credential)` + `getAvailable()` | `list_models` 默认按当前委派范围过滤 | 可发现、可选择与可委派分开判断 |
 
 pi 侧独有但**本轮明确不收**的：`compat` 能力矩阵（30+ 字段的"同 API 不同方言"行为差异）——那是协议实现层的关注点，Aleph 的对应物是 `src/providers/protocols/openai_common/provider_policy.rs` 的 `PayloadPolicy`，不进目录层。
 
@@ -410,7 +416,7 @@ round-3/8.3b 比的是**机制**；本轮比的是**数字本身**。pi 的目�
 | 模型目录 | RouteLLM **为零**（`MODEL_IDS` 是 MF embedding 行索引，加模型=重训）；vLLM SR `ModelParams`（pricing+capabilities+ctx，无生命周期）；Bifrost datasheet 远端 24h 同步+DB，~100 字段 LiteLLM schema | 编译期策展四表 + 单一 join 点 + 生命周期 | **Aleph 领先**；Bifrost 的远端同步与字段膨胀不移植（同 models.dev 判据，R3） |
 | 路由决策分层 | RouteLLM score→threshold→binary；vLLM SR Signals→Decision→Selection 三层 + SLO-then-score；Bifrost 插件 PreRequestHook 决策、core 执行 | capability_gate 剪枝 → route_policy 排序 → failover walk，已是同构三层 | **已对齐** |
 | 选型审计 | vLLM SR `SelectionResult` 必带 method+confidence+reasoning | `route_status` 快照 + `route_witness` + failover 事件 | **已对齐** |
-| 成本语义 | RouteLLM 无成本表（threshold 只对应"%强模型调用"）；vLLM SR 互斥桶计价；Bifrost `CalculateCost` | pricing.rs + `RateBasis` + `cost_aware` | **Aleph 领先**（真实美元 vs 调用占比代理） |
+| 成本语义 | RouteLLM 无成本表（threshold 只对应"%强模型调用"）；vLLM SR 互斥桶计价；Bifrost `CalculateCost` | pricing.rs + `RateBasis` + 实际尝试计量 | **Aleph 领先**（真实美元 vs 调用占比代理） |
 | 故障韧性 | RouteLLM **无 failover**（异常透传）；vLLM SR 静态 weight 无健康信号；Bifrost 重试+key轮换+fallback，**无断路器/EWMA** | 断路器 + 双层 cooldown + EWMA + 游走梯 | **Aleph 领先** |
 | key 池 | Bifrost 401/402/403=死 key 请求内不复活免 backoff，429=本轮排除保留 backoff | 单 key per provider | **有意不移植**（个人 runtime，key 池=多租户税） |
 | 流式带内错误 | Bifrost `CheckFirstStreamChunkForError`：HTTP 200 流内错误载荷→重试/fallback | `ProviderDelta::Error` 基建早有（Anthropic/Responses 已接），**OpenAI 兼容 SSE 未接** | **缺口，round-4 连线**（`src/providers/protocols/openai_chat/sse.rs`） |
@@ -488,7 +494,7 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 
 - **给 cohere 补价目** — openclaw 目录里 `command-a-plus-05-2026`（现旗舰）与 `north-mini-code-1-0` 的 cost 全是 `0`＝未公布；唯一有价的 `command-a-03-2025` 已退役。加任何一行都会触发守卫 10（同 preset 内可定价性必须同质），而退役行的价没有消费者。**2026-08-15 补记**：models.dev 现在给旗舰报了 $2.50/$10——「无 accepted 源」已不成立，但 `north-mini-code-1-0` 仍是 `0/0`，同质守卫依旧会红。解锁条件：fallback 链摘掉 north-mini-code（改链是另一件事），或它有价。
 - ~~**给 perplexity 补价目**~~ — **2026-08-15 数据刷新轮改判，已补**。原裁定写下时 openclaw 的 perplexity 插件没有 `modelCatalog`、models.dev 无价目；models.dev `perplexity` 节现报全族官价（`sonar` $1/$1、`sonar-pro` $3/$15、`sonar-reasoning-pro`/`sonar-deep-research` $2/$8），新 `perplexity` vendor 节已落地。⚠️ `sonar-reasoning`（广告 fallback 档）在上游**没有自己的条目**，解析到 `sonar` 行——记录在此，下轮不必重新发现。这是又一条「刻意不做的理由会过期」：复查 DEFER 时先复查它引用的外部事实。
-- **pi 的订阅端点隐含定价**（`KIMI_CODING_IMPLIED_COSTS`：用等价 API 费率回填订阅模型）— pi 估的是"订阅用量的价值"，Aleph 的费率喂 `cost_aware` 排序与 run 成本估算；把订阅端点按 API 价排序是对 operator 说谎。维持 `QUOTA_BILLED_MODELS` 显式 Unknown（§4.2）。
+- **订阅用量**　保留 `QUOTA_BILLED_MODELS` 显式 Unknown。等价 API 费率无法证明订阅实际支出（§4.2）。
 - **ETag / Last-Modified 条件请求** — pi 当时的目录缓存类型预留了这两个字段但**没有任何代码写入它们**（纯 schema 预留）；且各家 `/models` 端点基本不发 ETag。300s TTL + 单飞已覆盖实际需求。
 - **pi 的溢出检测正则库**（`utils/overflow.ts`）— 那是"这一轮请求失败了没有"的错误分类层（§2.x/§3.6 语境），不是"这个模型是什么"的目录层；如需引入应在 failover/compaction 那侧单独立项评估。
 - **改 `hyperbolic` / `huggingface` 的默认模型**（仍是 Llama-3.3 时代）— 与 round-2 对 siliconflow 的判断同款：没有 accepted 源给出"应该改成什么"，`Llama-3.3-70B-Instruct` 是真实可用的 id（这两家是托管方不是厂商）。陈旧但能用 > 可能 404。
@@ -508,7 +514,7 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 - **给 `providers.catalog` 加 `query` / `limit` / `offset`** — 目录是几十行，**三个**客户端（Panel / TUI / CLI）都过滤服务端已经发下来的行（`aleph_protocol::providers::search`）。服务端过滤会是一个零消费者的抽象（R10），而且会开出第二个"哪些行匹配"的答案。行数上到四位数再回来。**同理 `providers.list` 也没有 `query` 参数**（round-2 给 CLI 加的 `al providers list [query]` 是客户端过滤）。
 - **移植 pi 的 `fuzzyFilter`**（`packages/tui/src/fuzzy.ts`）— `model_picker` 有一条记录在案的裁定：顺序保留的子串过滤，**刻意不 fuzzy 排序**，因为 catalog 的行序与每行的 roster 都是策展过的，按子序列质量打分会把它们洗成近似字母序。本轮只叠加分层排序（精确 id > id 前缀 > 别名 > display_name > 仅 model-id 命中），那是 TUI 命令面板已经付过学费的教训（输入 `mode` 选中 `/tools`）。**连带也不需要 pi 的"两份搜索文本"**（`model-search.ts` 把裸 id 排到最后）——那是给 fuzzy 位置惩罚打的补丁，不用 fuzzy 就没有这个问题。
 - **建 pi 式的全局 `enabledModels` glob 集**（`settings-manager.ts:122`，minimatch 模式 + 可选 `:thinkingLevel` 后缀）— 会成为 `[providers.*] models` 之外**第二个**"哪些模型可用"的真源。Aleph 的多选落在 operator 配置轴上，且那条轴同时是 failover 梯（顺序即语义），一个平行的 pattern 层会和它对同一个问题给两个答案。
-- **给会话加第五根 knob 承载多选** — pin 仍是单值、仍只有 `select_model` 一个写者，`sessions.patch` 的 `NOT_PATCHABLE` 一行未动。多选是 operator 配置，不是每对话设置。
+- **会话固定**　每个会话只保存一个目标。用户直接选择保留原作用域。`select_model` 提议经用户确认后生效。管理员通过模型策略维护备用链。
 - **TUI 做多选配置编辑器** — provider 配置写面属 R2（业务配置 UI 归 Panel）。ladder 是 operator 装机配置，不是聊天客户端该有的写面。**仍然成立。**
 - ~~**TUI 接 `providers.modelsRefresh`**~~ — **2026-08-13 round-2 改判，实现了**。原裁定与上一条**捆在同一行**，而给出的理由只覆盖上一条：`modelsRefresh` **不写任何配置**（它刷的是读穿缓存），所以 R2 对它不成立。另两条理由也各自站不住：「TUI 没有承接 per-provider `kind` 行的地方」——有，就是 transcript 里的系统消息，TUI 报告其他每一个 RPC 结果都用它；「目录已经折入缓存里的 discovered id，够用」——**只有在别人刷过缓存的前提下才够用**，而无头 server + 终端这个部署形态里没有别人。现 `/providers` 里 **Ctrl+R**。⚠️ 记这一条是因为**它示范了一个形状**：一条把两件事捆在一起的裁定，理由通常只为其中一件写的，而另一件是搭车过去的——**拆开数一遍，比引用它便宜**。
 - **给 `CatalogEntry` 加 `is_preset` 位** — Panel 的新分区（订阅登录 / 已配置 / 其余）比旧的"预设 vs 自定义"更贴用户实际在问的问题；为了复原旧分区去加一个字段是倒着走。

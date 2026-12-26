@@ -54,6 +54,11 @@ on:
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - 'qa/auto_mode_*.py'
+      - 'qa/model_policy/**'
+      - 'qa/team_coordination/lifecycle.py'
+      - 'qa/subagents/provider_lifecycle.py'
+      - 'crates/aleph-subagents-provider*/**'
+      - 'qa/model_usage_gateway.py'
       - 'qa/*workbench*.py'
       - 'qa/workbench/**'
       - 'qa/worktrees/**'
@@ -135,6 +140,11 @@ on:
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - 'qa/auto_mode_*.py'
+      - 'qa/model_policy/**'
+      - 'qa/team_coordination/lifecycle.py'
+      - 'qa/subagents/provider_lifecycle.py'
+      - 'crates/aleph-subagents-provider*/**'
+      - 'qa/model_usage_gateway.py'
       - 'qa/*workbench*.py'
       - 'qa/workbench/**'
       - 'qa/worktrees/**'
@@ -167,7 +177,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: v0.10.0
+  NSH_VERSION: v0.11.0
 
 jobs:
   test:
@@ -368,6 +378,13 @@ jobs:
           fi
           bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib | tee "$RUNNER_TEMP/core.log"
           python scripts/check_core_regressions.py core "$RUNNER_TEMP/core.log"
+          for test in dial_matrix invalid_manual_chain_stays_empty binding_priority_and_strict_execution \
+              revalidates_grants_and_reports_actual_route tool_delta_stops_replay_at_harness_boundary \
+              proposal_requires_confirmation stale_or_duplicate_confirmation children_follow_serving_parent \
+              attachment_revoked_while_queued children_cancel_queued_batch_without_dialing \
+              desktop_ipc_get_and_update web_v1_admin_only; do
+            grep -Fq "::model_policy_${test} ... ok" "$RUNNER_TEMP/core.log"
+          done
           grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/core.log"
         env:
           PROPTEST_CASES: 1024
@@ -726,6 +743,7 @@ jobs:
           python -m unittest discover -s qa -p 'test_workflow*.py'
           cargo build --locked -p aleph-subagents-provider --bin aleph-subagents-provider
           bash scripts/stage_development_provider.sh debug subagents
+          python qa/model_policy/probe.py --transport both
           python qa/workflow_dual.py target/debug/aleph-server "$RUNNER_TEMP/workflow-dual"
           python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
@@ -1020,6 +1038,9 @@ jobs:
         run: |
           export PATH="$HOME/.nsh/bin:$PATH"
           nsh test interfaces/panel --junit "$RUNNER_TEMP/panel-junit.xml"
+          for test in model_policy_roundtrip model_policy_legacy_rebind model_policy_chat; do
+            grep -Fq "$test" "$RUNNER_TEMP/panel-junit.xml"
+          done
           nsh check interfaces/panel
           node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs
 

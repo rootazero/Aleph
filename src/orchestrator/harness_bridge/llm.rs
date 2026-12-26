@@ -38,7 +38,10 @@ fn pick_transport(
         }
         BrainRef::Strict { provider, .. } => named
             .get(provider)
-            .cloned()
+            .and_then(|route| match route.as_failover_provider() {
+                Some(chain) => chain.strict_route(provider),
+                None => Some(Arc::clone(route)),
+            })
             .ok_or_else(|| FlowError::ProviderUnavailable(provider.clone())),
     }
 }
@@ -97,8 +100,20 @@ impl ModelBinding {
     }
 
     fn into_execution(mut self, brain: &BrainRef) -> Self {
-        if let Some(model) = self.fixed_model(brain).map(str::to_owned) {
-            self.transport = Arc::new(ModelOverrideProvider::new(self.transport, model));
+        let exact = match (&self.directive, brain) {
+            (Some((provider, _)), _) => {
+                Some(provider.clone().unwrap_or_else(|| self.initial_route().0))
+            }
+            (None, BrainRef::Strict { provider, .. }) => Some(provider.clone()),
+            _ => None,
+        };
+        if let Some(provider) = exact {
+            let model = self.fixed_model(brain).map(str::to_owned);
+            self.transport = Arc::new(ModelOverrideProvider::bound(
+                self.transport,
+                provider,
+                model,
+            ));
         }
         self
     }
@@ -249,8 +264,17 @@ impl super::AgentHarnessRunner {
                 if let Some(provider) = pref.provider {
                     return exact(provider, pref.model);
                 }
+                let route = self.default_provider.current();
+                let transport = if let Some(chain) = route.as_failover_provider() {
+                    let (name, _) = chain.initial_route();
+                    chain
+                        .exact_transport(&name)
+                        .ok_or(FlowError::ProviderUnavailable(name))?
+                } else {
+                    route
+                };
                 return Ok(ModelBinding {
-                    transport: self.default_provider.current(),
+                    transport,
                     directive: Some((None, pref.model)),
                     ignored_pin: None,
                 });

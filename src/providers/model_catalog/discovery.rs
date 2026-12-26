@@ -321,21 +321,22 @@ pub(crate) fn configured_inventory(
     .flatten()
 }
 
+fn digest(domain: &[u8], value: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    static SALT: Lazy<uuid::Uuid> = Lazy::new(uuid::Uuid::new_v4);
+    let mut digest = Sha256::new();
+    digest.update(SALT.as_bytes());
+    digest.update(domain);
+    digest.update(value.as_bytes());
+    digest.finalize().into()
+}
+
 fn resolve_scope(
     config: &Config,
     identity: usize,
     provider: &str,
     resolve: &impl Fn(&str, &ProviderConfig) -> Option<String>,
 ) -> Result<(Scope, String, String), DiscoveryError> {
-    use sha2::{Digest, Sha256};
-    static SALT: Lazy<uuid::Uuid> = Lazy::new(uuid::Uuid::new_v4);
-    let digest = |domain: &[u8], value: &str| -> [u8; 32] {
-        let mut digest = Sha256::new();
-        digest.update(SALT.as_bytes());
-        digest.update(domain);
-        digest.update(value.as_bytes());
-        digest.finalize().into()
-    };
     let (endpoint, protocol) = listing_address(config, provider)?;
     let pc = &config.providers[provider];
     let vault_backed = pc.api_key.as_ref().is_none_or(String::is_empty);
@@ -1562,6 +1563,7 @@ mod tests {
 
         const PROVIDER: &str = "task-1b-tool-publication";
         scenario(PROVIDER, |config, endpoint| async move {
+            config.write().await.general.default_provider = Some(PROVIDER.into());
             let tool = ListModelsTool::new().with_config(config);
             let args = ListModelsArgs {
                 all: false,

@@ -1,8 +1,7 @@
 //! Process-global per-session model preference.
 //!
-//! An explicit per-session model binding: the `select_model` tool lets the
-//! main-loop LLM choose the provider/model for this conversation. This is
-//! explicit model binding. The bridge reads the selection when binding a new
+//! A user pick or a confirmed agent proposal binds a model to the session.
+//! The bridge reads the selection when binding a new
 //! run. Provider fallback during that run follows the configured failure policy.
 //!
 //! The process-global, lock-guarded state is keyed by the canonical
@@ -26,10 +25,7 @@
 //! map and is unchanged: rehydration happens before they run.
 //!
 //! The sink is a process-global rather than a constructor argument on purpose.
-//! `set_session_model` is the single write seam every writer already funnels
-//! through; wiring durability to one of the tool's three construction sites
-//! would have left the other two writing to memory only, each with its own
-//! green unit test.
+//! Every selection awaits durable acceptance before publishing a new pin.
 
 use tracing::warn;
 
@@ -41,7 +37,45 @@ use crate::sync_primitives::RwLock;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// A session's LLM-chosen model, optionally pinned to a provider.
+impl SelectableModelsSnapshot {
+    pub(crate) fn delegation_origin(
+        &self,
+        config: &crate::Config,
+        session: Option<&str>,
+    ) -> Option<aleph_protocol::providers::ModelTarget> {
+        use aleph_protocol::providers::ModelTarget;
+        let provider_default = |provider: &str| {
+            let model = config.providers.get(provider)?.default_model();
+            self.resolve(Some(provider), model).ok()?;
+            Some(ModelTarget {
+                provider: provider.into(),
+                model: model.into(),
+            })
+        };
+        if let Some(key) = session {
+            if let Some(served) = crate::providers::route_witness::current_served(key) {
+                return match served.model_id() {
+                    Some(model) => Some(ModelTarget {
+                        provider: served.provider.clone(),
+                        model: model.into(),
+                    }),
+                    None => provider_default(&served.provider),
+                };
+            }
+            if let Some(pin) = get_session_model(key) {
+                if let Ok(resolved) = self.resolve(pin.provider.as_deref(), &pin.model) {
+                    return Some(ModelTarget {
+                        provider: resolved.provider?,
+                        model: resolved.model,
+                    });
+                }
+            }
+        }
+        provider_default(config.general.default_provider.as_deref()?)
+    }
+}
+
+/// A session's chosen model, optionally pinned to a provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionModelPref {
     /// Provider id to pin (e.g. `"openai"`). `None` = let the bridge fall back
@@ -236,103 +270,96 @@ pub(crate) fn update_session_model(
     update
 }
 
-/// Update the live selection only when its durable session row accepts the
-/// same generation. This is the control path used by `select_model`; the
-/// synchronous compatibility path above remains for legacy internal callers.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ModelChangeError {
+    #[error("Model change requires single-use user confirmation in the proposing turn.")]
+    Unconfirmed,
+    #[error("Model change expired or the session selection changed. Propose again.")]
+    Stale,
+    #[error("The proposed provider or model is no longer eligible. Use list_models to refresh.")]
+    Ineligible,
+    #[error("Model pin generation exhausted; model unchanged.")]
+    Exhausted,
+    #[error("Model selection could not be durably persisted; model unchanged.")]
+    Persistence,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_PIN_SINK: std::sync::Arc<dyn SessionPinSink>;
+}
+
+fn control_sink() -> Option<std::sync::Arc<dyn SessionPinSink>> {
+    #[cfg(test)]
+    if let Ok(sink) = TEST_PIN_SINK.try_with(Clone::clone) {
+        return Some(sink);
+    }
+    sink().cloned()
+}
+
+/// Serialize only writers of this session. Neither publication lock crosses I/O.
 pub(crate) async fn update_session_model_durable(
     session_key: &str,
-    pref: Option<SessionModelPref>,
-) -> SessionModelUpdate {
-    #[cfg(test)]
-    if TEST_SELECTABLE_MODELS.try_with(|_| true).unwrap_or(false) {
-        let mut update = update_session_model(session_key, pref);
-        update.durable = true;
-        return update;
-    }
-
-    let (previous, update) = {
-        let mut guard = map().write().unwrap_or_else(|e| e.into_inner());
-        let previous = guard.get(session_key).cloned();
-        if previous
-            .as_ref()
-            .is_some_and(|state| state.generation == u64::MAX)
-        {
-            return SessionModelUpdate {
-                pref: previous.and_then(|state| state.pref),
-                generation: u64::MAX,
-                accepted: false,
-                durable: false,
-            };
+    pref: SessionModelPref,
+    mount: &str,
+    expected: Option<(u64, tokio::time::Instant)>,
+) -> Result<SessionModelUpdate, ModelChangeError> {
+    static WRITERS: OnceLock<crate::sync_primitives::KeyedAsyncLocks> = OnceLock::new();
+    let writer = WRITERS.get_or_init(Default::default).slot(session_key);
+    let _writer = writer.lock().await;
+    let previous = {
+        let catalog = ModelCatalog::current();
+        let routes = catalog.lock();
+        let previous = routes.pin(session_key);
+        if expected.is_some_and(|(generation, deadline)| {
+            previous.generation != generation || tokio::time::Instant::now() >= deadline
+        }) {
+            return Err(ModelChangeError::Stale);
         }
-        let generation = previous.as_ref().map_or(0, |state| state.generation) + 1;
-        guard.insert(
-            session_key.to_string(),
+        let catalog = routes.catalog().ok_or(ModelChangeError::Ineligible)?;
+        let provider = pref
+            .provider
+            .as_deref()
+            .ok_or(ModelChangeError::Ineligible)?;
+        if catalog.mount(provider) != Some(mount)
+            || catalog.resolve(Some(provider), &pref.model).is_err()
+        {
+            return Err(ModelChangeError::Ineligible);
+        }
+        previous
+    };
+    let generation = previous
+        .generation
+        .checked_add(1)
+        .ok_or(ModelChangeError::Exhausted)?;
+    let sink = control_sink().ok_or(ModelChangeError::Persistence)?;
+    sink.persist_with_generation_durable(session_key, Some(&pref), generation)
+        .await
+        .map_err(|error| {
+            warn!(session_key, %error, "failed to persist session model selection");
+            ModelChangeError::Persistence
+        })?;
+
+    let mut pins = map().write().unwrap_or_else(|e| e.into_inner());
+    let current = snapshot_for(&pins, session_key);
+    if current == previous {
+        pins.insert(
+            session_key.to_owned(),
             SessionModelState {
-                pref: pref.clone(),
+                pref: Some(pref.clone()),
                 generation,
             },
         );
-        (
-            previous,
-            SessionModelUpdate {
-                pref,
-                generation,
-                accepted: true,
-                durable: false,
-            },
-        )
-    };
-
-    let Some(sink) = sink().cloned() else {
-        rollback_session_model(session_key, &previous, update.generation);
-        return SessionModelUpdate {
-            pref: previous.as_ref().and_then(|state| state.pref.clone()),
-            generation: previous.as_ref().map_or(0, |state| state.generation),
-            accepted: false,
-            durable: false,
-        };
-    };
-
-    match sink
-        .persist_with_generation_durable(session_key, update.pref.as_ref(), update.generation)
-        .await
-    {
-        Ok(()) => SessionModelUpdate {
-            durable: true,
-            ..update
-        },
-        Err(error) => {
-            warn!(session_key, %error, "refusing session model update after durable persistence failure");
-            rollback_session_model(session_key, &previous, update.generation);
-            SessionModelUpdate {
-                pref: previous.as_ref().and_then(|state| state.pref.clone()),
-                generation: previous.map_or(0, |state| state.generation),
-                accepted: false,
-                durable: false,
-            }
-        }
+    } else if current.generation != generation || current.pref.as_ref() != Some(&pref) {
+        // Rehydration can already have installed this write or a newer selection.
+        return Err(ModelChangeError::Stale);
     }
-}
-
-fn rollback_session_model(
-    session_key: &str,
-    previous: &Option<SessionModelState>,
-    generation: u64,
-) {
-    let mut guard = map().write().unwrap_or_else(|e| e.into_inner());
-    if guard
-        .get(session_key)
-        .is_some_and(|state| state.generation == generation)
-    {
-        match previous {
-            Some(state) => {
-                guard.insert(session_key.to_string(), state.clone());
-            }
-            None => {
-                guard.remove(session_key);
-            }
-        }
-    }
+    Ok(SessionModelUpdate {
+        pref: Some(pref),
+        generation,
+        accepted: true,
+        durable: true,
+    })
 }
 
 /// Install a pin read back from durable storage, **without** disturbing a live
@@ -429,7 +456,8 @@ pub(crate) const fn pinnable_providers_slot() -> &'static dyn SlotStatus {
 /// Install the boot projection. Reloads swap this same slot's immutable value.
 pub fn publish_selectable_models(snapshot: SelectableModelsSnapshot) {
     if let Some(handle) = PINNABLE_PROVIDERS.get() {
-        *handle.write().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(snapshot);
+        let mut current = handle.write().unwrap_or_else(|e| e.into_inner());
+        *current = std::sync::Arc::new(snapshot);
     } else {
         let _ = PINNABLE_PROVIDERS.install(RwLock::new(std::sync::Arc::new(snapshot)));
     }
@@ -550,23 +578,12 @@ pub fn decline_pinnable_providers(because: &'static str) {
 
 /// A caller retains one immutable generation while a reload publishes another.
 pub fn selectable_models() -> Option<std::sync::Arc<SelectableModelsSnapshot>> {
-    #[cfg(test)]
-    if let Ok(snapshot) = TEST_SELECTABLE_MODELS.try_with(|slot| {
-        slot.as_ref()
-            .map(|slot| slot.read().unwrap_or_else(|e| e.into_inner()).clone())
-    }) {
-        return snapshot;
-    }
-    PINNABLE_PROVIDERS
-        .get()
-        .map(|handle| handle.read().unwrap_or_else(|e| e.into_inner()).clone())
+    ModelCatalog::current().snapshot()
 }
 
-#[cfg(test)]
 type Catalog = RwLock<std::sync::Arc<SelectableModelsSnapshot>>;
 
-/// Carry the live catalog (including scoped test publications) into the
-/// blocking storage worker. Acquire both read guards only at commit time.
+/// Carry the publication source across task boundaries without freezing its contents.
 pub(crate) enum ModelCatalog {
     Live,
     #[cfg(test)]
@@ -587,12 +604,33 @@ impl ModelCatalog {
         Self::Live
     }
 
-    pub(crate) fn lock(&self) -> ModelRoutes<'_> {
-        let catalog = match self {
+    fn slot(&self) -> Option<&Catalog> {
+        match self {
             Self::Live => PINNABLE_PROVIDERS.get(),
             #[cfg(test)]
             Self::Scoped(slot) => slot.as_deref(),
-        };
+        }
+    }
+
+    pub(crate) fn publish_policy(&self, config: &crate::Config) {
+        if let Some(slot) = self.slot() {
+            let policy = crate::providers::model_policy::ModelPolicy::from_config(config);
+            let mut current = slot.write().unwrap_or_else(|e| e.into_inner());
+            std::sync::Arc::make_mut(&mut current).policy = policy;
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<std::sync::Arc<SelectableModelsSnapshot>> {
+        Some(
+            self.slot()?
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
+    }
+
+    pub(crate) fn lock(&self) -> ModelRoutes<'_> {
+        let catalog = self.slot();
         ModelRoutes {
             pins: map().read().unwrap_or_else(|e| e.into_inner()),
             catalog: catalog.map(|slot| slot.read().unwrap_or_else(|e| e.into_inner())),
@@ -652,6 +690,13 @@ pub fn resolve_selectable_model(
     provider: Option<&str>,
     model: &str,
 ) -> Result<SessionModelPref, ModelSelectionError> {
+    resolve_selectable_mount(provider, model).map(|(pref, _)| pref)
+}
+
+pub(crate) fn resolve_selectable_mount(
+    provider: Option<&str>,
+    model: &str,
+) -> Result<(SessionModelPref, String), ModelSelectionError> {
     #[cfg(test)]
     let test_publication = TEST_SELECTABLE_MODELS.try_with(|_| true).unwrap_or(false);
     #[cfg(not(test))]
@@ -659,9 +704,14 @@ pub fn resolve_selectable_model(
     if !test_publication && !pin_sink_installed() {
         return Err(ModelSelectionError::Unavailable);
     }
-    selectable_models()
-        .ok_or(ModelSelectionError::Unavailable)?
-        .resolve(provider, model)
+    let catalog = selectable_models().ok_or(ModelSelectionError::Unavailable)?;
+    let pref = catalog.resolve(provider, model)?;
+    let mount = pref
+        .provider
+        .as_deref()
+        .and_then(|name| catalog.mount(name))
+        .ok_or(ModelSelectionError::Unavailable)?;
+    Ok((pref, mount.to_owned()))
 }
 
 #[cfg(test)]

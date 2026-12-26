@@ -397,12 +397,19 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
     spawn_with_provider(base, req, None, parent.as_deref()).await
 }
 
+fn delegation_local_only(base: &SpawnerBase) -> bool {
+    base.provider
+        .as_failover_provider()
+        .is_some_and(|chain| chain.delegation_local_only())
+}
+
 pub(crate) async fn spawn_with_provider(
     base: &SpawnerBase,
     req: SpawnRequest<'_>,
     mut remote: Option<RemoteChild>,
     archive_parent: Option<&str>,
 ) -> Result<LoopRunResult, String> {
+    let local_only = delegation_local_only(base);
     let completion_target = remote.as_mut().and_then(|child| child.completion.take());
     let commit_lease = remote.as_ref().map(|child| child.lease.clone());
     // 1. Derive a child chain; fail early if the recursion cap is hit so
@@ -1019,7 +1026,7 @@ pub(crate) async fn spawn_with_provider(
                     .unwrap_or_else(crate::config::types::tools::default_parallel_tool_concurrency),
             ),
         };
-        let harness = Arc::new(AgentHarness::new(deps));
+        let harness = Arc::new(AgentHarness::for_run(deps, None, local_only));
 
         // 7. Run the harness with wall-clock timeout + panic isolation.
         //    AssertUnwindSafe is used because the harness internals (provider
@@ -1343,7 +1350,7 @@ pub(crate) fn terminal_error(
 /// off-target with nothing to correlate it to. The note names the mode that
 /// dropped it and the argument that would have kept it, so the fix is one
 /// re-issue away instead of a mystery.
-fn build_effective_task(
+pub(super) fn build_effective_task(
     context_summary: Option<&str>,
     spawn_context: crate::agents::SpawnContext,
     task: &str,
@@ -1555,8 +1562,12 @@ fn child_context_triple(
     cancel: CancellationToken,
     agent_token_budget: Option<u64>,
 ) -> ContextTriple {
-    let metered_cheap: Option<Arc<dyn AiProvider>> =
-        base.cheap_summary_provider.as_ref().map(|cheap| {
+    // The optional summarizer is not bound to the child's authorized transport.
+    let metered_cheap: Option<Arc<dyn AiProvider>> = base
+        .cheap_summary_provider
+        .as_ref()
+        .filter(|_| !delegation_local_only(base))
+        .map(|cheap| {
             Arc::new(crate::providers::MeteringProvider::new(
                 cheap.clone(),
                 // rust-doctor-disable-next-line excessive-clone

@@ -1,4 +1,4 @@
-# NSH 0.10.0 generates a separate Cargo workspace under .nsh/rust.
+# NSH 0.11.0 generates a separate Cargo workspace under .nsh/rust.
 # Mirror the workspace manifest's AppView backports in that build as well.
 [patch.crates-io]
 nsh-platform-linux = { path = "../../vendor/nsh-platform-linux" }

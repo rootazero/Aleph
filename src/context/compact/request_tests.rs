@@ -407,7 +407,7 @@ async fn handoff_preflight_condenses_only_the_screened_middle_and_screens_the_su
         let mut history = RequestHistory::load(&service, Some(&fabric), &f.key)
             .await
             .unwrap();
-        history.screen(&registry).await.unwrap();
+        history.screen(Some(&registry), None).await.unwrap();
         let (mut messages, tail) = history.render();
         messages.push(UnifiedMessage::user("workspace-suffix"));
         let budget = Mutex::new(small_budget());
@@ -498,7 +498,7 @@ async fn handoff_revocation_after_screening_reloads_before_disclosing_history() 
         let mut history = RequestHistory::load(&service, Some(&fabric), &f.key)
             .await
             .unwrap();
-        history.screen(&registry).await.unwrap();
+        history.screen(Some(&registry), None).await.unwrap();
         assert!(transcript(&history.render().0).contains("answer 0 detail"));
         let provider = Arc::new(CapturingProvider::new("<summary>safe</summary>"));
         let compactor = ContextCompactor::new(provider.clone(), CompactorConfig::default());
@@ -528,7 +528,7 @@ async fn handoff_revocation_after_screening_reloads_before_disclosing_history() 
         let mut reloaded = RequestHistory::load(&service, Some(&fabric), &f.key)
             .await
             .unwrap();
-        reloaded.screen_grace(&registry).await.unwrap();
+        reloaded.screen_grace(Some(&registry), None).await.unwrap();
         let request = reloaded
             .prepare_grace(
                 &service,

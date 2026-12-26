@@ -1,5 +1,7 @@
 //! The [`FailoverProvider`] decorator and its [`AiProvider`] failover walk.
 
+mod plan;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
@@ -10,6 +12,7 @@ use crate::error::{AlephError, Result};
 use crate::providers::adapter::{ProviderResponse, RequestPayload};
 use crate::providers::capability_gate::{retain_capable_models, RequestRequirements};
 use crate::providers::llm_retry::{backoff_delay, is_transient_overload};
+use crate::providers::route_witness::FailoverReason;
 use crate::providers::{
     AiProvider, DefaultProviderHandle, DeltaSink, ProviderDelta, StaticDefault,
 };
@@ -248,6 +251,7 @@ enum SlotKind {
 
 /// One request's resolved candidate chain in configured order.
 struct CandidatePlan {
+    policy: Option<plan::RequestPolicy>,
     candidates: Vec<(FailoverNode, SlotKind)>,
 }
 
@@ -257,6 +261,12 @@ impl CandidatePlan {
         let (node, _) = self.candidates.first()?;
         if node.name == super::NESTED_CHAIN_NODE {
             return None;
+        }
+        if self.policy.is_some() {
+            return Some(crate::providers::route_witness::Dialed::new(
+                &node.name,
+                node.models.first().cloned(),
+            ));
         }
         Some(crate::providers::route_witness::Dialed::endpoint(
             &node.name,
@@ -326,13 +336,8 @@ pub(crate) fn effective_fallback_names(
 ///   narrower: a stream that emitted only tool-call deltas latches the first
 ///   bit and not this one.
 ///
-/// Keeping them apart is what stops [`super::PARTIAL_OUTPUT_EMITTED`] from
-/// over-firing. That marker's whole job is to stop the gateway re-dispatching a
-/// run whose user already has half an answer on screen; asserting it off
-/// `has_emitted` would plant it on failures where nothing user-visible ever
-/// existed — a truncated tool call, say — and forfeit a re-dispatch that is
-/// safe there precisely because the screen is still blank. One guard, two
-/// facts, two questions.
+/// Both forms commit the request. The marker preserves which kind of output
+/// the sink received so a tool delta is not reported as visible text.
 struct EmissionGuard<'a> {
     inner: &'a dyn DeltaSink,
     emitted: std::sync::atomic::AtomicBool,
@@ -378,6 +383,27 @@ impl DeltaSink for EmissionGuard<'_> {
     }
 }
 
+/// Exact model overrides bypass the chain but have the same replay boundary.
+pub(crate) async fn execute_exact_stream<'a>(
+    provider: &'a dyn AiProvider,
+    payload: RequestPayload<'a>,
+    sink: &'a dyn DeltaSink,
+) -> Result<ProviderResponse> {
+    let guard = EmissionGuard::new(sink);
+    provider
+        .execute_streaming_dyn(payload, &guard)
+        .await
+        .map_err(|err| {
+            if guard.has_shown_user_output() {
+                super::mark_partial_output_emitted(&err)
+            } else if guard.has_emitted() {
+                super::mark_tool_delta_emitted(&err)
+            } else {
+                err
+            }
+        })
+}
+
 /// An `AiProvider` that fails over across an ordered provider/model chain.
 #[derive(Clone)]
 pub struct FailoverProvider {
@@ -385,7 +411,7 @@ pub struct FailoverProvider {
     primary: Arc<dyn DefaultProviderHandle>,
     /// Keep fallback membership and lookup live even when the primary is frozen.
     fallback_registry: Arc<dyn DefaultProviderHandle>,
-    /// Static fallback chain, tried after the primary in order.
+    /// Mounted routes for handles without live registry lookup.
     fallbacks: Vec<FailoverNode>,
     /// Reuse the named route's credential mount without changing slot order.
     renewable_fallback: Option<(String, Arc<super::super::CredentialMount>)>,
@@ -418,9 +444,32 @@ pub struct FailoverProvider {
     /// without a restart. Falls back to the static snapshot if the handle
     /// exposes no live providers (e.g. a non-registry boot path).
     derive_fallbacks_live: bool,
+    require_publication: bool,
+    strict: bool,
+    delegation: Option<Arc<plan::Delegation>>,
 }
 
 impl FailoverProvider {
+    pub(crate) fn with_published_policy(mut self) -> Self {
+        self.require_publication = true;
+        self
+    }
+
+    pub(crate) fn with_primary_handle(&self, primary: Arc<dyn DefaultProviderHandle>) -> Self {
+        Self {
+            primary,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn selection_health(&self) -> super::health::SelectionHealth {
+        super::health::SelectionHealth {
+            breaker: self.health.clone(),
+            providers: self.provider_cooldown.clone(),
+            models: self.model_cooldown.clone(),
+        }
+    }
+
     /// Build a failover chain.
     ///
     /// * `primary` — the live primary slot; `current()` is read per call.
@@ -447,7 +496,17 @@ impl FailoverProvider {
             model_cooldown: None,
             provider_cooldown: None,
             derive_fallbacks_live: false,
+            require_publication: false,
+            strict: false,
+            delegation: None,
         }
+    }
+
+    /// Freeze only the named transport. Keep the shared health and retry budget.
+    pub(crate) fn strict_route(&self, name: &str) -> Option<Arc<dyn AiProvider>> {
+        let mut route = self.with_frozen_primary(self.exact_transport(name)?);
+        route.strict = true;
+        Some(Arc::new(route))
     }
 
     /// Bind the exact instance checked by the mode guard without pinning a model.
@@ -530,42 +589,40 @@ impl FailoverProvider {
     }
 
     /// Build the ordered candidate list for one request in explicit order.
-    fn candidates(&self) -> CandidatePlan {
-        let primary = self.primary.current();
+    fn standalone_candidates(&self, primary: Arc<dyn AiProvider>) -> CandidatePlan {
         let primary_name = primary.name().to_string();
-        let primary_models = self
-            .model_catalog
-            .get(&primary_name)
-            .cloned()
-            .unwrap_or_default();
+        let primary_models = if self.strict {
+            primary
+                .serving_model_hint()
+                .map(Cow::into_owned)
+                .into_iter()
+                .collect()
+        } else {
+            self.model_catalog
+                .get(&primary_name)
+                .cloned()
+                .unwrap_or_default()
+        };
         let primary_node = FailoverNode {
             name: primary_name.clone(),
             models: primary_models,
             provider: primary,
         };
-        let fallbacks = self.fallback_nodes(&primary_name);
+        let fallbacks = if self.strict {
+            Vec::new()
+        } else {
+            self.fallback_nodes(&primary_name)
+        };
         let mut candidates = Vec::with_capacity(fallbacks.len() + 1);
         candidates.push((primary_node, SlotKind::Primary));
         candidates.extend(fallbacks.into_iter().map(|node| (node, SlotKind::Fallback)));
-        CandidatePlan { candidates }
+        CandidatePlan {
+            candidates,
+            policy: None,
+        }
     }
 
     /// The fallback names this chain would walk right now, in order.
-    #[must_use]
-    pub(crate) fn fallback_names(&self) -> Vec<String> {
-        let primary_name = self.primary.current().name().to_string();
-        self.fallback_nodes(&primary_name)
-            .into_iter()
-            .map(|node| node.name)
-            .collect()
-    }
-
-    /// The fallback slots this chain would walk right now, materialised.
-    ///
-    /// Membership comes from the one shared description
-    /// ([`effective_fallback_names`]) and is then materialised into nodes for
-    /// the walk: a boot node when the operator configured the chain, otherwise
-    /// a live registry lookup for an auto-derived chain.
     fn fallback_nodes(&self, primary_name: &str) -> Vec<FailoverNode> {
         let live_names = self.fallback_registry.provider_names();
         let configured: Vec<String> = self.fallbacks.iter().map(|n| n.name.clone()).collect();
@@ -698,7 +755,7 @@ impl FailoverProvider {
                 pc.cool(provider, dur).await;
             }
         }
-        self.mark_unhealthy(provider, err.to_string(), strike.kind)
+        self.mark_unhealthy(provider, format!("{:?}", strike.kind), strike.kind)
             .await;
     }
 
@@ -755,14 +812,24 @@ impl FailoverProvider {
         // C floor: derive the request's structural capability requirements once
         // (image blocks → vision, tools array → tool-calling, text size →
         // context window). Prompt-blind; shapes the candidate model set below.
-        let reqs =
+        let attachments = self
+            .delegation
+            .as_ref()
+            .and_then(|binding| binding.attachments.as_ref());
+        let mut reqs =
             RequestRequirements::from_request(messages, tools.is_some_and(|t| !t.is_empty()));
+        reqs.needs_vision |= attachments.is_some();
 
         Box::pin(async move {
             crate::providers::attempt_usage::delegate_attempt();
-            let mut plan = self.candidates();
+            let local_only = crate::providers::model_policy::local_only(metadata.as_ref())
+                || attachments.is_some_and(|images| images.local_only());
+            let mut image_request = None;
+            let mut plan = self.candidates(req_model.as_deref(), &reqs, local_only)?;
+            let managed = plan.policy.is_some() || self.strict;
             let total = plan.candidates.len();
             let mut last_error: Option<AlephError> = None;
+            let mut reason = None;
             // The route witness's `session_id`, read once: the same
             // `metadata["session_id"]` the metering provider and the OpenAI
             // prompt-cache key already key on. Absent on every path that builds
@@ -799,14 +866,20 @@ impl FailoverProvider {
             // consumed: the gates below are the plan's own methods
             // (`rate_deferred`), and a partially-moved plan cannot answer them.
             let chain = std::mem::take(&mut plan.candidates);
-            for (idx, (cand, slot)) in chain.into_iter().enumerate() {
+            let mut chain = chain.into_iter();
+            while let Some((cand, slot)) = chain.next() {
+                let later_sibling = managed
+                    && chain
+                        .as_slice()
+                        .iter()
+                        .any(|(node, _)| node.name == cand.name);
                 // "Is there somewhere else to go?" — derived once per candidate
                 // and read by every gate below plus `decide`. Four rules yield
                 // to a later candidate and insist on the last one (breaker,
                 // rate ceiling, 429 pacing, spent-timeout-window); each having
                 // spelled out `idx + 1 < total` for itself is how one of them
                 // silently ends up describing a different set.
-                let has_later_candidate = idx + 1 < total;
+                let has_later_candidate = chain.len() > 0;
                 // The circuit breaker may skip a candidate only while a later
                 // one remains; the final candidate is always attempted so a
                 // transient outage cannot hard-fail every request behind an
@@ -827,7 +900,8 @@ impl FailoverProvider {
                 // real human interruption and is then passed over anyway —
                 // one interruption per cooling candidate.
                 let circuit_ok = self.circuit_allows(&cand.name).await;
-                if !circuit_ok && has_later_candidate {
+                if !circuit_ok && (managed || has_later_candidate) {
+                    reason.get_or_insert(FailoverReason::CircuitOpen);
                     tracing::debug!(provider = %cand.name, "failover: circuit open, skipping");
                     continue;
                 }
@@ -845,9 +919,10 @@ impl FailoverProvider {
                 // a provider the very next gate passes over for cooling is a
                 // prompt that buys nothing — and, with two cooling cloud
                 // candidates, one prompt per candidate.
-                if has_later_candidate {
+                if managed || has_later_candidate {
                     if let Some(pc) = &self.provider_cooldown {
                         if let Some(remaining) = pc.remaining(&cand.name).await {
+                            reason.get_or_insert(FailoverReason::Cooling);
                             tracing::debug!(
                                 provider = %cand.name,
                                 remaining_ms = remaining.as_millis() as u64,
@@ -916,7 +991,11 @@ impl FailoverProvider {
                 };
                 // Sideline models still cooling from an earlier 429, preferring a
                 // healthy sibling (fail-open if all are cooling).
-                let models = self.drop_cooling_models(&cand.name, models).await;
+                let models = if managed {
+                    models
+                } else {
+                    self.drop_cooling_models(&cand.name, models).await
+                };
                 // How many rungs answered "no such model". Counted rather than
                 // latched on a flag, because the question after the loop is an
                 // *equality* against `catalog_rungs` that no single boolean can
@@ -959,7 +1038,7 @@ impl FailoverProvider {
                 // followed it never got to happen. When the wait cannot finish
                 // the job, dial now and let the provider's own answer (a fresh
                 // 429 re-parks it, a success clears it) settle the question.
-                if !has_later_candidate {
+                if !managed && !has_later_candidate {
                     if let Some(pc) = &self.provider_cooldown {
                         if let Some(remaining) = pc.remaining(&cand.name).await {
                             if remaining <= MAX_OVERLOAD_RETRY_DELAY {
@@ -988,9 +1067,31 @@ impl FailoverProvider {
                 'model: for model in models {
                     let mut attempt: u32 = 0;
                     loop {
+                        if let (true, Some(id)) = (managed, &model) {
+                            if let Some(cd) = &self.model_cooldown {
+                                if cd.is_cooling(&cand.name, id).await {
+                                    reason.get_or_insert(FailoverReason::Cooling);
+                                    continue 'model;
+                                }
+                            }
+                            if let Some(policy) = &plan.policy {
+                                if !policy.allows(&cand, id, &reqs).await? {
+                                    reason.get_or_insert(FailoverReason::ModelUnavailable);
+                                    continue 'model;
+                                }
+                                if attachments.is_some() && image_request.is_none() {
+                                    image_request = Some(policy.attach_images(messages).await?);
+                                    if !policy.allows(&cand, id, &reqs).await? {
+                                        reason.get_or_insert(FailoverReason::ModelUnavailable);
+                                        continue 'model;
+                                    }
+                                }
+                            }
+                        }
                         crate::providers::dispatch::before_provider(cand.provider.as_ref()).await?;
+                        crate::providers::metering::check_attempt_budget()?;
                         let inner = RequestPayload {
-                            messages,
+                            messages: image_request.as_deref().unwrap_or(messages),
                             system_prompt,
                             system_blocks,
                             tools,
@@ -1069,7 +1170,7 @@ impl FailoverProvider {
                                 // health, never a success value.
                                 if let Some(msg) = &resp.provider_error {
                                     tracing::warn!(
-                                        provider = %cand.name, model = ?model, error = %msg,
+                                        provider = %cand.name, model = ?model,
                                         "failover: provider reported a fault after emitting \
                                          content; recording the strike and returning the \
                                          partial answer",
@@ -1103,11 +1204,12 @@ impl FailoverProvider {
                                                     .map(Cow::into_owned)
                                             }),
                                         );
-                                        crate::providers::route_witness::record_success(
+                                        crate::providers::route_witness::record_success_with_reason(
                                             session,
                                             // rust-doctor-disable-next-line excessive-clone
                                             first_attempt.clone().unwrap_or_else(|| served.clone()),
                                             served,
+                                            reason,
                                         );
                                     }
                                 }
@@ -1144,7 +1246,7 @@ impl FailoverProvider {
                             // still fail over normally.
                             Err(e) if emission.as_ref().is_some_and(EmissionGuard::has_emitted) => {
                                 tracing::warn!(
-                                    provider = %cand.name, model = ?model, error = %e,
+                                    provider = %cand.name, model = ?model,
                                     "failover: stream failed after partial output; \
                                      surfacing instead of restarting on another candidate",
                                 );
@@ -1154,36 +1256,17 @@ impl FailoverProvider {
                                 // derivation the in-stream-fault arm above uses.
                                 self.record_emitted_failure(&cand.name, model.as_deref(), &e)
                                     .await;
-                                // The gateway's outer dispatch loop asks a
-                                // *narrower* question than the one this arm just
-                                // answered, and must not answer it from the
-                                // provider's own wording: a proxy that cuts a
-                                // long stream says "connection reset" / "timed
-                                // out", which `harness_bridge::error` reads as
-                                // `FlowError::Transient` and re-dispatches on
-                                // the same run_id — appending a whole second
-                                // answer under the half-written one. State the
-                                // fact instead of leaving it to be re-derived.
-                                //
-                                // Narrower, because the harm is "a second answer
-                                // lands under a visible first one" — which needs
-                                // a visible first one. `has_emitted` also latches
-                                // on tool-call deltas, and those never reach the
-                                // transcript (the sole production sink,
-                                // `harness::agent::think::CallbackSink`, drops
-                                // every variant but text and thinking). Marking
-                                // off `has_emitted` would forfeit the gateway's
-                                // re-dispatch for a truncated tool call, where a
-                                // fresh attempt is the correct and blameless
-                                // recovery. So the routing verdict comes from the
-                                // wide bit and the marker from the narrow one.
+                                // Prevent outer dispatch from replaying a committed stream.
                                 if emission
                                     .as_ref()
                                     .is_some_and(EmissionGuard::has_shown_user_output)
                                 {
                                     return Err(super::mark_partial_output_emitted(&e));
                                 }
-                                return Err(e);
+                                return Err(super::mark_tool_delta_emitted(&e));
+                            }
+                            Err(e) if managed && !super::decision::service_failure(&e) => {
+                                return Err(e)
                             }
                             Err(e) => match decide(
                                 &e,
@@ -1220,7 +1303,7 @@ impl FailoverProvider {
                                     tracing::warn!(
                                         provider = %cand.name, model = ?model, attempt,
                                         delay_ms = jittered.as_millis() as u64,
-                                        error = %e, "failover: transient, retrying in place",
+                                         "failover: transient, retrying in place",
                                     );
                                     // The attempt ended with the error; only the
                                     // wait remains. Release the in-flight count
@@ -1232,8 +1315,9 @@ impl FailoverProvider {
                                     continue;
                                 }
                                 Decision::NextModel => {
+                                    reason.get_or_insert(FailoverReason::ModelUnavailable);
                                     tracing::warn!(
-                                        provider = %cand.name, model = ?model, error = %e,
+                                        provider = %cand.name, model = ?model,
                                         "failover: model unavailable, trying next model",
                                     );
                                     // Sideline the missing model the same way a
@@ -1259,6 +1343,7 @@ impl FailoverProvider {
                                     continue 'model;
                                 }
                                 Decision::RateLimited(hint) => {
+                                    reason.get_or_insert(FailoverReason::RateLimited);
                                     // Cool this specific model (server Retry-After
                                     // if given, else default; capped) and prefer a
                                     // sibling model before giving up on the
@@ -1280,11 +1365,13 @@ impl FailoverProvider {
                                     // for a multi-model provider the brief pace is
                                     // harmless and self-corrects as the window
                                     // elapses.
-                                    if let Some(pc) = &self.provider_cooldown {
+                                    if let Some(pc) =
+                                        self.provider_cooldown.as_ref().filter(|_| !later_sibling)
+                                    {
                                         pc.cool(&cand.name, dur).await;
                                     }
                                     tracing::warn!(
-                                        provider = %cand.name, model = ?model, error = %e,
+                                        provider = %cand.name, model = ?model,
                                         "failover: model rate-limited, cooling down; trying next model",
                                     );
                                     last_error = Some(e);
@@ -1292,8 +1379,15 @@ impl FailoverProvider {
                                     continue 'model;
                                 }
                                 Decision::NextProvider(kind) => {
+                                    reason.get_or_insert(
+                                        if matches!(e, AlephError::Timeout { .. }) {
+                                            FailoverReason::Timeout
+                                        } else {
+                                            FailoverReason::ServiceUnavailable
+                                        },
+                                    );
                                     tracing::warn!(
-                                        provider = %cand.name, ?kind, error = %e,
+                                        provider = %cand.name, ?kind,
                                         "failover: provider unavailable, advancing chain",
                                     );
                                     last_error = Some(e);
@@ -1302,7 +1396,7 @@ impl FailoverProvider {
                                 }
                                 Decision::Stop => {
                                     tracing::warn!(
-                                        provider = %cand.name, error = %e,
+                                        provider = %cand.name,
                                         "failover: unrecoverable error, aborting",
                                     );
                                     return Err(e);
@@ -1344,7 +1438,7 @@ impl FailoverProvider {
                 // Since the survivor set is a subset, `missing_models` can only
                 // reach `catalog_rungs` when nothing was withheld AND every
                 // rung answered 404 — one comparison covering both.
-                if catalog_rungs > 0 && missing_models == catalog_rungs {
+                if !managed && catalog_rungs > 0 && missing_models == catalog_rungs {
                     tracing::warn!(
                         provider = %cand.name,
                         models = catalog_rungs,
@@ -1354,15 +1448,15 @@ impl FailoverProvider {
                     tripped.get_or_insert(FailureKind::Transient);
                 }
 
-                if let Some(kind) = tripped {
-                    let reason = last_error
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_default();
+                if let Some(kind) = tripped.filter(|_| !later_sibling) {
+                    let reason = format!("{kind:?}");
                     self.mark_unhealthy(&cand.name, reason, kind).await;
                 }
             }
 
+            if let Some(policy) = plan.policy {
+                return Err(policy.exhausted(reason, last_error));
+            }
             Err(last_error.unwrap_or_else(|| {
                 if total == 0 {
                     // No candidate was available, so report the failure without

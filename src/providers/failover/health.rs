@@ -323,6 +323,76 @@ impl ProviderCooldown {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct SelectionHealth {
+    pub breaker: FailoverHealth,
+    pub providers: Option<ProviderCooldown>,
+    pub models: Option<ModelCooldown>,
+}
+
+impl std::fmt::Debug for SelectionHealth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectionHealth").finish_non_exhaustive()
+    }
+}
+
+impl SelectionHealth {
+    /// Wait for a contended health projection without nesting table guards.
+    /// The caller must reread the publication and status after this await.
+    pub(crate) async fn wait_readable(&self) {
+        drop(self.breaker.0.read().await);
+        if let Some(providers) = &self.providers {
+            drop(providers.0.read().await);
+        }
+        if let Some(models) = &self.models {
+            drop(models.0.read().await);
+        }
+    }
+
+    pub(crate) fn status(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> crate::providers::model_policy::ModelHealth {
+        use crate::providers::model_policy::ModelHealth;
+        let now = Instant::now();
+        let Ok(breakers) = self.breaker.0.try_read() else {
+            return ModelHealth::Busy;
+        };
+        let breaker = breakers.get(provider);
+        if breaker.is_some_and(|b| {
+            b.circuit == CircuitState::Open
+                && b.last_failure.is_some_and(|at| at.elapsed() < b.cooldown)
+        }) {
+            return ModelHealth::Cooling;
+        }
+        if let Some(providers) = &self.providers {
+            let Ok(map) = providers.0.try_read() else {
+                return ModelHealth::Busy;
+            };
+            if map.get(provider).is_some_and(|until| *until > now) {
+                return ModelHealth::Cooling;
+            }
+        }
+        if let Some(models) = &self.models {
+            let Ok(map) = models.0.try_read() else {
+                return ModelHealth::Busy;
+            };
+            if map
+                .get(&(provider.to_owned(), model.to_owned()))
+                .is_some_and(|until| *until > now)
+            {
+                return ModelHealth::Cooling;
+            }
+        }
+        match breaker.map(|state| state.circuit) {
+            None => ModelHealth::Unknown,
+            Some(CircuitState::Closed) => ModelHealth::Healthy,
+            Some(_) => ModelHealth::HalfOpen,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

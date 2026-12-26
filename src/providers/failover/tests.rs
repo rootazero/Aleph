@@ -23,6 +23,8 @@ struct ScriptProvider {
     script: Mutex<VecDeque<std::result::Result<(), String>>>,
     last: Mutex<std::result::Result<(), String>>,
     seen_models: Mutex<Vec<Option<String>>>,
+    on_call: Option<Box<dyn Fn() + Send + Sync>>,
+    error: fn(String) -> AlephError,
     calls: AtomicUsize,
 }
 
@@ -34,6 +36,8 @@ impl ScriptProvider {
             script: Mutex::new(script.into()),
             last: Mutex::new(last),
             seen_models: Mutex::new(Vec::new()),
+            on_call: None,
+            error: AlephError::provider,
             calls: AtomicUsize::new(0),
         })
     }
@@ -64,6 +68,9 @@ impl AiProvider for ScriptProvider {
         self.calls.fetch_add(1, Ordering::SeqCst);
         // rust-doctor-disable-next-line
         self.seen_models.lock().unwrap().push(payload.model.clone());
+        if let Some(on_call) = &self.on_call {
+            on_call();
+        }
         let outcome = {
             // rust-doctor-disable-next-line unwrap-in-production
             let mut q = self.script.lock().unwrap();
@@ -82,7 +89,7 @@ impl AiProvider for ScriptProvider {
         Box::pin(async move {
             match outcome {
                 Ok(()) => Ok(ProviderResponse::text_only(name)),
-                Err(msg) => Err(AlephError::provider(msg)),
+                Err(msg) => Err((self.error)(msg)),
             }
         })
     }
@@ -497,6 +504,52 @@ fn decide_model_rate_limit_honors_typed_retry_after() {
         decide_in_chain(&e, 0, 2),
         Decision::RateLimited(Some(Duration::from_secs(42)))
     );
+}
+
+#[test]
+fn typed_rate_limit_payload_numbers_are_not_http_statuses() {
+    for count in [400, 401, 403, 413, 422, 529] {
+        let err = AlephError::RateLimitError {
+            message: format!("OpenAI Chat API rate limited (429): {count} requests per minute"),
+            suggestion: Some("Rate limited. Retry after 42 seconds.".into()),
+        };
+        assert_eq!(
+            decide_in_chain(&err, 0, 2),
+            Decision::RateLimited(Some(Duration::from_secs(42))),
+            "{count}"
+        );
+        let strike = super::decision::strike_for(&err);
+        assert_eq!(strike.kind, FailureKind::Transient, "{count}");
+        assert_eq!(strike.cooldown, Some(Duration::from_secs(42)), "{count}");
+    }
+}
+
+#[test]
+fn typed_rate_limit_input_tokens_per_minute_keeps_cooldown() {
+    let err = AlephError::rate_limit(
+        "Input token count per minute exceeded. Retry after 42 seconds.".to_owned(),
+    );
+    let cooldown = Some(Duration::from_secs(42));
+    assert_eq!(decide_in_chain(&err, 0, 2), Decision::RateLimited(cooldown));
+    assert_eq!(super::decision::strike_for(&err).cooldown, cooldown);
+}
+
+#[test]
+fn typed_rate_limit_context_overflow_stops_without_cooldown() {
+    for message in [
+        "OpenAI Chat API rate limited (429): context_length_exceeded",
+        "Anthropic API rate limited (429): Prompt is too long, please wait a moment",
+        "Gemini API rate limited (429): Input token count exceeds the maximum number of tokens",
+        "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+    ] {
+        let err = AlephError::rate_limit(message.to_owned());
+        assert_eq!(decide_in_chain(&err, 0, 2), Decision::Stop, "{message}");
+        assert_eq!(
+            super::decision::strike_for(&err).cooldown,
+            None,
+            "{message}"
+        );
+    }
 }
 
 #[test]
@@ -1797,20 +1850,11 @@ async fn a_failure_after_partial_output_is_terminal_instead_of_restarting() {
     assert_eq!(fb.call_count(), 1);
 }
 
-/// The negative half of the marker's gate — without it nothing pins that
-/// `PARTIAL_OUTPUT_EMITTED` does not over-fire.
-///
-/// A truncated tool call reaches the walk with `EmissionGuard::has_emitted`
-/// already latched (its deltas were forwarded), so it is chain-terminal exactly
-/// like a cut answer. But the user's screen is still blank — the only
-/// production sink drops every non-text/thinking delta — so the harm the marker
-/// exists to prevent (a second answer landing under a visible first one) cannot
-/// occur, and the gateway's fresh attempt is the correct recovery for precisely
-/// the case the site's own diagnostic names: a large file write crossing a
-/// proxy timeout.
+/// The outer dispatch must know that a tool delta committed this stream.
 #[tokio::test]
-async fn a_tool_call_only_cut_stays_chain_terminal_without_claiming_the_user_saw_anything() {
+async fn model_policy_tool_delta_stops_replay() {
     let primary = StreamingProvider::fails_mid_tool_call("p");
+    let attempts = primary.clone();
     let fb = ScriptProvider::ok("fb");
     let fp = build(
         primary as Arc<dyn AiProvider>,
@@ -1827,19 +1871,18 @@ async fn a_tool_call_only_cut_stays_chain_terminal_without_claiming_the_user_saw
     // rust-doctor-disable-next-line unwrap-in-production
     let err = out.expect_err("content reached the sink, so the chain must not advance");
 
-    // Terminal for the chain — the wide bit is unchanged by the split.
+    assert_eq!(attempts.call_count(), 1);
     assert_eq!(fb.call_count(), 0, "the walk must not advance the chain");
     assert!(sink.text().is_empty(), "no text was ever streamed");
 
-    // ...but the narrow bit is false, so the marker must be absent and the
-    // provider's own retryable wording must survive intact for the gateway.
+    assert!(err.to_string().contains(TOOL_DELTA_EMITTED));
     assert!(
         !err.to_string().contains(PARTIAL_OUTPUT_EMITTED),
         "nothing user-visible was shown; the marker must not over-fire: {err}"
     );
     assert!(
         err.to_string().contains("timed out"),
-        "the original diagnostic must reach the gateway unwrapped: {err}"
+        "the original diagnostic must reach the gateway: {err}"
     );
 }
 
@@ -2652,4 +2695,465 @@ fn forwards_last_request_target_to_primary() {
             generation: 4,
         })
     );
+}
+
+fn policy_config(policy: &str) -> crate::Config {
+    let mut config = crate::Config::default();
+    let mut primary = crate::ProviderConfig::test_config("gpt-4o");
+    primary.models.push("gpt-4o-mini".into());
+    primary.models.push("gpt-4.1".into());
+    config.providers.insert("p".into(), primary);
+    config
+        .providers
+        .insert("c".into(), crate::ProviderConfig::test_config("gpt-4o"));
+    config.fallback_provider = Some(toml::from_str(policy).unwrap());
+    config
+}
+
+fn policy_snapshot(
+    config: &crate::Config,
+) -> crate::providers::session_model_handle::SelectableModelsSnapshot {
+    use crate::providers::session_model_handle::SelectableModelsSnapshot;
+    let names = config
+        .providers
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    SelectableModelsSnapshot::from_config(config, names.clone(), &names, |_| true)
+}
+
+#[tokio::test]
+async fn model_policy_dial_matrix() {
+    use crate::providers::session_model_handle::with_test_selectable_models;
+    let ordered = "selection.ordered = [
+        {provider='p', model='gpt-4.1'},
+        {provider='p', model='gpt-4o-mini'}
+    ]";
+    let invalid = "selection.ordered = [{provider='b', model='gone'}]";
+    let automatic = "selection = 'automatic'";
+    for streaming in [false, true] {
+        for (policy, expected) in [
+            ("mode = 'default'", vec!["gpt-4o"]),
+            (invalid, vec!["gpt-4o"]),
+            (ordered, vec!["gpt-4o", "gpt-4.1", "gpt-4o-mini"]),
+            (automatic, vec!["gpt-4o", "gpt-4o-mini", "gpt-4o"]),
+        ] {
+            let failure = Err("HTTP 429 too many requests".to_string());
+            let script = if policy == ordered {
+                vec![failure.clone(), failure, Ok(())]
+            } else {
+                vec![failure, Ok(()), Ok(())]
+            };
+            let primary = ScriptProvider::new("p", script);
+            let other = ScriptProvider::ok("c");
+            let chain = build(
+                primary.clone(),
+                vec![("p", vec!["gpt-4o", "gpt-4o-mini", "gpt-4.1"])],
+                vec![node("c", other.clone())],
+            );
+            let snapshot = policy_snapshot(&policy_config(policy));
+            with_test_selectable_models(Some(snapshot), async {
+                let sink = RecordingSink::default();
+                let send = || async {
+                    let request = RequestPayload::new(&[]);
+                    if streaming {
+                        chain.execute_streaming_dyn(request, &sink).await
+                    } else {
+                        chain.process(request).await
+                    }
+                };
+                let first = send().await;
+                if policy == automatic {
+                    send().await.unwrap();
+                }
+                let targets = primary
+                    .models()
+                    .into_iter()
+                    .map(Option::unwrap)
+                    .collect::<Vec<_>>();
+                assert_eq!(targets, expected, "{policy}, streaming={streaming}");
+                assert_eq!(first.is_ok(), expected.len() > 1);
+                assert_eq!(other.call_count(), 0);
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_policy_revalidates_grants_and_reports_actual_route() {
+    use crate::providers::session_model_handle::{
+        update_configured_selection, with_test_selectable_models,
+    };
+    use aleph_protocol::providers::ModelTarget;
+    for revoke in [false, true] {
+        let mut config = policy_config("selection = 'automatic'");
+        let target = ModelTarget {
+            provider: "c".into(),
+            model: "gpt-4o".into(),
+        };
+        let grant = policy_snapshot(&config).mount_grant(&target).unwrap();
+        config
+            .fallback_provider
+            .as_mut()
+            .unwrap()
+            .automatic_grants
+            .push(grant);
+        let snapshot = policy_snapshot(&config);
+        let mut primary = ScriptProvider::err("p", "HTTP 429 too many requests");
+        if revoke {
+            config
+                .fallback_provider
+                .as_mut()
+                .unwrap()
+                .automatic_grants
+                .clear();
+            Arc::get_mut(&mut primary).unwrap().on_call = Some(Box::new(move || {
+                update_configured_selection(&config, |_| false);
+            }));
+        }
+        let other = ScriptProvider::ok("c");
+        let chain = build(
+            primary.clone(),
+            vec![("p", vec!["gpt-4o"])],
+            vec![node("c", other.clone())],
+        );
+        let key = format!("model-policy-revoke-{revoke}");
+        let response =
+            with_test_selectable_models(Some(snapshot), chain.process(witness_payload(&[], &key)))
+                .await;
+        assert_eq!(primary.call_count(), 1);
+        assert_eq!(response.is_err(), revoke);
+        assert_eq!(other.call_count(), usize::from(!revoke));
+        let witness = crate::providers::route_witness::take(&key).unwrap();
+        assert_eq!(witness.first.provider, "p");
+        assert_eq!(witness.answered, !revoke);
+        if !revoke {
+            assert_eq!(
+                witness.reason,
+                Some(crate::providers::route_witness::FailoverReason::RateLimited)
+            );
+            assert_eq!(witness.served.provider, "c");
+            assert_eq!(witness.served.model_id(), Some("gpt-4o"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_policy_terminal_faults_never_change_models() {
+    use crate::providers::session_model_handle::with_test_selectable_models;
+    let config = policy_config("selection = 'automatic'");
+    for message in [
+        "HTTP 401 unauthorized",
+        "HTTP 403 forbidden",
+        "HTTP 400 invalid request",
+        "HTTP 413 prompt is too long",
+        "unsupported tools",
+        "refusal",
+        "cancelled",
+        "unexpected output",
+        "HTTP 404 route not found",
+    ] {
+        let primary = ScriptProvider::err("p", message);
+        let chain = build(
+            primary.clone(),
+            vec![("p", vec!["gpt-4o", "gpt-4o-mini"])],
+            vec![],
+        );
+        with_test_selectable_models(Some(policy_snapshot(&config)), async {
+            assert!(chain.process(RequestPayload::new(&[])).await.is_err());
+            assert_eq!(primary.call_count(), 1, "{message}");
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn model_policy_reload_and_cooling_are_checked_before_the_last_dial() {
+    use crate::providers::session_model_handle::{
+        update_configured_selection, with_test_selectable_models,
+    };
+    let config = policy_config("mode = 'default'");
+    let primary = ScriptProvider::ok("p");
+    let cooldown = ModelCooldown::default();
+    cooldown
+        .cool("p", "gpt-4o", std::time::Duration::from_secs(60))
+        .await;
+    let chain = build(
+        primary.clone(),
+        vec![("p", vec!["gpt-4o", "gpt-4o-mini"])],
+        vec![],
+    )
+    .with_published_policy()
+    .with_model_cooldown(cooldown);
+    with_test_selectable_models(Some(policy_snapshot(&config)), async {
+        let blocked = chain.process(RequestPayload::new(&[])).await.unwrap_err();
+        assert!(blocked.to_string().contains("p/gpt-4o"));
+        assert!(blocked.suggestion().is_some());
+        assert_eq!(primary.call_count(), 0);
+        update_configured_selection(&policy_config("chain = ['missing']"), |_| false);
+        chain.process(RequestPayload::new(&[])).await.unwrap();
+        assert_eq!(primary.models(), [Some("gpt-4o-mini".to_string())]);
+        update_configured_selection(&policy_config("selection.ordered = []"), |_| false);
+        assert!(chain.process(RequestPayload::new(&[])).await.is_err());
+        assert_eq!(primary.call_count(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn model_policy_local_data_blocks_an_authorized_cloud_target() {
+    use crate::providers::session_model_handle::with_test_selectable_models;
+    use aleph_protocol::providers::ModelTarget;
+    let mut config = policy_config("selection = 'automatic'");
+    let pc = config.providers.get_mut("p").unwrap();
+    pc.base_url = Some("http://127.0.0.1:1234/v1".into());
+    pc.models.truncate(1);
+    let cloud = ModelTarget {
+        provider: "c".into(),
+        model: "gpt-4o".into(),
+    };
+    let grant = policy_snapshot(&config).mount_grant(&cloud).unwrap();
+    config
+        .fallback_provider
+        .as_mut()
+        .unwrap()
+        .automatic_grants
+        .push(grant);
+    let primary = ScriptProvider::err("p", "HTTP 429 too many requests");
+    let other = ScriptProvider::ok("c");
+    let chain = build(
+        primary.clone(),
+        vec![("p", vec!["gpt-4o"])],
+        vec![node("c", other.clone())],
+    );
+    let request = RequestPayload::new(&[])
+        .with_metadata(Some(HashMap::from([("local_only".into(), "true".into())])));
+    let result =
+        with_test_selectable_models(Some(policy_snapshot(&config)), chain.process(request)).await;
+    assert!(result.is_err());
+    assert_eq!(primary.call_count(), 1);
+    assert_eq!(other.call_count(), 0);
+}
+
+#[tokio::test]
+async fn model_policy_typed_429_dials_only_authorized_targets() {
+    use crate::providers::session_model_handle::with_test_selectable_models;
+    for streaming in [false, true] {
+        let throttle = "OpenAI Chat API rate limited (429): too many requests";
+        let automatic = "selection = 'automatic'";
+        let fallback = ["gpt-4o", "gpt-4o-mini"];
+        for (policy, message, expected) in [
+            ("mode = 'default'", throttle, &["gpt-4o"][..]),
+            (automatic, throttle, &fallback),
+            (
+                automatic,
+                "OpenAI Chat API rate limited (429): Rate limit exceeded: 400 requests per minute",
+                &fallback,
+            ),
+            (
+                automatic,
+                "OpenAI Responses API rate limited (429): 401 requests, limit 403",
+                &fallback,
+            ),
+            (
+                automatic,
+                "OpenAI Chat API rate limited (429): 404 requests per minute",
+                &fallback,
+            ),
+            (
+                automatic,
+                "Input token count per minute exceeded. Retry after 42 seconds.",
+                &fallback,
+            ),
+            (
+                automatic,
+                "Gemini API rate limited (429): 413 tokens per minute",
+                &fallback,
+            ),
+            (
+                automatic,
+                "Anthropic API rate limited (429): 422 requests per minute",
+                &fallback,
+            ),
+        ] {
+            let mut primary = ScriptProvider::new("p", vec![Err(message.into()), Ok(())]);
+            Arc::get_mut(&mut primary).unwrap().error = |message| AlephError::RateLimitError {
+                message,
+                suggestion: Some("Rate limited. Retry after 42 seconds.".into()),
+            };
+            let chain = build(
+                primary.clone(),
+                vec![("p", vec!["gpt-4o", "gpt-4o-mini"])],
+                vec![],
+            );
+            let result =
+                with_test_selectable_models(Some(policy_snapshot(&policy_config(policy))), async {
+                    let request = RequestPayload::new(&[]);
+                    if streaming {
+                        chain
+                            .execute_streaming_dyn(request, &RecordingSink::default())
+                            .await
+                    } else {
+                        chain.process(request).await
+                    }
+                })
+                .await;
+            assert_eq!(
+                primary.models().into_iter().flatten().collect::<Vec<_>>(),
+                expected,
+                "{policy}, {message}, stream={streaming}"
+            );
+            if expected.len() == 1 {
+                assert!(matches!(result, Err(AlephError::RateLimitError { .. })));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_policy_typed_403_and_exhausted_quota_stop_at_primary() {
+    assert_typed_errors_stop_at_primary(&[
+        "Provider usage limit reached (403 Forbidden): permission denied: insufficient_quota",
+        "HTTP 403: permission denied",
+        "permission denied",
+        "HTTP 401 Unauthorized",
+        "HTTP 403 Forbidden",
+        "Provider usage limit reached (402 Payment Required): monthly spending limit reached",
+        "OpenAI Chat API rate limited (429): insufficient_quota",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn model_policy_typed_429_terminal_errors_stop_at_primary() {
+    assert_typed_errors_stop_at_primary(&[
+        "OpenAI Chat API rate limited (429): context_length_exceeded",
+        "Anthropic API rate limited (429): Prompt is too long, please wait a moment",
+        "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+        "HTTP 429: cancelled",
+        "HTTP 429: canceled",
+        "HTTP 429: refusal",
+        "HTTP 429: content_filter",
+        "HTTP 429: permission denied",
+        "HTTP 429: unsupported tools",
+        "HTTP 429: invalid request",
+        "HTTP 429: bad request",
+        "HTTP 429: route not found",
+    ])
+    .await;
+}
+
+async fn assert_typed_errors_stop_at_primary(messages: &[&str]) {
+    use crate::providers::session_model_handle::with_test_selectable_models;
+
+    let config = policy_config("selection = 'automatic'");
+    for streaming in [false, true] {
+        for &message in messages {
+            let mut primary = ScriptProvider::new("p", vec![Err(message.into()), Ok(())]);
+            Arc::get_mut(&mut primary).unwrap().error = AlephError::rate_limit;
+            let chain = build(
+                primary.clone(),
+                vec![("p", vec!["gpt-4o", "gpt-4o-mini"])],
+                vec![],
+            );
+            let result = with_test_selectable_models(Some(policy_snapshot(&config)), async {
+                let request = RequestPayload::new(&[]);
+                if streaming {
+                    chain
+                        .execute_streaming_dyn(request, &RecordingSink::default())
+                        .await
+                } else {
+                    chain.process(request).await
+                }
+            })
+            .await;
+            assert_eq!(
+                primary.models(),
+                [Some("gpt-4o".into())],
+                "{message}, stream={streaming}"
+            );
+            assert!(
+                matches!(result, Err(AlephError::RateLimitError { message: original, .. }) if original == message)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_policy_health_contention_waits_for_primary() {
+    use crate::providers::session_model_handle::with_test_selectable_models;
+    for (policy, fail_first) in [
+        ("mode = 'default'", false),
+        ("selection = 'automatic'", false),
+        ("selection = 'automatic'", true),
+    ] {
+        let primary = if fail_first {
+            ScriptProvider::new("p", vec![Err("HTTP 429 too many requests".into()), Ok(())])
+        } else {
+            ScriptProvider::ok("p")
+        };
+        let chain = build(
+            primary.clone(),
+            vec![("p", vec!["gpt-4o", "gpt-4o-mini"])],
+            vec![],
+        );
+        let health = FailoverHealth::default();
+        let mut snapshot = policy_snapshot(&policy_config(policy));
+        snapshot.health = Some(super::health::SelectionHealth {
+            breaker: health.clone(),
+            providers: None,
+            models: None,
+        });
+        with_test_selectable_models(Some(snapshot), async {
+            let writer = health.0.write().await;
+            let mut request = chain.process(RequestPayload::new(&[]));
+            assert!(futures::poll!(request.as_mut()).is_pending(), "{policy}");
+            assert_eq!(primary.call_count(), 0);
+            drop(writer);
+            request.await.unwrap();
+            let mut expected = vec![Some("gpt-4o".into())];
+            if fail_first {
+                expected.push(Some("gpt-4o-mini".into()));
+            }
+            assert_eq!(primary.models(), expected);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn model_policy_preview_matches_dials_when_configured_default_is_disabled() {
+    use crate::gateway::{handlers::providers::handle_model_policy_get, protocol::JsonRpcRequest};
+    use crate::providers::session_model_handle::with_test_selectable_models;
+    use serde_json::json;
+
+    let mut config = policy_config("selection.ordered = [{provider='p', model='gpt-4.1'}, {provider='p', model='gpt-4o-mini'}]");
+    config.general.default_provider = Some("c".into());
+    config.providers.get_mut("c").unwrap().enabled = false;
+    let failure = Err("HTTP 429 too many requests".to_string());
+    let primary = ScriptProvider::new("p", vec![failure.clone(), failure, Ok(())]);
+    let chain = Arc::new(build(primary.clone(), vec![("p", vec!["gpt-4o"])], vec![]));
+    let snapshot = policy_snapshot(&config).with_mounted_routes(&chain, |_| None);
+    with_test_selectable_models(Some(snapshot), async {
+        let response = handle_model_policy_get(
+            JsonRpcRequest::with_id("providers.model_policy.get", None, json!(1)),
+            Arc::new(tokio::sync::RwLock::new(config)),
+        )
+        .await
+        .result
+        .unwrap();
+        chain.process(RequestPayload::new(&[])).await.unwrap();
+        let dialed: Vec<_> = primary
+            .models()
+            .into_iter()
+            .map(|model| json!({"provider":"p", "model":model.unwrap()}))
+            .collect();
+        assert_eq!(dialed.len(), 3);
+        assert_eq!(response["primary"], dialed[0]);
+        assert_eq!(response["candidates"], json!(dialed[1..]));
+    })
+    .await;
 }

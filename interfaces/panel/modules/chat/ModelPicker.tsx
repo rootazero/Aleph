@@ -113,3 +113,18 @@ export function ModelPicker(props: {
     </ComposerPopover>
   );
 }
+
+export type ResolvedModel = { provider: string; model: string; is_fallback: boolean; fallback_reason?: string };
+
+export function ModelResolution(props: { model: ResolvedModel; chinese: boolean }) {
+  const reasons: Record<string, [string, string]> = {
+    cooling: ["Cooling down", "冷却中"], circuit_open: ["Circuit open", "服务熔断"],
+    model_unavailable: ["Model unavailable", "模型不可用"], rate_limited: ["Rate limited", "请求限流"],
+    timeout: ["Request timed out", "请求超时"], service_unavailable: ["Service unavailable", "服务不可用"],
+  };
+  const reason = () => reasons[props.model.fallback_reason ?? ""]?.[props.chinese ? 1 : 0] ??
+    (props.chinese ? "首选模型不可用" : "Preferred model unavailable");
+  return <Text class="whitespace-normal text-xs text-muted-foreground" accessibilityLiveRegion="polite">
+    {`${props.model.provider} / ${props.model.model}${props.model.is_fallback ? ` · ${reason()}` : ""}`}
+  </Text>;
+}

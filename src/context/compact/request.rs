@@ -28,6 +28,7 @@ use crate::{
     gateway::handoff::{model_prefix, ModelPrefix},
     guardrails::{GuardrailRegistry, SessionInputScreen},
     harness::agent::{latest_turn_id, prompt::build_projected_prompt, tail_start_index},
+    media::processor::PendingMedia,
     providers::message::UnifiedMessage,
     session::{
         events::{RunOutcome, SessionEvent, SessionEventRecord},
@@ -214,6 +215,7 @@ pub(crate) struct RequestHistory<'a> {
     caller: AuthenticatedCaller,
     durable: Option<Durable>,
     rewritten: bool,
+    has_transient_blocks: bool,
     registry: Option<&'a GuardrailRegistry>,
 }
 
@@ -350,6 +352,7 @@ impl<'a> RequestHistory<'a> {
                     caller,
                     durable: None,
                     rewritten: false,
+                    has_transient_blocks: false,
                     registry: None,
                 });
             }
@@ -528,6 +531,7 @@ impl<'a> RequestHistory<'a> {
             caller,
             durable: Some(source),
             rewritten: false,
+            has_transient_blocks: false,
             registry: None,
         })
     }
@@ -619,28 +623,60 @@ impl<'a> RequestHistory<'a> {
             })
     }
 
-    pub(crate) async fn screen(&mut self, registry: &'a GuardrailRegistry) -> Result<(), String> {
-        self.screen_from(registry, self.tail()).await
+    pub(crate) async fn screen(
+        &mut self,
+        registry: Option<&'a GuardrailRegistry>,
+        media: Option<&PendingMedia>,
+    ) -> Result<(), String> {
+        self.screen_from(registry, media, self.tail()).await
     }
 
     // The boundary turn is terminal. Redact every blocked input, including
     // the latest one, by leaving no new input in the blocking suffix.
     pub(crate) async fn screen_grace(
         &mut self,
-        registry: &'a GuardrailRegistry,
+        registry: Option<&'a GuardrailRegistry>,
+        media: Option<&PendingMedia>,
     ) -> Result<(), String> {
-        self.screen_from(registry, self.rows.len()).await
+        self.screen_from(registry, media, self.rows.len()).await
     }
 
     async fn screen_from(
         &mut self,
-        registry: &'a GuardrailRegistry,
+        registry: Option<&'a GuardrailRegistry>,
+        media: Option<&PendingMedia>,
         tail: usize,
     ) -> Result<(), String> {
-        self.registry = Some(registry);
-        if !registry.is_enabled() {
+        self.registry = registry;
+        let attachment = media.and_then(|media| {
+            let (turn, mut blocks) = media.transient_blocks()?;
+            let row = self.rows.iter_mut().enumerate().find_map(|(index, row)| {
+                let SessionEvent::UserMessage {
+                    turn_id,
+                    content,
+                    synthetic: false,
+                    ..
+                } = &mut row.event
+                else {
+                    return None;
+                };
+                if *turn_id != turn {
+                    return None;
+                }
+                content.blocks.append(&mut blocks);
+                Some(index)
+            });
+            if row.is_none() {
+                media.revoke_references();
+            }
+            row.map(|index| (index, media))
+        });
+        // Window projection needs the request copy even if screening changes nothing.
+        // A transient attachment alone does not prevent folding the durable originals.
+        self.has_transient_blocks = attachment.is_some();
+        let Some(registry) = registry.filter(|registry| registry.is_enabled()) else {
             return Ok(());
-        }
+        };
         // Screen summaries like historical user data, restoring the assistant
         // role before rendering. A summary must never become an instruction.
         let mut summaries = Vec::new();
@@ -672,8 +708,19 @@ impl<'a> RequestHistory<'a> {
             .await
         {
             SessionInputScreen::Pass(rows) => rows,
-            SessionInputScreen::Blocked(reason) => return Err(reason),
+            SessionInputScreen::Blocked(reason) => {
+                if let Some((_, media)) = attachment {
+                    media.revoke_references();
+                }
+                return Err(reason);
+            }
         };
+        if let Some((index, media)) = attachment {
+            if !matches!(&self.rows[index].event, SessionEvent::UserMessage { content, .. } if !content.blocks.is_empty())
+            {
+                media.revoke_references();
+            }
+        }
         // The side-channel summarizer reopens originals. Never send it a row
         // that the input registry required us to redact.
         self.rewritten = texts.iter().any(|(seq, text, blocks)| {
@@ -1094,7 +1141,8 @@ impl<'a> RequestHistory<'a> {
                 build_projected_prompt(rows, rows.len(), self.model_log(), current_turn);
             budget.peek_pressure(&messages, "", 0).used_tokens as u64
         };
-        let screened = self.rewritten.then_some(self.rows.as_slice());
+        let screened =
+            (self.rewritten || self.has_transient_blocks).then_some(self.rows.as_slice());
         let mut rejected_usage = None;
         loop {
             let limit = s.budget(available, &cost);

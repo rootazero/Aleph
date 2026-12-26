@@ -41,6 +41,17 @@ use aleph_protocol::provider_usage::{CostSource, CostStatus, ProviderUsageFacts,
 use std::future::Future;
 use std::pin::Pin;
 
+tokio::task_local! {
+    static ATTEMPT_PRINCIPAL: crate::spend::Principal;
+}
+
+/// Recheck the original payer after any preceding attempt has settled.
+pub(crate) fn check_attempt_budget() -> Result<()> {
+    ATTEMPT_PRINCIPAL
+        .try_with(|principal| MeteringProvider::enforce_spend_ceiling(Some(principal)))
+        .unwrap_or(Ok(()))
+}
+
 pub struct MeteringProvider {
     inner: Arc<dyn AiProvider>,
     sink: Option<Arc<dyn TraceSink>>,
@@ -224,10 +235,11 @@ impl MeteringProvider {
             crate::thinker::prompt_builder::cache_monitor::stable_prefix_hash(&request);
         let model = request.model.clone();
         Box::pin(async move {
-            Self::enforce_spend_ceiling(self.principal.as_ref())?;
+            let payer = Self::resolve_principal(self.principal.as_ref());
+            Self::enforce_spend_ceiling(Some(&payer))?;
             let sink = self.sink.clone();
             let agent_id = self.agent_id.clone();
-            let principal = self.principal.clone();
+            let principal = payer.clone();
             let observer = Arc::new(move |attempt: &AttemptUsage| {
                 Self::record_usage(
                     attempt,
@@ -235,21 +247,25 @@ impl MeteringProvider {
                     &agent_id,
                     &scope,
                     prefix_hash,
-                    principal.as_ref(),
+                    Some(&principal),
                 );
             });
             let provider = self.inner.as_ref();
             let name = provider.serving_provider_hint();
-            with_attempt_usage(
-                observer,
-                observe_candidate(
-                    provider,
-                    name.as_deref().unwrap_or_else(|| provider.name()),
-                    model.as_deref(),
-                    async move { start(request).await },
-                ),
-            )
-            .await
+            ATTEMPT_PRINCIPAL
+                .scope(
+                    payer,
+                    with_attempt_usage(
+                        observer,
+                        observe_candidate(
+                            provider,
+                            name.as_deref().unwrap_or_else(|| provider.name()),
+                            model.as_deref(),
+                            async move { start(request).await },
+                        ),
+                    ),
+                )
+                .await
         })
     }
 
@@ -1231,6 +1247,121 @@ mod tests {
             message.contains("Spend ceiling reached"),
             "error text must name the ceiling, got: {message}"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(spend_global_policy)]
+    async fn model_policy_attempt_accounting() {
+        use crate::providers::failover::{FailoverConfig, FailoverHealth, FailoverProvider};
+        use crate::providers::StaticDefault;
+        use crate::spend::Principal;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Billable {
+            sent: AtomicUsize,
+            overrun: Option<Principal>,
+        }
+        impl AiProvider for Billable {
+            fn name(&self) -> &str {
+                "unpriced-provider"
+            }
+            fn color(&self) -> &str {
+                "#000"
+            }
+            fn process<'a>(
+                &'a self,
+                request: RequestPayload<'a>,
+            ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+                Box::pin(async move {
+                    let first = self.sent.fetch_add(1, Ordering::SeqCst) == 0;
+                    let usage = spend_test_usage(100, 10);
+                    if first {
+                        crate::providers::attempt_usage::observe_usage(
+                            self.name(),
+                            request.model.as_deref(),
+                            None,
+                            &usage,
+                        );
+                        if let Some(owner) = &self.overrun {
+                            let start = crate::spend::period::period_start_ms(
+                                chrono::Utc::now().timestamp_millis(),
+                                crate::spend::current_policy().period,
+                            );
+                            crate::spend::global_ledger()
+                                .record(owner, start, crate::spend::Delta::Usd(2_000_000.0))
+                                .unwrap();
+                        }
+                        return Err(crate::error::AlephError::provider(
+                            "HTTP 429 too many requests",
+                        ));
+                    }
+                    Ok(ProviderResponse {
+                        usage: Some(usage),
+                        ..Default::default()
+                    })
+                })
+            }
+        }
+        install_test_spend_globals();
+        for streaming in [false, true] {
+            for overrun in [false, true] {
+                let owner = Principal::User(format!("attempt-{}", uuid::Uuid::new_v4()));
+                let provider = Arc::new(Billable {
+                    sent: AtomicUsize::new(0),
+                    overrun: overrun.then(|| owner.clone()),
+                });
+                let chain = FailoverProvider::new(
+                    Arc::new(StaticDefault::new(provider.clone())),
+                    vec![],
+                    std::collections::HashMap::from([(
+                        provider.name().into(),
+                        vec!["unknown-a".into(), "unknown-b".into()],
+                    )]),
+                    FailoverHealth::default(),
+                    FailoverConfig::default(),
+                );
+                let trace = Arc::new(CapturingSink(Mutex::new(vec![])));
+                let metered = MeteringProvider::with_principal(
+                    Arc::new(chain),
+                    Some(trace.clone()),
+                    "test",
+                    owner.clone(),
+                );
+                let result = if streaming {
+                    metered
+                        .execute_streaming_dyn(
+                            RequestPayload::new(&[]),
+                            &crate::providers::NoopSink,
+                        )
+                        .await
+                } else {
+                    metered.process(RequestPayload::new(&[])).await
+                };
+                let sent_attempts = provider.sent.load(Ordering::SeqCst);
+                let charged_attempts = spent_now(&owner).unpriced_calls as usize;
+                assert_eq!(charged_attempts, sent_attempts);
+                assert_eq!(sent_attempts, if overrun { 1 } else { 2 });
+                assert_eq!(result.is_err(), overrun);
+                let events = trace.0.lock().unwrap();
+                let attempts: Vec<_> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        LoopTraceEvent::ProviderUsage {
+                            attempt_id: Some(id),
+                            facts: Some(facts),
+                            ..
+                        } => Some((id, facts.dispatched_model.as_deref())),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(attempts.len(), sent_attempts);
+                assert_eq!(attempts[0].1, Some("unknown-a"));
+                if !overrun {
+                    assert_ne!(attempts[0].0, attempts[1].0);
+                    assert_eq!(attempts[1].1, Some("unknown-b"));
+                }
+            }
+        }
     }
 
     /// Charge-target tests share one process-wide ledger row for

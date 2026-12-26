@@ -1,6 +1,6 @@
 # NSH Panel 第二轮复核 / Second-round NSH Panel review
 
-> 本文保留第二轮 NSH 0.8.0 等历史环境的测量。当前工作台使用 NSH 0.10.0。只测到 JPEG 就绪的延迟不能说明首个正确画面已显示。[工作台运行记录](../superpowers/runs/2026-12-17-workbench.md)以实际截图核对落点，并分列设备、失败和未验证项。
+> 本文保留第二轮 NSH 0.8.0 等历史环境的测量。当前工作台使用 NSH 0.11.0。只测到 JPEG 就绪的延迟不能说明首个正确画面已显示。[工作台运行记录](../superpowers/runs/2026-12-17-workbench.md)以实际截图核对落点，并分列设备、失败和未验证项。
 
 ## Dashboard 诊断恢复 / Dashboard diagnostics recovery
 

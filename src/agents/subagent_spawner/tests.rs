@@ -698,6 +698,109 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn model_policy_local_only_child_compaction_skips_the_optional_cheap_summarizer() {
+        use crate::providers::session_model_handle::{self as catalog, SelectableModelsSnapshot};
+        use crate::providers::{FailoverProvider, ModelOverrideProvider, StaticDefault};
+        use aleph_protocol::providers::ModelTarget;
+
+        struct LocalProvider;
+        impl AiProvider for LocalProvider {
+            fn process<'a>(
+                &'a self,
+                _payload: RequestPayload<'a>,
+            ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>>
+            {
+                Box::pin(async { Ok(ProviderResponse::text_only("local summary".into())) })
+            }
+
+            fn name(&self) -> &str {
+                "child-local"
+            }
+
+            fn serving_provider_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
+                Some(self.name().into())
+            }
+
+            fn color(&self) -> &str {
+                "#000000"
+            }
+        }
+
+        let target = ModelTarget {
+            provider: LocalProvider.name().into(),
+            model: "gpt-4o-mini".into(),
+        };
+        let mut config = crate::Config::default();
+        let mut local = crate::config::ProviderConfig::test_config(&target.model);
+        local.base_url = Some("http://localhost:1234/v1".into());
+        config.providers.insert(target.provider.clone(), local);
+        let names = std::collections::BTreeSet::from([target.provider.clone()]);
+        let snapshot =
+            SelectableModelsSnapshot::from_config(&config, names.clone(), &names, |_| true);
+        let chain = FailoverProvider::new(
+            Arc::new(StaticDefault::new(Arc::new(LocalProvider))),
+            vec![],
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        catalog::with_test_selectable_models(Some(snapshot), async {
+            for local_only in [true, false] {
+                let route = chain
+                    .delegated_route(
+                        target.clone(),
+                        &target,
+                        catalog::selectable_models().unwrap(),
+                        None,
+                        local_only,
+                    )
+                    .unwrap();
+                let mut base = make_base(route);
+                let cheap = ScriptedProvider::new(vec![ProviderResponse::text_only(
+                    "cheap summary".into(),
+                )]);
+                base.cheap_summary_provider = Some(cheap.clone());
+                base.context_budget_config = crate::orchestrator::build_context_budget_config(
+                    &config,
+                    &target.provider,
+                    &[],
+                );
+                let llm: Arc<dyn AiProvider> = Arc::new(ModelOverrideProvider::new(
+                    base.provider.clone(),
+                    &target.model,
+                ));
+                let (_, compactor, _) = child_context_triple(
+                    &base,
+                    &llm,
+                    "child-agent",
+                    &ephemeral_for("child-agent", None),
+                    CancellationToken::new(),
+                    None,
+                );
+                let summary = compactor
+                    .unwrap()
+                    .summarize_slice(
+                        &[crate::providers::message::UnifiedMessage::user(
+                            "child turn",
+                        )],
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                if local_only {
+                    assert_eq!(cheap.calls.load(Ordering::SeqCst), 0);
+                    assert_eq!(summary, "local summary");
+                } else {
+                    assert_eq!(cheap.calls.load(Ordering::SeqCst), 1);
+                    assert_eq!(summary, "cheap summary");
+                }
+            }
+        })
+        .await;
+    }
+
     fn agent_with_allowed(id: &str, tools: Vec<&str>) -> AgentDef {
         AgentDef::new(id, AgentMode::SubAgent)
             .with_allowed_tools(tools.into_iter().map(String::from).collect())

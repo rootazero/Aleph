@@ -1066,12 +1066,16 @@ mod tests {
         assert!(!v1_event_admitted(&wrapped.to_string(), true));
         assert!(!v1_event_admitted("not json", true));
 
-        let trace = stream("stream.agent_trace", json!({"run_id": "r"}));
-        assert!(v1_event_admitted(&trace.to_string(), true));
-        assert!(!v1_event_admitted(&trace.to_string(), false));
-        for payload in [json!({}), json!({"run_id": ""}), json!({"run_id": 4})] {
-            let frame = stream("stream.agent_trace", payload);
-            assert!(!v1_event_admitted(&frame.to_string(), true));
+        for topic in ["stream.agent_trace", "stream.model_resolved"] {
+            let frame = stream(topic, json!({"run_id": "r"})).to_string();
+            assert!(v1_event_admitted(&frame, true));
+            assert!(!v1_event_admitted(&frame, false));
+            for payload in [json!({}), json!({"run_id": ""}), json!({"run_id": 4})] {
+                assert!(!v1_event_admitted(
+                    &stream(topic, payload).to_string(),
+                    true
+                ));
+            }
         }
     }
 
@@ -1452,12 +1456,14 @@ mod tests {
         let mut owner = feed("alice", &features);
         let mut foreign = feed("bob", &features);
         let mut old_client = feed("alice", &features[..1]);
-        let trace = stream("stream.agent_trace", json!({"run_id":"run", "seq":7})).to_string();
-        assert_eq!(foreign.admit(&fixture.ctx, Ok(trace.clone())).await, None);
-        assert_eq!(
-            owner.admit(&fixture.ctx, Ok(trace.clone())).await,
-            Some(super::V1Event::Send(trace))
-        );
+        for topic in ["stream.agent_trace", "stream.model_resolved"] {
+            let frame = stream(topic, json!({"run_id":"run", "seq":7})).to_string();
+            assert_eq!(foreign.admit(&fixture.ctx, Ok(frame.clone())).await, None);
+            assert_eq!(
+                owner.admit(&fixture.ctx, Ok(frame.clone())).await,
+                Some(super::V1Event::Send(frame))
+            );
+        }
         assert_eq!(
             foreign.admit(&fixture.ctx, Ok(tool.to_string())).await,
             None

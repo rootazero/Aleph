@@ -86,6 +86,7 @@ pub(in crate::commands::start) fn decline_orchestrator_slots(because: &'static s
 /// dispatch flows without plumbing an extra argument.
 pub(in crate::commands::start) async fn initialize_orchestrator(
     config: &Config,
+    live_config: &tokio::sync::RwLock<Config>,
     primary_provider_key: &str,
     agent_registry: Arc<alephcore::agents::AgentRegistry>,
     session_service: Arc<dyn alephcore::session::service::SessionService>,
@@ -324,7 +325,13 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
     // provider was constructed by the startup registry; authentication is a
     // separate config/vault/env check. No learned routing or semantic
     // availability is involved in this projection.
-    let snapshot =
+    let mounted_transport = |name: &str| {
+        named_providers
+            .get(name)
+            .and_then(|route| route.as_failover_provider())
+            .and_then(|route| route.exact_transport(name))
+    };
+    let mut snapshot =
         alephcore::providers::session_model_handle::SelectableModelsSnapshot::from_config(
             config,
             named_providers.keys().cloned().collect(),
@@ -338,20 +345,23 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
                         && alephcore::gateway::available_provider_from_env() == Some(name))
             },
         )
+        .with_mounted_routes(&provider_chain.chain, mounted_transport)
         .certify_discovery_transports(|name| {
-            named_providers
-                .get(name)
-                .and_then(|route| route.as_failover_provider())
-                .and_then(|route| route.exact_transport(name))
-                .is_some_and(|transport| {
-                    alephcore::providers::model_catalog::discovery::transport_matches_listing(
-                        config,
-                        name,
-                        transport.as_ref(),
-                        |name, _| vault_credential(name),
-                    )
-                })
+            mounted_transport(name).is_some_and(|transport| {
+                alephcore::providers::model_catalog::discovery::transport_matches_listing(
+                    config,
+                    name,
+                    transport.as_ref(),
+                    |name, _| vault_credential(name),
+                )
+            })
         });
+    if let Err(error) = snapshot
+        .migrate_manual_grants(config, live_config, &Config::effective_path())
+        .await
+    {
+        tracing::warn!(%error, "Manual cross-endpoint fallback remains unauthorized");
+    }
     alephcore::providers::session_model_handle::publish_selectable_models(snapshot);
 
     // Cheap-tier summarization provider, built once and used twice: by the

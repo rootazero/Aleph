@@ -21,12 +21,18 @@ use crate::error::Result;
 use crate::providers::adapter::{ProviderResponse, RequestPayload};
 use crate::providers::AiProvider;
 
-/// Wraps an [`AiProvider`], stamping `payload.model` with `model` before
-/// delegating. The stamp is unconditional — it overrides any model the caller
-/// already set, which is the intended "pin" behaviour.
+struct BoundProvider {
+    name: String,
+    mount: Option<String>,
+    listed: bool,
+}
+
+/// Stamps an explicit model on every request. A provider-only Strict binding
+/// leaves the request model alone but has the same revocation boundary.
 pub struct ModelOverrideProvider {
     inner: Arc<dyn AiProvider>,
-    model: String,
+    model: Option<String>,
+    binding: Option<BoundProvider>,
 }
 
 impl ModelOverrideProvider {
@@ -34,18 +40,103 @@ impl ModelOverrideProvider {
     pub fn new(inner: Arc<dyn AiProvider>, model: impl Into<String>) -> Self {
         Self {
             inner,
-            model: model.into(),
+            model: Some(model.into()),
+            binding: None,
         }
+    }
+
+    pub(crate) fn bound(inner: Arc<dyn AiProvider>, name: String, model: Option<String>) -> Self {
+        let binding =
+            super::session_model_handle::selectable_models().map(|snapshot| BoundProvider {
+                mount: snapshot.mount(&name).map(str::to_owned),
+                // Strict custom IDs need not be in the selectable catalog.
+                listed: model
+                    .as_deref()
+                    .is_some_and(|id| snapshot.resolve(Some(&name), id).is_ok()),
+                name,
+            });
+        Self {
+            inner,
+            model,
+            binding,
+        }
+    }
+
+    fn prepare(&self, payload: &mut RequestPayload<'_>) -> Result<()> {
+        if let Some(model) = &self.model {
+            payload.model = Some(model.clone());
+        }
+        if let Some(binding) = &self.binding {
+            let name = &binding.name;
+            let transport = match self.inner.as_failover_provider() {
+                Some(chain) => chain.exact_transport(name),
+                None => Some(self.inner.clone()),
+            };
+            if !super::session_model_handle::selectable_models().is_some_and(|snapshot| {
+                snapshot.mount(name) == binding.mount.as_deref()
+                    && transport
+                        .as_deref()
+                        .is_some_and(|provider| snapshot.matches_transport(name, provider))
+                    && (!super::model_policy::local_only(payload.metadata.as_ref())
+                        || snapshot.is_local_mount(name))
+                    && (!binding.listed
+                        || self
+                            .model
+                            .as_deref()
+                            .is_some_and(|id| snapshot.resolve(Some(name), id).is_ok()))
+            }) {
+                return Err(crate::error::AlephError::provider(
+                    "model authorization withdrawn",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute_request<'a>(
+        &'a self,
+        mut payload: RequestPayload<'a>,
+        sink: Option<&'a dyn crate::providers::DeltaSink>,
+    ) -> Result<ProviderResponse> {
+        self.prepare(&mut payload)?;
+        let chained = self.inner.as_failover_provider().is_some();
+        // A chain writes its own witness. Only a bound direct transport can
+        // attest to the parent's exact target, never a child model stamp.
+        let witness = self
+            .binding
+            .as_ref()
+            .filter(|_| !chained)
+            .and_then(|binding| {
+                let session = payload.metadata.as_ref()?.get("session_id")?.clone();
+                let model = payload
+                    .model
+                    .clone()
+                    .or_else(|| self.inner.serving_model_hint().map(Cow::into_owned));
+                Some((
+                    session,
+                    super::route_witness::Dialed::new(&binding.name, model),
+                ))
+            });
+        let response = match sink {
+            None => self.inner.process(payload).await,
+            Some(sink) if chained => self.inner.execute_streaming_dyn(payload, sink).await,
+            Some(sink) => {
+                super::failover::execute_exact_stream(self.inner.as_ref(), payload, sink).await
+            }
+        }?;
+        if let Some((session, served)) = witness {
+            super::route_witness::record_success(&session, served.clone(), served);
+        }
+        Ok(response)
     }
 }
 
 impl AiProvider for ModelOverrideProvider {
     fn process<'a>(
         &'a self,
-        mut payload: RequestPayload<'a>,
+        payload: RequestPayload<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
-        payload.model = Some(self.model.clone());
-        self.inner.process(payload)
+        Box::pin(self.execute_request(payload, None))
     }
 
     /// Same stamp as `process`, then delegate — without this override the trait
@@ -54,12 +145,10 @@ impl AiProvider for ModelOverrideProvider {
     /// have a `select_model` pick or an explicit child model/request override.
     fn execute_streaming_dyn<'a>(
         &'a self,
-        mut payload: RequestPayload<'a>,
+        payload: RequestPayload<'a>,
         sink: &'a dyn crate::providers::DeltaSink,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
-        // rust-doctor-disable-next-line excessive-clone
-        payload.model = Some(self.model.clone());
-        self.inner.execute_streaming_dyn(payload, sink)
+        Box::pin(self.execute_request(payload, Some(sink)))
     }
 
     fn supports_streaming(&self) -> bool {
@@ -97,13 +186,16 @@ impl AiProvider for ModelOverrideProvider {
     /// The stamped model IS the serving model — this wrapper exists to pin it.
     fn thinking_target(
         &self,
-        _model: Option<&str>,
+        model: Option<&str>,
     ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
-        self.inner.thinking_target(Some(&self.model))
+        self.inner.thinking_target(self.model.as_deref().or(model))
     }
 
     fn serving_model_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
-        Some(std::borrow::Cow::Borrowed(self.model.as_str()))
+        self.model
+            .as_deref()
+            .map(Cow::Borrowed)
+            .or_else(|| self.inner.serving_model_hint())
     }
 
     /// This wrapper pins the MODEL, not the provider — the provider is still
@@ -123,9 +215,9 @@ impl AiProvider for ModelOverrideProvider {
     /// request's is.
     fn reasoning_replay(
         &self,
-        _model: Option<&str>,
+        model: Option<&str>,
     ) -> crate::providers::reasoning_replay::ReasoningReplay {
-        self.inner.reasoning_replay(Some(&self.model))
+        self.inner.reasoning_replay(self.model.as_deref().or(model))
     }
 
     fn clears_tool_results_server_side(&self) -> bool {

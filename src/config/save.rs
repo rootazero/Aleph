@@ -636,6 +636,72 @@ impl Config {
         })
     }
 
+    pub(crate) fn same_manual_grant_inputs(&self, other: &Self) -> bool {
+        self.fallback_provider == other.fallback_provider
+            && self.general.fallback_providers == other.general.fallback_providers
+            && self.providers == other.providers
+    }
+
+    /// Compare and persist under the same file lock. No model publication lock
+    /// is held during file access, including a competing editor's write.
+    pub(crate) fn save_model_policy(
+        &self,
+        previous: &Option<crate::config::FallbackProviderToml>,
+    ) -> Result<()> {
+        let path = Self::effective_path();
+        with_incremental_save_lock(&path, || {
+            let source = read_incremental_source(&path)?;
+            if let Some(file) = &source {
+                let saved = file
+                    .document
+                    .get("fallback_provider")
+                    .cloned()
+                    .map(|value| value.try_into::<crate::config::FallbackProviderToml>())
+                    .transpose()
+                    .map_err(|_| AlephError::invalid_config("Cannot verify saved model policy"))?;
+                if &saved != previous {
+                    return Err(AlephError::invalid_config(
+                        "Model policy changed. Reload before saving.",
+                    ));
+                }
+            }
+            self.save_incremental_from_source(&path, &["fallback_provider"], None, source)
+        })
+    }
+
+    pub(crate) fn save_initial_manual_grants(
+        &self,
+        path: &Path,
+        grants: &[crate::config::types::ManualGrant],
+    ) -> Result<()> {
+        if !path.is_file() {
+            return Err(AlephError::invalid_config(
+                "No saved configuration for manual grants",
+            ));
+        }
+        with_incremental_save_lock(path, || {
+            let source = read_incremental_source(path)?.ok_or_else(|| {
+                AlephError::invalid_config("Missing saved configuration for manual grants")
+            })?;
+            let saved: Self = toml::from_str(&source.contents).map_err(|_| {
+                AlephError::invalid_config("Cannot verify saved fallback configuration")
+            })?;
+            if !self.same_manual_grant_inputs(&saved) {
+                return Err(AlephError::invalid_config(
+                    "Saved fallback configuration changed during migration",
+                ));
+            }
+            let mut next = saved;
+            next.fallback_provider.get_or_insert_default().manual_grants = Some(grants.to_vec());
+            next.save_incremental_from_source(
+                path,
+                &["fallback_provider.manual_grants"],
+                None,
+                Some(source),
+            )
+        })
+    }
+
     pub(crate) fn read_saved_privacy(&self) -> Result<PrivacyConfig> {
         match read_incremental_source(&Self::effective_path())? {
             Some(source) => source.privacy(),

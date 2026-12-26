@@ -141,18 +141,17 @@ Two sibling builders are deliberately **not** called for children, and
 `with_cache_carryover` (a 16-slot LRU that one-shot child sessions would evict the parent
 out of) and `with_summary_reuse` (keyed on a session that ends with the child).
 
-Per-agent provider and model overrides are not inferred from `AgentDef` metadata.
-The live binding is explicit at the turn/session boundary: a request may carry a
-per-turn model directive, a session may carry the `select_model` pin, and the
-run's `BrainRef` remains an explicit binding source. A spawned ordinary subagent
-receives its provider/model/session/`BrainRef` binding from that request context.
-`model_hint` and `provider_hint` are legacy input fields: startup tolerates them
-and emits a diagnostic, but they do not select a live provider or model.
+### 子任务选模与附件
 
-Provider fallback is failure-only. The configured provider/model ladder is
-consulted after a classified failure; retry budget, circuit state, and cooldown
-control whether another attempt is eligible. It is not a semantic, cost, or tier
-router and it does not fan out a turn to several providers.
+主 Agent 在 `Auto` 和 `Default` 下都能为普通子任务选择模型。单个、批量、前台和后台委派共用 `src/agents/subagent_tool/` 的校验。省略模型时继承父任务实际服务目标，包括故障回退后的目标。显式模型精确执行。裸 ID 有歧义时返回候选。限定名按供应商与原始模型 ID 解析，ID 可以包含 `/`。`model_hint` 和 `provider_hint` 只作旧输入诊断。Teams、Swarm 和 Workflow 保留显式绑定。
+
+创建与派发时都检查资格、能力、数据范围和可用性。跨端点委派须单独授权。撤权后排队任务不能沿用旧授权。子任务失败时返回原因和可重试信息，主 Agent 可在剩余预算内另选。子任务不改主会话选择。Agent 提议切换主会话须经用户确认，详见 [FEATURE_LOCATOR §3.6](FEATURE_LOCATOR.md#36-providermodel-binding-and-failure-only-fallback-current)。
+
+父运行的 `local_only` 限制随任务传递，即使没有附件或没有选取附件引用也生效。已授权的云端模型仍会在创建子任务前被拒绝。本地子任务派发时再次检查端点，并使用绑定的模型进行上下文压缩。无法验证本地路由的独立派发和受监督派发会被拒绝。
+
+Harness 绑定后准备附件。模型无法接收原始模态时可获得类型、任务说明和受限引用。主 Agent 可显式将引用交给符合条件的子任务。读取时复查会话、任务、有效期和数据权限。取消、过期、跨会话或禁止外传时拒绝读取。
+
+用 `CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p alephcore --lib -- model_policy_children model_policy_attachment` 验证继承、排队撤权、取消和附件范围。
 
 ### Historical / Superseded: provider and model routing at spawn (round-7, 2026-07-25)
 

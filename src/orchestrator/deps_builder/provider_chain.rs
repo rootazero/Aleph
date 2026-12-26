@@ -1,7 +1,8 @@
 //! Failover provider chain assembly.
 
 use crate::sync_primitives::Arc;
-use std::collections::HashMap;
+use aleph_protocol::providers::{FallbackChoice, ModelTarget, RoutingMode};
+use std::collections::{HashMap, HashSet};
 
 use crate::config::Config;
 use crate::providers::{
@@ -14,38 +15,23 @@ use crate::providers::{
 /// `default` is the global failover chain — wired as `deps.llm` for the main
 /// harness and used as the subagent provider when no explicit provider/model
 /// route is selected. `agent_overrides` is the configured provider-route map:
-/// each key names a configured provider and its value pins that provider before
-/// falling through the entire global chain (the "pin + fall-through" semantics).
+/// each key names the primary of a request-scoped chain.
 #[derive(Clone)]
 pub struct ProviderChain {
     pub default: Arc<dyn DefaultProviderHandle>,
     pub agent_overrides: HashMap<String, Arc<dyn AiProvider>>,
     /// Present when the OAuth account is mounted as a secondary named route.
     pub codex_mount: Option<Arc<CredentialMount>>,
-    /// The concrete global chain used for fallback ordering and live
-    /// auto-derived membership.
+    /// The concrete chain supplies the health view for the published snapshot.
     pub chain: Arc<FailoverProvider>,
+    budget_providers: Vec<String>,
 }
 
 /// Build the provider routing: the global failover chain plus the
 /// configured provider-route override map.
 ///
-/// The global chain wraps `default_provider` in a [`FailoverProvider`] that
-/// walks `[primary, ...[fallback_provider].chain]`. The primary slot stays
-/// *live*: the `FailoverProvider` reads `default_provider.current()` on every
-/// call, so a UI `set_default` swap takes effect on the next turn (hot-reload
-/// preserved). Every configured provider's `models` list feeds the catalog,
-/// so the chain can also fail over *between models* of one provider.
-///
-/// Each `agent_overrides` entry pins one configured provider as the primary
-/// for an explicit provider/model route and adds a single fallback node = the
-/// whole global chain. All chains share one [`FailoverHealth`], so one
-/// provider's outage is visible everywhere. The primary provider itself gets
-/// no override entry — explicitly selecting it is equivalent to the default
-/// route.
-///
-/// A provider that fails to construct, and a chain entry that matches the
-/// primary or is absent from `[providers]`, are skipped with a warn log.
+/// The global chain follows the live default. Named chains pin only their
+/// primary, sharing the same health state, registry and published policy.
 pub fn build_failover_chain(
     config: &Config,
     primary_provider_key: &str,
@@ -131,13 +117,7 @@ pub fn build_failover_chain(
         }
     }
 
-    // Ordered fallback chain. Primary source is `[fallback_provider].chain`;
-    // when that resolves to nothing usable (missing section, typo'd entry, or a
-    // provider that failed to build) the helper auto-derives a chain from every
-    // other enabled provider — so a throttled primary always has somewhere to
-    // migrate instead of hard-failing the run on a 429.
-    let (fallbacks, auto_derived) =
-        assemble_fallbacks(config, primary_provider_key, &built, &model_catalog);
+    let (fallbacks, _) = assemble_fallbacks(config, primary_provider_key, &built, &model_catalog);
 
     tracing::info!(
         primary = %primary_provider_key,
@@ -149,44 +129,39 @@ pub fn build_failover_chain(
     let codex_mount = built
         .get("chatgpt")
         .map(|provider| Arc::new(CredentialMount::new(Arc::clone(provider))));
+    // Context sizing happens before publication. Execution uses the full
+    // mounted roster, narrowed by the snapshot at the start of each request.
+    let budget_providers = fallbacks.into_iter().map(|node| node.name).collect();
+    let routes = built
+        .iter()
+        .map(|(name, provider)| FailoverNode {
+            name: name.clone(),
+            models: Vec::new(),
+            provider: provider.clone(),
+        })
+        .collect();
     let global_provider = FailoverProvider::new(
         default_provider,
-        fallbacks,
-        // rust-doctor-disable-next-line excessive-clone
-        model_catalog.clone(),
-        // rust-doctor-disable-next-line excessive-clone
-        health.clone(),
-        // rust-doctor-disable-next-line excessive-clone
-        failover_config.clone(),
+        routes,
+        model_catalog,
+        health,
+        failover_config,
     )
-    // rust-doctor-disable-next-line excessive-clone
-    .with_model_cooldown(model_cooldown.clone())
-    // rust-doctor-disable-next-line excessive-clone
-    .with_provider_cooldown(provider_cooldown.clone());
+    .with_published_policy()
+    .with_model_cooldown(model_cooldown)
+    .with_provider_cooldown(provider_cooldown);
     let global_provider = if let Some(mount) = &codex_mount {
         global_provider.with_renewable_fallback("chatgpt".into(), Arc::clone(mount))
     } else {
         global_provider
     };
-    // Auto-derived chains (no operator `[fallback_provider].chain`) derive the
-    // fallback set live from the registry each turn, so a provider added or
-    // removed at runtime joins/leaves the fallback set without a restart. An
-    // explicit chain keeps the static snapshot built above.
-    let global_provider = if auto_derived {
-        global_provider.with_live_fallback_derivation()
-    } else {
-        global_provider
-    };
-    // Kept as the concrete type so context-budget sizing and diagnostics can
-    // ask the same chain for the fallback order the walk uses.
     let global_chain = Arc::new(global_provider);
     // rust-doctor-disable-next-line excessive-clone
     let global: Arc<dyn AiProvider> = global_chain.clone();
     // rust-doctor-disable-next-line excessive-clone
     let default: Arc<dyn DefaultProviderHandle> = Arc::new(StaticDefault::new(global.clone()));
 
-    // Configured provider overrides: one FailoverProvider per non-primary
-    // provider, pinning it as primary then falling through the global chain.
+    // A named primary must not invoke a nested walk with a fresh policy.
     let agent_overrides: HashMap<String, Arc<dyn AiProvider>> = built
         .into_iter()
         .map(|(name, provider)| {
@@ -196,25 +171,7 @@ pub fn build_failover_chain(
                 }
                 _ => Arc::new(StaticDefault::new(provider)),
             };
-            let pinned = FailoverProvider::new(
-                primary,
-                vec![FailoverNode {
-                    name: crate::providers::failover::NESTED_CHAIN_NODE.to_string(),
-                    models: Vec::new(),
-                    // rust-doctor-disable-next-line excessive-clone
-                    provider: global.clone(),
-                }],
-                // rust-doctor-disable-next-line excessive-clone
-                model_catalog.clone(),
-                // rust-doctor-disable-next-line excessive-clone
-                health.clone(),
-                // rust-doctor-disable-next-line excessive-clone
-                failover_config.clone(),
-            )
-            // rust-doctor-disable-next-line excessive-clone
-            .with_model_cooldown(model_cooldown.clone())
-            // rust-doctor-disable-next-line excessive-clone
-            .with_provider_cooldown(provider_cooldown.clone());
+            let pinned = global_chain.with_primary_handle(primary);
             (name, Arc::new(pinned) as Arc<dyn AiProvider>)
         })
         .collect();
@@ -224,43 +181,64 @@ pub fn build_failover_chain(
         agent_overrides,
         codex_mount,
         chain: global_chain,
+        budget_providers,
     }
 }
 
-/// The providers `chain`'s global failover walk can migrate a request into,
-/// in walk order, primary excluded — asked of the chain itself, so whoever
-/// sizes for "every model a request can land on" reads the one selection the
-/// walk uses (the explicit or legacy chain, or the registry-derived one)
-/// instead of re-deriving it from config.
+/// Conservative boot-time provider set for context sizing before publication.
 #[must_use]
 pub fn chain_fallback_names(chain: &ProviderChain) -> Vec<String> {
-    chain.chain.fallback_names()
+    chain.budget_providers.clone()
 }
 
-/// Assemble the ordered fallback chain for the global failover provider.
-///
-/// Source of truth is `[fallback_provider].chain` (with the back-compat
-/// `provider` field folded in by [`FallbackProviderToml::resolved_chain`]),
-/// resolved against the already-built non-primary provider set. Two hardening
-/// rules close the gap that let a 429 hard-fail despite the provider-layer
-/// retry/cooldown machinery — the failure was never "retry too shallow", it
-/// was "the chain to migrate into is empty":
-///
-/// 1. A chain entry naming a provider absent from `[providers]` (a typo, or one
-///    that failed to build) is logged at ERROR — loud enough to actually notice
-///    in the boot log — then skipped, instead of the old silent WARN.
-/// 2. If the resolved chain ends up empty but other enabled providers exist,
-///    derive the chain from all of them (deterministic, name-sorted). A missing
-///    or fully-invalid `[fallback_provider]` therefore no longer strands the
-///    primary with nowhere to fail over to: model fallback works by default.
-///
-/// An explicit, non-empty chain is always honored verbatim — auto-derivation
-/// only fills a vacuum, it never overrides operator intent.
-/// Returns the ordered fallback nodes plus whether they were *auto-derived*
-/// (`true`) rather than taken from an explicit operator chain. The global chain
-/// uses the flag to enable live, registry-backed fallback derivation so a
-/// provider added/removed at runtime is reflected without a restart; an explicit
-/// chain stays a static snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FallbackScope {
+    Disabled,
+    Automatic,
+    Ordered(Vec<ModelTarget>),
+    Legacy(Vec<String>),
+}
+
+/// Resolve intent before looking up providers. An empty ordered list stays explicit.
+pub(crate) fn resolve_fallback_scope(config: &Config) -> FallbackScope {
+    if config
+        .fallback_provider
+        .as_ref()
+        .is_some_and(|p| p.mode == Some(RoutingMode::Default))
+    {
+        return FallbackScope::Disabled;
+    }
+    fallback_preferences(config)
+}
+
+pub(crate) fn fallback_preferences(config: &Config) -> FallbackScope {
+    if let Some(policy) = &config.fallback_provider {
+        match &policy.selection {
+            Some(FallbackChoice::Automatic) => return FallbackScope::Automatic,
+            Some(FallbackChoice::Ordered(targets)) => {
+                let mut seen = HashSet::new();
+                let ordered = targets
+                    .iter()
+                    .filter(|target| seen.insert(*target))
+                    .cloned()
+                    .collect();
+                return FallbackScope::Ordered(ordered);
+            }
+            None => {
+                let chain = policy.resolved_chain();
+                if !chain.is_empty() {
+                    return FallbackScope::Legacy(chain);
+                }
+            }
+        }
+    }
+    if config.general.fallback_providers.is_empty() {
+        FallbackScope::Automatic
+    } else {
+        FallbackScope::Legacy(config.general.fallback_providers.clone())
+    }
+}
+
 fn assemble_fallbacks(
     config: &Config,
     primary_provider_key: &str,
@@ -274,12 +252,6 @@ fn assemble_fallbacks(
         provider: provider.clone(),
     };
 
-    // Effective protocol of a provider ("anthropic" / "openai" / ...), used to
-    // prefer *same-protocol* fallbacks. Cross-protocol failover (e.g. an
-    // Anthropic-protocol primary like Kimi migrating to an OpenAI-compatible
-    // endpoint) has to convert the request shape, and some OpenAI-compat Claude
-    // shims reject the conversion outright (the -10003 "bad parameter" gap). A
-    // homogeneous chain sends the same format the primary already proved valid.
     let protocol_of = |name: &str| -> Option<&str> {
         config
             .providers
@@ -289,33 +261,59 @@ fn assemble_fallbacks(
     };
     let primary_protocol = protocol_of(primary_provider_key);
 
-    // Chain names, in precedence: the canonical `[fallback_provider].chain`,
-    // then the legacy `[general] fallback_providers`.
-    //
-    // The legacy key promises, in its own doc comment, that "when the default
-    // provider fails with a transient error these providers are tried in
-    // order" — and until this arm existed it did nothing of the sort. Its only
-    // consumer was `MultiProviderRegistry::set_fallbacks`, feeding a resolver
-    // that named a badge and dialed nothing, so an operator who set it got the
-    // auto-derived name-sorted chain instead of the order they asked for, with
-    // no diagnostic either way.
-    let canonical: Vec<String> = config
-        .fallback_provider
-        .as_ref()
-        .map(crate::config::types::FallbackProviderToml::resolved_chain)
-        .unwrap_or_default();
-    let chain_names: Vec<String> = if canonical.is_empty() {
-        let legacy = config.general.fallback_providers.clone();
-        if !legacy.is_empty() {
-            tracing::warn!(
-                chain = ?legacy,
-                "failover chain: taken from the legacy `[general] fallback_providers`; \
-                 prefer `[fallback_provider].chain`, which is the canonical key",
-            );
+    let chain_names = match resolve_fallback_scope(config) {
+        FallbackScope::Disabled => return (Vec::new(), false),
+        FallbackScope::Ordered(targets) => {
+            let mut nodes = Vec::new();
+            for ModelTarget { provider, model } in targets {
+                let Some(handle) = built.get(&provider) else {
+                    tracing::warn!(%provider, %model, "fallback provider unavailable or primary");
+                    continue;
+                };
+                if !model_catalog
+                    .get(&provider)
+                    .is_some_and(|models| models.contains(&model))
+                {
+                    tracing::warn!(%provider, %model, "fallback model unavailable");
+                    continue;
+                }
+                nodes.push(FailoverNode {
+                    name: provider,
+                    models: vec![model],
+                    provider: Arc::clone(handle),
+                });
+            }
+            return (nodes, false);
         }
-        legacy
-    } else {
-        canonical
+        FallbackScope::Automatic => {
+            let excluded = config
+                .fallback_provider
+                .as_ref()
+                .map_or(&[][..], |policy| policy.excluded.as_slice());
+            let mut nodes = Vec::new();
+            for (name, provider) in built {
+                let mut node = node_for(name, provider);
+                if !node.models.is_empty() {
+                    node.models.retain(|model| {
+                        !excluded
+                            .iter()
+                            .any(|target| target.provider == *name && target.model == *model)
+                    });
+                    if node.models.is_empty() {
+                        continue;
+                    }
+                }
+                nodes.push(node);
+            }
+            nodes.sort_by(|a, b| a.name.cmp(&b.name));
+            if let Some(primary) = primary_protocol {
+                nodes.sort_by_key(|node| {
+                    !protocol_of(&node.name).is_some_and(|p| p.eq_ignore_ascii_case(primary))
+                });
+            }
+            return (nodes, true);
+        }
+        FallbackScope::Legacy(names) => names,
     };
 
     let mut fallbacks: Vec<FailoverNode> = Vec::new();
@@ -324,13 +322,6 @@ fn assemble_fallbacks(
             tracing::warn!(provider = %name, "failover chain: entry matches primary; skipping");
             continue;
         }
-        // The provider keys under `[providers]` are matched
-        // case-insensitively everywhere else in this file (the primary
-        // comparison above, `protocol_of` below), but the `built` map is
-        // keyed by the EXACT `[providers]` key. A chain entry whose case
-        // differs from the key was therefore dropped with "not defined under
-        // [providers]" — and the operator's chain was silently replaced by
-        // the auto-derived one. Look the entry up case-insensitively.
         let Some((built_key, provider)) = built
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name.as_str()))
@@ -363,34 +354,7 @@ fn assemble_fallbacks(
         fallbacks.push(node_for(built_key, provider));
     }
 
-    // Self-heal: a primary with no usable configured fallback still gets one,
-    // derived from every other enabled provider. Same-protocol providers are
-    // preferred (listed first) so an auto-derived chain stays homogeneous when
-    // possible; name-sort breaks ties for determinism.
-    let mut auto_derived = false;
-    if fallbacks.is_empty() && !built.is_empty() {
-        auto_derived = true;
-        let mut names: Vec<&String> = built.keys().collect();
-        names.sort();
-        if let Some(prim) = &primary_protocol {
-            // Stable sort: within each protocol group the name order is kept,
-            // and same-as-primary (`false`) sorts before different (`true`).
-            names.sort_by_key(|n| !protocol_of(n).is_some_and(|p| p.eq_ignore_ascii_case(prim)));
-        }
-        for name in names {
-            if let Some(provider) = built.get(name) {
-                fallbacks.push(node_for(name, provider));
-            }
-        }
-        tracing::warn!(
-            derived_count = fallbacks.len(),
-            "failover chain: no usable [fallback_provider].chain — auto-derived fallback from all \
-             enabled providers (same-protocol first) so the primary can fail over on \
-             rate-limit/outage",
-        );
-    }
-
-    (fallbacks, auto_derived)
+    (fallbacks, false)
 }
 
 #[cfg(test)]
@@ -521,16 +485,11 @@ mod tests {
     }
 
     #[test]
-    fn assemble_fallbacks_auto_derives_when_chain_entries_all_invalid() {
-        // The real-world bug: the chain names providers that were never defined
-        // under `[providers]` (`minimax`/`chatgpt`), so every entry skips. The
-        // one healthy alternative is auto-derived instead of leaving the chain
-        // empty (which previously made a 429 hard-fail with nowhere to migrate).
+    fn model_policy_invalid_manual_chain_stays_empty() {
         let cfg = cfg_with_fallback(
             Some(FallbackProviderToml {
                 chain: vec!["minimax".to_string(), "chatgpt".to_string()],
-                provider: None,
-                max_retries: None,
+                ..Default::default()
             }),
             vec![
                 ("kimi", mock_provider_config()),
@@ -540,8 +499,114 @@ mod tests {
         // `kimi` is the primary, so only `x302` is in the built set.
         let built = built_map(&["x302"]);
         let (nodes, auto_derived) = assemble_fallbacks(&cfg, "kimi", &built, &HashMap::new());
-        assert!(auto_derived, "all chain entries invalid → auto-derived");
-        assert_eq!(fallback_names(&nodes), vec!["x302"]);
+        assert!(!auto_derived && nodes.is_empty());
+    }
+
+    #[test]
+    fn model_policy_config_roundtrip() {
+        let built = built_map(&["one", "two"]);
+        let catalog = HashMap::from([("one".to_string(), vec!["a/b".to_string()])]);
+        for (input, automatic, names) in [
+            ("", true, vec!["one", "two"]),
+            ("chain = []", true, vec!["one", "two"]),
+            (r#"provider = "two""#, false, vec!["two"]),
+            (r#"chain = ["two"]"#, false, vec!["two"]),
+            (r#"mode = "default""#, false, vec![]),
+            (r#"selection = { ordered = [] }"#, false, vec![]),
+            (
+                "selection.ordered = [{provider='one', model='gone'}, {provider='primary', model='a/b'}]",
+                false,
+                vec![],
+            ),
+            (
+                "selection = 'automatic'\nchain = ['two']",
+                true,
+                vec!["one", "two"],
+            ),
+        ] {
+            let policy: FallbackProviderToml = toml::from_str(input).unwrap();
+            let saved = toml::to_string(&policy).unwrap();
+            let restored = toml::from_str(&saved).unwrap();
+            assert_eq!(policy, restored, "{input}");
+            let cfg = cfg_with_fallback(Some(restored), vec![]);
+            let (nodes, auto_derived) = assemble_fallbacks(&cfg, "primary", &built, &catalog);
+            assert_eq!(auto_derived, automatic, "{input}");
+            assert_eq!(fallback_names(&nodes), names, "{input}");
+        }
+    }
+
+    #[test]
+    fn model_policy_ordered_targets_keep_first_occurrence_and_saved_preferences() {
+        let input = r#"
+            [general]
+            fallback_providers = ["general"]
+            [fallback_provider]
+            mode = "default"
+            provider = "legacy"
+            chain = ["one"]
+            max_retries = 0
+            excluded = [{ provider = "one", model = "a/b" }]
+            selection.ordered = [
+                { provider = "one", model = "a/b" },
+                { provider = "two", model = "a/b" },
+                { provider = "one", model = "a/b" },
+                { provider = "one", model = "other" },
+            ]
+        "#;
+        let cfg: Config = toml::from_str(input).unwrap();
+        assert_eq!(resolve_fallback_scope(&cfg), FallbackScope::Disabled);
+        let saved = toml::to_string(cfg.fallback_provider.as_ref().unwrap()).unwrap();
+        let mut restored: FallbackProviderToml = toml::from_str(&saved).unwrap();
+        assert_eq!(Some(&restored), cfg.fallback_provider.as_ref());
+        let target = |provider: &str, model: &str| ModelTarget {
+            provider: provider.into(),
+            model: model.into(),
+        };
+        assert_eq!(restored.excluded, [target("one", "a/b")]);
+        assert_eq!(restored.max_retries, Some(0));
+        restored.mode = Some(RoutingMode::Auto);
+        let mut cfg = Config {
+            fallback_provider: Some(restored),
+            ..cfg
+        };
+        assert_eq!(
+            resolve_fallback_scope(&cfg),
+            FallbackScope::Ordered(vec![
+                target("one", "a/b"),
+                target("two", "a/b"),
+                target("one", "other"),
+            ])
+        );
+        let built = built_map(&["one", "two"]);
+        let catalog = HashMap::from([
+            (
+                "one".to_string(),
+                vec!["a/b".to_string(), "other".to_string()],
+            ),
+            ("two".to_string(), vec!["a/b".to_string()]),
+        ]);
+        let (nodes, auto) = assemble_fallbacks(&cfg, "primary", &built, &catalog);
+        assert!(!auto);
+        assert_eq!(fallback_names(&nodes), ["one", "two", "one"]);
+        assert_eq!(nodes[0].models, ["a/b"]);
+        assert_eq!(nodes[1].models, ["a/b"]);
+        assert_eq!(nodes[2].models, ["other"]);
+
+        cfg.fallback_provider.as_mut().unwrap().selection = Some(FallbackChoice::Automatic);
+        let (nodes, auto) = assemble_fallbacks(&cfg, "primary", &built, &catalog);
+        assert!(auto);
+        assert_eq!(nodes[0].models, ["other"]);
+        assert_eq!(nodes[1].models, ["a/b"]);
+        cfg.fallback_provider.as_mut().unwrap().selection = None;
+        assert_eq!(
+            resolve_fallback_scope(&cfg),
+            FallbackScope::Legacy(vec!["one".into(), "legacy".into()])
+        );
+        cfg.fallback_provider = None;
+        assert_eq!(
+            resolve_fallback_scope(&cfg),
+            FallbackScope::Legacy(vec!["general".into()])
+        );
     }
 
     #[test]
@@ -573,8 +638,7 @@ mod tests {
         let cfg = cfg_with_fallback(
             Some(FallbackProviderToml {
                 chain: vec!["fb".to_string()],
-                provider: None,
-                max_retries: None,
+                ..Default::default()
             }),
             vec![
                 ("primary", mock_provider_config()),
@@ -627,8 +691,7 @@ mod tests {
         let mut cfg = cfg_with_fallback(
             Some(FallbackProviderToml {
                 chain: vec!["fb".to_string()],
-                provider: None,
-                max_retries: None,
+                ..Default::default()
             }),
             vec![
                 ("primary", mock_provider_config()),
@@ -701,8 +764,7 @@ mod tests {
         let cfg = cfg_with_fallback(
             Some(FallbackProviderToml {
                 chain: vec!["fb".to_string()],
-                provider: None,
-                max_retries: None,
+                ..Default::default()
             }),
             vec![
                 ("primary", mock_provider_config()),
@@ -727,8 +789,7 @@ mod tests {
         let cfg = cfg_with_fallback(
             Some(FallbackProviderToml {
                 chain: vec!["Primary".to_string(), "ghost".to_string()],
-                provider: None,
-                max_retries: None,
+                ..Default::default()
             }),
             vec![("primary", mock_provider_config())],
         );
@@ -744,8 +805,7 @@ mod tests {
         let cfg = cfg_with_fallback(
             Some(FallbackProviderToml {
                 chain: vec!["aux1".to_string()],
-                provider: None,
-                max_retries: None,
+                ..Default::default()
             }),
             vec![
                 ("primary", mock_provider_config()),
