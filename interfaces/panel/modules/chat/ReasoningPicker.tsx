@@ -32,20 +32,19 @@ const descriptions: Record<string, (t: Translator) => [string, string]> = {
 };
 
 export function createThinking(opts: {
-  sdk: PanelSdk; session: () => string | null; model: () => ChatModelChoice | null;
+  sdk: PanelSdk; composing: () => boolean; session: () => string | null; model: () => ChatModelChoice | null;
   prepareSession?: (key: string, current: () => boolean) => Promise<void>;
   agent: () => string | null; ready: () => boolean; independent: () => boolean; t: Translator;
   bind: (key: string, agent: AgentBinding | null) => () => void;
   disabled: () => boolean; shortcut: () => boolean; focus: () => void; notice: (text: string | MessageRef | null) => void;
 }) {
-  const { sdk } = opts;
+  const { sdk, composing } = opts;
   const view = signal<ThinkingView | null>(null);
   const open = signal(false);
   const busy = signal(false);
   const cursor = signal(0);
   const error = messageSignal(opts.t);
   const focused = signal(false);
-  const composing = signal(false);
   const levels = () => view()?.choices ?? [];
   const selected = () => levels()[cursor() - 1];
   let generation = 0;
@@ -217,7 +216,7 @@ export function createThinking(opts: {
       }, { when: "always" }));
     }
   });
-  return { view, open, busy, cursor, error, levels, selected, pick, save, show, close, command, focused, composing, refresh };
+  return { view, open, busy, cursor, error, levels, selected, pick, save, show, close, command, focused, refresh };
 }
 
 export function ReasoningPicker(props: {
