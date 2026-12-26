@@ -125,11 +125,11 @@
 
 **接口**　`async def capture(reader, writer, ledger)` 在请求进入时编号。`def verify_delegation(root: Path) -> dict` 交叉核对独立时钟、阶段、服务请求、Core 尝试、接收端和模型入口。`def serve_sink()` 与任务 6 匹配，支持延迟、错配、拒绝、收后断线。所有新增 Python 文件放在 `qa/mcp_provider/`。
 
-- [ ] 写 `test_inject_each_role`、`test_title_barrier`、`test_truncated_body`、`test_tamper_fact_or_receipt`。七个注入请求断言 `self.assertEqual((wire, parsed), (7, 5))`。每种额外请求、缺日志、跨阶段未结连接、改写 h2 或伪造回执都须 `with self.assertRaises(AssertionError)`。
-- [ ] 跑 `python -B -m unittest discover -s qa/mcp_provider -p test_delegation.py`，证明旧解析后入口漏记无效 JSON 和短请求体。
-- [ ] 在请求体解析前记每次 HTTP 请求。未结束请求和无法归因的连接使验证失败。用辅助任务结束信号与端点排空屏障切分创建、等待、命中、主动查询。独立统计规划、模式、标题、决策、未知与重试。扩展隔离 stdio 的动态快照和异常脚本，保留一期固定事实。接收端先记录再应答，不自行去重。校验器必须在 `-O` 下有效。
-- [ ] 普通与 `python -B -O -m unittest discover -s qa/mcp_provider -p test_delegation.py` 均通过。把两条命令加入现有 MCP 步骤，保留一期两模式和作用域检查。运行 `python -B -m unittest discover -s qa/mcp_provider` 确认原测试通过。
-- [ ] 提交 `test: 对委托模型入口和回执实施独立计量`。
+- [x] 写 `test_inject_each_role`、`test_title_barrier`、`test_truncated_body`、`test_tamper_fact_or_receipt`。七个注入请求断言 `self.assertEqual((wire, parsed), (7, 5))`。每种额外请求、缺日志、跨阶段未结连接、改写 h2 或伪造回执都须 `with self.assertRaises(AssertionError)`。
+- [x] 跑 `python -B -m unittest discover -s qa/mcp_provider -p test_delegation.py`，证明旧解析后入口漏记无效 JSON 和短请求体。
+- [x] 在请求体解析前记每次 HTTP 请求。未结束请求和无法归因的连接使验证失败。用辅助任务结束信号与端点排空屏障切分创建、等待、命中、主动查询。独立统计规划、模式、标题、决策、未知与重试。扩展隔离 stdio 的动态快照和异常脚本，保留一期固定事实。接收端先记录再应答，不自行去重。校验器必须在 `-O` 下有效。
+- [x] 普通与 `python -B -O -m unittest discover -s qa/mcp_provider -p test_delegation.py` 均通过。把两条命令加入现有 MCP 步骤，保留一期两模式和作用域检查。运行 `python -B -m unittest discover -s qa/mcp_provider` 确认原测试通过。
+- [x] 提交 `test: 对委托模型入口和回执实施独立计量`。
 
 ### 任务 9　用真实进程验证授权、恢复和成本
 
