@@ -3,6 +3,69 @@ import unittest
 import numpy as np
 
 
+class AndroidDevice(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from glass_android import preflight
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.sdk = root / 'sdk'
+        self.image = self.sdk / 'system-images/android-36/google_apis/arm64-v8a/system.img'
+        self.image.parent.mkdir(parents=True)
+        self.image.touch()
+        self.avds = root / 'avds'
+        (self.avds / 'Test.avd').mkdir(parents=True)
+        (self.avds / 'Test.ini').write_text(f'path={self.avds}/Test.avd\n')
+        self.env = dict(ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.avds),
+                        ANDROID_SERIAL='emulator-5584', ADB_SERVER_SOCKET='tcp:5049',
+                        PATH=f'{self.sdk}/platform-tools:{self.sdk}/emulator')
+        for tool in ['platform-tools/adb', 'emulator/emulator']:
+            path = self.sdk / tool
+            path.parent.mkdir()
+            path.write_text('#!/bin/sh\necho Test\necho OK\n')
+            path.chmod(0o700)
+        self.check = lambda: preflight(self.env, 'Test', 'emulator-5584')
+
+    def test_missing_sdk(self):
+        self.env.pop('ANDROID_HOME')
+        with self.assertRaisesRegex(ValueError, 'ANDROID_HOME'):
+            self.check()
+
+    def test_path(self):
+        self.env['PATH'] = '/nonexistent'
+        with self.assertRaisesRegex(ValueError, 'PATH'):
+            self.check()
+
+    def test_image(self):
+        self.image.unlink()
+        with self.assertRaisesRegex(ValueError, 'system.img'):
+            self.check()
+
+    def test_serial(self):
+        self.env['ANDROID_SERIAL'] = 'emulator-5554'
+        with self.assertRaisesRegex(ValueError, 'serial'):
+            self.check()
+
+    def test_wrong_running_device(self):
+        (self.sdk / 'platform-tools/adb').write_text('#!/bin/sh\necho Other\necho OK\n')
+        with self.assertRaisesRegex(ValueError, 'Running AVD'):
+            self.check()
+
+    def test_invalid_server_port(self):
+        for port in (1, 5037, 65536):
+            self.env['ADB_SERVER_SOCKET'] = f'tcp:{port}'
+            with self.assertRaisesRegex(ValueError, 'ADB_SERVER_SOCKET'):
+                self.check()
+
+    def test_avd(self):
+        self.check()
+        (self.avds / 'Test.ini').write_text('path=/elsewhere\n')
+        with self.assertRaisesRegex(ValueError, 'AVD'):
+            self.check()
+
+
 class DesktopInput(unittest.TestCase):
     def test_reject_host_with_stale_panel_despite_matching_filename(self):
         import tempfile
@@ -66,6 +129,17 @@ class DesktopInput(unittest.TestCase):
         self.assertFalse(floating_action([voice, send], [send]))
         self.assertFalse(floating_action([voice], [voice, send]))
         self.assertFalse(floating_action([voice], [dict(send, extents=[1050, 742, 36, 36])]))
+
+    def test_summary_splits_each_launch_before_pooling(self):
+        from glass_desktop import summarize
+        run = dict(typed=True, draft=True, resources=[dict(stage='open', rss_mib=12)],
+                   key_ms=[60, 50] + [15] * 18, scroll_ms=[40] * 6, popup_ms=[470, 130, 120])
+        report = summarize([run, dict(run, popup_ms=[410, 110, 100])])
+        self.assertEqual(report['popup_ms']['first'], [[470], [410]])
+        self.assertEqual(report['popup_ms']['repeat']['p50'], 115)
+        self.assertEqual(report['key_ms']['first'], [[60, 50]] * 2)
+        self.assertEqual(report['key_ms']['repeat']['count'], 36)
+        self.assertEqual(report['key_ms']['count'], 40)
 
     def test_acceptance_rejects_missing_trigger_timeouts_and_truncated_runs(self):
         from glass_desktop import summarize

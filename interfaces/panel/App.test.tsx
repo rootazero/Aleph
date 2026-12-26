@@ -5843,13 +5843,18 @@ test("legacy glass prefs open as Pleiades", async () => {
 });
 
 test("system scheme follows the system appearance without rewriting prefs", async () => {
-  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  const app = await openPanel({ platform: "macos", colorScheme: "light",
+    host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } } });
   await openModuleTab(app, "Chat");
-  const pane = () => app.viewStyle("id:panel-main-pane")?.backgroundColor?.toUpperCase();
-  await app.waitUntil(() => pane() === "#FFFFFFC7");
+  const scheme = () => (app.host.calls().filter(call => call.name === "aleph.windowScheme").at(-1)?.data as { scheme?: string } | undefined)?.scheme;
+  const pane = () => app.viewStyle("id:panel-main-pane")?.backgroundColor;
+  await app.waitFor("id:panel-main-pane");
+  await app.waitUntil(() => scheme() === "light");
+  expect(pane() == null).toBe(true);
   const before = (await app.storage())[PREFS_KEY];
   await app.setColorScheme("dark");
-  await app.waitUntil(() => pane() === "#191B20C7");
+  await app.waitUntil(() => scheme() === "dark");
+  expect(pane() == null).toBe(true);
   expect((await app.storage())[PREFS_KEY]).toBe(before);
 });
 

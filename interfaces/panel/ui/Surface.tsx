@@ -1,9 +1,10 @@
-import { context, horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
+import { colorScheme, context, horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { DENSITY_CLASSES, paneBackdrop, type Density } from "../shell/prefs";
+import { DENSITY_CLASSES, paneAppearance, paneBackdrop, paneMaterial, type Density } from "../shell/prefs";
 import { springTransition } from "./motion";
 import { desktopGlass, glassOptions, glassStyle, GlassSurface } from "./Glass";
-import { bandInset } from "./titleBandModel";
+import { bandInset, windowScheme } from "./titleBandModel";
+import { resolvePanelGround, systemSidebar } from "../shell/windowBackground";
 
 // Columns nested inside a pane are flat: only structural columns carry the
 // translucent pane surface, so the backdrop is blurred once, not per layer.
@@ -47,6 +48,8 @@ export function rowSurface(selected = false) {
 // highlight along its top edge, the user's corner radius and a soft shadow.
 export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
 
+export const panelGround = () => resolvePanelGround(platform.os, colorScheme(), paneAppearance(), windowScheme());
+
 /** The altitude ground, top to bottom, painted on the Shell root. */
 export const groundGradient = () =>
   `linear-gradient(180deg, ${token("ground-1")}, ${token("ground-2")}, ${token("ground-3")}, ${token("ground-4")})`;
@@ -87,8 +90,10 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   const edge = () => !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
   const frame = () => props.column && props.role === "navigation" ? "shrink-0 min-h-0" : FRAME_CLASSES[props.role];
   const navigation = props.role === "navigation";
+  const plainMain = () => main && panelGround() !== "altitude";
   const surface = () => {
     if (!props.column) return "";
+    if (plainMain()) return "overflow-hidden";
     if (main && props.flush) return "overflow-hidden bg-(--pane)";
     if (touchLayout()) return "bg-(--pane)";
     // The ground veil keeps the transparent navigation fallback legible.
@@ -96,12 +101,14 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   };
   const style = () => {
     if (!props.column) return props.style;
-    const backdrop = navigation ? null : paneBackdrop();
+    const backdrop = navigation || plainMain() ? null : paneBackdrop();
     const inset = bandInset();
     return { ...(backdrop && { backdropFilter: backdrop }), ...props.style, ...(inset > 0 && { paddingTop: inset }) };
   };
+  const sidebar = () => systemSidebar(platform.os, panelGround(), paneMaterial());
   const Frame = navigation && props.column ? (frameProps: ViewProps) =>
-    <GlassSurface {...frameProps} enabled={desktopGlass()} glassVariant={glassOptions.glassVariant}
+    <GlassSurface {...frameProps} enabled={desktopGlass() && !sidebar()} glassVariant={glassOptions.glassVariant}
+      macos={sidebar() ? { backdrop: { material: "sidebar", blending: "behindWindow", state: "followsWindowActiveState" } } : undefined}
       glassRadius={0} fallbackColor={null} /> : View;
   return <Frame role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
     accessibilityLabel={props.label} class={`${frame()} ${edge()} ${surface()} ${props.class ?? ""}`} style={style()}

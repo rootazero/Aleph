@@ -2,6 +2,9 @@
 import { open, test } from "nsh/test";
 import { captureGallery } from "./captureGallery";
 
-test("glass touch capture", async () => {
-  await captureGallery(await open("./Mobile.tsx"), "touch");
-}, 150000);
+// Run each name with --filter in its own copy to keep the original frame names.
+for (const variant of ["Clear", "Frosted"] as const) {
+  test("glass touch capture " + variant, async () => {
+    await captureGallery(await open("./Mobile.tsx"), "touch", variant);
+  }, 150000);
+}

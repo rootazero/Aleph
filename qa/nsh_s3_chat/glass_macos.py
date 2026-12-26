@@ -28,11 +28,13 @@ def complete(report: dict) -> bool:
 
 def expected_views(version: str, *, solid: bool, tools: int, composer: bool, left: bool,
                    right: bool, sidebar: bool, pinned: bool, popup: bool, bottom: bool = False) -> int:
-    if version not in ('legacy', 'v1', 'v2'):
+    if version not in ('legacy', 'v1', 'v2', 'v3'):
         raise ValueError(version)
     if solid or version == 'legacy':
         return 0
-    return tools + composer + left + right + (sidebar + pinned + popup + bottom if version == 'v2' else 0)
+    # v3 uses an NSVisualEffectView for the sidebar, not an NSGlassEffectView.
+    base = tools + composer + left + right
+    return base if version == 'v1' else base + (sidebar and version == 'v2') + pinned + popup + bottom
 
 def pinned_verified(before, after, body_pixels, inside_pixels):
     return (before['labels'] == after['labels'] and 'chat-pinned-prompt' in before['labels']
@@ -72,6 +74,8 @@ def verified(report: dict) -> bool:
     version = report.get('version', 'v1')
     if version == 'legacy':
         return complete(report) and report.get('views') == [0, 0]
+    if version == 'v3' and report.get('visual_effect_views') != [1, 1]:
+        return False
     # The scroll run leaves the transcript above the tail after restoring the window.
     scenes = [WIDE_CHAT, dict(WIDE_CHAT, bottom=True)]
     expected = [expected_views(version, **scene) for scene in scenes]
@@ -91,17 +95,40 @@ def run(*args):
     return read_snapshot(command)
 
 
-def native_views(lines):
+def sidebar_pixels(rgb, theme):
+    # Sample clear margins of the wide West Lake fixture in logical points.
+    scale = rgb.shape[1] / 1200
+    def sample(x, width):
+        strip = rgb[round(200*scale):round(550*scale), round(x*scale):round((x+width)*scale)]
+        return np.median(strip, axis=(0, 1)).tolist()
+
+    body, sidebar = sample(1100, 45), sample(4, 3)
+    expected = 255 if theme == 'light' else 10
+    if max(abs(c - expected) for c in body) > 2 or max(abs(c - expected) for c in sidebar) < 4:
+        raise ValueError(f'Unexpected {theme} body {body} or sidebar {sidebar}')
+    return dict(body=body, sidebar=sidebar)
+
+
+def native_views(lines, name='NSGlassEffectView'):
+    # NSH registers its NSVisualEffectView subclass in the shell executable.
+    image = 'aleph-nsh-shell' if name == 'NshMaterialBackdrop' else 'AppKit'
     return sum(int(line.split()[0]) for line in lines
-               if re.search(r'\s(?:NSKVONotifying_)?NSGlassEffectView\s+ObjC\s+AppKit\s*$', line))
+               if re.search(rf'\s(?:NSKVONotifying_)?{re.escape(name)}\s+ObjC\s+{image}\s*$', line))
 
 
 def count_views(out, pid, stage):
     # Only inspect the isolated shell that the fixture launched.
     log = run('heap', '--noContent', pid)
-    lines = [line for line in log.splitlines() if 'GlassEffectView' in line]
+    lines = [line for line in log.splitlines() if 'GlassEffectView' in line or 'NshMaterialBackdrop' in line]
     (out / f'heap-{stage}.txt').write_text('\n'.join(lines))
     return native_views(lines)
+
+
+def check_sidebar(out, report):
+    with Image.open(out.parent / 'frame-0.png') as image:
+        report['ground'] = sidebar_pixels(np.asarray(image.convert('RGB')), report['theme'])
+    report['visual_effect_views'] = [native_views((out / f'heap-{stage}.txt').read_text().splitlines(), 'NshMaterialBackdrop')
+                                    for stage in ('before', 'after')]
 
 
 def placeholder_contrast(path):
@@ -267,6 +294,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--baseline', action='store_true')
     mode.add_argument('--v1', action='store_true', help='First release with nine chat surfaces')
+    mode.add_argument('--v2', action='store_true', help='Glass sidebar before the system sidebar')
     parser.add_argument('--controls', choices=['solid', 'frosted'])
     args = parser.parse_args()
     root = args.out.resolve()
@@ -275,11 +303,15 @@ def main():
     out.mkdir()
     for helper in (('p16_mac',) if args.controls else ('p16_mac', 'motion_capture')):
         run('swiftc', '-O', Path(__file__).with_name(helper + '.swift'), '-o', out / helper)
-    version = 'legacy' if args.baseline else 'v1' if args.v1 else 'v2'
+    version = 'legacy' if args.baseline else 'v1' if args.v1 else 'v2' if args.v2 else 'v3'
     report = dict(system=platform.platform(), theme=args.theme, version=version)
     if args.controls:
         capture(args.server.resolve(), args.shell.resolve(), root, SCENE, args.theme,
                 exercise=lambda *params: report.update(controls(out, *params)), translucency=args.controls)
+        if version == 'v3' and args.controls == 'frosted':
+            check_sidebar(out, report)
+            if report['visual_effect_views'] != [1, 1]:
+                raise SystemExit('Unexpected native sidebar count')
         save(out / 'controls.json', report)
         scene = dict(WIDE_CHAT, solid=args.controls == 'solid')
         if report['views'] != [expected_views(version, **scene)] * 2:
@@ -288,6 +320,8 @@ def main():
     scene = dict(SCENE, messages=SCENE['messages'] * 4)
     capture(args.server.resolve(), args.shell.resolve(), root, scene, args.theme,
             exercise=lambda *params: report.update(sample(out, *params)))
+    if version == 'v3':
+        check_sidebar(out, report)
     analyze(out, report)
     if args.baseline and (not complete(report) or report['views'] != [0, 0]):
         raise SystemExit('Invalid baseline capture')

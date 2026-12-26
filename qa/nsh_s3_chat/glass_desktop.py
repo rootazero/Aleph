@@ -75,12 +75,19 @@ def summarize(runs, *, diagnostic=False):
     if not diagnostic:
         for run in runs:
             require_complete_run(run)
-    result = {}
-    for key in ('key_ms', 'scroll_ms', 'popup_ms'):
-        samples = [x for run in runs for x in run[key]]
+    def distribution(samples):
         values = [x for x in samples if x is not None]
         low, high = [round(float(x), 2) for x in np.percentile(values, [50, 95])] if values else (None, None)
-        result[key] = dict(p50=low, p95=high, count=len(values), missing=len(samples) - len(values))
+        return dict(p50=low, p95=high, count=len(values), missing=len(samples) - len(values))
+
+    result = {}
+    for key, first in (('key_ms', 2), ('scroll_ms', 1), ('popup_ms', 1)):
+        result[key] = distribution([x for run in runs for x in run[key]])
+        if diagnostic:
+            continue
+        # Split before pooling so each launch contributes its own cold samples.
+        result[key]['first'] = [run[key][:first] for run in runs]
+        result[key]['repeat'] = distribution([x for run in runs for x in run[key][first:]])
     result['peak_mib'] = [round(max(r['rss_mib'] for r in run['resources']), 2) for run in runs]
     for stage in ('idle', 'keys', 'scroll'):
         cpu = []
@@ -201,15 +208,21 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
         before = grab().crop(rect)
         start = time.monotonic()
         event()
+        injected = time.monotonic()
+        grabs = []
         elapsed = None
         while time.monotonic() - start < 1.5:
+            capture_start = time.monotonic()
             image = grab()
+            grabs.append((time.monotonic() - capture_start) * 1000)
             if changed(before, image.crop(rect), count):
                 elapsed = (time.monotonic() - start) * 1000
                 frames.append((key, image))
                 break
             time.sleep(0.008)
         report[key].append(elapsed)
+        report.setdefault('probes', []).append(dict(event=key, injection_ms=(injected-start)*1000,
+                                                     grab_ms=grabs, response_ms=elapsed))
         time.sleep(.16)
 
     try:

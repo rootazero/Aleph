@@ -114,6 +114,10 @@ class GlassEvidence(unittest.TestCase):
         scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
                      sidebar=True, pinned=True, popup=False, bottom=False)
         count = glass_macos.expected_views
+        self.assertEqual(count('v3', **glass_macos.WIDE_CHAT), 10)
+        self.assertEqual(count('v3', **dict(glass_macos.WIDE_CHAT, popup=True)), 11)
+        self.assertEqual(count('v3', **dict(glass_macos.WIDE_CHAT, sidebar=False)), 10)
+        self.assertEqual(count('v3', **dict(glass_macos.WIDE_CHAT, solid=True)), 0)
         self.assertEqual([count(v, **scene) for v in ('legacy', 'v1', 'v2')], [0, 9, 11])
         self.assertEqual(count('v2', **dict(scene, popup=True)), 12)
         self.assertEqual(count('v2', **dict(scene, solid=True, popup=True)), 0)
@@ -123,6 +127,10 @@ class GlassEvidence(unittest.TestCase):
         self.assertFalse(verified(dict(report, views=[11, 11])))
         self.assertTrue(verified(dict(report, version='v1', views=[9, 9])))
         self.assertTrue(verified(report))
+        current = dict(report, version='v3', views=[10, 11])
+        self.assertFalse(verified(current))
+        self.assertFalse(verified(dict(current, visual_effect_views=[1, 0])))
+        self.assertTrue(verified(dict(current, visual_effect_views=[1, 1])))
         self.assertFalse(verified(dict(report, scenes=[dict(scene, pinned=False), scene])))
         self.assertFalse(verified(dict(report, under_glass=0)))
 
@@ -229,6 +237,21 @@ class GlassEvidence(unittest.TestCase):
         for bad in (buttons, rows + [field], rows[:-1], [dict(field, labels=['消息']), *buttons],
                     [dict(field, bounds=[300, 625, 300, 22]), *buttons]):
             self.assertFalse(valid(bad))
+
+    def test_sidebar_and_body_are_distinct(self):
+        import numpy as np
+        image = np.full((815, 1200, 3), 255, dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            glass_macos.sidebar_pixels(image, 'light')
+        image[:, :240] = 230
+        self.assertEqual(glass_macos.sidebar_pixels(image, 'light')['sidebar'], [230]*3)
+        with self.assertRaises(ValueError):
+            glass_macos.sidebar_pixels(image, 'dark')
+        self.assertEqual(native_views([
+            '  1 640 640.0 NshMaterialBackdrop ObjC aleph-nsh-shell',
+            '  8 5120 640.0 NshGlassBackdrop ObjC aleph-nsh-shell',
+            '  2 1280 640.0 NSVisualEffectView ObjC AppKit',
+        ], 'NshMaterialBackdrop'), 1)
 
     def test_count_only_appkit_views(self):
         self.assertEqual(native_views([

@@ -27,6 +27,7 @@ import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, res
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { type Binding, type Prefs, readPrefs } from "./prefs";
+import { isNativeDesktop } from "./windowBackground";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
@@ -47,7 +48,7 @@ import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./loc
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { SidebarIdentity } from "./SidebarIdentity";
 import { MoreDrawer } from "./MoreDrawer";
-import { bandWorkspace, chatGlass, GlassGroup, glassOptions, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
+import { bandWorkspace, chatGlass, GlassGroup, glassOptions, groundGradient, panelGround, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { projectPanelView, localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 import { WorkbenchIcon } from "./WorkbenchIcon";
@@ -57,7 +58,7 @@ const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: n
 const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
 const TERMINAL = "aleph:terminal";
-const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
+const NATIVE_DESKTOP = isNativeDesktop(platform.os);
 const DESKTOP_WORKBENCH = NATIVE_DESKTOP || (platform.os === "web" && platform.desktop);
 
 export type SetWorkbenchSidebarContent = (render: (() => JSX.Element) | null) => void;
@@ -1320,8 +1321,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           onTouchStartCapture={cancelSidebarAutoFocus}
           // Text colour inherits: a text that names none reads as body text in
           // either scheme, so no page can leave black text on a dark pane.
-          class="flex-1 flex-row text-foreground"
-          style={{ backgroundImage: groundGradient() }}
+          class={`flex-1 flex-row text-foreground ${panelGround() === "background" ? "bg-background" : ""}`}
+          style={panelGround() === "altitude" ? { backgroundImage: groundGradient() } : undefined}
         >
           <PanelTitleBand glass={titleGlass()} rightVisible={(!touchLayout() && !readerMode()) || !!bandWorkspace()}
             rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
