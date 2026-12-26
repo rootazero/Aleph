@@ -62,20 +62,48 @@ TITLES = ('Conversation files|会话文件', 'Canvas library|画布库', 'Resear
           'Prototype preview|原型预览', 'File tray|文件托盘', 'Conversation activity|会话活动', 'Execution approvals|执行审批')
 
 
-def source_scope(source):
+def legacy_labels(source: Path) -> dict[str, tuple[str, str]]:
     directory = source / 'interfaces/panel/modules'
     path = directory / 'chat/Workbench.tsx'
+    callbacks = []
     if path.exists():
-        text = path.read_text()
-        tabs = [(key, zh, en) for key, en, zh in re.findall(r'^  (\w+): \["([^"]+)", "([^"]+)"', text, re.M)
-                if key in LEGACY]
+        text = path.read_text(encoding='utf-8').partition('const labels = {')[2].partition('\n}')[0]
+        callbacks = re.findall(r'^\s*(\w+):\s*\[\(t: Translator\) => t\("([^"]+)"\)', text, re.M)
+        if callbacks:
+            rows = [(key, title) for key, title in callbacks if key in LEGACY]
+        else:
+            rows = [(key, (zh, en)) for key, en, zh in re.findall(r'^  (\w+): \["([^"]+)", "([^"]+)"', text, re.M)
+                    if key in LEGACY]
     else:
-        path = directory / 'Chat.tsx'
-        text = path.read_text().split('const workspaceTabs =', 1)[1].split('  ];', 1)[0]
-        tabs = re.findall(r'key: "(\w+)" as const, label: chinese\(\) \? "([^"]+)" : "([^"]+)"', text)
-    if tuple(row[0] for row in tabs) != LEGACY:
+        text = (directory / 'Chat.tsx').read_text(encoding='utf-8').split('const workspaceTabs =', 1)[1].split('  ];', 1)[0]
+        rows = [(key, (zh, en)) for key, zh, en in re.findall(
+            r'key: "(\w+)" as const, label: chinese\(\) \? "([^"]+)" : "([^"]+)"', text) if key in LEGACY]
+    if len(rows) != len(LEGACY) or {key for key, _ in rows} != set(LEGACY):
         raise ValueError('Expected eight legacy workspace declarations')
-    return dict(path=str(path.relative_to(source)), declarations=tabs)
+    if not callbacks:
+        return dict(rows)
+
+    translations = {}
+    for locale in ('zh-Hans', 'en'):
+        path = source / 'locales' / locale / 'workbench.json'
+        translations[locale] = json.loads(path.read_text(encoding='utf-8')).get('panel', {})
+
+    def translate(locale, title):
+        prefix = 'workbench.panel.'
+        value = translations[locale].get(title[len(prefix):]) if title.startswith(prefix) else None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f'Missing {locale} translation for {title}')
+        return value
+
+    return {key: (translate('zh-Hans', title), translate('en', title)) for key, title in rows}
+
+
+def source_scope(source: Path) -> dict:
+    path = Path('interfaces/panel/modules/chat/Workbench.tsx')
+    if not (source / path).exists():
+        path = Path('interfaces/panel/modules/Chat.tsx')
+    tabs = [(key, zh, en) for key, (zh, en) in legacy_labels(source).items()]
+    return dict(path=str(path), declarations=tabs)
 
 
 def tree(desktop, pid):
@@ -105,7 +133,7 @@ def title_region(anchor, row):
 
 
 def sample(desktop, pid, name, receipt, index=0):
-    key, zh, en = receipt['scope']['declarations'][index]
+    key, zh, en = next(row for row in receipt['scope']['declarations'] if row[0] == LEGACY[index])
     before = tree(desktop, pid)
     if workspace_order(before, receipt['scope']['declarations']):
         raise AssertionError('Workspace already open')

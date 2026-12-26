@@ -18,7 +18,8 @@ class WorkbenchDocs(unittest.TestCase):
         projection = protocol.split('ViewId::LEGACY', 1)[1].split('fn declarations', 1)[0]
         projected = [names[k] for k in legacy + re.findall(r'then_some\(ViewId::(\w+)\)', projection)]
         projected_ids = set(projected)
-        self.assertEqual(len(projected), len(projected_ids))
+        self.assertEqual(len(projected), 13)
+        self.assertEqual(len(projected_ids), 13)
         branches = chat.split('render={{', 1)[1].split('\n      }} />', 1)[0]
         rendered_ids = re.findall(r'^\s*(\w+): \(\) =>', branches, re.M)
         # Workbench maps the local context tab to Core's files view.
