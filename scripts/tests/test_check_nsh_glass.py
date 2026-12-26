@@ -11,7 +11,7 @@ class GlassIsolation(unittest.TestCase):
     def test_inherited_disabled_state_has_static_material(self):
         # NSH's viewStyle test API omits glassEffect. Guard the state binding too.
         source = (glass.PACKAGE / 'index.tsx').read_text()
-        self.assertIn('glassStyle(route() === "native", interactive, reduced())', source)
+        self.assertIn('nativeGlassStyle(platform.os, route() === "native", interactive, reduced(), props.glassVariant)', source)
         self.assertRegex(source, r'disabledStyle=\{\[own\.disabledStyle,\s*style\(false\)\]\}')
 
     def test_pipeline_failure_reaches_settings_and_keeps_fill_background(self):
