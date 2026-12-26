@@ -1,4 +1,5 @@
 import { type Translator, messageSignal } from "../../i18n";
+import { readCatalog, type CatalogRead } from "./CatalogView";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
@@ -43,7 +44,7 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type ViewData = { designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+type ViewData = { catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 // Context is a local tab of the Files directory, never a Core view ID.
 type WorkspaceTab = ViewId | "context";
@@ -70,9 +71,8 @@ type Context = {
 async function read(sdk: PanelSdk, key: ResourceKey, project: string, run?: string): Promise<Read | null> {
   switch (key.kind) {
     case "surface": {
-      const doc = await sdk.invokeOnConnection("workbench.get", { key }) as { key: ResourceKey; revision: string };
-      return doc?.key?.kind === "surface" && doc.key.session === key.session && doc.key.id === key.id && /^[1-9]\d*$/.test(doc.revision)
-        ? { revision: doc.revision } : null;
+      const catalog = await readCatalog(sdk, { ...key, kind: "surface" });
+      return { catalog, revision: catalog.document.revision };
     }
     case "document":
     case "sheet": {
@@ -226,6 +226,7 @@ export function createWorkbench(ctx: Context) {
     ++offerEpoch;
     hint.set(null);
   }
+  const opening = new Map<string, { scope: Scope; request: number }>();
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read) {
     const origin = scope;
     const epoch = offerEpoch;
@@ -234,6 +235,7 @@ export function createWorkbench(ctx: Context) {
     if (!available(view)) return;
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key });
     if (begin.effect !== "keep" || !begin.request) return;
+    if (key.kind === "surface") opening.set(key.id, { scope: origin, request: begin.request });
     let data: Read | null = null;
     let status = "denied";
     try {
@@ -242,6 +244,7 @@ export function createWorkbench(ctx: Context) {
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
+    if (key.kind === "surface" && opening.get(key.id)?.request === begin.request) opening.delete(key.id);
     if (!sdk.active() || scope !== origin || !available(view)) return;
     // Recovery can retain the same run. Discard stale offers before they update the model, but still apply access denials.
     if (run !== undefined && epoch !== offerEpoch && status === "granted") return;
@@ -355,7 +358,17 @@ export function createWorkbench(ctx: Context) {
     });
     cleanup(() => { snapshot(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
   }
-  return { activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close, reset, hide,
+  function hasResource(key: ResourceKey) {
+    const active = resource()?.key;
+    return (active?.session === key.session && active.kind === key.kind && active.id === key.id) ||
+      (key.kind === "surface" && opening.get(key.id)?.scope === scope);
+  }
+  function catalog() {
+    const data = loaded()?.catalog, active = resource();
+    return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
+      active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
+  }
+  return { catalog, hasResource, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close, reset, hide,
     hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },

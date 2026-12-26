@@ -3138,8 +3138,9 @@ export function Chat(props: {
     return sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { session_key: string; run_id?: string; kind: string; id: string };
       if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
-          !event.run_id || event.run_id !== activeRun() || !event.id || (event.kind === "surface" && workbench.resource()?.key.kind === "surface" && workbench.resource()?.key.id === event.id) || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
-      workbench.offerResource({ session: event.session_key, kind: event.kind, id: event.id }, event.run_id);
+          !event.run_id || event.run_id !== activeRun() || !event.id) return;
+      const key = { session: event.session_key, kind: event.kind, id: event.id } as const;
+      if (!workbench.hasResource(key)) workbench.offerResource(key, event.run_id);
     });
   });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
@@ -3587,6 +3588,7 @@ export function Chat(props: {
       </PanelBleed>} render={{
         context: () => contextPanel(closeWorkspace),
         catalog: () => <CatalogPanel t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+          catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}
           send={(request, recovery) => {
