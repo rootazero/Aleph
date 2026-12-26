@@ -320,6 +320,8 @@ async function run(fixturePath) {
         (document.activeElement !== document.body && document.activeElement?.contains(el)),
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
+      const workspaceStart = performance.now();
+      const workspaceFrame = frames.length;
       await page.getByLabel('Open workspace', { exact: true }).click();
       const contextTab = page.getByRole('tablist', { name: 'Workspace views', exact: true })
         .getByRole('tab', { name: 'Context', exact: true });
@@ -333,19 +335,36 @@ async function run(fixturePath) {
         }
         return width > 0 && performance.now() - element.lastResize > 150;
       }, pane, { timeout: 5000 });
-      await contextTab.click();
+      const recordContext = async (name) => {
+        const tabs = await contextTab.evaluateAll(elements => elements.map(element => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height, selected: element.getAttribute('aria-selected') };
+        })).catch(() => []);
+        step(name, {
+          elapsed_ms: Math.round(performance.now() - workspaceStart), tabs,
+          requests: sentMethods(frames, workspaceFrame).filter(method => method === 'context.breakdown').length,
+        });
+      };
+      await recordContext('context_before_click');
+      try {
+        await contextTab.click();
+      } finally {
+        await recordContext('context_after_click');
+      }
       const tokens = fixture.desktop_turn_tokens;
       const lastTurnUsage = new RegExp(`^(Last completed turn · ${tokens} tokens|最近完成的回合累计 · ${tokens} 个 token)$`);
       try {
         await page.getByText(lastTurnUsage).waitFor();
       } catch (error) {
+        await recordContext('context_at_timeout');
         step('turn_usage_timeout', {
-          context_requested: sentMethods(frames).includes('context.breakdown'),
-          context_visible: await page.getByText('Close Context', { exact: true }).isVisible(),
+          context_requested: sentMethods(frames, workspaceFrame).includes('context.breakdown'),
+          context_visible: await page.getByText('Close Context', { exact: true }).isVisible().catch(() => false),
         });
-        await page.screenshot({ path: shot('rich-usage-failure') });
+        await page.screenshot({ path: shot('rich-usage-failure') }).catch(() => {});
         throw error;
       }
+      await recordContext('context_usage_visible');
       step('desktop_turn_usage_replayed_over_web', { turn_tokens: tokens });
       if (fixture.continuity) {
         await page.getByText('No request measured yet.', { exact: true }).waitFor();
