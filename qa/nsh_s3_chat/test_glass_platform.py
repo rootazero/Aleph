@@ -48,6 +48,17 @@ class AndroidDevice(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'serial'):
             self.check()
 
+    def test_wrong_running_device(self):
+        (self.sdk / 'platform-tools/adb').write_text('#!/bin/sh\necho Other\necho OK\n')
+        with self.assertRaisesRegex(ValueError, 'Running AVD'):
+            self.check()
+
+    def test_invalid_server_port(self):
+        for port in (1, 5037, 65536):
+            self.env['ADB_SERVER_SOCKET'] = f'tcp:{port}'
+            with self.assertRaisesRegex(ValueError, 'ADB_SERVER_SOCKET'):
+                self.check()
+
     def test_avd(self):
         self.check()
         (self.avds / 'Test.ini').write_text('path=/elsewhere\n')

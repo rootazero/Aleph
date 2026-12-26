@@ -1,6 +1,6 @@
 import type { App } from "nsh/test";
 
-export async function captureGallery(app: App, input: "desktop" | "touch") {
+export async function captureGallery(app: App, input: "desktop" | "touch", variant: "Clear" | "Frosted" = "Frosted") {
   const snap = async (name: string) => {
     await app.wait(280);
     await app.screenshot(name + ".png");
@@ -18,6 +18,8 @@ export async function captureGallery(app: App, input: "desktop" | "touch") {
       await snap(label + (i + 1));
     }
   };
+  if (variant === "Clear") await press("material");
+  if (input === "touch" && !app.shows(variant)) throw Error("Wrong capture material");
   await snap("start");
   await sweep("lens");
   await app.wait(1100);
@@ -29,22 +31,11 @@ export async function captureGallery(app: App, input: "desktop" | "touch") {
   await sweep("bare");
   await press("scene");
   await press("top");
-  if (input === "touch") {
-    await press("material");
-    if (!app.shows("Clear")) throw Error("Clear material not selected");
-    await sweep("clear-lens");
-    await app.wait(1100);
-    await snap("clear-idle");
-    await press("top");
-    await press("scene");
-    await press("scene");
-    await sweep("clear-bare");
-    await press("scene");
-    await press("top");
+  if (variant === "Clear") {
     await press("material");
     await press("material");
-    if (!app.shows("Frosted") || !app.shows("Gallery")) throw Error("Gallery not restored");
   }
+  if (input === "touch" && (!app.shows("Frosted") || !app.shows("Gallery"))) throw Error("Gallery not restored");
   if (input === "desktop") {
     await app.hover("id:material");
     await snap("button");
@@ -82,5 +73,5 @@ export async function captureGallery(app: App, input: "desktop" | "touch") {
   await snap("end");
   await press("top");
   await snap("restored");
-  log({ interactions: true, popup_ms: delays, route: app.texts("id:route") });
+  log({ interactions: true, variant, popup_ms: delays, route: app.texts("id:route") });
 }

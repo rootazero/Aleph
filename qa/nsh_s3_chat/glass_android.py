@@ -21,7 +21,8 @@ def preflight(env, avd, serial):
     if not re.fullmatch(r'emulator-\d+', serial) or env.get('ANDROID_SERIAL') != serial:
         raise ValueError('Unexpected Android serial')
     server = env.get('ADB_SERVER_SOCKET', '')
-    if not re.fullmatch(r'tcp:[1-9]\d{0,4}', server) or server == 'tcp:5037':
+    if (not re.fullmatch(r'tcp:[1-9]\d{0,4}', server) or server == 'tcp:5037'
+            or not 1024 <= int(server[4:]) <= 65535):
         raise ValueError('Set a dedicated ADB_SERVER_SOCKET')
     root = Path(env.get('ANDROID_AVD_HOME', ''))
     if not root.is_absolute() or not re.fullmatch(r'[\w.-]+', avd):
