@@ -42,7 +42,7 @@ const declaration = {
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
 
-async function survey(width = 1320) {
+async function survey(width = 1320, manualClock = false) {
   const reads: { presentation?: string }[] = [];
   let gate: Promise<void> | undefined;
   const view = declaration;
@@ -63,7 +63,7 @@ async function survey(width = 1320) {
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
   const connection = () => ({ state: "connected", endpoint: endpoint, subject: subject, pairing: false, workspace_v1: true });
-  const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
+  const app = await open("../../App.tsx", { platform: "macos", width, height: 800, clock: manualClock ? {} : null,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
       "aleph.connection": connection,
@@ -138,7 +138,7 @@ async function survey(width = 1320) {
 }
 
 test("catalog refresh batch", async () => {
-  const fixture = await survey();
+  const fixture = await survey(1320, true);
   const { app, reads, change, state } = fixture;
   state.unsupported = false;
   fixture.body = { ...surface, layout: [{ id: "survey" }], components: [{ id: "survey", type: "text", text: "Initial" }] };
@@ -147,23 +147,30 @@ test("catalog refresh batch", async () => {
   const before = reads.length;
   fixture.body = { ...fixture.body, components: [{ id: "survey", type: "text", text: "Updated" }] };
   state.revision = "2";
+  app.clock!.pause();
   await Promise.all(Array.from({length: 100}, () => change()));
+  expect(reads.length).toBe(before);
+  await app.clock!.runFor(17);
   await app.waitFor("survey");
   expect(reads.length - before).toBe(1);
   expect(app.shows("survey")).toBe(true);
   await app.waitFor("survey · v2");
   expect(app.shows("Updated")).toBe(true);
   await Promise.all(Array.from({length: 100}, () => change("sheet", "other")));
+  await app.clock!.runFor(17);
   expect(reads.length - before).toBe(1);
   state.revision = "3";
   await Promise.all([change(), ...Array.from({length: 99}, () => change("sheet", "other"))]);
+  await app.clock!.runFor(17);
   await app.waitFor("survey · v3");
   expect(reads.length - before).toBe(2);
   expect(before).toBe(1);
   expect(reads.every(r => r.presentation === "editor")).toBe(true);
-  await app.press("Close");
   state.revision = "4";
   await change();
+  await app.press("Close");
+  await change();
+  await app.clock!.runFor(17);
   expect(reads.length - before).toBe(2);
 });
 
@@ -222,6 +229,88 @@ test("catalog pending dependency rechecks newly discovered sources and hides inv
   await app.waitFor("recovered");
 });
 
+test("catalog mixed source notifications recover automatically and after manual reload", async () => {
+  const fixture = await survey();
+  const { app, reads, state, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  fixture.rows = [["original"]];
+  await app.press("survey");
+  await app.waitFor("original");
+  for (const revision of ["3", "4"]) {
+    const before = reads.length;
+    const release = fixture.hold();
+    ref.revision = revision;
+    fixture.body = { ...fixture.body, references: [{ ...ref }] };
+    fixture.rows = [["outdated"]];
+    await change();
+    await app.waitUntil(() => reads.length === before + 1);
+    await change(ref.key.kind, ref.key.id, revision);
+    await change(ref.key.kind, ref.key.id);
+    expect(app.shows(revision === "3" ? "original" : "fresh 3")).toBe(false);
+    fixture.rows = [["fresh " + revision]];
+    if (revision === "4") state.error = -32090;
+    release();
+    if (state.error) {
+      await app.waitFor("Could not load. Check permissions or reconnect.");
+      state.error = 0;
+      await app.press("Reload");
+    }
+    await app.waitFor("fresh " + revision);
+    expect(app.shows("outdated")).toBe(false);
+  }
+});
+
+test("catalog stalled source remains hidden until a manual retry covers its revision", async () => {
+  const fixture = await survey();
+  const { app, reads, state, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  fixture.rows = [["old source"]];
+  await app.press("survey");
+  await app.waitFor("old source");
+  await change(ref.key.kind, ref.key.id, "3");
+  await app.waitFor("Could not load. Check permissions or reconnect.");
+  expect(app.shows("old source")).toBe(false);
+  expect(reads.length).toBe(3);
+  ref.revision = "3";
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  fixture.rows = [["new source"]];
+  await app.press("Reload");
+  await app.waitFor("new source");
+  expect(reads.length).toBe(4);
+});
+
+test("catalog separate frames reach each new revision", async () => {
+  const { app, reads, state, change } = await survey();
+  await app.press("survey");
+  await app.waitFor("survey · v1");
+  for (const revision of ["2", "3", "4"]) {
+    state.revision = revision;
+    await change();
+    await app.waitFor("survey · v" + revision);
+    expect(reads.length).toBe(Number(revision));
+  }
+});
+
+test("catalog verifies a same-revision replacement during the initial read", async () => {
+  const fixture = await survey();
+  const { app, state, reads, change } = fixture;
+  state.unsupported = false;
+  fixture.body = surface;
+  const release = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  state.instance = "two";
+  fixture.body = { ...surface, inputs: { name: "replacement" } };
+  await change();
+  release();
+  await app.waitFor("label:Name");
+  await app.waitUntil(() => app.value("label:Name") === "replacement");
+});
+
 test("catalog replaces an instance without restoring its draft and clears access denials", async () => {
   const fixture = await survey();
   const { app, state, change } = fixture;
@@ -230,11 +319,16 @@ test("catalog replaces an instance without restoring its draft and clears access
   fixture.body = surface;
   await app.press("survey");
   await app.waitFor("label:Name");
+  state.revision = "2";
+  await change();
+  await app.waitFor("survey · v2");
+  expect(fixture.reads.length).toBe(2);
   await app.type("label:Name", "private");
   state.instance = "two";
   fixture.body = { ...surface, inputs: { name: "replacement" } };
   await change();
   await app.waitUntil(() => app.value("label:Name") === "replacement");
+  expect(fixture.reads.length).toBe(4);
   state.error = -32008;
   state.revision = "2";
   await change();

@@ -1,6 +1,6 @@
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
 import { batch, cleanup, Clipboard, effect, Scroll, signal, Text, View } from "nsh";
-import { covers, createReadQueue, type Change } from "./workspaceReads";
+import { covers, createReadQueue, isRevision, type Change } from "./workspaceReads";
 import { PanelAction, PanelInput } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -229,8 +229,15 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const owner = {};
   let memory: SheetMemory | undefined;
   let closed = false, sequence = 0;
-  let handledRevision: string | undefined;
-  const invalidSources = new Map<string, Change>();
+  const invalidSources = new Map<string, { version?: Change; check?: Change }>();
+  function invalidateSource(id: string, event: Change) {
+    const prior = invalidSources.get(id) ?? {};
+    if (!isRevision(event.revision)) prior.check = event;
+    else if (!covers(prior.version?.revision, event.revision)) prior.version = event;
+    invalidSources.set(id, prior);
+  }
+  let frame: number | undefined;
+  const scheduled: Change[] = [];
   const current = () => !closed && project === props.panel.project && connection === sdk.connectionScope() && sdk.active() && sdk.workspaceGeneration() === generation && !!subject &&
     sdk.connection().state === "connected" && sdk.connection().subject === subject && sdk.connection().endpoint === endpoint &&
     sdk.workspaceViews().some(v => v.id === "catalog" && v.status === "enabled" && (!v.room || v.room.sessionKey === session)) &&
@@ -238,7 +245,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const writable = (read = state()) => current() && read?.can_edit === true && sdk.workspaceViews().some(v => v.id === "catalog" &&
     v.permissions?.includes("workbench.apply") && v.permissions.includes("workbench.review"));
   function clear() {
-    handledRevision = undefined; invalidSources.clear();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined; scheduled.length = 0; invalidSources.clear();
     ++sequence; draft()?.invalidate(); draft.set(null); state.set(null);
     conflict.set(false); pending.set(false); attempt.set(undefined);
   }
@@ -273,16 +281,22 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     const body = read.document.body;
     ++reviewEpoch;
     draft()?.invalidate();
-    if (matches(key, event) && handledRevision && handledRevision === event.revision &&
-      (body.kind !== "surface" || body.complete)) return;
     if (body.kind === "surface" && !matches(key, event)) {
       for (const ref of body.references) if (matches(ref.key, event) && !covers(ref.revision, event.revision)) {
-        const prior = invalidSources.get(ref.id);
-        if (!prior || !covers(prior.revision, event.revision)) invalidSources.set(ref.id, event);
+        invalidateSource(ref.id, event);
       }
       state.set(hideInvalidSources(read));
     }
-    queue.push(event);
+    scheduled.push(event);
+    frame ??= requestAnimationFrame(() => {
+      frame = undefined;
+      if (current()) for (const change of scheduled) {
+        queue.push(change);
+        // Surface notifications carry no instance identity, even at the same revision.
+        if (matches(key, change)) queue.push(root);
+      }
+      scheduled.length = 0;
+    });
   }
   cleanup(watch(sdk, key, notify));
   cleanup(() => { closed = true; queue.dispose(); clear(); });
@@ -292,6 +306,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     try {
       const initial = seed;
       seed = undefined;
+      const checks = new Map([...invalidSources].map(([id, source]) => [id, source.check]));
       const read = initial ?? await readCatalog(sdk, key);
       if (token !== sequence || !current()) return [];
       const { revision, body } = read.document;
@@ -308,26 +323,38 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
           seen.push({ session_key: source.key.session, kind: source.key.kind, id: source.key.id, revision: source.revision });
         }
       }
+      // A surface event during the initial read may replace the instance at the same revision.
+      if (!previous && read.changes.some(event => matches(key, event))) {
+        for (const event of read.changes) if (matches(key, event)) queue.push(event);
+        queue.push(root);
+        return seen;
+      }
       // The first editor projection is also the first authoritative dependency list.
       for (const event of read.changes) {
         if (previous && relevant(previous, event)) continue;
         if (!relevant(read, event) || coveredBy(seen, event)) continue;
         if (body.kind === "surface") for (const ref of body.references) {
-          if (matches(ref.key, event)) invalidSources.set(ref.id, event);
+          if (matches(ref.key, event)) invalidateSource(ref.id, event);
         }
         queue.push(event);
       }
       read.changes.length = 0;
-      for (const [id, event] of invalidSources) {
-        if (!relevant(read, event) || coveredBy(seen, event) ||
-          !event.revision && changes.includes(event)) invalidSources.delete(id);
+      for (const [id, source] of invalidSources) {
+        if (source.version && (!relevant(read, source.version) || coveredBy(seen, source.version))) source.version = undefined;
+        if (source.check && (!relevant(read, source.check) || checks.get(id) === source.check)) source.check = undefined;
+        if (!source.version && !source.check) invalidSources.delete(id);
       }
-      const behind = changes.some(change => matches(key, change) && change.revision && !covers(revision, change.revision));
+      const behind = changes.some(change => matches(key, change) && isRevision(change.revision) && !covers(revision, change.revision));
+      const priorBody = previous?.document.body;
+      const stalledSource = priorBody?.kind === "surface" && priorBody.references.some(ref => {
+        if (!invalidSources.get(ref.id)?.version || !changes.some(change => matches(ref.key, change))) return false;
+        const actual = seen.find(item => matches(ref.key, item))?.revision;
+        return !isRevision(actual) || covers(ref.revision, actual);
+      });
       if (previous && (!covers(revision, previous.document.revision) || (behind && revision === previous.document.revision))) {
         message.set({ key: "chat.panel.catalog_access", args: undefined });
         return seen;
       }
-      if (changes.some(change => matches(key, change) && change.revision === revision)) handledRevision = revision;
       const slot = memory = sdk.sheetMemory?.(session, JSON.stringify(["surface", endpoint, subject, sdk.generation, project, generation, read.session_instance, key.id])) ?? { staged: [] };
       slot.owner = owner;
       if (!writable(read)) slot.catalog = undefined;
@@ -354,7 +381,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         const editor = draft() ?? catalogDraft(body, ops => { if (memory?.catalog) memory.catalog.ops = ops; });
         editor.restore(body, conflict() ? [] : local.ops);
         draft.set(editor);
-        message.set(conflict() ? { key: "chat.panel.catalog_conflict", args: undefined } : pending() ? { key: "chat.panel.catalog_save_unknown", args: undefined } : afterLoad ?? "");
+        message.set(conflict() ? { key: "chat.panel.catalog_conflict", args: undefined } : pending() ? { key: "chat.panel.catalog_save_unknown", args: undefined } :
+          afterLoad ?? (stalledSource ? { key: "chat.panel.catalog_access", args: undefined } : ""));
         afterLoad = undefined;
       });
       return seen;

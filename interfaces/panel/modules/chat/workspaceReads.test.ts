@@ -88,3 +88,36 @@ test("a revisionless retry cannot erase a pending decimal revision", async () =>
   await tick();
   expect(batches).toEqual([[next]]);
 });
+
+test("an in-flight unversioned invalidation requires a later read even if revision 3 is covered", async () => {
+  const batches: (readonly Change[])[] = [];
+  const three = { ...source, revision: "3" };
+  const unknown = { ...source, revision: undefined };
+  let finish!: (result: Change[]) => void;
+  const queue = createReadQueue(changes => {
+    batches.push(changes);
+    return new Promise<Change[]>(resolve => { finish = resolve; });
+  });
+  queue.push(survey);
+  await tick();
+  queue.push(three);
+  queue.push(unknown);
+  finish([survey, three]);
+  await tick();
+  expect(batches).toEqual([[survey], [unknown]]);
+  finish([three]);
+  await tick();
+  expect(batches.length).toBe(2);
+});
+
+test("a progressing source catches up through 2, 3 and 4 without another event", async () => {
+  const revisions: string[] = [];
+  const queue = createReadQueue(async () => {
+    const revision = String(revisions.length + 2);
+    revisions.push(revision);
+    return [{ ...source, revision }];
+  });
+  queue.push({ ...source, revision: "4" });
+  await tick(); await tick(); await tick();
+  expect(revisions).toEqual(["2", "3", "4"]);
+});
