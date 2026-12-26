@@ -218,6 +218,7 @@ impl Chat {
 
 fn marker(turn_id: TurnId, handoff: Option<RunHandoff>) -> SessionEvent {
     SessionEvent::SeedProvenance {
+        local_only: false,
         turn_id,
         source_run_id: Some("original".into()),
         loop_wakeup: None,

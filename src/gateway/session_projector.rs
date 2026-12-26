@@ -2365,6 +2365,7 @@ pub(crate) mod tests {
         let superseded = uuid::Uuid::new_v4();
         let marker = |turn_id, source_run_id: Option<&str>, telecom_provenance| {
             SessionEvent::SeedProvenance {
+                local_only: false,
                 handoff: None,
                 turn_id,
                 source_run_id: source_run_id.map(String::from),
@@ -2546,6 +2547,7 @@ pub(crate) mod tests {
         let summary = uuid::Uuid::new_v4();
         let receipt = "attachment-retry-receipt";
         let marker = |turn_id| SessionEvent::SeedProvenance {
+            local_only: false,
             handoff: None,
             turn_id,
             source_run_id: Some(receipt.into()),

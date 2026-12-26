@@ -412,6 +412,7 @@ async fn a_resume_replays_the_crashed_runs_envelope_on_carriers_that_cannot_rais
         &store,
         &sid,
         Some(alephcore::session::events::RunEnvelopeSnapshot {
+            local_only: false,
             exec_tier: Some(ExecTier::Ask.id().to_string()),
             session_mode: Some(SessionMode::Code.id().to_string()),
             mode_route_reason: Some("model".into()),
@@ -2257,6 +2258,7 @@ async fn seed_unanswered_with_carrier(
     }];
     if let Some((bound, telecom_provenance)) = carrier {
         events.push(SessionEvent::SeedProvenance {
+            local_only: false,
             handoff: None,
             turn_id: bound.unwrap_or(tid),
             source_run_id: None,
@@ -2300,6 +2302,68 @@ async fn unanswered_coordinator(
         test_bus(),
     ));
     (c, calls, telecom)
+}
+
+#[tokio::test]
+async fn interrupted_run_restores_local_only_from_run_started() {
+    for restricted in [false, true] {
+        let store = store();
+        let sid = SessionKey::main("local-only-interrupted");
+        let wire = if restricted {
+            serde_json::json!({ "local_only": true })
+        } else {
+            serde_json::json!({})
+        };
+        seed_interrupted_run_with_envelope(
+            &store,
+            &sid,
+            Some(serde_json::from_value(wire).unwrap()),
+        )
+        .await;
+        let (coordinator, calls, _) = unanswered_coordinator(&store, &sid).await;
+        let report = coordinator.resume_interrupted_runs().await;
+        assert_eq!(report.resumed, 1, "{report:?}");
+        let calls = calls.lock().await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1.get("local_only").map(String::as_str),
+            restricted.then_some("true")
+        );
+    }
+}
+
+#[tokio::test]
+async fn unanswered_seed_restores_local_only_from_seed_provenance() {
+    for restricted in [false, true] {
+        let store = store();
+        let sid = SessionKey::main("local-only-unanswered");
+        let tid = TurnId::new_v4();
+        let at = now_ms();
+        let mut wire = serde_json::json!({
+            "type": "seed_provenance",
+            "turn_id": tid,
+            "telecom_provenance": PersistedTelecomMarker::Ordinary,
+            "at": at,
+        });
+        if restricted {
+            wire["local_only"] = serde_json::json!(true);
+        }
+        let marker: SessionEvent = serde_json::from_value(wire).unwrap();
+        store.append(&sid, 1, &marker, at).await.unwrap();
+        store
+            .append(&sid, 2, &seeded_user(tid, "hello?", at), at)
+            .await
+            .unwrap();
+        let (coordinator, calls, _) = unanswered_coordinator(&store, &sid).await;
+        let report = coordinator.resume_interrupted_runs().await;
+        assert_eq!(report.resumed, 1, "{report:?}");
+        let calls = calls.lock().await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1.get("local_only").map(String::as_str),
+            restricted.then_some("true")
+        );
+    }
 }
 
 /// Ordinary current seed: resumes exactly as before the telecom gate —
@@ -2406,6 +2470,7 @@ async fn a_carrier_is_not_inherited_by_a_later_carrierless_message() {
             at,
         },
         SessionEvent::SeedProvenance {
+            local_only: false,
             handoff: None,
             turn_id: tid,
             source_run_id: None,

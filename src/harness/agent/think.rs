@@ -478,8 +478,7 @@ struct ModelReply {
 }
 
 impl AgentHarness {
-    /// Apply the same run restrictions to streaming, rescue and grace calls.
-    /// Borrow messages only until dispatch so compaction can replace them between attempts.
+    /// Reapply run restrictions after compaction on streaming, rescue and grace calls.
     fn build_request_payload<'a>(
         &'a self,
         messages: &'a [UnifiedMessage],

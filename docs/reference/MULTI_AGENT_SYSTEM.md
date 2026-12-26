@@ -149,6 +149,8 @@ out of) and `with_summary_reuse` (keyed on a session that ends with the child).
 
 父运行的 `local_only` 限制随任务传递，即使没有附件或没有选取附件引用也生效。已授权的云端模型仍会在创建子任务前被拒绝。本地子任务派发时再次检查端点，并使用绑定的模型进行上下文压缩。无法验证本地路由的独立派发和受监督派发会被拒绝。
 
+受限父运行在压缩上下文或生成会话交接摘要时，跳过廉价模型，沿用已核验的本地主路由。即使本地调用失败，也不会向已授权的云端备用模型发送摘要请求。运行中断后，Core 从 `RunStarted` 恢复限制。如果只写入了用户消息和 `SeedProvenance`，则从后者恢复。旧日志缺少 `local_only` 时按 `false` 读取，无法从旧记录追溯该限制。
+
 Harness 绑定后准备附件。模型无法接收原始模态时可获得类型、任务说明和受限引用。主 Agent 可显式将引用交给符合条件的子任务。读取时复查会话、任务、有效期和数据权限。取消、过期、跨会话或禁止外传时拒绝读取。
 
 用 `CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p alephcore --lib -- model_policy_children model_policy_attachment` 验证继承、排队撤权、取消和附件范围。

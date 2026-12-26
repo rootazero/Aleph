@@ -3648,6 +3648,72 @@ mod model_policy_attachment {
     }
 
     #[tokio::test]
+    async fn local_only_parent_compaction_skips_cheap_and_blocks_authorized_cloud_fallback() {
+        fn saw_summary(provider: &Recorder) -> bool {
+            provider.0.lock().unwrap().iter().flatten().any(|block| {
+                matches!(block, ContentBlock::Text { text, .. }
+                    if text.contains("<summary>") && text.contains("private history"))
+            })
+        }
+
+        for restricted in [false, true] {
+            for use_cheap in [true, false] {
+                let (mut runner, snapshot, local, cloud) = authorized_cloud_fallback();
+                let cheap = Arc::new(Recorder(Default::default(), Some("cheap-cloud")));
+                if use_cheap {
+                    runner.cheap_provider = Some(cheap.clone());
+                }
+                runner.context_budget_config = Some(crate::context::budget::ContextBudgetConfig {
+                    token_budget: 16_000,
+                    warning_threshold: 0.1,
+                    critical_threshold: 0.85,
+                    token_estimate_ratio: 3.5,
+                    fresh_tail_count: 1,
+                    summarizer_input_budget: 48_000,
+                    circuit_breaker_max: 2,
+                    max_splits: 3,
+                    fold_nudge_growth_tokens: 50_000,
+                });
+                let turns = (0..12)
+                    .flat_map(|i| {
+                        [
+                            FlowHistoryTurn::User(text(&format!("private history {i}"))),
+                            FlowHistoryTurn::Assistant(text(&"previous answer ".repeat(80))),
+                        ]
+                    })
+                    .collect();
+                let session = SessionKey::ephemeral("default").to_key_string();
+                let result = with_test_selectable_models(
+                    Some(snapshot),
+                    run_parent_with_envelope(
+                        &runner,
+                        &session,
+                        FlowInput::History {
+                            turns,
+                            prompt: "continue".into(),
+                        },
+                        CancellationToken::new(),
+                        crate::thinker::TurnEnvelope {
+                            local_only: restricted,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await;
+                // The local primary fails. Distinguish the summary from the turn itself.
+                assert_eq!(saw_summary(&cheap), use_cheap && !restricted);
+                assert_eq!(saw_summary(&local), restricted || !use_cheap);
+                assert_eq!(saw_summary(&cloud), !restricted && !use_cheap);
+                if restricted {
+                    assert!(cheap.0.lock().unwrap().is_empty());
+                    assert!(cloud.0.lock().unwrap().is_empty());
+                    assert!(result.is_err());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn local_only_text_run_request_blocks_authorized_cloud_fallback() {
         use crate::gateway::execution_engine::{helpers::history_to_flow_input, RunRequest};
         for restricted in [false, true] {

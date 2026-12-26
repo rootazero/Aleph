@@ -342,6 +342,7 @@ pub(crate) async fn switched_session(
         };
         events.extend([
             SessionEvent::SeedProvenance {
+                local_only: false,
                 turn_id,
                 source_run_id: Some(run.clone()),
                 handoff: Some(proof.clone()),
@@ -904,6 +905,108 @@ async fn handoff_revocation_inside_cheap_summarizer_stops_main_provider_retry() 
             .unwrap();
         assert!(prepared.is_none());
         assert_eq!(provider.call_count(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn local_only_handoff_summary_skips_cheap_and_blocks_authorized_cloud_fallback() {
+    use crate::providers::{
+        failover::FailoverNode,
+        session_model_handle::{with_test_selectable_models, SelectableModelsSnapshot},
+        FailoverConfig, FailoverHealth, FailoverProvider, MockError, MockProvider, StaticDefault,
+    };
+
+    const LOCAL: &str = "codex-mini-latest";
+    const CLOUD: &str = "claude-sonnet-5.5";
+    let _home = IsolatedAlephHome::new();
+    let (f, turn, service, fabric) = switched_session(12).await;
+    let mut cfg = crate::Config::default();
+    let mut relay = crate::ProviderConfig::test_config(LOCAL);
+    relay.base_url = Some("http://127.0.0.1:1234/v1".into());
+    cfg.providers.insert("relay".into(), relay);
+    cfg.providers
+        .insert("cloud".into(), crate::ProviderConfig::test_config(CLOUD));
+    let names = std::collections::BTreeSet::from(["relay".into(), "cloud".into()]);
+    let project = |cfg: &crate::Config| {
+        SelectableModelsSnapshot::from_config(cfg, names.clone(), &names, |_| true)
+    };
+    let grant = project(&cfg)
+        .mount_grant(&aleph_protocol::providers::ModelTarget {
+            provider: "cloud".into(),
+            model: CLOUD.into(),
+        })
+        .unwrap();
+    cfg.fallback_provider = Some(toml::from_str("selection = 'automatic'").unwrap());
+    cfg.fallback_provider
+        .as_mut()
+        .unwrap()
+        .automatic_grants
+        .push(grant);
+
+    AdmittedTurn::scope(Some(turn), "live".into(), async {
+        // Exercise both cloud routes without restrictions before blocking them together.
+        for (local_only, use_cheap) in [(false, true), (false, false), (true, true)] {
+            let mut history = RequestHistory::load(&service, Some(&fabric), &f.key)
+                .await
+                .unwrap();
+            let (mut messages, tail) = history.render();
+            let local = MockProvider::new("")
+                .with_name("relay")
+                .with_error(MockError::Provider("HTTP 429 too many requests".into()));
+            let cheap = Arc::new(CapturingProvider::new("<summary>cheap</summary>"));
+            let cloud = Arc::new(CapturingProvider::new("<summary>cloud</summary>"));
+            let health = FailoverHealth::default();
+            let main = FailoverProvider::new(
+                Arc::new(StaticDefault::new(Arc::new(local))),
+                vec![FailoverNode {
+                    name: "cloud".into(),
+                    models: vec![CLOUD.into()],
+                    provider: cloud.clone(),
+                }],
+                [("relay".into(), vec![LOCAL.into()])].into(),
+                health.clone(),
+                FailoverConfig {
+                    max_retries: 0,
+                    ..Default::default()
+                },
+            )
+            .with_published_policy();
+            let mut compactor = ContextCompactor::new(Arc::new(main), CompactorConfig::default());
+            if use_cheap {
+                compactor = compactor.with_cheap_provider(Some(cheap.clone()));
+            }
+            let compactor = compactor.with_local_only(local_only);
+            let result = with_test_selectable_models(
+                Some(project(&cfg)),
+                history.preflight(
+                    &service,
+                    &f.key,
+                    &mut messages,
+                    tail,
+                    Some(&Mutex::new(small_budget())),
+                    "system",
+                    0,
+                    Some(&compactor),
+                    &CancellationToken::new(),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result, Preflight::Ready(_)));
+            let local_failed = health
+                .snapshot()
+                .await
+                .iter()
+                .any(|entry| entry.provider == "relay" && entry.failure_count == 1);
+            assert_eq!(local_failed, local_only || !use_cheap);
+            assert_eq!(cheap.call_count(), usize::from(!local_only && use_cheap));
+            assert_eq!(cloud.call_count(), usize::from(!local_only && !use_cheap));
+            if !local_only {
+                let summary = if use_cheap { &cheap } else { &cloud };
+                assert!(summary.prompt().contains("answer 0 detail"));
+            }
+        }
     })
     .await;
 }

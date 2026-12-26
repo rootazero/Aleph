@@ -12,6 +12,7 @@ use crate::session::service::{SessionId, SessionService};
 #[derive(Clone)]
 struct SeedOrigin {
     turn_id: uuid::Uuid,
+    local_only: bool,
     telecom_provenance: PersistedTelecomMarker,
     source_run_id: Option<String>,
     handoff: Option<RunHandoff>,
@@ -52,7 +53,7 @@ pub(super) async fn seed_session(
     session_id: &SessionId,
     input: FlowInput,
     origin: PersistedTelecomMarker,
-    source: Option<(&str, bool)>,
+    source: Option<(&str, &crate::thinker::TurnEnvelope)>,
 ) -> Result<SeededTurn, FlowError> {
     let source_run_id = source.map(|(run, _)| run);
     let admitted = source_run_id.and_then(|run| AdmittedTurn::capture(run, session_id));
@@ -101,7 +102,7 @@ pub(super) async fn seed_session(
     };
     if let Some(proof) = handoff.as_mut().filter(|_| has_seed) {
         proof.seed_turn_id = Some(turn_id);
-        if matches!(source, Some((_, true)))
+        if source.is_some_and(|(_, envelope)| envelope.human_turn)
             && (matches!(&input, FlowInput::History { .. })
                 || matches!(&input, FlowInput::Multimodal(messages) if messages.len() == 1))
         {
@@ -110,6 +111,7 @@ pub(super) async fn seed_session(
     }
     let origin = SeedOrigin {
         turn_id,
+        local_only: source.is_some_and(|(_, envelope)| envelope.local_only),
         telecom_provenance: origin,
         source_run_id: source_run_id.filter(|_| keep_receipt).map(str::to_owned),
         handoff: handoff.clone(),
@@ -156,6 +158,7 @@ async fn emit_seed_provenance(
             session_id,
             SessionEvent::SeedProvenance {
                 turn_id: origin.turn_id,
+                local_only: origin.local_only,
                 handoff: origin.handoff,
                 source_run_id: origin.source_run_id,
                 loop_wakeup: crate::looping::wakeups::current_origin()
@@ -431,6 +434,33 @@ mod tests {
         async fn detach(&self, _id: &SessionId) -> Result<(), SessionError> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn local_only_prompt_persists_seed_restriction_without_a_handoff() {
+        let service = UnreadableLog {
+            emitted: Mutex::new(Vec::new()),
+        };
+        let sid = SessionKey::ephemeral("local-only-seed");
+        let envelope = crate::thinker::TurnEnvelope {
+            local_only: true,
+            ..Default::default()
+        };
+        seed_session(
+            &service,
+            &sid,
+            FlowInput::Prompt("hello".into()),
+            PersistedTelecomMarker::Ordinary,
+            Some(("run", &envelope)),
+        )
+        .await
+        .unwrap();
+        let emitted = service.emitted.lock().unwrap();
+        assert!(matches!(
+            emitted.as_slice(),
+            [SessionEvent::SeedProvenance { local_only: true, turn_id, .. },
+             SessionEvent::UserMessage { turn_id: user_turn, .. }] if turn_id == user_turn
+        ));
     }
 
     /// A failed log read must NOT be read as "the log is empty". The old

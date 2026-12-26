@@ -853,6 +853,7 @@ mod tests {
     /// "defaulted".
     fn parent_envelope() -> RunEnvelopeSnapshot {
         RunEnvelopeSnapshot {
+            local_only: true,
             exec_tier: Some("ask".to_string()),
             model: Some("m-parent".to_string()),
             allowed_tools: Some(vec!["grep".to_string()]),

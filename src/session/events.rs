@@ -438,7 +438,7 @@ pub struct RunHandoff {
 /// replayed the unvalidated hint would re-derive a route the crashed run never
 /// took.
 ///
-/// The last two fields are per-run **facts**, not knobs: they have no
+/// `local_only`, `allowed_tools` and `btw` are per-run **facts**. They have no
 /// `custom` twin and no session / global rung, so a resume replays them from
 /// this snapshot or not at all, and their absence is the normal case rather
 /// than a loss.
@@ -447,6 +447,9 @@ pub struct RunHandoff {
 /// which `ResumeReport::unsnapshotted` counts rather than papers over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunEnvelopeSnapshot {
+    /// Effective model routing restriction for this run, including attachment policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<RunHandoff>,
     /// `ExecTier::id()` — the tier the run was executing under. On resume this
@@ -509,9 +512,8 @@ impl RunEnvelopeSnapshot {
     /// Both writers — the harness bridge (`runner_impl::run_envelope_snapshot`)
     /// and the slash-command fast path (`slash_command::slash_gate_reason`) —
     /// go through this, so the `id()` vocabulary the resume parses back has a
-    /// single derivation. The model pair and the two per-run facts are left
-    /// `None` for the caller: which of them a writer can name differs per
-    /// path, and that difference is the caller's to state.
+    /// single derivation. The model pair and per-run facts are left at their
+    /// defaults for each writer to fill in.
     #[must_use]
     pub fn from_knobs(
         exec_tier: Option<crate::config::types::policies::ExecTier>,
@@ -536,7 +538,8 @@ impl RunEnvelopeSnapshot {
     /// one means the capture happened and the gateway had resolved nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.handoff.is_none()
+        !self.local_only
+            && self.handoff.is_none()
             && self.exec_tier.is_none()
             && self.session_mode.is_none()
             && self.mode_route_reason.is_none()
@@ -641,6 +644,9 @@ pub enum SessionEvent {
     /// secret. `telecom_provenance` defaults to `Legacy` (= unproven, refuse)
     /// so a record that lost the field can never restore as ordinary.
     SeedProvenance {
+        /// Same restriction as the run snapshot if the process dies before RunStarted.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        local_only: bool,
         /// `turn_id` of the seed `UserMessage` this marker vouches for.
         turn_id: TurnId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1203,6 +1209,7 @@ pub(crate) mod fixtures {
             (
                 "SeedProvenance",
                 SessionEvent::SeedProvenance {
+                    local_only: false,
                     handoff: None,
                     turn_id: t,
                     source_run_id: None,
@@ -1568,6 +1575,7 @@ mod tests {
         use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker as M;
         let t = uuid::Uuid::new_v4();
         let ev = SessionEvent::SeedProvenance {
+            local_only: true,
             handoff: None,
             turn_id: t,
             source_run_id: Some("attachment-run".into()),
@@ -1579,6 +1587,7 @@ mod tests {
         assert!(json.contains("\"type\":\"seed_provenance\""));
         match serde_json::from_str::<SessionEvent>(&json).unwrap() {
             SessionEvent::SeedProvenance {
+                local_only: true,
                 turn_id,
                 telecom_provenance,
                 source_run_id,
@@ -1594,6 +1603,7 @@ mod tests {
         let bare = format!("{{\"type\":\"seed_provenance\",\"turn_id\":\"{t}\",\"at\":7}}");
         match serde_json::from_str::<SessionEvent>(&bare).unwrap() {
             SessionEvent::SeedProvenance {
+                local_only: false,
                 telecom_provenance,
                 source_run_id,
                 ..
@@ -1604,6 +1614,7 @@ mod tests {
             other => panic!("expected SeedProvenance, got {other:?}"),
         }
         let legacy = SessionEvent::SeedProvenance {
+            local_only: false,
             handoff: None,
             turn_id: t,
             source_run_id: None,
@@ -1929,6 +1940,7 @@ mod tests {
             at: 1_700_000_000_000,
             project_root: Some("/p".into()),
             envelope: Some(RunEnvelopeSnapshot {
+                local_only: true,
                 handoff: None,
                 exec_tier: Some("full".into()),
                 session_mode: Some("code".into()),
@@ -1950,6 +1962,7 @@ mod tests {
         match back {
             SessionEvent::RunStarted { envelope, .. } => {
                 let env = envelope.expect("envelope survives the round trip");
+                assert!(env.local_only);
                 assert_eq!(env.exec_tier.as_deref(), Some("full"));
                 assert_eq!(env.session_mode.as_deref(), Some("code"));
                 assert_eq!(env.mode_route_reason.as_deref(), Some("model"));
@@ -1970,8 +1983,7 @@ mod tests {
         }
     }
 
-    /// The two per-run FACTS (a plugin command's tool restriction, `/btw`
-    /// stamp) are additive on the
+    /// The optional tool restriction and `/btw` stamp are additive on the
     /// wire: a marker written before they existed decodes to `None` for both,
     /// `None` is never serialised, and an EMPTY scope is still a declaration
     /// (`[]` on the wire, `is_empty() == false`) — the `slash_skill_scope`
@@ -1986,10 +1998,13 @@ mod tests {
         else {
             panic!("a run_started with an envelope object decodes to Some");
         };
+        assert!(!env.local_only);
         assert_eq!((env.allowed_tools.as_ref(), env.btw.as_ref()), (None, None));
         let json = serde_json::to_string(&env).unwrap();
         assert!(
-            !json.contains("allowed_tools") && !json.contains("btw"),
+            !json.contains("local_only")
+                && !json.contains("allowed_tools")
+                && !json.contains("btw"),
             "{json}"
         );
         let scoped = RunEnvelopeSnapshot {
@@ -2042,6 +2057,7 @@ mod tests {
     fn the_envelope_carries_exactly_the_published_knob_keys() {
         use crate::gateway::resume_coordinator::RUN_ENVELOPE_FACT_KEYS;
         let all = RunEnvelopeSnapshot {
+            local_only: true,
             handoff: Some(RunHandoff {
                 input: HandoffInput::Human,
                 agent_id: "second".into(),
@@ -2081,7 +2097,7 @@ mod tests {
     /// One derivation for the knob half: both writers — the harness bridge
     /// and the slash-command fast path — spell the `id()` vocabulary through
     /// this, so the resume parses one spelling. Everything that is not a knob
-    /// (the model pair, the two per-run facts) is left for the caller.
+    /// (the model pair and per-run facts) is left for the caller.
     #[test]
     fn from_knobs_spells_each_knob_by_its_id_and_leaves_the_rest_unset() {
         use crate::agents::thinking::ThinkLevel;
@@ -2117,6 +2133,7 @@ mod tests {
     #[test]
     fn every_envelope_field_is_defaultable() {
         let e: RunEnvelopeSnapshot = serde_json::from_str("{}").unwrap();
+        assert!(!e.local_only);
         assert!(e.is_empty());
         let legacy: RunEnvelopeSnapshot =
             serde_json::from_str(r#"{"session_mode":"work"}"#).unwrap();

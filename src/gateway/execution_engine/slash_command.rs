@@ -1135,6 +1135,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
         let envelope = crate::session::events::RunEnvelopeSnapshot {
+            local_only: request.turn_envelope().local_only,
             // The `/btw` stamp, copied verbatim as `run_loop` does for a full
             // turn. On the shipped catalog this is always `None`: the channel
             // router claims `/btw` ahead of the parser, and no shipped command

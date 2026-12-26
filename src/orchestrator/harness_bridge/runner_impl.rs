@@ -267,12 +267,13 @@ impl HarnessRunner for AgentHarnessRunner {
         if cancel.is_cancelled() {
             return Err(FlowError::Cancelled);
         }
+        envelope.local_only = local_only;
         let seeded_turn = session_seed::seed_session(
             self.session_service.as_ref(),
             &session_id,
             input,
             telecom_provenance.clone(),
-            Some((&run_id, envelope.human_turn)),
+            Some((&run_id, &envelope)),
         )
         .await?;
         if let (Some(media), Some(turn)) = (&pending_media, seeded_turn.framed_turn_id) {
@@ -320,8 +321,6 @@ impl HarnessRunner for AgentHarnessRunner {
                 spec.agent.clone(),
             ),
         );
-        // Non-turn calls use the same metered provider as the user's turn.
-        let side_channel_llm = llm.clone();
         // Keep the chain identity for transient error classification.
         let provider_name = llm.name().to_string();
         envelope.serving_model = Some(gauge_model.clone());
@@ -455,9 +454,8 @@ impl HarnessRunner for AgentHarnessRunner {
         // H2: build a per-run context budget + compactor when `[context_budget]`
         // is enabled. The budget is fresh per run — its circuit-breaker and
         // split counters must not leak across concurrent
-        // sessions. The compactor reuses this run's SIDE-CHANNEL provider for
-        // summarization (deterministic-truncation fallback on provider error) —
-        // `side_channel_llm`, not `llm`: see its construction above.
+        // sessions. Share the metered route selected for this run with the
+        // compactor before applying turn-specific reasoning settings.
         let (context_budget, context_compactor, context_fabric) = match self
             .context_budget_config
             .as_ref()
@@ -492,18 +490,15 @@ impl HarnessRunner for AgentHarnessRunner {
                 }
                 let budget = Arc::new(Mutex::new(budget_inner));
                 let mut compactor_inner = ContextCompactor::new(
-                    // NOT `llm`: summarization is a side channel, not the
-                    // user's turn. `with_cheap_provider` below still wins when
-                    // a cheap tier is configured; this fixes the common case
-                    // where it is not.
                     // rust-doctor-disable-next-line excessive-clone
-                    side_channel_llm.clone(),
+                    llm.clone(),
                     CompactorConfig {
                         fresh_tail: cfg.fresh_tail_count,
                         summarizer_input_budget: cfg.summarizer_input_budget,
                         ..CompactorConfig::default()
                     },
                 )
+                .with_local_only(local_only)
                 // rust-doctor-disable-next-line excessive-clone
                 .with_cancel(cancel.clone())
                 // Scope watchdog resets to this conversation — the same
@@ -526,11 +521,7 @@ impl HarnessRunner for AgentHarnessRunner {
                             compactor_inner.with_summary_reuse(backend, memory_partition.clone());
                     }
                 }
-                // Cheap-tier summarization (Reasonix parity).
-                // When the bridge was built with `with_cheap_provider(...)`
-                // — typically a flash-tier alias of the main provider —
-                // route the side-channel summarization call through it
-                // instead of the main LLM. None preserves legacy behavior.
+                // Unrestricted summaries can use the configured cheap tier.
                 //
                 // The cheap provider is built raw (`deps_builder::summary`),
                 // so without this wrap its spend emitted no `ProviderUsage`
@@ -538,9 +529,7 @@ impl HarnessRunner for AgentHarnessRunner {
                 // and team rollups (the `accept_summary` doc names the
                 // deployment class that hid). Meter it under
                 // `compactor:<agent>` so rollups can tell compression spend
-                // from turn spend. The compactor's MAIN provider
-                // (`side_channel_llm`) is already metered above — wrapping
-                // that one again would double-count every summarization call.
+                // from turn spend. The main provider is already metered above.
                 // rust-doctor-disable-next-line excessive-clone
                 if let Some(cheap) = self.cheap_provider.clone() {
                     let metered_cheap: Arc<dyn crate::providers::AiProvider> =
@@ -1471,8 +1460,8 @@ fn snapshot_model_pair(
 /// marker.
 ///
 /// Every field is read from a value the turn is ALREADY using — `envelope` is
-/// what the prompt renders (and, for the two per-run facts, what the run loop
-/// narrowed the tool surface with and what the tier ceiling read),
+/// what the prompt renders and carries the effective local-only restriction,
+/// tool scope and tier ceiling stamp,
 /// `think_level` is what wraps the provider, and `model` is the
 /// `(provider, model)` directive the run is bound to, captured after the
 /// unconfigured-provider filter rather than the hint it was asked for. Nothing
@@ -1491,6 +1480,7 @@ fn run_envelope_snapshot(
     seeded_turn_id: Option<crate::session::events::TurnId>,
 ) -> crate::session::events::RunEnvelopeSnapshot {
     crate::session::events::RunEnvelopeSnapshot {
+        local_only: envelope.local_only,
         model: model.map(|(_, m)| m.clone()),
         model_provider: model.and_then(|(p, _)| p.clone()),
         mode_route_reason: envelope.mode_route_reason.clone(),
@@ -1584,17 +1574,17 @@ mod run_envelope_snapshot_tests {
         assert_eq!(snap.model_provider.as_deref(), Some("openai"));
     }
 
-    /// The two per-run facts ride the same envelope the knobs do: the skill
-    /// scope the surface was narrowed with and the `/btw` stamp the tier
-    /// ceiling read, exactly as the turn carried them.
+    /// Routing, skill scope and the `/btw` stamp survive on the same envelope.
     #[test]
     fn the_marker_records_the_per_run_facts_the_turn_is_running_under() {
         let env = TurnEnvelope {
+            local_only: true,
             allowed_tools: Some(vec!["file_read".into()]),
             btw: Some("why?".into()),
             ..TurnEnvelope::default()
         };
         let snap = run_envelope_snapshot(&env, None, None, Some(uuid::Uuid::new_v4()));
+        assert!(snap.local_only);
         assert_eq!(snap.human_turn_id, None);
         assert_eq!(
             snap.allowed_tools.as_deref(),

@@ -93,6 +93,7 @@ impl FastPathJournal {
         let mut events = vec![turn];
         if let Some(proof) = &envelope.handoff {
             events.push(SessionEvent::SeedProvenance {
+                local_only: envelope.local_only,
                 turn_id: self.turn_id,
                 handoff: Some(proof.clone()),
                 source_run_id: Some(self.run_id.clone()),
