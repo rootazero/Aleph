@@ -9,7 +9,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from baseline_evidence import check, pr_arguments
+from baseline_evidence import MESSAGE, check, pr_arguments
 from baseline_fixture import answer, anthropic, request_role
 
 
@@ -23,11 +23,12 @@ def append(root, name, **row):
 
 
 class Ledger:
-    def __init__(self, root: Path, instance: str, phases: dict, *, respond=None):
+    def __init__(self, root: Path, instance: str, phases: dict, *, respond=None, message=MESSAGE):
         self.root = root
         self.instance = instance
         self.phases = dict(phases)
         self.respond = respond
+        self.message = message
         self.roles = dict.fromkeys(ROLES, 0)
         self.seen = set()
         self.connections = self.wire = self.parsed = self.ticks = 0
@@ -104,7 +105,7 @@ async def capture(reader, writer, ledger):
                 raw = await reader.readexactly(size)
                 body = json.loads(raw)
                 ledger.parsed += 1
-                role = request_role(body) if isinstance(body, dict) else 'unknown'
+                role = request_role(body, ledger.message) if isinstance(body, dict) else 'unknown'
                 fingerprint = hashlib.sha256(raw).hexdigest()
                 ledger.roles[role] += 1
                 ledger.roles['retry'] += int(fingerprint in ledger.seen)

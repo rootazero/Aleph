@@ -3,11 +3,14 @@ import json
 import sys
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 from baseline_evidence import ARGS, EXPECTED, MESSAGE
+from delegation import Runtime
 from delegation_evidence import load_logs, verify_delegation, verify_effects
-from delegation_scenarios import START, matrix, replay, verify_recovery, verify_steps
+from delegation_scenarios import START, matrix, replay, verify_processes, verify_recovery, verify_steps
 from delegation_fixture import Ledger, capture
 from drive import digest
 
@@ -262,27 +265,107 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(AssertionError, 'wrong live budget'):
             verify_steps(hour, logs)
 
-    async def test_live_candidate_invalidation_does_not_excuse_missing_send(self):
-        await self.scenario()
-        logs, _ = load_logs(self.root)
+    def test_live_candidate_invalidation_does_not_excuse_missing_send(self):
         cases = {case.name: case for case in matrix()}
-        hit = cases['ipc']
-        for tick, step in zip(logs['clock'], hit.steps):
-            tick.update(step.inputs(), now=START)
-        logs['phases'] = [dict(phase=p, expected=[]) for p in ('create', 'wait', 'hit')]
-        first, last = [r['view'] for r in logs['core']]
-        first['details']['attempts'].clear()
-        first['reason'] = None
-        last.update(phase='waiting', delivery='unused', reason='restarted')
-        last['details']['attempts'] = last['details']['attempts'][:1]
-        last['details']['terms'].update(reads_remaining=1, notifications_remaining=1)
-        with self.assertRaisesRegex(AssertionError, 'unexpected outcome'):
-            verify_steps(hit, logs)
-        logs['clock'][-1]['receive'] = False
+        case = cases['candidate']
+        first, restarted, sent = view(), view(), view(True)
+        first.update(reason=None)
+        first['details'].update(attempts=[], observation=None)
         first['details']['terms']['reads_remaining'] = 2
-        self.assertEqual(verify_steps(cases['candidate'], logs), (1, 0))
-        with self.assertRaisesRegex(AssertionError, 'inflight'):
-            verify_recovery('candidate', [], last, logs)
+        restarted.update(reason='restarted')
+        restarted['details'].update(next_read=START + 60_000, observation=dict(
+            head='h2', run='r2', observed_at=START, check=dict(status='failed', failed_step='unit-test')))
+        sent.update(reason=None)
+        sent['details']['observation'].update(head='h3', run='r3', observed_at=START + 60_000)
+        for record in (first, restarted, sent):
+            record['as_of'] = START + (60_000 if record is sent else 0)
+            record['details']['confirmed_at'] = START
+            record['details']['terms']['draft'] = dict(DRAFT, deadline=START + case.duration)
+            for action in record['details']['attempts']:
+                action['admitted_at'] = action['settled_at'] = START if action['attempt_id'] == 'read1' else START + 60_000
+        core = [dict(view=v, ns=at) for v, at in [(first, 3), (restarted, 15), (sent, 17)]]
+        clock = [dict(tick=i, ns=ns, now=START + step.offset, phase='hit' if step.hit else 'wait', **step.inputs())
+                 for i, (step, ns) in enumerate(zip(case.steps, (2, 4, 16)), 1)]
+        logs = dict(clock=clock, core=core, phases=[dict(phase=p, expected=[]) for p in ('create', 'wait', 'hit')])
+        self.assertEqual(verify_steps(case, logs), (2, 1))
+        with self.assertRaisesRegex(AssertionError, 'missing live step'):
+            verify_steps(case, dict(logs, core=core[:-1], clock=clock[:-1]))
+        missing_send = deepcopy(core[:2])
+        missing_send[0]['view']['details']['terms']['reads_remaining'] = 1
+        with self.assertRaisesRegex(AssertionError, 'unexpected outcome'):
+            verify_steps(cases['ipc'], dict(logs, clock=[clock[0], dict(clock[1], receive=True)], core=missing_send))
+
+        candidate = dict(restarted, phase='candidate', reason=None)
+        events = []
+
+        def event(ns, name, **data):
+            events.append(dict(ns=ns, event=name, instance=INSTANCE, **data))
+
+        event(-1, 'setup')
+        event(0, 'starting', boot=1)
+        event(1, 'boot', boot=1, pid=101)
+        event(5, 'BeforeSend', delegation_id='d')
+        event(6, 'inflight', view=candidate)
+        event(7, 'kill', boot=1, pid=101)
+        event(8, 'starting', boot=2)
+        event(9, 'boot', boot=2, pid=102)
+        event(10, 'recovered', view=restarted)
+        event(11, 'stop', boot=2, pid=102)
+        event(12, 'starting', boot=3)
+        event(13, 'boot', boot=3, pid=103)
+        event(14, 'recovered', view=restarted)
+        event(18, 'stop', boot=3, pid=103)
+        event(19, 'reaped')
+        self.assertEqual(verify_processes(case, events, INSTANCE), 3)
+        verify_recovery('candidate', events, sent, logs)
+        for ns, reason in [(5, 'expected one BeforeSend'), (7, 'expected one kill'),
+                           (9, 'missing or divergent recovery'), (10, 'missing or divergent recovery'),
+                           (14, 'missing or divergent recovery')]:
+            with self.subTest(remove=ns), self.assertRaisesRegex(AssertionError, reason):
+                verify_recovery('candidate', [e for e in events if e['ns'] != ns], sent, logs)
+        for ns, fields, reason in [
+            (5, dict(ns=7), 'wrong crash boundary'),
+            (6, dict(view=restarted), 'wrong interruption'),
+            (7, dict(ns=9), 'missing or divergent recovery'),
+            (10, dict(view=candidate), 'missing or divergent recovery'),
+            (14, dict(ns=16), 'missing or divergent recovery'),
+        ]:
+            with self.subTest(change=ns), self.assertRaisesRegex(AssertionError, reason):
+                broken = [dict(e, **fields) if e['ns'] == ns else e for e in events]
+                verify_recovery('candidate', broken, sent, logs)
+
+    async def test_live_start_failure_has_no_retry(self):
+        runtime = Runtime(None, None, None)
+        runtime.case = next(c for c in matrix() if c.name == 'ipc')
+        runtime.root = runtime.store = self.root
+        runtime.instance = INSTANCE
+        runtime.ledger = Ledger(self.root, INSTANCE, runtime.case.phases())
+        message = 'Error: "Aleph error: PR delegation service temporarily unavailable"'
+        for boot in range(1, 6):
+            (self.root / f'gateway-{boot}.log').write_text(message)
+        with patch('drive.gateway') as gateway:
+            gateway.return_value.__aenter__.side_effect = AssertionError('Gateway exited 1; unavailable')
+            with self.assertRaisesRegex(AssertionError, 'Gateway exited 1; unavailable'):
+                await runtime.start()
+            await runtime.stop()
+            gateway.assert_called_once()
+
+    def test_live_downtime_crosses_deadline(self):
+        case = next(c for c in matrix() if c.name == 'downtime')
+        wait, expired = case.steps
+        self.assertTrue(wait.read and wait.offset < case.duration)
+        self.assertTrue(expired.restart and expired.offset > case.duration)
+        self.assertFalse(expired.read or expired.receive)
+        self.assertEqual(expired.phase, 'expired')
+
+    def test_live_failed_start_is_rejected(self):
+        for case in matrix():
+            store = self.root / case.name / 'home/.aleph'
+            store.mkdir(parents=True)
+            (store / 'live.json').write_text('{}')
+            (store / 'events.jsonl').write_text('{"event":"startup-unavailable","boot":1}\n')
+        with self.assertRaisesRegex(AssertionError, 'failed Gateway startup'):
+            replay(self.root)
 
     async def test_live_expiry_and_revocation_are_not_generic_exceptions(self):
         await self.scenario()

@@ -22,7 +22,7 @@ from baseline import MESSAGE
 from baseline_evidence import ARGS, check
 from baseline_fixture import request_role
 from delegation_fixture import Ledger, append, capture
-from delegation_scenarios import PROBE, START, lines, matrix, run_scenario, replay
+from delegation_scenarios import GOAL_OBJECTIVE, GOAL_REQUEST, PROBE, START, lines, matrix, run_scenario, replay
 
 sys.path.insert(0, str(drive.HERE.parent / 'nsh_s2_shell'))
 from verify_loop_wakeups import Gateway, desktop_peer
@@ -142,6 +142,12 @@ class Runtime:
         self.terminals = {}
         self.boots = 0
         self.stack = None
+        self.id = None
+
+    def event(self, event, **data):
+        if self.id is not None:
+            data['delegation_id'] = self.id
+        append(self.store, 'events', event=event, instance=self.instance, **data)
 
     @asynccontextmanager
     async def setup(self, case, root):
@@ -165,11 +171,12 @@ class Runtime:
             if case.web:
                 with (self.store / 'config.toml').open('a') as stream:
                     stream.write('[gateway.tls]\nenabled = true\n')
-            self.ledger = Ledger(self.store, self.instance, case.phases(), respond=self.respond)
+            self.ledger = Ledger(self.store, self.instance, case.phases(), respond=self.respond,
+                                 message=GOAL_REQUEST if case.name == 'coexist' else MESSAGE)
             source, = json.loads((self.store / 'delegation.json').read_text())['sources']
-            append(self.store, 'events', event='setup', instance=self.instance, source=source,
-                   gateway='default' if case.name == 'default' else 'qa', manifest=case.name != 'no-manifest',
-                   channel='web_v1' if case.web else 'ipc')
+            self.event('setup', source=source,
+                       gateway='default' if case.name == 'default' else 'qa', manifest=case.name != 'no-manifest',
+                       channel='web_v1' if case.web else 'ipc')
             stack.push_async_callback(self.stop)
             await self.start()
             yield self.store
@@ -183,27 +190,18 @@ class Runtime:
                 self.instance in row[3].split('\0') for row in table.values())
 
         await drive.eventually(gone, 'surviving service or sink', timeout=5)
-        append(self.store, 'events', event='reaped', instance=self.instance)
+        self.event('reaped')
 
     async def start(self):
         self.stack = AsyncExitStack()
         gateway = self.default if self.case.name == 'default' else self.gateway
         self.manifest = None if self.case.name == 'no-manifest' else STORE / 'delegation.json'
-        for attempt in range(5):
-            self.boots += 1
-            log = f'gateway-{self.boots}.log'
-            before = self.effects()
-            try:
-                self.pid = await self.stack.enter_async_context(drive.gateway(
-                    self.root, gateway, self.port, log, sandbox_home=HOME,
-                    desktop=IPC.with_name(f'ipc-{self.boots}'), manifest=self.manifest))
-                break
-            except AssertionError as error:
-                if not (str(error).startswith('Gateway exited 1;') and attempt < 4 and before == self.effects()
-                        and (self.root / log).read_text().rstrip().endswith(
-                            'Error: "Aleph error: PR delegation service temporarily unavailable"')):
-                    raise
-                append(self.store, 'events', event='startup-unavailable', boot=self.boots, effects=before)
+        self.boots += 1
+        self.pid = None
+        self.event('starting', boot=self.boots)
+        self.pid = await self.stack.enter_async_context(drive.gateway(
+            self.root, gateway, self.port, f'gateway-{self.boots}.log', sandbox_home=HOME,
+            desktop=IPC.with_name(f'ipc-{self.boots}'), manifest=self.manifest))
         if self.case.web:
             cert = self.store / 'data/tls/cert.pem'
             await drive.eventually(lambda: cert.exists() and 'END CERTIFICATE' in cert.read_text(), 'TLS not ready')
@@ -217,11 +215,10 @@ class Runtime:
         await drive.start(self.owner, self.provider)
         await drive.eventually((self.root / f'home/run/ipc-{self.boots}').is_socket, 'desktop IPC not ready')
         self.peer = await self.stack.enter_async_context(self.connection())
-        append(self.store, 'events', event='boot', pid=self.pid, boot=self.boots)
+        self.event('boot', pid=self.pid, boot=self.boots)
 
-    def effects(self):
-        return [sum(r['method'] == 'tools/call' for r in lines(self.store, 'service')),
-                len(lines(self.store, 'sink')), self.ledger.wire]
+    def service_calls(self):
+        return sum(r['method'] == 'tools/call' for r in lines(self.store, 'service'))
 
     async def stop(self, crash=False):
         if self.stack:
@@ -234,7 +231,8 @@ class Runtime:
                 await drive.eventually(lambda: self.pid not in drive.process_table(), 'Gateway survived SIGKILL')
             await self.stack.aclose()
             self.stack = None
-            append(self.store, 'events', event='kill' if crash else 'stop', boot=self.boots)
+            if self.pid is not None:
+                self.event('kill' if crash else 'stop', boot=self.boots, pid=self.pid)
 
     @asynccontextmanager
     async def connection(self):
@@ -256,7 +254,9 @@ class Runtime:
 
     async def respond(self, body):
         if self.case.name == 'coexist' and self.ledger.phase == 'create':
-            check(request_role(body) == 'planner', 'unexpected loop traffic')
+            if request_role(body, GOAL_REQUEST) == 'decision' and self.ledger.roles['decision'] == 1:
+                return dict(type='tool_use', id='qa_goal', name='goal',
+                            input=dict(action='set', objective=GOAL_OBJECTIVE))
             return None
         check(self.ledger.phase == 'query', 'unexpected model traffic')
         if request_role(body) != 'decision':
@@ -271,26 +271,25 @@ class Runtime:
         text = json.dumps(result, ensure_ascii=False)
         check(self.id in text and 'completed' in text and 'delivered' in text and 'unit-test' not in text,
               'expected redacted status')
-        append(self.store, 'events', event='status', delegation_id=self.id)
+        self.event('status')
 
-    async def query(self):
-        sent = await self.peer('chat.send', dict(message=MESSAGE, session_key=self.session, stream=True))
+    async def chat(self, message):
+        sent = await self.peer('chat.send', dict(message=message, session_key=self.session, stream=True))
         async with asyncio.timeout(45):
             while sent['run_id'] not in self.terminals:
-                await self.manage('get', 'detail', delegation_id=self.id)
+                await self.manage('list', 'list')
                 await asyncio.sleep(.2)
         frame = self.terminals[sent['run_id']]
         result = frame['params']
         check(frame['method'] == 'stream.run_complete' and sent['session_key'] == self.session
               and result.get('session_key', self.session) == self.session, (frame['method'], list(result)))
-        append(self.store, 'events', event='query', session=self.session, run_id=sent['run_id'],
-               terminal=frame['method'], terminal_id=result['run_id'])
-        await drive.eventually(lambda: self.ledger.parsed >= len(self.case.phases()['query']), 'auxiliary query')
+        self.event('goal-request' if message == GOAL_REQUEST else 'query', session=self.session, run_id=sent['run_id'],
+                   terminal=frame['method'], terminal_id=result['run_id'])
 
     async def reject_impostors(self):
         local = await self.owner.result(PROBE, dict(action='list', version=1))
         check(local.get('reason') == 'forbidden', ('local owner', local))
-        append(self.store, 'events', event='local', reason=local['reason'])
+        self.event('local', reason=local['reason'])
         if self.case.web:
             principal = await self.owner.result('users.create', {'display_name': 'QA member', 'role': 'member'})
             user = principal['user']['user_id']
@@ -299,7 +298,7 @@ class Runtime:
                 check(not own['views'], 'other user saw the owner grant')
                 result = await self.manage('get', 'error', peer=member, delegation_id=self.id)
                 check(result['reason'] == 'forbidden', 'unexpected member authorization')
-                append(self.store, 'events', event='member', reason=result['reason'])
+                self.event('member', reason=result['reason'])
 
     async def contend(self):
         try:
@@ -309,7 +308,7 @@ class Runtime:
         except AssertionError:
             message = (self.root / 'contender.log').read_text()
             check(f'Another Aleph instance is already running (PID {self.pid})' in message, 'unrelated contender failure')
-            append(self.store, 'events', event='contender', holder=self.pid)
+            self.event('contender', holder=self.pid)
 
     async def manual(self, tool='checks__pr_checks'):
         client = await drive.Mcp(self.port).open()
@@ -331,7 +330,7 @@ class Runtime:
 def report(root):
     rows = replay(root)
     times = sorted(ms for row in rows for ms in row.get('timings_ms', []))
-    keys = ('create_http', 'wait_http', 'hit_http', 'query_http', 'startup_failures', 'business', 'protocol',
+    keys = ('create_http', 'wait_http', 'hit_http', 'query_http', 'boots', 'business', 'protocol',
             'other_business', 'other_protocol', 'manual', 'reads', 'sends', 'received', 'growth')
     totals = {key: sum(row.get(key, 0) for row in rows) for key in keys}
     totals.update(cases=len(rows), step_ms={f'p{p}': times[math.ceil(len(times) * p / 100) - 1] for p in (50, 95, 100)})

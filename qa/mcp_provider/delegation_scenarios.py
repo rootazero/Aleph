@@ -14,6 +14,8 @@ from delegation_fixture import append
 from drive import digest, eventually
 
 START = 1_000_000
+GOAL_REQUEST = '请设置长期目标，整理测试书单'
+GOAL_OBJECTIVE = GOAL_REQUEST + '（仅整理标题）'
 PENDING = dict(ARGS, head='h1', run='r1', status='pending', account='A')
 FAILED = dict(EXPECTED, account='A')
 PROBE = 'pr.delegation.manage'
@@ -55,7 +57,7 @@ class Case:
         if any(step.hit for step in self.steps):
             phases['hit'] = []
         if self.name == 'coexist':
-            phases['create'] = ['planner']
+            phases['create'] = ['planner', 'planner', 'planner', 'mode', 'title', 'decision', 'decision']
         if self.name == 'query':
             phases['query'] = ['planner', 'mode', 'title', 'decision', 'decision']
         return phases
@@ -77,6 +79,7 @@ def cases():
     yield Case('rerun', (Step(0, dict(FAILED, run='r1', failed_step='lint')), hit(119_999, restart=True)))
     for offset in (120_000, 120_001):
         yield Case(f'deadline-{offset}', (Step(offset, FAILED, 'expired', read=False),))
+    yield Case('downtime', (wait, Step(120_001, FAILED, 'expired', read=False, restart=True)))
     yield Case('rate', (Step(0, dict(status='rate_limited', retry_at=START + 150_000), failure='rate_limited'),
                         Step(149_999, PENDING, read=False, restart=True), hit(150_000)), 4, 240_000)
     yield Case('offline', (Step(0, PENDING, service='disconnect', failure='unavailable'),
@@ -89,7 +92,8 @@ def cases():
         yield Case(sink, (Step(0, FAILED, 'completed', delivery, receive=True, sink=sink, hit=True),))
     yield Case('read-claimed', (Step(0, PENDING, read=False, failure='restarted'),))
     yield Case('read-inflight', (Step(0, FAILED, service='delay', failure='restarted'),))
-    yield Case('candidate', (Step(0, FAILED, hit=True),))
+    yield Case('candidate', (Step(0, FAILED, hit=True),
+                             replace(hit(60_000), snapshot=dict(FAILED, head='h3', run='r3'))))
     yield Case('send-claimed', (Step(0, FAILED, 'completed', 'unknown', hit=True),))
     yield Case('receipt-lost', (Step(0, FAILED, 'completed', 'unknown', receive=True, sink='lost', hit=True),))
     yield Case('sent', (hit(),))
@@ -126,7 +130,7 @@ def expected_reason(case, step):
         if case.name in ('pause', 'rollback'):
             return 'paused'
         return step.failure or 'forbidden'
-    if case.name == 'candidate' and step.read:
+    if case.name == 'candidate' and step.read and not step.receive:
         return 'restarted'
     if case.name == 'rate' and not step.hit:
         return 'rate_limited'
@@ -175,7 +179,7 @@ async def denials(rt, draft):
     for params in [dict(action='list', version=2), dict(action='send', version=1),
                    dict(action='list', version=1, owner='u-owner')]:
         error = await rt.peer(PROBE, params, expected_error=-32602)
-        append(rt.store, 'events', event='invalid', params=params, code=error['code'])
+        rt.event('invalid', params=params, code=error['code'])
     expired = await preview(rt.peer, 'expired', draft)
     check(expired['expires_at'] == START, 'unexpected TTL')
     clock = rt.store / 'clock.next'
@@ -195,8 +199,8 @@ async def denials(rt, draft):
     ]:
         action = 'preview_create' if 'draft' in params else 'confirm_create'
         result = await rt.manage(action, 'error', operation_id=op, **params)
+        rt.event('denied', operation=op, reason=result['reason'])
         check(result['reason'] == reason, (op, result))
-        append(rt.store, 'events', event='denied', operation=op, reason=reason)
     check(not (await rt.manage('list', 'list'))['views'], 'denied operation created a grant')
 
 
@@ -204,6 +208,10 @@ async def create(case, runtime, store):
     await runtime.manage('list', 'list')
     session = (await runtime.peer('session.create', dict(independent_chat=True, idempotency_key='qa')))['session_key']
     runtime.session = session
+    if case.name == 'coexist':
+        await runtime.chat(GOAL_REQUEST)
+        await runtime.peer('chat.send', dict(session_key=session, message=f'/loop 30m QA {GOAL_REQUEST}'))
+        await record_existing(runtime)
     draft = dict(ARGS, session=session, source='checks', account='A', step='unit-test', destination='inbox',
                  deadline=START + case.duration, read_limit=case.limit)
     if case.name in ('ipc', 'web'):
@@ -214,7 +222,7 @@ async def create(case, runtime, store):
     async with runtime.connection() as other:
         error = await runtime.manage('confirm_create', 'error', peer=other, **confirm)
         check(error['reason'] == 'invalid_confirmation', 'unexpected cross-connection reply')
-        append(store, 'events', event='cross', reason=error['reason'])
+        runtime.event('cross', reason=error['reason'])
     (store / 'BeforeRead.hold').touch()
     created = await runtime.manage('confirm_create', 'detail', **confirm)
     runtime.id = created['view']['delegation_id']
@@ -222,7 +230,7 @@ async def create(case, runtime, store):
         await runtime.reject_impostors()
         retry = await runtime.manage('confirm_create', 'detail', **confirm)
         check(retry['view']['delegation_id'] == runtime.id, 'replay created a new grant')
-        append(store, 'events', event='idempotent', delegation_id=runtime.id)
+        runtime.event('idempotent')
     return created['view']
 
 
@@ -243,7 +251,7 @@ async def barrier(rt, name):
         while not path.exists() or not path.read_text():
             await asyncio.sleep(.01)
     check(path.read_text() == rt.id, 'wrong barrier owner')
-    append(rt.store, 'events', event=name, delegation_id=rt.id)
+    rt.event(name)
 
 
 async def settle(rt, step, count):
@@ -278,15 +286,15 @@ async def intervene(rt, name, boundary):
     if boundary:
         await barrier(rt, boundary)
     else:
-        await eventually(lambda: rt.effects()[0] == 1, 'missing in-flight read')
+        await eventually(lambda: rt.service_calls() == 1, 'missing in-flight read')
     before = await status(rt)
-    append(rt.store, 'events', event='inflight', view=before)
+    rt.event('inflight', view=before)
     if name in CRASH_CASES:
         await rt.stop(crash=True)
     else:
         action = 'pause' if name == 'pause' else 'revoke'
         result = await rt.manage(action, 'detail', operation_id=action, delegation_id=rt.id, control_version=1)
-        append(rt.store, 'events', event=action, view=result['view'])
+        rt.event(action, view=result['view'])
     if boundary:
         (rt.store / (boundary + '.hold')).unlink()
     if name in CRASH_CASES:
@@ -298,7 +306,7 @@ async def change(rt, name):
         for revision, agent in enumerate(('other', 'main')):
             result = await rt.peer('chat.switch_agent', dict(session_key=rt.session, agent_id=agent,
                                    expected_revision=revision, request_id=str(uuid4())))
-            append(rt.store, 'events', event='handoff', binding=result)
+            rt.event('handoff', binding=result)
         await rt.stop()
         return
     await rt.stop()
@@ -318,38 +326,44 @@ async def change(rt, name):
         config = rt.store / 'config.toml'
         config.write_text(config.read_text().replace('checks__pr_checks = "allow"', 'checks__pr_checks = "deny"'))
     path.write_text(json.dumps(manifest))
-    append(rt.store, 'events', event=name, manifest=manifest)
+    rt.event(name, manifest=manifest)
 
 
 async def resume(rt):
     params = dict(operation_id='resume', delegation_id=rt.id, control_version=2)
     preview = await rt.manage('preview_resume', 'preview', **params)
     resumed = await rt.manage('confirm_resume', 'detail', **params, handle=preview['handle'])
-    append(rt.store, 'events', event='resume', view=resumed['view'])
+    rt.event('resume', view=resumed['view'])
 
 
-async def coexist(rt):
-    await rt.peer('chat.send', dict(session_key=rt.session, message=f'/loop 30m QA unrelated task {MESSAGE}'))
+async def record_existing(rt):
     async with asyncio.timeout(6):
         while not (row := (await rt.peer('loop.wakeup.manage', dict(action='status', session=rt.session)))['row']):
             await asyncio.sleep(.25)
-    append(rt.store, 'events', event='loop', key=row['key'], count=row['iterations_used'])
+    goals = (await rt.peer('goal.list', {}))['goals']
+    path = rt.store / 'data/goals.db'
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
+        stored, = conn.execute('SELECT json FROM goals WHERE session_id = ?', (rt.session,)).fetchone()
+    rt.event('existing', key=row['key'], count=row['iterations_used'], goals=goals, stored=json.loads(stored))
+
+
+async def coexist(rt):
     second = dict(PENDING, account='B')
     append(rt.store / 'second', 'clock', tick=1, snapshot=second, service='reply')
     manual = await rt.manual('other__pr_checks')
     check(manual == second, 'wrong parallel account')
-    append(rt.store, 'events', event='other', result=manual)
+    rt.event('other', result=manual)
 
 
 async def exercise(case, rt, store, initial):
     name = case.name
     await barrier(rt, 'BeforeRead')
-    append(store, 'events', event='create', view=initial, size=database(store)['bytes'])
+    rt.event('create', view=initial, size=database(store)['bytes'])
     if name == 'dual':
         await rt.contend()
     if name == 'coexist':
         await coexist(rt)
-        await eventually(lambda: rt.ledger.roles['planner'] == 1, 'missing loop planner')
+        await eventually(lambda: rt.ledger.parsed >= len(case.phases()['create']), 'missing setup requests')
     await advance(rt.ledger)
     count = 0
     for i, step in enumerate(case.steps):
@@ -380,44 +394,44 @@ async def exercise(case, rt, store, initial):
         manual = []
         if step.manual:
             if name == 'query':
-                await eventually(lambda: rt.effects()[0] == 2, 'background read not dispatched')
-            append(store, 'events', event='manual', tick=i + 1, view=await status(rt))
+                await eventually(lambda: rt.service_calls() == 2, 'background read not dispatched')
+            rt.event('manual', tick=i + 1, view=await status(rt))
             manual.append(await rt.manual())
         view = await settle(rt, step, count)
         if name in CRASH_CASES and releasing:
             if name == 'sent':
-                append(store, 'events', event='inflight', view=view)
+                rt.event('inflight', view=view)
                 await rt.stop(crash=True)
                 await rt.start()
                 view = await status(rt)
-            append(store, 'events', event='recovered', view=view)
+            rt.event('recovered', view=view)
             await rt.stop()
             await rt.start()
             view = await status(rt)
-            append(store, 'events', event='recovered', view=view)
+            rt.event('recovered', view=view)
         rt.ledger.record(view, manual=manual)
     if name == 'query':
         await advance(rt.ledger)
-        await rt.query()
+        await rt.chat(MESSAGE)
+        await eventually(lambda: rt.ledger.parsed >= len(case.phases()['query']), 'missing query requests')
     if name == 'coexist':
-        row = (await rt.peer('loop.wakeup.manage', dict(action='status', session=rt.session)))['row']
-        append(store, 'events', event='loop', key=row['key'], count=row['iterations_used'])
+        await record_existing(rt)
         await rt.peer('loop.wakeup.manage', dict(action='stop', session=rt.session))
     if name == 'rollback':
         disabled = await rt.manage('preview_create', 'error', operation_id='disabled',
                                    draft=initial['details']['terms']['draft'])
         blocked = await rt.manage('preview_resume', 'error', operation_id='disabled-resume', delegation_id=rt.id,
                                   control_version=view['control_version'])
-        append(store, 'events', event='disabled', create=disabled['reason'], resume=blocked['reason'])
+        rt.event('disabled', create=disabled['reason'], resume=blocked['reason'])
         await rt.stop()
         path = store / 'delegation.json'
         manifest = json.loads(path.read_text())
         manifest['rollback'] = False
         path.write_text(json.dumps(manifest))
         await rt.start()
-        append(store, 'events', event='reenabled', view=await status(rt))
+        rt.event('reenabled', view=await status(rt))
     await rt.stop()
-    append(store, 'events', event='database', **database(store))
+    rt.event('database', **database(store))
 
 
 async def run_scenario(case, runtime, root: Path) -> dict:
@@ -426,7 +440,7 @@ async def run_scenario(case, runtime, root: Path) -> dict:
             result = await runtime.owner.call(PROBE, dict(version=1, action='list'))
             check(result.get('error', {}).get('code') == -32601, result)
             ipc = await runtime.peer(PROBE, dict(version=1, action='list'), expected_error=-32601)
-            append(store, 'events', event='closed', code=result['error']['code'], ipc=ipc['code'])
+            runtime.event('closed', code=result['error']['code'], ipc=ipc['code'])
             await advance(runtime.ledger)
         else:
             initial = await create(case, runtime, store)
@@ -467,15 +481,27 @@ def verify_recovery(name, events, final, logs):
         kill = one(events, 'kill')
         recovered = matching(events, 'recovered')
         boots = matching(events, 'boot')
+        restored = final
+        if name == 'candidate':
+            restored = logs['core'][1]['view']
+            check(restored['phase'] == 'waiting' and restored['delivery'] == 'unused'
+                  and restored['details']['next_read'] == START + 60_000
+                  and restored['details']['attempts'] == view['details']['attempts']
+                  and restored['details']['observation'] == view['details']['observation'],
+                  'candidate was not discarded')
         check(len(boots) == 3 and len(recovered) == 2 and
-              before['ns'] < kill['ns'] < boots[1]['ns'] < recovered[0]['ns'] < boots[2]['ns'] < recovered[1]['ns']
-              and all(same_record(r['view'], final) for r in recovered), 'missing or divergent recovery')
+              boots[0]['ns'] < before['ns'] < kill['ns'] < boots[1]['ns'] < recovered[0]['ns']
+              < boots[2]['ns'] < recovered[1]['ns']
+              and all(same_record(r['view'], restored) for r in recovered), 'missing or divergent recovery')
+        if name == 'candidate':
+            check(logs['clock'][1]['ns'] < before['ns'] and recovered[1]['ns'] < logs['core'][1]['ns']
+                  < logs['clock'][2]['ns'], 'missing or divergent recovery')
         if name in CRASHES:
             check(one(events, CRASHES[name])['ns'] < before['ns'], 'wrong crash boundary')
         if name == 'receipt-lost':
             check(logs['sink'][-1]['ns'] < before['ns'], 'no receipt before crash')
         if name.startswith('read-') or name == 'candidate':
-            check(final['reason'] == 'restarted', 'invalid crash disposition')
+            check(restored['reason'] == 'restarted', 'invalid crash disposition')
     else:
         action = 'pause' if name == 'pause' else 'revoke'
         stop = one(events, action)
@@ -506,9 +532,12 @@ def verify_controls(case, logs, events, initial, final):
     check(one(events, 'cross')['reason'] == 'invalid_confirmation'
           and one(events, 'BeforeRead')['delegation_id'] == key,
           'wrong connection or barrier')
+    confirmed = one(events, 'cross')['ns']
     for event in events:
-        check(event.get('delegation_id', key) == key and event.get('view', initial)['delegation_id'] == key,
-              'event for another delegation')
+        if event['ns'] > confirmed or 'delegation_id' in event:
+            check(event.get('delegation_id') == key, 'event for another delegation')
+        if 'view' in event:
+            check(event['view']['delegation_id'] == key, 'view for another delegation')
     for record in logs['core']:
         view = record['view']
         check(view['delegation_id'] == key, 'wrong live delegation')
@@ -556,13 +585,53 @@ def verify_controls(case, logs, events, initial, final):
             check(one(events, 'reenabled')['view']['phase'] == 'paused' and 'resume' not in final['available_actions'],
                   'rollback revived delegation')
     if name == 'dual':
-        check(one(events, 'contender')['holder'] == matching(events, 'boot')[0]['pid'], 'wrong contender')
+        contender = one(events, 'contender')
+        holder = matching(events, 'boot')[0]
+        check(contender['holder'] == holder['pid'] and holder['ns'] < contender['ns']
+              < matching(events, 'stop')[0]['ns'] < matching(events, 'starting')[1]['ns'], 'wrong contender')
     if name == 'coexist':
-        loops = matching(events, 'loop')
-        check(len(loops) == 2 and loops[0]['key'] == loops[1]['key'] and loops[0]['key']['session_id'] == session
-              and all(not loop['count'] for loop in loops), 'lost original loop')
+        existing = matching(events, 'existing')
+        request = one(events, 'goal-request')
+        check(len(existing) == 2 and request['session'] == session and request['run_id'] == request['terminal_id']
+              and request['terminal'] == 'stream.run_complete' and request['ns'] < existing[0]['ns']
+              < confirmed < one(events, 'other')['ns'] < logs['clock'][0]['ns']
+              < logs['core'][-1]['ns'] < existing[1]['ns'], 'missing coexistence window')
+        before, after = existing
+        check(before['key'] == after['key'] and before['key']['session_id'] == session
+              and before['key']['instance_id'] and before['count'] == after['count'] == 0, 'lost original loop')
+        goal = before['stored']
+        check(goal['id'] and goal['session_id'] == session and goal['objective'] == GOAL_OBJECTIVE
+              and goal['status'] == 'active' and goal['scope_id'] == terms['scope']
+              and goal['owner_user_id'] == terms['owner'] and goal['continuations_used'] == 0
+              and goal['pursuit'] == {'mode': 'passive'} and same_record(goal, after['stored'])
+              and before['goals'] == after['goals'] == [{k: goal[k] for k in (
+                  'session_id', 'objective', 'status', 'scope_id', 'created_at_ms', 'updated_at_ms')}],
+              'lost unrelated goal')
+    if name == 'downtime':
+        check(logs['core'][0]['ns'] < matching(events, 'stop')[0]['ns'] < logs['clock'][1]['ns']
+              < matching(events, 'starting')[1]['ns'] < matching(events, 'boot')[1]['ns']
+              < logs['core'][1]['ns'], 'deadline crossed while running')
     if name in CRASH_CASES or name in ('pause', 'revoke-read', 'revoke-candidate'):
         return verify_recovery(name, events, final, logs)
+
+
+def verify_processes(case, events, instance):
+    check(not matching(events, 'startup-unavailable'), 'failed Gateway startup')
+    check(instance and all(row.get('instance') == instance for row in events), 'event for another instance')
+    check(events[0]['event'] == 'setup' and events[-1]['event'] == 'reaped' and len(matching(events, 'reaped')) == 1
+          and all(a['ns'] < b['ns'] for a, b in zip(events, events[1:])), 'invalid process chronology')
+    expected = 1 + sum(step.restart for step in case.steps) + int(case.name in CHANGES)
+    expected += 2 if case.name in CRASH_CASES else int(case.name == 'rollback')
+    process = [e for e in events if e['event'] in ('starting', 'boot', 'kill', 'stop')]
+    check(len(process) == 3 * expected, 'missing or unclosed Gateway')
+    for index in range(expected):
+        starting, start, end = process[3 * index:3 * index + 3]
+        exit_kind = 'kill' if index == 0 and case.name in CRASH_CASES else 'stop'
+        check(starting['event'] == 'starting' and start['event'] == 'boot' and end['event'] == exit_kind
+              and starting['boot'] == start['boot'] == end['boot'] == index + 1
+              and start['pid'] == end['pid'] > 0,
+              'wrong Gateway lifetime')
+    return expected
 
 
 def verify_case(case, store):
@@ -582,14 +651,7 @@ def verify_case(case, store):
     reads, sends = verify_steps(case, logs)
     summary = verify_model(logs['phases'], logs['model'])
     check(not summary['roles']['retry'], 'unexpected retry')
-    check(one(events, 'reaped')['instance'] == instance and all(a['ns'] < b['ns'] for a, b in zip(events, events[1:])),
-          'invalid process chronology')
-    boots = [row['boot'] for row in matching(events, 'boot')]
-    expected = 1 + sum(step.restart for step in case.steps) + int(case.name in CHANGES)
-    expected += 2 if case.name in CRASH_CASES else int(case.name == 'rollback')
-    check(len(boots) == expected and [row['boot'] for row in events if row['event'] in ('kill', 'stop')] == boots,
-          'missing or unclosed Gateway')
-    summary.update(case=case.name, evidence=str(store), startup_failures=len(matching(events, 'startup-unavailable')),
+    summary.update(case=case.name, evidence=str(store), boots=verify_processes(case, events, instance),
                    elapsed_ms=(logs['phases'][-1]['ns'] - logs['phases'][0]['start']) / 1e6)
     if case.name in CLOSED:
         closed = one(events, 'closed')
@@ -616,9 +678,14 @@ def verify_case(case, store):
     if case.name == 'coexist':
         other = lines(store / 'second', 'service')
         calls = [r for r in other if r['method'] not in PROTOCOL]
-        check(len(calls) == 1 and calls[0]['method'] == 'tools/call' and calls[0]['params']['arguments'] == ARGS
-              and json.loads(calls[0]['result']['content'][0]['text']) == one(events, 'other')['result']
-              == dict(PENDING, account='B'), 'second account attribution')
+        ticks = lines(store / 'second', 'clock')
+        direct = one(events, 'other')
+        check(len(calls) == len(ticks) == 1 and ticks[0]['service'] == 'reply'
+              and ticks[0]['tick'] == calls[0]['tick'] == 1 and calls[0]['method'] == 'tools/call'
+              and calls[0]['params'] == dict(name='pr_checks', arguments=ARGS)
+              and created['ns'] < ticks[0]['ns'] < calls[0]['ns'] < direct['ns']
+              and json.loads(calls[0]['result']['content'][0]['text']) == direct['result']
+              == ticks[0]['snapshot'] == dict(PENDING, account='B'), 'second account attribution')
         summary.update(other_business=1, other_protocol=len(other) - 1)
     return summary
 
@@ -626,6 +693,10 @@ def verify_case(case, store):
 def replay(root):
     cases = list(matrix())
     stores = {case.name: root / case.name / 'home/.aleph' for case in cases}
+    # Reject historical retries even when an older matrix lacks newer cases.
+    for store in stores.values():
+        if (store / 'events.jsonl').is_file():
+            check(not matching(lines(store, 'events'), 'startup-unavailable'), 'failed Gateway startup')
     check(len(stores) == len(cases) and all((store / 'live.json').is_file() for store in stores.values()),
           'missing or duplicate live case')
     results = [verify_case(case, stores[case.name]) for case in cases]
