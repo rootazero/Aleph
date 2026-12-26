@@ -1,0 +1,27 @@
+{
+  "legacy": [
+    ["interfaces/panel/modules/chat/Workbench.tsx"],
+    ["interfaces/panel/shell/WorkspacePane.tsx"],
+    ["interfaces/panel/src/workbench.rs"],
+    ["shared/ui_logic/src/panel/workbench.rs"],
+    ["interfaces/panel/modules/Chat.tsx", "const workbench = createWorkbench(", "const setFullscreen ="],
+    ["interfaces/panel/modules/Chat.tsx", "function revealCanvas(", "const onStream ="],
+    ["interfaces/panel/modules/Chat.tsx", "const recoverCatalogSend =", "const sendingCanvas ="],
+    ["interfaces/panel/modules/Chat.tsx", "const sendingCanvas =", "const sendingCanvas ="],
+    ["interfaces/panel/modules/Chat.tsx", "const reopen = sendingCanvas", "const reopen = sendingCanvas"],
+    ["interfaces/panel/modules/Chat.tsx", "if (reopen) workbench.openResource", "if (reopen) workbench.openResource"],
+    ["interfaces/panel/modules/Chat.tsx", "openWorkspaceFrom(\"activity\");", "case \"todo\":"],
+    ["interfaces/panel/modules/Chat.tsx", "const origin = workbench.scope();", "if (unchanged()) draft.set(\"\");"],
+    ["interfaces/panel/modules/Chat.tsx", "workbench.activate();", "const resyncingConversation ="],
+    ["interfaces/panel/modules/Chat.tsx", "const researchRun =", "cleanup(sdk.on(\"research.changed\""],
+    ["interfaces/panel/modules/Chat.tsx", "<Workbench sdk=", "<PanelBleed enabled="],
+    ["interfaces/panel/modules/Chat.tsx", "</PanelBleed>} render={{", "      }} />"],
+    ["interfaces/panel/modules/chat/CatalogView.tsx", "async function load()", "async function save()"],
+    ["interfaces/panel/modules/chat/SheetEditor.tsx", "    cleanup(sdk.on(\"workbench.changed\"", "    return <Scroll class="],
+    ["interfaces/panel/modules/chat/SheetEditor.tsx", "  cleanup(sdk.on(\"workbench.changed\"", "const labels = () => ({ unsaved:"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "const event = data as { session_key: string; kind: string };", "  return <View class=\"flex-1 min-h-0 gap-1 p-2\""],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "const event = data as { session_key: string; kind: string; id: string };", "cleanup(() => { save(); disposed = true; });"]
+  ],
+  "replacements": ["interfaces/panel/modules/chat/workspaceReads.ts", "interfaces/panel/modules/chat/WorkspacePicker.tsx"],
+  "new": [["interfaces/panel/modules/chat/workspaceReferences.ts"]]
+}

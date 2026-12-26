@@ -1,0 +1,996 @@
+"""Measure unmodified workspace clients against a pinned archive."""
+import argparse
+import json
+import os
+import platform
+import re
+import subprocess as sp
+import sys
+import tarfile
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from hashlib import sha256
+from math import ceil, isfinite
+from pathlib import Path
+
+import metrics
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+OLD = 'ad00fcba94'
+HOSTS = ('windows', 'macos', 'linux', 'remote', 'web', 'mobile')
+LOAD = {'cold': 10, 'warm': 100, 'update': 100, 'edit': 1, 'burst': 1, 'drag': 100, 'switch': 1}
+
+
+def matches_text(expected, observed):
+    return bool(expected) and (observed == expected if expected.isdigit() else expected in observed)
+
+
+def summarize_run(rows: list[dict], expected: int) -> dict:
+    times, seen, events = [], set(), []
+    wrong = missing = 0
+    identity = ('device', 'run', 'revision', 'scenario')
+    for row in rows:
+        seq = row.get('seq')
+        if (type(seq) is not int or not 1 <= seq <= expected or seq in seen
+                or any(row.get(k) != rows[0].get(k) for k in identity)):
+            wrong += 1
+            continue
+        seen.add(seq)
+        start, end = row.get('start_ms'), row.get('visible_ms')
+        if not all(type(v) in (float, int) and isfinite(v) for v in (start, end)):
+            missing += 1
+            continue
+        if (end <= start or row.get('correct') is not True or row.get('dropped')
+                or ('expected' in row and not matches_text(row['expected'], row.get('observed', '')))
+                or ('target' in row and (not all(type(row.get(k)) in (float, int) and isfinite(row[k])
+                                                  for k in ('position', 'target'))
+                                         or abs(row['position'] - row['target']) > 1))):
+            wrong += 1
+            continue
+        if row.get('scenario') == 'drag':
+            if not all(k in row for k in ('source', 'target', 'position')):
+                missing += 1
+                continue
+            events.append({'start': start * 1e6, 'source': row['source'], 'target': row['target'],
+                               'frames': row.get('frames', [(end * 1e6, row['position'])])})
+            frame_ms = metrics.measure(events[-1])['ms']
+            if frame_ms is None or abs(frame_ms - (end - start)) > .000001:
+                wrong += 1
+                continue
+        times.append(end - start)
+    times.sort()
+    missing += expected - len(seen)
+    passed = expected > 0 and not (wrong or missing)
+    if events:
+        drag = metrics.summarize(events, expected)
+        passed = passed and drag['pass']
+        wrong += drag['wrong']
+        missing += drag['incomplete'] + drag['dropped']
+    return {'p50_ms': times[ceil(len(times) / 2) - 1] if times else None,
+                'p95_ms': metrics.p95(times), 'wrong': wrong, 'missing': missing, 'passed': passed}
+
+
+def count_scope(root, scope):
+    selected = {'legacy': set(), 'new': set()}
+    files = {}
+    def matches(line, marker):
+        return (line if marker.startswith(' ') else line.lstrip()).startswith(marker)
+
+    for group, lines in selected.items():
+        entries = scope[group].copy()
+        if group == 'legacy':
+            entries.extend([name] for name in scope.get('replacements', []) if (root / name).exists())
+        for name, *bounds in entries:
+            path = root / name
+            if group == 'new' and not path.exists():
+                continue
+            if 'generated' in path.parts or '.test.' in name or 'tests' in path.parts:
+                continue
+            src = path.read_text(encoding='utf-8').splitlines()
+            begin, end = 0, len(src)
+            if bounds:
+                first, last = bounds
+                try:
+                    begin = next(i for i, s in enumerate(src) if matches(s, first))
+                    end = begin + 1 if first == last else next(
+                        i for i in range(begin + 1, len(src)) if matches(src[i], last))
+                except StopIteration:
+                    raise ValueError(f'范围符号缺失 {name} {bounds}') from None
+            for i, line in enumerate(src[:end]):
+                if path.suffix == '.rs' and line.strip() == '#[cfg(test)]':
+                    break
+                if i >= begin and line.strip() and not line.lstrip().startswith('//'):
+                    lines.add((name, i))
+    selected['new'] -= selected['legacy']
+    for name, _ in selected['legacy'] | selected['new']:
+        files[name] = files.get(name, 0) + 1
+    return {'files': files, 'legacy': len(selected['legacy']), 'new': len(selected['new']), 'total': sum(files.values())}
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+
+
+def read(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def resolve(ref):
+    return sp.check_output(['git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
+                           cwd=ROOT, text=True).strip()
+
+
+def archive(commit, out):
+    src, marker = out / 'source', out / 'archive.commit'
+    reuse = src.exists()
+    if reuse and marker.read_text(encoding='utf-8-sig').strip() != commit:
+        raise ValueError('归档提交不符')
+    with sp.Popen(['git', 'archive', '--format=tar', commit], cwd=ROOT, stdout=sp.PIPE) as child:
+        with tarfile.open(fileobj=child.stdout, mode='r|', bufsize=1024 * 1024) as tar:
+            for entry in tar:
+                if not reuse:
+                    tar.extract(entry, src, filter='data')
+                elif entry.isfile() and (src / entry.name).read_bytes() != tar.extractfile(entry).read():
+                    raise ValueError(f'归档文件不符 {entry.name}')
+        if child.wait():
+            raise ValueError('git archive 失败')
+    if not reuse:
+        marker.write_text(commit, encoding='ascii')
+    return src
+
+
+def compare(before: Path, after: Path, out: Path) -> int:
+    try:
+        a, b = [validated(folder) for folder in (before, after)]
+        if a['run'] == b['run'] or a['conditions'] != b['conditions']:
+            raise ValueError('运行重复或负载条件不一致')
+        results = {}
+        for scenario in LOAD:
+            results[scenario] = {}
+            for field in ('p50_ms', 'p95_ms'):
+                old, new = a['summary'][scenario][field], b['summary'][scenario][field]
+                ratio = old / new if new else None
+                results[scenario][field] = {'ratio': ratio, 'gap_100x': 100 - ratio if ratio else None}
+        delta = {key: b['scope'][key] - a['scope'][key] for key in ('legacy', 'new', 'total')}
+        delta['gap_half_lines'] = b['scope']['legacy'] - a['scope']['legacy'] / 2
+        report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
+                      'latency': results, 'lines': delta, 'passed': True,
+                      'workbench_get': [r.get('workbench_get') for r in (a, b)]}
+    except (ValueError, KeyError, OSError, TypeError) as exc:
+        report = {'passed': False, 'error': str(exc)}
+    save(out / 'comparison.json', report)
+    return int(not report['passed'])
+
+
+def validated(folder):
+    run = read(folder / 'run.json')
+    if not run.get('timing_passed', run['passed']) or run.get('errors') or not run['rows']:
+        raise ValueError('采样未完成')
+    conditions = run['conditions']
+    if (conditions['load'] != LOAD or conditions['build'] != 'release' or
+            not all(conditions.get(k) for k in ('window', 'stage', 'platform', 'device', 'host', 'scope', 'observer', 'connection'))):
+        raise ValueError('构建或负载不符')
+    from PIL import Image
+    shots = set()
+    if Path(run['run']).name != run['run'] or run['run'] in ('', '..'):
+        raise ValueError('无效运行号')
+    for row in run['rows']:
+        if (row['run'], row['revision'], row['device']) != (run['run'], run['revision'], conditions['device']):
+            raise ValueError('样本身份不一致')
+        shot = folder / row['shot']
+        if (row['scenario'] not in LOAD or shot.resolve().parent != (folder / run['run']).resolve()
+                or shot.resolve() in shots or digest(shot) != row['sha256']):
+            raise ValueError('截图索引无效')
+        shots.add(shot.resolve())
+        with Image.open(shot) as im:
+            x, y, w, h = row['bounds']
+            if not (0 <= x < x + w <= im.width and 0 <= y < y + h <= im.height):
+                raise ValueError('截图与元素位置不符')
+            im.verify()
+    run['summary'] = summaries(run)
+    if not all(s['passed'] for s in run['summary'].values()):
+        raise ValueError('样本错误或缺失')
+    return run
+
+
+def summaries(run):
+    return {name: summarize_run([r for r in run['rows'] if r['scenario'] == name], n)
+            for name, n in LOAD.items()}
+
+
+def digest(path):
+    result = sha256()
+    with path.open('rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            result.update(block)
+    return result.hexdigest()
+
+
+def capture(revision: str, host: str, stage: int, out: Path) -> int:
+    out = out.resolve()
+    conditions = {'device': platform.node(), 'platform': platform.platform(), 'host': host, 'stage': stage,
+                      'build': 'release', 'load': LOAD, 'observer': digest(Path(__file__)), 'scope': digest(HERE / 'host_scope.json')}
+    run = {'run': uuid.uuid4().hex, 'conditions': conditions, 'rows': [], 'errors': [], 'passed': False}
+    try:
+        run['revision'] = resolve(revision)
+        if host not in ('windows', 'web') or sys.platform != 'win32':
+            if host == 'remote':
+                run.update(client_version=None, server_version=None, link=None)
+            if host == 'mobile':
+                run.update(capabilities=None, fallback=None)
+                conditions.pop('load')
+            raise RuntimeError(f'{host} 缺少已验证的真实宿主和观测适配器')
+        fresh = not (out / 'source').exists()
+        source = archive(run['revision'], out)
+        scope = read(HERE / 'host_scope.json')
+        run['scope'] = count_scope(source, scope)
+        if run['revision'] == resolve(OLD):
+            counts = [run['scope']['files'][entry[0]] for entry in scope['legacy'][:4]]
+            if counts != [417, 168, 44, 530]:
+                raise ValueError(f'旧版行数不符 {counts}')
+        run['version'] = (source / 'VERSION').read_text().strip()
+        run['workbench_get'] = {'passed': False, 'reads': None, 'peak': None,
+                                    'reason': '未取得客户端逐方法计数，进程 I/O 独立报告'}
+        save(out / 'run.json', run)
+        windows(source, out, run, fresh)
+    except Exception as exc:  # noqa: BLE001 - Persist incomplete evidence for any host failure.
+        run['errors'].append(f'{type(exc).__name__} {exc}')
+    finally:
+        run['summary'] = summaries(run) if host != 'mobile' else {}
+        for name, stats in run['summary'].items():
+            stats['measurement'] = ('first_correct_frame' if name in ('cold', 'warm') else
+                                    'event_to_data' if name in ('update', 'burst') else 'direct_feedback')
+        run['timing_passed'] = not run['errors'] and bool(run['summary']) and all(s['passed'] for s in run['summary'].values())
+        run['passed'] = run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
+        save(out / 'run.json', run)
+    print(json.dumps({'passed': run['passed'], 'errors': run['errors'], 'summary': run['summary'],
+                          'workbench_get': run.get('workbench_get')}))
+    return int(not run['passed'])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    record = commands.add_parser('capture')
+    record.add_argument('--revision', required=True)
+    record.add_argument('--host', required=True, choices=HOSTS)
+    record.add_argument('--stage', required=True, type=int, choices=(1, 2, 3))
+    diff = commands.add_parser('compare')
+    for key in ('--before', '--after'):
+        diff.add_argument(key, required=True, type=Path)
+    for command in (record, diff):
+        command.add_argument('--out', type=Path, required=True)
+    args = vars(parser.parse_args())
+    return (capture if args.pop('command') == 'capture' else compare)(**args)
+
+
+def now():
+    return time.monotonic_ns() / 1e6
+
+
+async def recognize(image):
+    from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.storage.streams import DataWriter
+    writer = DataWriter()
+    writer.write_bytes(image.convert('RGBA').tobytes('raw', 'BGRA'))
+    bitmap = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, *image.size)
+    engine = OcrEngine.try_create_from_user_profile_languages()
+    if not engine:
+        raise RuntimeError('Windows OCR 不可用')
+    return ''.join((await engine.recognize_async(bitmap)).text.split())
+
+
+class Panel:
+    title_text = '会话文件'
+
+    def __init__(self, gateway, child, folder, run):
+        import ctypes
+
+        import win32gui
+        import win32process
+        from pywinauto import Desktop
+        self.gateway, self.child, self.folder, self.run = gateway, child, folder, run
+        self.gui, self.process = win32gui, win32process
+        deadline = now() + 35000
+        while child.poll() is None and now() < deadline:
+            handles = []
+            def owned(hwnd, _, handles=handles):
+                if (win32process.GetWindowThreadProcessId(hwnd)[1] == child.pid
+                        and win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd) == 'Aleph'):
+                    handles.append(hwnd)
+            win32gui.EnumWindows(owned, None)
+            if len(handles) == 1:
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError(f'没有唯一 Aleph 窗口，进程退出码 {child.poll()}')
+        self.pid = child.pid
+        self.hwnd = handles[0]
+        self.window = Desktop(backend='uia').window(handle=self.hwnd).wrapper_object()
+        self.check()
+        dpi = ctypes.windll.user32.GetDpiForWindow(ctypes.c_void_p(self.hwnd))
+        width, height = round(1260 * dpi / 96), round(800 * dpi / 96)
+        win32gui.SetWindowPos(self.hwnd, 0, 35, 35, width, height, 0x14)
+        self.check()
+        self.origin = win32gui.ClientToScreen(self.hwnd, (0, 0))
+        self.size = win32gui.GetClientRect(self.hwnd)[2:]
+        geometry = {'size': self.size, 'dpi': dpi}
+        if run['conditions'].setdefault('window', geometry) != geometry:
+            raise RuntimeError('窗口条件不一致')
+
+    def resources(self):
+        return counters(self.child._handle)
+
+    def check(self):
+        if (self.child.poll() is not None or self.gateway.poll() is not None
+                or self.process.GetWindowThreadProcessId(self.hwnd)[1] != self.child.pid
+                or self.gui.GetForegroundWindow() != self.hwnd or self.gui.IsIconic(self.hwnd)
+                or not self.gui.IsWindowVisible(self.hwnd)):
+            raise RuntimeError('隔离窗口丢焦或进程已退出，停止操作')
+        if hasattr(self, 'size') and (self.size != self.gui.GetClientRect(self.hwnd)[2:]
+                or self.origin != self.gui.ClientToScreen(self.hwnd, (0, 0))):
+            raise RuntimeError('隔离窗口位置改变')
+
+    def screen(self):
+        from PIL import ImageGrab
+        self.check()
+        image = ImageGrab.grab(window=self.hwnd)
+        self.check()
+        if image.size != self.size or all(lo == hi for lo, hi in image.getextrema()):
+            raise RuntimeError(f'窗口截图不可用 {image.size} 预期 {self.size}')
+        return image
+
+    def tree(self):
+        self.check()
+        rows = []
+        for node in self.window.descendants():
+            info = node.element_info
+            box = node.rectangle()
+            rows.append({'name': info.name, 'role': info.control_type, 'id': info.automation_id,
+                             'bounds': [box.left - self.origin[0], box.top - self.origin[1], box.width(), box.height()]})
+        self.check()
+        return rows
+
+    def locate(self, *names, timeout=12):
+        deadline = now() + timeout * 1000
+        while True:
+            rows = self.tree()
+            for item in rows:
+                x, y, w, h = item['bounds']
+                if ((item['name'] in names or item['id'] in names) and
+                        0 <= x < x + w <= self.size[0] and 0 <= y < y + h <= self.size[1]):
+                    return item['bounds']
+            if now() >= deadline:
+                save(self.folder / 'unmatched.json', rows)
+                self.screen().save(self.folder / 'unmatched.png')
+                raise RuntimeError(f'未找到可见控件 {names}')
+            time.sleep(.05)
+
+    def mouse(self, message, x, y, pressed=False):
+        self.check()
+        if not (0 <= x < self.size[0] and 0 <= y < self.size[1]):
+            raise RuntimeError('输入坐标越界')
+        self.gui.PostMessage(self.hwnd, message, int(pressed), (y << 16) | x)
+
+    def click(self, rect):
+        x, y, w, h = rect
+        x, y = x + w // 2, y + h // 2
+        start = now()
+        self.mouse(0x200, x, y)
+        self.mouse(0x201, x, y, True)
+        self.mouse(0x202, x, y)
+        return start
+
+    def record(self, scenario, seq, start, end, rect, image, **fields):
+        path = self.folder / f'{scenario}-{seq}.png'
+        image.save(path, compress_level=1)
+        row = dict(run=self.run['run'], revision=self.run['revision'], device=self.run['conditions']['device'],
+                   pid=self.pid, scenario=scenario, seq=seq, start_ms=start, visible_ms=end,
+                   bounds=rect, shot=str(path.relative_to(self.folder.parent)), sha256=digest(path),
+                   correct=True, **fields)
+        self.run['rows'].append(row)
+        with (self.folder / 'samples.jsonl').open('a', encoding='utf-8') as log:
+            print(json.dumps(row, ensure_ascii=False), file=log)
+
+    def visible(self, scenario, seq, start, rect, expected, **fields):
+        import asyncio
+        x, y, w, h = rect
+        deadline = now() + 12000
+        while True:
+            image = self.screen()
+            stamp = now()
+            crop = image.crop((x, y, x + w, y + h))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                text = pool.submit(asyncio.run, recognize(crop)).result()
+            if matches_text(expected, text):
+                self.record(scenario, seq, start, stamp, rect, image, expected=expected, observed=text, **fields)
+                return
+            if now() > deadline:
+                image.save(self.folder / f'{scenario}-failed.png')
+                raise RuntimeError(f'{scenario} 未显示 {expected}，识别为 {text}')
+            time.sleep(.01)
+
+    def expand(self, scenario, seq):
+        if scenario == 'cold':
+            self.click(self.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本'))
+        opener = self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
+        start = self.click(opener)
+        if not hasattr(self, 'title'):
+            self.locate('关闭会话文件', 'Close conversation files')
+            x, y, w, h = self.locate('panel-workspace-pane', '会话文件', 'Conversation files')
+            self.title = [x, y, w, min(h, 145)]
+        self.visible(scenario, seq, start, self.title, self.title_text, input_bounds=opener)
+
+    def collapse(self):
+        self.click(self.locate('关闭会话文件', 'Close conversation files'))
+        self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
+        if any(r['id'] == 'panel-workspace-pane' for r in self.tree()):
+            raise RuntimeError('收起后仍有工作区')
+
+    def drags(self):
+        x, y, width, height = self.locate('调整工作区宽度', 'Resize workspace')
+        source, middle = x + width // 2, y + height // 2
+        step = round(48 * self.run['conditions']['window']['dpi'] / 96)
+        for seq in range(1, LOAD['drag'] + 1):
+            target = source + (-step if seq % 2 else step)
+            self.drag(seq, source, target, middle, x + width // 2)
+            source = target
+
+    def drag(self, seq, source, target, middle, origin):
+        from PIL import ImageChops
+        from screen_probe import capture_drag
+        # Match the title glyphs at the two split positions, not the cursor.
+        left, top, _, h = self.title
+        left += source - origin + 8
+        rect = (left, top, left + 220, top + h)
+        template = self.screen().crop(rect)
+        if template.convert('L').getextrema()[1] - template.convert('L').getextrema()[0] < 50:
+            raise RuntimeError('标题没有可追踪标记')
+        hit = []
+
+        def screen():
+            image = self.screen()
+            for pos in (source, target):
+                delta = pos - source
+                region = image.crop((left + delta, top, left + 220 + delta, top + h))
+                if not ImageChops.difference(template, region).getbbox():
+                    if pos == target and not hit:
+                        hit.append(image)
+                    return pos
+            return -1
+
+        def release():
+            time.sleep(.01)
+            self.mouse(0x200, target, middle, True)
+            time.sleep(.018)
+            self.mouse(0x202, target, middle)
+            return time.monotonic_ns()
+
+        self.mouse(0x200, source, middle)
+        event = capture_drag(screen, lambda: self.mouse(0x201, source, middle, True), release, source, target)
+        stamp = next((t for t, pos in event['frames'] if t > event['start'] and pos == target), None)
+        if not stamp or not hit:
+            save(self.folder / 'drag-failed.json', event)
+            raise RuntimeError('拖拽未到目标位置')
+        self.record('drag', seq, event['start'] / 1e6, stamp / 1e6,
+                    [left + target - source, top, 220, h], hit[0], position=target, **event)
+
+    def enter_value(self):
+        for char in '8888':
+            self.check()
+            self.gui.PostMessage(self.hwnd, 0x102, ord(char), 0)
+        self.check()
+        self.gui.PostMessage(self.hwnd, 0x100, 13, 0)
+        self.check()
+        self.gui.PostMessage(self.hwnd, 0x101, 13, 0)
+
+    def sheet(self, rpc, key, instance):
+        from workbench_dual import sheet_edit
+        self.click(self.locate('表格', 'Sheets'))
+        self.click(self.locate(key['id']))
+        cell = self.locate('A 1')
+        self.click(cell)
+        start = now()
+        self.enter_value()
+        self.visible('edit', 1, start, cell, '8888')
+
+        def verify(revision, text):
+            current = rpc('workbench.get', {'key': key, 'presentation': 'editor'})
+            doc = current['document']
+            if (doc['key'] != key or doc['revision'] != str(revision)
+                    or doc['body']['cells']['r']['c'] != text):
+                raise RuntimeError('Core 修订或内容与上屏数据不符')
+            self.run['final_document'] = doc
+
+        revision = 2
+        time.sleep(.5)
+        verify(revision, '8888')
+        for scenario, count, batch in [('update', LOAD['update'], 1), ('burst', 1, 100)]:
+            if isinstance(self, WebPanel):
+                self.traffic.peak = len(self.traffic.pending)
+            self.run[scenario + '_start'] = self.resources()
+            for seq in range(1, count + 1):
+                start = now()
+                offset = len(self.events)
+                for _ in range(batch):
+                    self.check()
+                    text = str(3200 + revision)
+                    receipt = rpc('workbench.apply', {'edit': sheet_edit(key, revision, text), 'session_instance': instance})
+                    revision += 1
+                    if receipt['revision'] != str(revision):
+                        raise RuntimeError('更新修订错误')
+                expected = {'session_key': key['session'], 'kind': 'sheet', 'id': key['id'], 'revision': str(revision)}
+                deadline = now() + 2000
+                while True:
+                    matches = [stamp for stamp, event in self.events[offset:]
+                               if all(event.get(k) == v for k, v in expected.items())]
+                    if matches:
+                        break
+                    if now() > deadline:
+                        raise RuntimeError(f'没有观测到对应修订的通知 {revision}')
+                    if isinstance(self, WebPanel):
+                        self.page.wait_for_timeout(5)
+                    else:
+                        rpc('workbench.list', {'session': key['session']})
+                self.visible(scenario, seq, matches[0], cell, text, batch=batch, resource=key,
+                             resource_revision=revision, input_ms=start, events=len(self.events) - offset)
+                verify(revision, text)
+            self.run[scenario + '_end'] = self.resources()
+        switch = self.locate('打开聊天 对照会话', 'Open chat 对照会话')
+        start = self.click(switch)
+        rect = self.locate('独立会话内容')
+        self.visible('switch', 1, start, rect, '独立会话内容', input_bounds=switch)
+        if any(r['name'] == 'A 1' for r in self.tree()):
+            raise RuntimeError('切换后残留旧表格')
+
+
+def counters(process):
+    import ctypes
+
+    import win32process
+    handle = int(process)
+    count = ctypes.c_ulong()
+    if not ctypes.windll.kernel32.GetProcessHandleCount(ctypes.c_void_p(handle), ctypes.byref(count)):
+        raise ctypes.WinError()
+    times = win32process.GetProcessTimes(handle)
+    return {'time_ms': now(), 'handles': count.value, 'working_set_bytes': win32process.GetProcessMemoryInfo(handle)['WorkingSetSize'],
+                'cpu_ms': (times['UserTime'] + times['KernelTime']) / 10000, 'process_io': win32process.GetProcessIoCounters(handle)}
+
+
+def profile_for_windows(root, port, web):
+    from nsh_s2_shell import run as s2
+    home, profile = root / 'home', root / 'profile'
+    for folder in (home, profile, home / 'roaming', home / 'local', home / 'tmp'):
+        folder.mkdir()
+    s2.write_config(profile, port, web, tls_enabled=bool(web))
+    with (profile / 'config.toml').open('a', encoding='utf-8') as config:
+        language = "en" if web else "zh-Hans"
+        config.write(f'\n[general]\nlanguage = "{language}"\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
+    s2.seed_session_history(profile, index=False)
+    for index, title, text in [(119, '对照会话', '独立会话内容'), (120, '工作空间样本', '固定工作空间内容')]:
+        session = profile / f'data/sessions/agent_main_main_s{index}'
+        meta = session / 'metadata.json'
+        stamp = int(time.time()) - (120 - index)
+        save(meta, read(meta) | {'topic': title, 'message_count': 1, 'last_active_at': stamp})
+        save_line = {'id': f'sample-{index}', 'role': 'user', 'content': text, 'timestamp': stamp,
+                         'metadata': None, 'input_tokens': 0, 'output_tokens': 0, 'tool_call_id': None, 'tool_name': None}
+        (session / 'transcript.jsonl').write_text(json.dumps(save_line) + '\n', encoding='utf-8')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ALEPH_')}
+    env.update(ALEPH_HOME=str(profile), USERPROFILE=str(home), HOME=str(home), APPDATA=str(home / 'roaming'),
+               LOCALAPPDATA=str(home / 'local'), TEMP=str(home / 'tmp'), TMP=str(home / 'tmp'),
+               ALEPH_SHELL_PANEL='tsx', ALEPH_SHELL_HOTKEY='disabled', NO_PROXY='127.0.0.1,localhost')
+    return env
+
+
+def release_server(folder, commit):
+    server = folder / 'source/target/release/aleph-server.exe'
+    manifest = folder / 'build.json'
+    identity = read(manifest if manifest.is_file() else folder / 'server.json')
+    if identity['revision'] != commit or identity['server_sha256'] != digest(server):
+        raise ValueError('Web 与 release 服务器身份不符')
+    return server, identity
+
+
+def release(source, out, commit, fresh):
+    server, host = [source / 'target/release' / f'{name}.exe' for name in ('aleph-server', 'aleph-nsh-shell')]
+    marker = out / 'build.json'
+    if fresh:
+        with (out / 'build.log').open('wb') as log:
+            for command in (['just', 'panel-tsx-bundle'],
+                            ['cargo', 'build', '--locked', '--release', '-p', 'alephcore', '--bin', 'aleph-server'],
+                            ['cargo', 'build', '--locked', '--release', '-p', 'aleph-nsh-shell', '--features', 'packaged-tsx-panel']):
+                sp.run(command, cwd=source, check=True, stdout=log, stderr=sp.STDOUT)
+        save(marker, {'revision': commit, 'server_sha256': digest(server), 'host_sha256': digest(host)})
+    identity = read(marker)
+    if (identity['revision'] != commit or digest(server) != identity['server_sha256']
+            or digest(host) != identity['host_sha256']):
+        raise ValueError('release 产物与归档不符')
+    return server, host, identity
+
+
+def record_event(events, message):
+    params = message.get('params') or {}
+    if message.get('method') == 'workbench.changed':
+        events.append((now(), params))
+    elif params.get('topic') == 'workbench.changed':
+        events.append((now(), params['data']))
+
+
+def decode_frame(frame):
+    if isinstance(frame, bytes):
+        if len(frame) < 4 or int.from_bytes(frame[:4], 'big') != len(frame) - 4:
+            raise ValueError('Web v1 帧长度不符')
+        frame = frame[4:]
+    return json.loads(frame)
+
+
+class WebTraffic:
+    def __init__(self):
+        self.events = []
+        self.pending = set()
+        self.reads = self.peak = self.sent_bytes = self.received_bytes = 0
+
+    def sent(self, frame):
+        self.sent_bytes += len(frame.encode() if isinstance(frame, str) else frame)
+        request = decode_frame(frame)
+        if request.get('method') == 'workbench.get':
+            self.reads += 1
+            self.pending.add(request['id'])
+            self.peak = max(self.peak, len(self.pending))
+
+    def received(self, frame):
+        self.received_bytes += len(frame.encode() if isinstance(frame, str) else frame)
+        message = decode_frame(frame)
+        record_event(self.events, message)
+        self.pending.discard(message.get('id'))
+
+    def stats(self):
+        return {'reads': self.reads, 'peak': self.peak, 'pending': len(self.pending),
+                    'sent_bytes': self.sent_bytes, 'received_bytes': self.received_bytes}
+
+
+class WebPanel(Panel):
+    title_text = 'Conversationfiles'
+
+    def __init__(self, gateway, browser, page, folder, run):
+        self.gateway, self.browser, self.page, self.folder, self.run = gateway, browser, page, folder, run
+        self.traffic = WebTraffic()
+        self.page.on('websocket', self.listen)
+        self.session = browser.new_browser_cdp_session()
+        self.pid = next(p['id'] for p in self.session.send('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'browser')
+
+    def listen(self, socket):
+        if not socket.url.endswith('/v1/ws'):
+            return
+        socket.on('framesent', self.traffic.sent)
+        socket.on('framereceived', self.traffic.received)
+
+    def check(self):
+        if self.gateway.poll() is not None or self.page.is_closed():
+            raise RuntimeError('Web 客户端或本机服务器退出')
+
+    def screen(self):
+        from io import BytesIO
+
+        from PIL import Image
+        self.check()
+        return Image.open(BytesIO(self.page.screenshot())).convert('RGB')
+
+    def tree(self):
+        return self.page.evaluate("""() => Array.from(document.querySelectorAll('[aria-label],[data-testid]'))
+            .filter(n => n.getBoundingClientRect().width > 0)
+            .map(n => ({name:n.getAttribute('aria-label'), id:n.getAttribute('data-testid')}))""")
+
+    def locate(self, *names, timeout=12):
+        if names[0].startswith('打开聊天'):
+            self.open_sessions()
+        deadline = now() + 1000 * timeout
+        while True:
+            box = self.page.evaluate("""names => {
+              const items = [...document.querySelectorAll('[aria-label],[data-testid],button,span')];
+              for (const n of items) {
+                if (!names.includes(n.getAttribute('aria-label')) && !names.includes(n.getAttribute('data-testid'))
+                    && !names.includes(n.textContent.trim())) continue;
+                const {x,y,width:w,height:h} = n.getBoundingClientRect();
+                if (w && h && x>=0 && y>=0 && x+w<=innerWidth+1 && y+h<=innerHeight+1)
+                  return [x,y,w,h].map(Math.round);
+              }
+            }""", list(names))
+            if box:
+                return box
+            if now() > deadline:
+                save(self.folder / 'unmatched.json', self.tree())
+                self.screen().save(self.folder / 'unmatched.png')
+                raise RuntimeError(f'未找到 Web 控件 {names}')
+            self.page.wait_for_timeout(50)
+
+    def open_sessions(self):
+        row = self.page.get_by_role('button', name='Open Sessions', exact=True).first
+        if row.is_visible():
+            row.click()
+            return
+        switcher = self.page.get_by_role('button', name='Chat tools and pages', exact=True)
+        more = self.page.get_by_role('button', name=re.compile(r'^More(?:,|$)')).first
+        if switcher.is_visible() or more.is_visible():
+            (switcher if switcher.is_visible() else more).click()
+            self.page.get_by_role('button', name='More: Sessions', exact=True).click()
+
+    def click(self, rect):
+        x, y, w, h = rect
+        start = now()
+        self.page.mouse.click(x + w / 2, y + h / 2)
+        return start
+
+    def enter_value(self):
+        self.page.keyboard.type('8888')
+        self.page.keyboard.press('Enter')
+
+    def drags(self):
+        from PIL import ImageChops
+        for seq in range(1, LOAD['drag'] + 1):
+            x, y, w, h = self.locate('Resize workspace')
+            source, middle = x + w // 2, y + h // 2
+            dx = -48 if seq % 2 else 48
+            left, top, _, height = self.locate('Conversation files')
+            height = min(58, height)
+            before = self.screen().crop((left, top, left + 160, top + height))
+            self.page.mouse.move(source, middle)
+            start = time.monotonic_ns()
+            self.page.mouse.down()
+            self.page.mouse.move(source + dx, middle)
+            self.page.mouse.up()
+            frames = []
+            while now() < start / 1e6 + 1200:
+                image = self.screen()
+                stamp = time.monotonic_ns()
+                pos = -1
+                for delta in (0, dx):
+                    region = image.crop((left + delta, top, left + delta + 160, top + height))
+                    if not ImageChops.difference(before, region).getbbox():
+                        pos = source + delta
+                        break
+                frames.append([stamp, pos])
+                if pos == source + dx:
+                    self.record('drag', seq, start / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
+                                position=pos, source=source, target=source + dx, frames=frames)
+                    break
+            else:
+                save(self.folder / 'drag-failed.json', frames)
+                raise RuntimeError('Web 拖拽未到目标位置')
+
+    def resources(self):
+        import win32api
+        handle = win32api.OpenProcess(0x410, False, self.pid)
+        try:
+            return counters(handle) | {'websocket': self.traffic.stats()}
+        finally:
+            handle.Close()
+
+
+@contextmanager
+def web_client(gateway, server, root, env, port, folder, run):
+    from nsh_s2_shell.run import pairing_ticket
+    from playwright.sync_api import Error, sync_playwright
+    certificate = root / 'profile/data/tls/cert.pem'
+    spki = sp.check_output(['node', '-e', """
+        const {X509Certificate, createHash} = require('node:crypto');
+        const cert = new X509Certificate(require('node:fs').readFileSync(process.argv[1]));
+        console.log(createHash('sha256').update(cert.publicKey.export({type:'spki',format:'der'})).digest('base64'));
+    """, str(certificate)], text=True).strip()
+    chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
+    with sync_playwright() as driver:
+        try:
+            browser = driver.chromium.launch(executable_path=chrome, args=['--ignore-certificate-errors-spki-list=' + spki])
+            viewport = {'width': 1320, 'height': 844}
+            run['conditions'].update(window=viewport, browser=browser.version)
+            page = browser.new_page(locale='en-US', viewport=viewport, service_workers='block')
+            page.set_default_timeout(30000)
+            panel = WebPanel(gateway, browser, page, folder, run)
+            page.goto(f'https://127.0.0.1:{port}/v1/panel/')
+            page.get_by_placeholder('Pairing ticket or device token').fill(pairing_ticket(server, root, env))
+            page.get_by_text('Pair with ticket', exact=True).click()
+            page.get_by_text('Gateway: healthy', exact=True).or_(
+                page.get_by_role('textbox', name='Message', exact=True)).first.wait_for(timeout=30000)
+            yield panel
+        except Error as exc:
+            raise RuntimeError(f'Chrome {exc.__class__.__name__} {str(exc).splitlines()[0]}') from None
+        finally:
+            if 'browser' in locals():
+                browser.close()
+
+
+@contextmanager
+def native_client(gateway, host, identity, root, env, pipe, log, folder, run):
+    import ctypes
+
+    from nsh_desktop_ipc_windows import check_windows_image
+    from nsh_s2_shell.run import stop
+    child = sp.Popen([host], cwd=root, env=env | {'ALEPH_SHELL_PANEL_IPC': pipe}, stdout=log, stderr=sp.STDOUT)
+    try:
+        check_windows_image(ctypes.WinDLL('kernel32', use_last_error=True), child, identity['host_sha256'])
+        yield Panel(gateway, child, folder, run)
+    finally:
+        stop(child)
+
+
+def native_log(profile):
+    files = list((profile / 'logs').glob('aleph-server.log.*'))
+    if len(files) != 1:
+        raise ValueError('需要隔离进程单份服务器日志')
+    return files[0]
+
+
+def native_reads(text, writes, driver_reads):
+    clean = re.sub(r'\x1b\[[0-9;]*m', '', text)
+    calls = []
+    for line in clean.splitlines():
+        if 'rpc request' not in line or 'middleware::metrics' not in line:
+            continue
+        match = re.search(r'method="?(workbench\.\w+)', line)
+        if match:
+            if not re.search(r'status="?ok\b', line):
+                raise ValueError('工作台调用出错或日志格式不符')
+            calls.append(match[1])
+    if ('workbench.list' not in calls or calls.count('workbench.apply') != writes
+            or calls.count('workbench.get') < driver_reads):
+        raise ValueError('没有完整的已知请求日志，无法计数')
+    return calls.count('workbench.get') - driver_reads
+
+
+def count_native(panel, rpc, key, instance, log):
+    from workbench_dual import sheet_edit
+    panel.click(panel.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本'))
+    panel.click(panel.locate('打开会话文件', '展开工作区'))
+    panel.click(panel.locate('表格', 'Sheets'))
+    panel.click(panel.locate(key['id']))
+    rect = panel.locate('A 1')
+    time.sleep(.4)
+    offset = log.stat().st_size
+    rpc('workbench.list', {'session': key['session']})
+    rpc('workbench.get', {'key': key})
+    time.sleep(.2)
+    native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 0, 1)
+    for revision in range(1, 101):
+        panel.check()
+        text = str(3200 + revision)
+        result = rpc('workbench.apply', {'edit': sheet_edit(key, revision, text), 'session_instance': instance})
+        if result['revision'] != str(revision + 1):
+            raise RuntimeError('计数轮修订不符')
+    panel.visible('check', 1, now(), rect, text)
+    document = rpc('workbench.get', {'key': key})
+    if document['revision'] != '101' or document['body']['cells']['r']['c'] != text:
+        raise RuntimeError('计数轮最终数据不符')
+    time.sleep(.5)
+    panel.check()
+    reads = native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 100, 2)
+    return {'passed': True, 'reads': reads, 'writes': 100, 'driver_reads': 2, 'revision': 101, 'peak': None,
+                'timing': False, 'log_offset': offset}
+
+
+def windows(source, out, run, fresh):
+    import ctypes
+    sys.path.insert(0, str(HERE.parent))
+    web = None
+    if run['conditions']['host'] == 'web':
+        if fresh:
+            sp.run(['bash', 'scripts/nsh_web_package.sh'], cwd=source, check=True)
+        web = source / 'interfaces/panel/out-web/Aleph Panel'
+        sibling = out.parent / 'windows'
+        server, identity = release_server(sibling, run['revision'])
+        host = None
+        if not (web / 'index.html').is_file():
+            raise ValueError('Web 打包产物缺失')
+        run['web_package'] = {str(file.relative_to(web)): digest(file) for file in web.rglob('*') if file.is_file()}
+        run['conditions'].update(connection='https-loopback-paired')
+    else:
+        server, host, identity = release(source, out, run['revision'], fresh)
+        ctypes.windll.user32.SetProcessDPIAware()
+        import pywinauto
+        run['conditions'].update(connection='desktop-ipc-only', automation=pywinauto.__version__,
+                                 screen=[ctypes.windll.user32.GetSystemMetrics(i) for i in (0, 1)])
+    run['build'] = identity
+    folder = out / run['run']
+    folder.mkdir()
+    session(server, host, identity, web, folder, run)
+    if not web:
+        counts = folder / 'counts'
+        counts.mkdir()
+        separate = {'run': run['run'], 'revision': run['revision'], 'conditions': run['conditions'].copy(), 'rows': []}
+        try:
+            session(server, host, identity, None, counts, separate, counting=True)
+            run['workbench_get'] = separate['workbench_get']
+        except (OSError, ValueError, RuntimeError) as exc:
+            run['workbench_get']['reason'] = str(exc)
+        finally:
+            save(counts / 'run.json', separate)
+
+
+def session(server, host, identity, web, folder, run, counting=False):
+    import tempfile
+
+    from nsh_s2_shell import run as s2
+    with tempfile.TemporaryDirectory(dir=folder) as tmp, (folder / 'desktop.log').open('wb') as log:
+        root = Path(tmp)
+        port = s2.fixture_port()
+        env = profile_for_windows(root, port, web)
+        env.pop('RUST_LOG', None)
+        if counting:
+            env['RUST_LOG'] = 'alephcore::gateway::middleware::metrics=debug'
+        pipe = r'\\.\pipe\aleph-workspace-' + uuid.uuid4().hex
+        gateway = sp.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
+                            '--desktop-ipc', pipe, *(['--bind', '127.0.0.1', '--port', str(port)] if web else ['--desktop-ipc-only']),
+                            '--desktop-shutdown-stdin', 'start'],
+                           cwd=root, env=env, stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT,
+                           creationflags=sp.CREATE_NO_WINDOW)
+        try:
+            events = []
+            with s2.desktop_rpc(pipe, child=gateway, observe_event=lambda f: record_event(events, f),
+                                expected=identity['server_sha256'],
+                                features=['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']) as rpc:
+                key = {'kind': 'sheet', 'session': 'agent:main:main:s120', 'id': 'sample-sheet'}
+                instance = rpc('workbench.list', {'session': key['session'], 'presentation': 'editor'})['session_instance']
+                body = {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}
+                rpc('workbench.create', {'document': {'key': key, 'revision': '0', 'body': body},
+                                             'request_id': str(uuid.uuid4()), 'session_instance': instance})
+                for seq in range(1, LOAD['cold'] + 1):
+                    launch = now()
+                    client = (web_client(gateway, server, root, env, port, folder, run) if web else
+                              native_client(gateway, host, identity, root, env, pipe, log, folder, run))
+                    with client as panel:
+                        if counting:
+                            run['workbench_get'] = count_native(panel, rpc, key, instance, native_log(root / 'profile'))
+                            break
+                        panel.events = panel.traffic.events if web else events
+                        panel.expand('cold', seq)
+                        save(folder / 'progress.json', {'cold': seq, 'pid': panel.pid})
+                        run['rows'][-1]['launch_ms'] = launch
+                        if seq != LOAD['cold']:
+                            continue
+                        run['opened'] = panel.resources()
+                        for index in range(1, LOAD['warm'] + 1):
+                            panel.collapse()
+                            panel.expand('warm', index)
+                        panel.collapse()
+                        run['hidden_start'] = panel.resources()
+                        if web:
+                            panel.page.wait_for_timeout(1000)
+                        else:
+                            time.sleep(1)
+                        panel.check()
+                        run['hidden_end'] = panel.resources()
+                        panel.click(panel.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace'))
+                        panel.locate('关闭会话文件', 'Close conversation files')
+                        time.sleep(.3)
+                        for action in (panel.drags, lambda: panel.sheet(rpc, key, instance)):
+                            panel.check()
+                            try:
+                                action()
+                            except RuntimeError as exc:
+                                panel.check()
+                                run['errors'].append(str(exc))
+                        run['finished'] = panel.resources()
+                        if web and 'burst_end' in run:
+                            start, end = [run[k]['websocket'] for k in ('burst_start', 'burst_end')]
+                            run['workbench_get'] = {'passed': True, 'reads': end['reads'] - start['reads'],
+                                                        'peak': end['peak'], 'sent_bytes': end['sent_bytes'] - start['sent_bytes'],
+                                                        'received_bytes': end['received_bytes'] - start['received_bytes']}
+        finally:
+            try:
+                gateway.communicate(input=b'\n', timeout=90)
+            finally:
+                s2.stop(gateway)
+        if counting:
+            raw = native_log(root / 'profile').read_text(encoding='utf-8', errors='replace')
+            (folder / 'metrics.log').write_text('\n'.join(line for line in raw.splitlines()
+                if 'middleware::metrics' in line and 'rpc request' in line), encoding='utf-8')
+        if gateway.returncode:
+            raise RuntimeError(f'Gateway 退出码 {gateway.returncode}')
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
