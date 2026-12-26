@@ -65,6 +65,40 @@ test("motion and material policy", () => {
   expect(glassStyle(false, true, false).glassEffect).toBe("none");
 });
 
+test("Android maps the app's variant to the native material", () => {
+  // The clear material is a native one of its own, not a tinted regular one.
+  expect(policy.nativeGlassStyle("android", true, false, false, "clear").glassEffect).toBe("clear");
+  expect(policy.nativeGlassStyle("android", true, true, false, "clear").glassEffect).toBe("clear interactive");
+  expect(policy.nativeGlassStyle("android", true, false, false, "frosted").glassEffect).toBe("regular");
+  expect(policy.nativeGlassStyle("android", true, true, false, "frosted").glassEffect).toBe("regular interactive");
+  // Less motion keeps the material, not the reaction to presses.
+  expect(policy.nativeGlassStyle("android", true, true, true, "clear").glassEffect).toBe("clear");
+  expect(policy.nativeGlassStyle("android", true, true, true, "frosted").glassEffect).toBe("regular");
+  // Without a native material there is no glass at all.
+  expect(policy.nativeGlassStyle("android", false, true, false, "clear").glassEffect).toBe("none");
+  // Only Android renders the app's variant. The other platforms keep their own effect.
+  for (const os of ["macos", "linux", "windows", "web", "ios"]) {
+    expect(policy.nativeGlassStyle(os, true, false, false, "clear").glassEffect).toBe("regular");
+    expect(policy.nativeGlassStyle(os, true, true, false, "clear").glassEffect).toBe("regular interactive");
+  }
+  // The public style keeps its own signature and its own material.
+  expect(glassStyle(true, true, false).glassEffect).toBe("regular interactive");
+  expect(glassStyle(true, false, false).glassEffect).toBe("regular");
+  expect(glassStyle(false, true, false).glassEffect).toBe("none");
+});
+
+test("Android without a usable API level keeps a solid fill", async () => {
+  for (const version of ["32", "?", "", undefined]) {
+    expect(policy.glassBackend("android", true, true, version)).toBe("solid");
+    expect(policy.glassStyle(policy.glassBackend("android", true, true, version) === "native", false, false).glassEffect).toBe("none");
+  }
+  expect(policy.glassBackend("android", true, true, "33")).toBe("native");
+  expect(policy.glassBackend("android", true, true, "36")).toBe("native");
+  // A headless Android reports no API level, so the surface keeps a readable fill.
+  const app = await open("./Mobile.tsx", { platform: "android", width: 390, height: 820 });
+  expect(!!app.viewStyle("id:count")?.backgroundColor).toBe(true);
+});
+
 test("gallery motion respects the system preference", async () => {
   const app = await open("./App.tsx", { platform: "macos", reducedMotion: true });
   expect(app.enabled("id:motion")).toBe(false);
