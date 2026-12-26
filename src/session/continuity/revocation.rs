@@ -94,7 +94,11 @@ fn identity(path: &Path, dir: bool) -> Result<(u64, u64)> {
 fn file_metadata(
     data: &Path,
     session: &crate::session::SessionId,
-) -> Option<(i64, crate::scope::ScopeAttribution)> {
+) -> Option<(
+    i64,
+    crate::scope::ScopeAttribution,
+    crate::gateway::session_store::types::SessionMetadata,
+)> {
     use crate::gateway::session_store::{file_backend::session_dir_for, types::SessionMetadata};
     use sha2::{Digest, Sha256};
     let key = session.to_key_string();
@@ -134,13 +138,24 @@ fn file_metadata(
         .finalize();
     // Keep file stamps disjoint from the positive SQLite metadata row ids.
     let stamp = i64::from_le_bytes(hash[..8].try_into().ok()?) | i64::MIN;
-    Some((stamp, attr))
+    Some((stamp, attr, saved))
 }
 
 pub(super) fn file_binding(
     conn: &Connection,
     session: &crate::session::SessionId,
 ) -> Option<(i64, crate::scope::ScopeAttribution)> {
+    file_session(conn, session).map(|(row, attr, _)| (row, attr))
+}
+
+pub(super) fn file_session(
+    conn: &Connection,
+    session: &crate::session::SessionId,
+) -> Option<(
+    i64,
+    crate::scope::ScopeAttribution,
+    crate::gateway::session_store::types::SessionMetadata,
+)> {
     let path = Path::new(conn.path()?);
     if path.file_name() != Some(OsStr::new("sessions.db")) {
         return None;
@@ -371,7 +386,7 @@ pub(super) fn check(
     let name = id(scope)?;
     let (binding, bytes) = local.binding(&name)?;
     if binding.file_stamp.is_some_and(|stamp| {
-        file_metadata(&local.data, &scope.session).is_none_or(|(row, attr)| {
+        file_metadata(&local.data, &scope.session).is_none_or(|(row, attr, _)| {
             row != stamp
                 || attr.owner_user_id != scope.owner
                 || attr.scope.render() != scope.workspace

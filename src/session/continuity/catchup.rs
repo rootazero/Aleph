@@ -324,21 +324,76 @@ async fn publish_scope(
     Ok(before != state)
 }
 
+// Bound memory even when the most recently used file session has an old cursor.
+fn file_priority_scopes(db: &Connection) -> Result<Vec<(u64, ScopeKey, Position)>> {
+    let mut ranked = std::collections::BTreeMap::new();
+    let mut recent = None;
+    let mut after = None;
+    let mut evidence = db
+        .prepare(
+            "SELECT
+        (SELECT event_type FROM session_events WHERE session_id=?1 AND retired_at IS NULL
+        AND event_type IN ('run_started','run_finished','user_message') ORDER BY seq DESC LIMIT 1),
+        (SELECT COUNT(*) FROM session_events WHERE session_id=?1 AND retired_at IS NULL
+        AND event_type IN ('user_message','assistant_message'))",
+        )
+        .map_err(storage)?;
+    loop {
+        let items = super::page(db, after, PAGE).map_err(storage)?;
+        if items.is_empty() {
+            break;
+        }
+        for item in items {
+            let (cursor, scope, at) = &item;
+            after = Some(*cursor);
+            if !owner(scope) {
+                continue;
+            }
+            let Some((_, attr, metadata)) = revocation::file_session(db, &scope.session) else {
+                continue;
+            };
+            if attr.owner_user_id != scope.owner || attr.scope.render() != scope.workspace {
+                continue;
+            }
+            let (last, messages): (Option<String>, i64) = evidence
+                .query_row([serde_json::to_string(&scope.session)?], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(storage)?;
+            let active = matches!(last.as_deref(), Some("run_started" | "user_message"));
+            let activity = (metadata.last_active_at, at.commit);
+            if recent.as_ref().is_none_or(|(key, _)| *key < activity) {
+                recent = Some((activity, item.clone()));
+            }
+            ranked.insert((active, messages > metadata.message_count, activity), item);
+            if ranked.len() > PAGE as usize {
+                ranked.pop_first();
+            }
+        }
+    }
+    let Some((_, latest)) = recent else {
+        return Ok(vec![]);
+    };
+    let first = latest.0;
+    Ok(std::iter::once(latest)
+        .chain(ranked.into_values().rev().filter(|r| r.0 != first))
+        .take(PAGE as usize)
+        .collect())
+}
+
 fn priority_scopes(db: &Connection) -> Result<Vec<(u64, ScopeKey, Position)>> {
     let mut priority = Vec::new();
-    let query = if db.table_exists(None, "sessions").map_err(storage)? {
-        "SELECT c.cursor FROM session_continuity_scopes c JOIN sessions s ON s.id=c.session_row
+    if !db.table_exists(None, "sessions").map_err(storage)? {
+        return file_priority_scopes(db);
+    }
+    let query = "SELECT c.cursor FROM session_continuity_scopes c JOIN sessions s ON s.id=c.session_row
             WHERE c.owner=?1 ORDER BY s.last_active_at=(SELECT max(last_active_at) FROM sessions WHERE owner_user_id=?1) DESC,
             (SELECT event_type FROM session_events e WHERE e.session_id=c.session_id AND e.retired_at IS NULL
              AND e.event_type IN ('run_started','run_finished','user_message') ORDER BY seq DESC LIMIT 1) IN ('run_started','user_message') DESC,
             EXISTS (SELECT 1 FROM session_events e WHERE e.session_id=c.session_id AND e.retired_at IS NULL
              AND e.event_type IN ('user_message','assistant_message') AND NOT EXISTS (
                SELECT 1 FROM messages m WHERE m.session_key=s.key AND m.source_seq=e.seq)) DESC,
-            s.last_active_at DESC,c.cursor LIMIT 256"
-    } else {
-        "SELECT c.cursor FROM session_continuity_scopes c JOIN session_continuity_batches b ON b.scope_cursor=c.cursor
-          WHERE c.owner=?1 GROUP BY c.cursor ORDER BY max(b.commit_id) DESC LIMIT 256"
-    };
+            s.last_active_at DESC,c.cursor LIMIT 256";
     {
         let mut stmt = db.prepare(query).map_err(storage)?;
         for cursor in stmt
