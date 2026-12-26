@@ -12,7 +12,7 @@
 | --- | --- |
 | 已支持 | 同一套 [TSX 控件](../../../packages/nsh-liquid-glass/index.tsx)与原生编辑器、按钮。macOS 沿用系统玻璃。Windows、Linux 的 NSH 着色器从当前窗口下层取样。桌面独立示例与工作台分别验过。主题内选明暗模式与主题卡，界面材质另选标准或液态玻璃，只有后者显示磨砂、通透。 |
 | 回退 | 标准关闭玻璃。设备无法提供 Shader、宿主禁止采样或 NSH 报错时使用实色。首帧有底色。Windows、GTK 另开合成层的弹窗保留普通面板，无法证实跨层折射。macOS 为文字控件保留系统常规玻璃，两档不会有两套自绘折射。旧 macOS 由 NSH 提供模糊回退。 |
-| 未验证 | Android 已构建移动脚本，测试与打包均报 `Android SDK not found`。本机没有 SDK、NDK、JDK、模拟器或可用授权设备，仓库没有 Aleph Android 宿主。API 33 以上只选用 NSH 原生候选，未知或更低版本实色。两条路径的 APK、加速、前后台、旋转、触摸、软键盘、边距和返回手势仍须实机验证。另缺 Wayland、独显、非 100% Windows/Linux 缩放、真正丢设备、旧 macOS 及 iOS 实机覆盖。 |
+| 未验证 | Android 移动脚本构建成功。三期测试和打包时，隔离环境未加载 Android 工具链，两条命令均报 `Android SDK not found`。2026-12-26 合并时复核，本机已有 Android SDK 36、Build Tools 36.0.0、NDK 28.2.13676358、OpenJDK 25 和 API 36 ARM64 模拟器镜像。尚未验证可用的加速设备，仓库没有 Aleph Android 宿主。API 33 及以上选用 NSH 原生候选，未知或更低版本实色。两条路径的 APK、加速、前后台、旋转、触摸、软键盘、边距和返回手势仍须实机验证。另缺 Wayland、独显、非 100% Windows/Linux 缩放、真正丢设备、旧 macOS 及 iOS 实机覆盖。 |
 | 未达标 | 未实现百倍加速或手写代码减半。Windows 输入和弹窗尾延迟增加，Linux 滚动尾延迟与首次弹窗成本明显。三个桌面都缺独立 GPU 时间和功耗计读数。Windows、Linux 仅测到从操作到画面变化的时间，不能由此推算帧率。 |
 
 ## 实拍和操作
