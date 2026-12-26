@@ -114,3 +114,11 @@ Android [录像](../../../.superpowers/verification/phase4/android/final/demo.mp
 - 本轮未改 NSH 渲染器。三端性能有升有降，未达到百倍性能或总代码量减半的设想。若后续需要改善 Android 下缘，下一步需独立评估 NSH 原生路径及设备差异。当前不作底层改动。
 
 两台测试机在回传后逐一核对任务目录、标记、进程和 Windows 临时任务，均已删除当轮目录。清单和结果见 `logs/`。模拟器应用已卸载，专属模拟器、ADB 服务及数据目录已回收，临时调试钥匙和隔离安装的 Android 运行时已清理。
+
+## 复核索引
+
+实窗与独立包均取自 `b45fe17a4a`。到 `93a34df4a5` 为止后续变更限于 QA、测试与文档。macOS、Linux 和 Windows 的起点与候选都通过内嵌字节匹配，候选摘要另见 `logs/Debian-test-hash`、`logs/Windows-test-hash` 和 `logs/sb2-scenes.log`。Android 独立入口使用 APK 摘要，不包含桌面 Panel。应用测试观察外观通知与主面板，未直接读取宿主回执前的根视图。该等待阶段的不透明回退由 `Surface.test.tsx` 单元测试覆盖。
+
+- 在 `android/final` 两个材质子目录中将 `lens0.png` 解为 RGB 浮点数组。用 NumPy 取行 `480:680`、列 `160:890`，两图逐通道绝对差均值为 10.170952，`bare0.png` 同区域为 0。上、下、中心相关系数磨砂为 0.8637、0.9276、0.9081，通透为 0.9598、0.9615、0.9745，均超过 0.58、0.58、0.65。详见各自 `measure.json`。Windows 独立测量结果在 `windows/gallery4/measure.json`。
+- 额外单轮用 `linux/initial.json`、`linux/solid2.json`、`windows/initial2.json`。按 `probes[].event` 分组，分别计算 `injection_ms` 和展平后 `grab_ms` 的第 95 百分位。
+- 非 AI 子系统图谱复核包含 22,120 个节点、68,907 条边，46 个文件未提取到符号。已查询 `GlassSurface`、`nativeGlassStyle`、`resolvePanelGround`、`PaneFrame`、`TranscriptList`、Android 前置检查、macOS 侧栏检查和对应测试。首尾日志见 `logs/graph-focus.log` 和 `logs/graph-focus-end.log`。
