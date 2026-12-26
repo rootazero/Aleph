@@ -264,6 +264,7 @@ export function AgentSettings(props: {
   };
 
   const recovery = props.state.recovery;
+  const label = (zh: string, en: string) => props.t.locale() === "zh-Hans" ? zh : en;
   void props.state.loadOptions();
   return <View class="flex-1 min-h-0 gap-2">
     <Scroll class="flex-1 min-h-0" scrollbar>
