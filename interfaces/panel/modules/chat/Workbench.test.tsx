@@ -67,3 +67,101 @@ for (const generation of [3, -1]) test(`workspace checks a named native tab befo
   expect(requests[1]).toEqual({ action: "tab", tab: "chosen", generation: 3, command: { action: "frame" } });
   expect(app.value("label:Message")).toBe("");
 });
+
+async function failedCapture(target = "Open B") {
+  const app = await open("./WorkbenchLeave.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  await app.type("label:Draft", "private");
+  await app.press("Select shape");
+  await app.press("Break capture");
+  await app.press(target);
+  await app.waitFor("Discard");
+  expect(app.shows("Reads 0 writes 0")).toBe(true);
+  return app;
+}
+
+test("failed capture cancel keeps the draft and selection", async () => {
+  const app = await failedCapture();
+  await app.press("Cancel");
+  expect(app.shows("Discard")).toBe(false);
+  expect(app.shows("Editor A")).toBe(true);
+  expect(app.shows("Selected shape")).toBe(true);
+  expect(app.value("label:Draft")).toBe("private");
+  expect(app.shows("Reads 0 writes 0")).toBe(true);
+});
+
+test("failed capture save retries and resumes the original read once", async () => {
+  const app = await failedCapture();
+  await app.press("Save");
+  expect(app.shows("Discard")).toBe(true);
+  expect(app.shows("Reads 0 writes 0")).toBe(true);
+  await app.press("Repair capture");
+  await app.press("Save");
+  await app.waitFor("Editor B");
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  expect(app.value("label:Draft")).toBe("private");
+  expect(app.shows("Selected shape")).toBe(true);
+  expect(app.shows("Reads 1 writes 0")).toBe(true);
+});
+
+test("failed capture discard is scoped to one leave even if the read fails", async () => {
+  const app = await failedCapture("Open missing");
+  await app.press("Discard");
+  await app.waitFor("Cannot open this resource");
+  expect(app.shows("Editor A")).toBe(true);
+  await app.type("label:Draft", " more");
+  await app.press("Open B");
+  expect(app.shows("Discard")).toBe(true);
+  expect(app.shows("Reads 1 writes 0")).toBe(true);
+  await app.press("Discard");
+  await app.waitFor("Editor B");
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  expect(app.value("label:Draft")).toBe("");
+  expect(app.shows("Reads 2 writes 0")).toBe(true);
+});
+
+test("failed capture prompt cannot prevent revocation", async () => {
+  const app = await failedCapture();
+  await app.press("Revoke");
+  await app.waitUntil(() => !app.shows("Editor A"));
+  expect(app.shows("Discard")).toBe(false);
+  expect(app.shows("label:Draft")).toBe(false);
+  expect(app.shows("Reads 0 writes 0")).toBe(true);
+});
+
+test("failed capture discard does not cover edits made while the next read is pending", async () => {
+  const app = await failedCapture("Open slow");
+  await app.press("Discard");
+  await app.waitFor("Reads 1 writes 0");
+  await app.type("label:Draft", " more");
+  await app.press("Finish read");
+  await app.waitUntil(() => app.shows("Discard") || app.shows("Editor slow"));
+  expect(app.shows("Discard")).toBe(true);
+  await app.press("Cancel");
+  expect(app.shows("Editor A")).toBe(true);
+  expect(app.value("label:Draft")).toBe("private more");
+  expect(app.shows("Selected shape")).toBe(true);
+  expect(app.shows("Reads 1 writes 0")).toBe(true);
+});
+
+test("failed capture prompt expires when another manual choice succeeds", async () => {
+  const app = await failedCapture("Open missing");
+  await app.press("Repair capture");
+  await app.press("Open B");
+  await app.waitFor("Editor B");
+  expect(app.shows("Discard")).toBe(false);
+  expect(app.shows("Reads 1 writes 0")).toBe(true);
+});
+
+test("failed capture close can discard without saving old content", async () => {
+  const app = await failedCapture("Close");
+  await app.press("Discard");
+  await app.waitUntil(() => !app.shows("Editor A"));
+  await app.press("Open A");
+  await app.waitFor("Editor A");
+  expect(app.value("label:Draft")).toBe("");
+  expect(app.shows("Reads 0 writes 0")).toBe(true);
+});

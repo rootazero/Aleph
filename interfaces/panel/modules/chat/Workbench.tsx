@@ -141,7 +141,11 @@ export function createWorkbench(ctx: Context) {
     proposals.set(result.proposals);
     return result;
   }
-  function interact() { if (scope) dispatch({ type: "interact", scope }); }
+  let interaction = 0;
+  function interact() {
+    ++interaction;
+    if (scope) dispatch({ type: "interact", scope });
+  }
   function pin(value: boolean) {
     if (!scope) return;
     dispatch({ type: "pin", scope, value });
@@ -163,12 +167,13 @@ export function createWorkbench(ctx: Context) {
     const view = visibleViewer(current(), views(), !ctx.hidden() && !ctx.fullscreen() && !ctx.team() && sdk.chatForeground());
     return view && selectedTab(view);
   };
-  const pendingLeave = signal<{ resume(): void } | null>(null);
-  function save(resume?: () => void): boolean {
+  type ResumeLeave = (discard: boolean) => void;
+  const pendingLeave = signal<ResumeLeave | null>(null);
+  function save(resume?: ResumeLeave, discard = false): boolean {
     const item = resource();
     if (!scope || !item || !capture) return true;
     try {
-      const next = capture();
+      const next = discard ? { scroll: 0, zoom: 1 } : capture();
       if (next && dispatch({ type: "save", scope, key: item.key, revision: item.revision, viewport: next }).effect === "keep") {
         viewport = next;
         if (design) design.viewport = next;
@@ -179,7 +184,7 @@ export function createWorkbench(ctx: Context) {
     }
     if (resume) {
       interact();
-      pendingLeave.set({ resume });
+      pendingLeave.set(resume);
     }
     return false;
   }
@@ -187,10 +192,7 @@ export function createWorkbench(ctx: Context) {
     const action = pendingLeave();
     pendingLeave.set(null);
     if (!action || choice === "cancel") return;
-    if (choice === "discard") {
-      capture = () => ({ scroll: 0, zoom: 1 });
-    }
-    action.resume();
+    action(choice === "discard");
   }
   function clear() {
     ++revision;
@@ -227,8 +229,8 @@ export function createWorkbench(ctx: Context) {
     last = opener = null;
     ctx.onReset();
   }
-  function close() {
-    if (!save(close)) return;
+  function close(discard = false) {
+    if (!save(close, discard)) return;
     if (continuity?.workspace) continuity.workspace.open = false;
     restoring = undefined;
     const origin = opener;
@@ -252,10 +254,10 @@ export function createWorkbench(ctx: Context) {
     ctx.onShow();
   }
   const remembered = new Map<ViewId, ResourceKey>();
-  function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }) {
+  function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }, discard = false) {
     const view = tab === "context" ? "files" : tab;
     if (!scope || !available(view) || (tab === "context" && !ctx.fullTranscript())) return;
-    if (!save(() => directory(tab, browser))) return;
+    if (!save(next => directory(tab, browser, next), discard)) return;
     const result = dispatch({ type: "directory", scope, view });
     if (result.effect !== "show_directory") return;
     forget();
@@ -272,15 +274,22 @@ export function createWorkbench(ctx: Context) {
     if (scope) dispatch({ type: "invalidate_offers", scope });
   }
   const opening = new Map<string, { scope: Scope; request: number }>();
-  async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read, restore?: SheetMemory["workspace"], seq?: number) {
+  async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
+    restore?: SheetMemory["workspace"], seq?: number, discard = false) {
     const origin = scope;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
     const view = key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
-    if (run === undefined && !restore && !save(() => void resolve(key, preferred, run, listed))) return;
+    const manual = run === undefined && !restore;
+    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next);
+    if (manual && !save(resume, discard)) return;
+    const leavingAt = interaction;
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
     if (begin.effect !== "keep" || !begin.request) return;
-    if (run === undefined && !restore) restoring = undefined;
+    if (manual) {
+      pendingLeave.set(null);
+      restoring = undefined;
+    }
     if (key.kind === "surface") opening.set(key.id, { scope: origin, request: begin.request });
     let data: Read | null = null;
     let status = "denied";
@@ -295,7 +304,10 @@ export function createWorkbench(ctx: Context) {
     if (restore && restoring !== restore) return;
     const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance;
     if (restore && status === "granted" && identity !== restore.instance) status = "denied";
-    const saved = save();
+    // Discard belongs to this navigation only. A later edit must pass capture again.
+    const saved = (discard && leavingAt === interaction) || save();
+    // Settle only the matching request, without switching away from an unsaved editor.
+    const blocked = manual && status === "granted" && !saved;
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     if (key.kind === "surface" && status === "denied") {
       const memory = catalogMemory(sdk, key.session, origin.project, key.id);
@@ -307,10 +319,15 @@ export function createWorkbench(ctx: Context) {
       cache.design = {};
     }
     const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
-      result: status === "granted" ? { status, revision: data?.revision } : { status },
+      result: blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status },
       activity: { compact: ctx.compact(), instance: identity ?? JSON.stringify([origin.connection, origin.project_generation]),
         editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: false,
         fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
+    if (blocked && result.effect === "explain") {
+      interact();
+      pendingLeave.set(resume);
+      return;
+    }
     if (restore) restoring = undefined;
     if (result.effect === "close" || result.effect === "explain") {
       if (result.effect === "close") closeUnavailable();
@@ -440,7 +457,7 @@ export function createWorkbench(ctx: Context) {
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, hasResource, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close, reset, hide,
+  return { focusOnOpen, catalog, hasResource, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },

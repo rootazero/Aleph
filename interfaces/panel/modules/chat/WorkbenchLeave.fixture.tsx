@@ -1,0 +1,60 @@
+import { locale, mount, signal, Text, View } from "nsh";
+import { createPanelI18n } from "../../i18n";
+import type { PanelSdk } from "../../shell/sdk";
+import { PanelAction, PanelInput } from "../../ui";
+import { createWorkbench, Workbench } from "./Workbench";
+
+function Fixture() {
+  const { t } = createPanelI18n(locale);
+  const enabled = signal(true);
+  const reads = signal(0);
+  const writes = signal(0);
+  let release: (() => void) | undefined;
+  async function invoke(method: string, params: { canvas_id: string }) {
+    if (method !== "canvas.get") { writes.update(n => n + 1); throw new Error(method); }
+    const id = params.canvas_id;
+    if (id !== "A") reads.update(n => n + 1);
+    if (id === "missing") throw new Error("Unavailable");
+    if (id === "slow") await new Promise<void>(resolve => { release = resolve; });
+    return { canvas: { id, revision: 1 } };
+  }
+  const sdk = {
+    active: () => true, chatForeground: () => true, generation: 1, workspaceGeneration: () => 1,
+    connection: () => ({ endpoint: "ipc", subject: "owner", state: "connected" }),
+    workspaceViews: () => enabled() ? [{ id: "canvas", status: "enabled", documentKind: "canvas", accepts: ["canvas"] }] : [],
+    invoke, invokeOnConnection: invoke,
+  } as unknown as PanelSdk;
+  const idle = () => false;
+  const controller = createWorkbench({ sdk, t, session: () => "s", project: () => "p", run: () => "r", ready: () => true,
+    fullscreen: idle, fullTranscript: idle, team: idle, hidden: idle, compact: idle, editing: idle, composing: idle, dirty: idle,
+    focusComposer() {}, openerVisible: idle, onShow() {}, onReset() {} });
+  controller.activate();
+  const open = (id: string) => controller.openResource({ session: "s", kind: "canvas", id });
+  const main = <View class="flex-1">
+    <PanelAction label="Open A" onPress={() => open("A")} />
+    <PanelAction label="Revoke" onPress={() => enabled.set(false)} />
+    <PanelAction label="Finish read" onPress={() => release?.()} />
+    <Text>{`Reads ${reads()} writes ${writes()}`}</Text>
+  </View>;
+  function Editor() {
+    const id = controller.resource()!.key.id;
+    const draft = signal(controller.viewport()?.draft ?? "");
+    const selection = signal(controller.viewport()?.selection ?? "none");
+    const valid = signal(true);
+    controller.capture(() => ({ scroll: 12, zoom: valid() ? 1 : 0, draft: draft(), selection: selection() }));
+    return <View class="flex-1">
+      <Text>{`Editor ${id}`}</Text>
+      <PanelInput accessibilityLabel="Draft" value={draft()} onChange={({ value }) => { controller.interact(); draft.set(value); }} />
+      <Text>{`Selected ${selection()}`}</Text>
+      <PanelAction label="Select shape" onPress={() => { controller.interact(); selection.set("shape"); }} />
+      <PanelAction label="Break capture" onPress={() => valid.set(false)} />
+      <PanelAction label="Repair capture" onPress={() => valid.set(true)} />
+      <PanelAction label="Open B" onPress={() => open("B")} />
+      <PanelAction label="Open missing" onPress={() => open("missing")} />
+      <PanelAction label="Open slow" onPress={() => open("slow")} />
+    </View>;
+  }
+  return <Workbench controller={controller} sdk={sdk} t={t} hidden={false} preferredWidth={420} onCommitWidth={() => {}}
+    band={null} main={main} render={{ canvas: () => <Editor /> } as Parameters<typeof Workbench>[0]["render"]} />;
+}
+mount(Fixture);
