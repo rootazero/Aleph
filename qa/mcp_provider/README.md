@@ -99,6 +99,24 @@ PY
 
 原有回归只在私有 HOME 中为两个新建的 `qa-vis` 实例设置准入，保持信任校验开启。不要提交原始流量、HOME 或日志。逐轮字节、分母和失败复验见[第一期报告](../../docs/superpowers/runs/2026-12-22-agent-tool-phase-01.md)。
 
+## 单个 PR 委托的跨进程验收
+
+在同一检出上先按上面的步骤核对嵌入内容、构建普通 Gateway 和暂存 Provider。先将普通 Gateway 复制到新的私有目录 `$G0` 指向的文件，再用 `cargo build --locked -p alephcore --bin aleph-server --features pr-delegation-qa` 生成 `$G`。对照 `sha256sum "$G0" "$G" "$P" "$(dirname "$P")/manifest.json"`，核实两个 Gateway 摘要不同、Provider 修订和清单匹配。
+
+运行需要 Linux、bubblewrap、pidfd、Python 3.11 以上和 `websockets>=15`。在仅有 `lo` 的网络命名空间中使用独立的 HOME、ALEPH_HOME、TMPDIR 和技能目录。`$W` 是工作树内尚未创建的私有目录。入口会复制构建产物，隔离每个场景的数据库、配置、测试账号、回环模型、stdio 服务和本地回执进程。只在测试构建中加载测试清单。成功时 `--keep` 保留证据，失败时总是保留并非零退出。
+
+```bash
+umask 077
+python -B -m unittest discover -s qa/mcp_provider
+python -B qa/mcp_provider/delegation.py --gateway "$G" --default-gateway "$G0" \
+  --provider "$P" --work-dir "$W" --keep
+python -B qa/mcp_provider/delegation.py --work-dir "$W" --replay
+```
+
+`artifacts.json` 保存构建摘要，`summary.json` 列出逐例证据路径和汇总。重放按固定矩阵查找每例的 `home/.aleph/`，独立核对预期阶段、时钟输入、授权对象、尝试、终态、余额和回执。`seal.json` 绑定六份 T8 日志，`live.json` 另绑定场景、实例、控制和进程事件。`coexist` 把第二账户的流量计入单独的 `second/`。运行目录内含本地测试证书、会话和原始日志，禁止发布或提交。
+
+`query` 在同一进程实际等待 60 秒，命中时并行手动直读，再由脚本模型查询脱敏状态。`hour` 的 12 次读取按 UTC 文件时钟每 300 秒一次，间隔间重启同库，保留注册身份。`fixed_ms` 记录各次时钟相对于确认的偏移，`timings_ms` 从发布输入计到取得结果，包含该步重启与屏障。`growth` 是确认后至关闭后任务库及其 WAL 等伴随文件的字节差。分开统计协议、业务、创建、等待、命中和主动查询，不用固定时钟推算真实加速比。`startup_failures` 单列监听前 Gateway 报委托服务暂不可用的次数，仅在服务业务、接收和模型计数未变时允许同库再启动，单次启动最多五次尝试。其他错误及运行中失败直接中止。
+
 ## Assertions / 断言
 
 - Read migrated server inventory and provider status, pair a member and verify the three management methods reject that role, then open an inbound `/mcp` session and SSE stream while the Provider and fixture remain absent. / 读取迁移后的 Server 清单及 Provider 状态，配对 member 并验证三个管理方法拒绝该角色，再打开入站 `/mcp` 会话和 SSE 流，确认期间没有 Provider 或 stdio 子进程。

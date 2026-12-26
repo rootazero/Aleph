@@ -125,7 +125,7 @@ def verify_sink(tick, rows, view, instance, send, draft, obs):
     check(send['reason'] == ('unknown_outcome' if delivery == 'unknown' else None), 'wrong send outcome')
 
 
-def verify_effects(logs, instance):
+def verify_effects(logs, instance, *, expired_before_read=False, revoked_read=None, retired_at=None):
     calls = defaultdict(list)
     sink = defaultdict(list)
     protocol = 0
@@ -157,6 +157,11 @@ def verify_effects(logs, instance):
         verify_service(tick, business, core['manual'])
         manual += len(core['manual'])
         view = core['view']
+        if i == retired_at:
+            check(i == len(logs['clock']) and grant and grant[0] == view['delegation_id']
+                  and view['details'] is None and view['as_of'] == tick['now'] and view['phase'] == 'paused'
+                  and not (business or frames or tick['read'] or tick['receive']), 'effects after retirement')
+            continue
         details = view['details']
         terms = details['terms']
         draft = terms['draft']
@@ -180,6 +185,10 @@ def verify_effects(logs, instance):
             check(now < draft['deadline'], f"{a['kind']} at or after deadline")
             if a['kind'] == 'read':
                 reads += 1
+                if a['attempt_id'] == revoked_read:
+                    check(tick['read'] and view['phase'] == 'revoked' and a['reason'] is None,
+                          'expected revoked in-flight read')
+                    continue
                 obs = observation(tick, draft, a, obs)
                 candidate = (a['reason'] is None and obs['check'] ==
                              dict(status='failed', failed_step=draft['step']))
@@ -200,12 +209,15 @@ def verify_effects(logs, instance):
         check(0 <= draft['read_limit'] - reads == terms['reads_remaining'] and
               1 - sends == terms['notifications_remaining'], 'wrong remaining budget')
     check(hit == ('hit' in phases), 'missing or spurious hit')
-    check(not calls and not sink and reads, 'missing or unattributed business evidence')
+    if expired_before_read:
+        check(not reads and not sends and not manual and view['phase'] == 'expired' and now >= draft['deadline'],
+              'invalid expiry before first read')
+    check(not calls and not sink and (reads or expired_before_read), 'missing or unattributed business evidence')
     return dict(reads=reads, sends=sends, received=received, manual=manual, protocol=protocol,
                 business=len(logs['service']) - protocol)
 
 
-def verify_delegation(root: Path) -> dict:
+def load_logs(root: Path):
     try:
         seal = json.loads((root / 'seal.json').read_text())
         logs = {}
@@ -213,7 +225,15 @@ def verify_delegation(root: Path) -> dict:
             path = root / f'{name}.jsonl'
             check(seal['files'][name] == digest(path), f'{name}: changed evidence')
             logs[name] = [json.loads(line) for line in path.read_text().splitlines()]
+        return logs, seal['instance']
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise AssertionError(f'incomplete delegation evidence: {exc}') from exc
+
+
+def verify_delegation(root: Path) -> dict:
+    try:
+        logs, instance = load_logs(root)
         summary = verify_model(logs['phases'], logs['model'])
-        return dict(summary, **verify_effects(logs, seal['instance']))
+        return dict(summary, **verify_effects(logs, instance))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         raise AssertionError(f'incomplete delegation evidence: {exc}') from exc

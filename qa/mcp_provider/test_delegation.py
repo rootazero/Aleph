@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 from baseline_evidence import ARGS, EXPECTED, MESSAGE
-from delegation_evidence import verify_delegation
+from delegation_evidence import load_logs, verify_delegation, verify_effects
+from delegation_scenarios import START, matrix, replay, verify_recovery, verify_steps
 from delegation_fixture import Ledger, capture
 from drive import digest
 
@@ -218,6 +219,80 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
         data = json.loads(seal.read_text())
         data['files'][path.stem] = digest(path)
         seal.write_text(json.dumps(data))
+
+    async def test_live_matrix_requires_all_phases(self):
+        await self.scenario()
+        summary = verify_delegation(self.root)
+        wait_http, hit_http = summary['wait_http'], summary['hit_http']
+        self.assertEqual(wait_http, 0)
+        self.assertEqual(hit_http, 0)
+        self.assertEqual(summary['query_http'], 1)
+        for name in ('phases', 'model'):
+            path = self.root / f'{name}.jsonl'
+            path.write_text(''.join(line for line in path.read_text().splitlines(True)
+                                    if json.loads(line)['phase'] != 'query'))
+            self.reseal(path)
+        logs, _ = load_logs(self.root)
+        cases = {case.name: case for case in matrix()}
+        with self.assertRaisesRegex(AssertionError, 'missing live phase'):
+            verify_steps(cases['query'], logs)
+        with self.assertRaisesRegex(AssertionError, 'missing or duplicate live case'):
+            replay(self.root)
+
+        hour = cases['hour']
+        clock, core = [], []
+        for i in range(13):
+            count = min(12, i + 1)
+            phase = 'expired' if i == 12 else 'paused' if i == 11 else 'waiting'
+            snapshot = FAILED if i == 12 else PENDING
+            clock.append(dict(tick=i + 1, phase='wait', now=START + i * 300_000, read=i < 12,
+                              snapshot=snapshot, receive=False, service='reply', manual=0, sink='accepted', delay_ms=0))
+            terms = dict(reads_remaining=12 - count, notifications_remaining=1)
+            attempts = [dict(kind='read', reason=None) for _ in range(count)]
+            reason = 'expired' if i == 12 else 'budget_exhausted' if i == 11 else None
+            core.append(dict(view=dict(phase=phase, reason=reason, delivery='unused', details=dict(terms=terms, attempts=attempts))))
+        logs = dict(clock=clock, core=core, phases=[dict(phase=p, expected=[]) for p in ('create', 'wait')])
+        reads, sends = verify_steps(hour, logs)
+        self.assertEqual((reads, sends), (12, 0))
+        with self.assertRaisesRegex(AssertionError, 'missing live step'):
+            verify_steps(hour, dict(logs, core=core[1:]))
+        with self.assertRaisesRegex(AssertionError, 'wrong live input'):
+            verify_steps(hour, dict(logs, clock=clock[::-1]))
+        core[-1]['view']['details']['terms']['reads_remaining'] = 1
+        with self.assertRaisesRegex(AssertionError, 'wrong live budget'):
+            verify_steps(hour, logs)
+
+    async def test_live_candidate_invalidation_does_not_excuse_missing_send(self):
+        await self.scenario()
+        logs, _ = load_logs(self.root)
+        cases = {case.name: case for case in matrix()}
+        hit = cases['ipc']
+        for tick, step in zip(logs['clock'], hit.steps):
+            tick.update(step.inputs(), now=START)
+        logs['phases'] = [dict(phase=p, expected=[]) for p in ('create', 'wait', 'hit')]
+        first, last = [r['view'] for r in logs['core']]
+        first['details']['attempts'].clear()
+        first['reason'] = None
+        last.update(phase='waiting', delivery='unused', reason='restarted')
+        last['details']['attempts'] = last['details']['attempts'][:1]
+        last['details']['terms'].update(reads_remaining=1, notifications_remaining=1)
+        with self.assertRaisesRegex(AssertionError, 'unexpected outcome'):
+            verify_steps(hit, logs)
+        logs['clock'][-1]['receive'] = False
+        first['details']['terms']['reads_remaining'] = 2
+        self.assertEqual(verify_steps(cases['candidate'], logs), (1, 0))
+        with self.assertRaisesRegex(AssertionError, 'inflight'):
+            verify_recovery('candidate', [], last, logs)
+
+    async def test_live_expiry_and_revocation_are_not_generic_exceptions(self):
+        await self.scenario()
+        logs, instance = load_logs(self.root)
+        with self.assertRaisesRegex(AssertionError, 'invalid expiry'):
+            verify_effects(logs, instance, expired_before_read=True)
+        with self.assertRaisesRegex(AssertionError, 'expected revoked'):
+            verify_effects(logs, instance, revoked_read='read1')
+        with self.assertRaisesRegex(AssertionError, 'effects after retirement'):
+            verify_effects(logs, instance, retired_at=2)
 
     async def test_pending_connection_at_create_barrier(self):
         await self.scenario()
