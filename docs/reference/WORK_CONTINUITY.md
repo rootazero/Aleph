@@ -1,0 +1,68 @@
+# 中断后找回工作
+
+在原工作区输入 `/resume`，选中会话并展开恢复依据。桌面、Web 与 TUI 共用会话列表和历史。浏览不会派发任务。切换远端、工作区或用户后重新选择，原页面上的确认随之失效。远端历史由持有数据的 Core 判定可见性。
+
+| 看到的状态 | 可以做什么 |
+| --- | --- |
+| 已确认输入或结果 | 在历史中核对。草稿、流式预览和排队中的消息没有相同的提交保证。 |
+| 有未覆盖记录 | 按来源查看副本覆盖点、积压和最早未覆盖时间。主库已确认的尾部可能还没进入副本。 |
+| 可继续 | 检查父运行和每个子任务最后确认的提供商、模型、工作模式、思考设置、依赖与进度。显式继续后看回执，`effect_confirmed` 表示仅核实了外部效果。 |
+| 缺少模型、签名、授权或工作区证据 | 保留历史，恢复原条件后重新读取。当前默认模型和待绑定意图都不能证明上次实际调用。 |
+| 子任务中断 | 由原调度器核实领取资格。`interrupted_by_restart` 表示先前进程已终止。普通后台子代理没有自动重派权，查看已确认进度后再决定是否重新委派。 |
+| 可搜救 | 先只读核实来源、冲突和缺口。确认后可创建独立会话，原证据不会自动执行。 |
+
+[会话视图](../../src/gateway/resume_coordinator/view.rs)从 `sessions.list` 的 `recovery` 和 `chat.history` 的 `session.recovery` 返回。客户端只显示 `actions` 允许的操作。`agent.resume` 提交 `session_key`、`incarnation`、`revision`，遇到 `recovery_state_changed` 时重新读取。`agent.rescue` 只读，`agent.rescue.create` 另需核实摘要和确认。原有 `aleph-server resume` 与管理员接口保留，仍由 Core 校验权限和执行边界。停止沿用原停止入口。
+
+## 配置
+
+[配置定义](../../src/config/types/resume.rs)默认如下。省略的类型按 B 处理。
+
+```toml
+[resume]
+enabled = true
+replica_enabled = true
+max_age_secs = 86400
+max_attempts = 3
+max_concurrent = 2
+
+[resume.by_kind]
+chat = "B"
+child = "B"
+task = "B"
+team = "B"
+swarm = "B"
+workflow = "B"
+wakeup = "B"
+tool = "B"
+```
+
+A 等待人工继续，B 只接续可证明安全的工作，C 还可核对可信回执。父子策略取较严格者。[恢复判定](../../src/session/continuity/policy.rs)保留暂停、预算、审批、租约和取消。自动恢复达到时间或尝试上限即停。关闭 `enabled` 仍允许读取、修复与显式继续。`replica_enabled` 控制副本发布。关闭 Memory、模型或外网不影响已获授权的本地读取。
+
+## 离线检查
+
+Unix 上使用原设备受保护副本目录的绝对路径。命令向标准输出写 JSON，无需启动 Gateway。`--id` 精确匹配完整键，`--workspace` 和 `--keyword` 限定检索范围。示例中的变量由操作员设置。
+
+```sh
+aleph-server recovery list --root "$REPLICA_ROOT"
+aleph-server recovery inspect --root "$REPLICA_ROOT" --id "$SESSION_KEY"
+aleph-server recovery export --root "$REPLICA_ROOT" --workspace "$WORKSPACE" --keyword "$KEYWORD"
+```
+
+[离线读取](../../src/bin/aleph-server/commands/recovery.rs)只提供可核实的脱敏证据。导出仍可能含工作内容，须获授权后再分享。清单遗失时的候选记录不能用于直接切库。可读、历史完整、允许切库、可继续执行分别判断。删除或重置后旧代失效，独立分叉按自身归属核验。假定原设备目录未整体回滚，导入数据须重新核验。
+
+## 发布证据
+
+[核验清单](../superpowers/plans/2026-12-22-work-continuity-recovery.md#t17-发布核验)和[设计](../superpowers/specs/2026-12-22-work-continuity-recovery-design.md)分别记录操作步骤和保证边界。只在隔离测试目录执行。进程强杀、虚拟机关机、专用设备物理断电分开报告。缺少后两类外部证据时阻止对应平台的断电保证发布，禁止在开发机上执行断电试验。
+
+真实交互需要 Python 的 `websockets` 15 或 16、`playwright` 和 Chromium，以及仓库锁定的 NSH、Node 和 OpenSSL。可用 `CONTINUITY_CHROME` 指定浏览器可执行文件，用 `CONTINUITY_PANEL_WEB` 指定本次打包的 Web Panel 目录。默认自动打包。先在工作树内构建 Gateway 和子代理执行组件。`--live` 在 file 走浏览器，在 SQLite 走桌面 IPC，两者均重启真实 Gateway，配对两个主体并重查可见性。Web 另通过本机 TCP 转发在两台隔离 Gateway 之间切换，保留同一页面并重新配对。第二个主体连接后交付原连接上延迟的真实历史响应，检查旧确认失效。无提供商时，列表和历史仍须显示旧进程子任务已中断及其模型。
+
+```sh
+cargo build --locked -p alephcore --bin aleph-server -p aleph-subagents-provider --bin aleph-subagents-provider
+python3 qa/work_continuity/acceptance.py --self-test
+python3 qa/work_continuity/probe.py --matrix --rounds 5 --seed 20261222
+python3 qa/work_continuity/acceptance.py --live
+python3 qa/work_continuity/bench.py --compare
+python3 qa/work_continuity/acceptance.py --release --report "$REPORT"
+```
+
+[报告校验](../../qa/work_continuity/acceptance.py)默认核对 macOS、Linux、Windows，`--platform` 可重复指定。每个目标都需要两类机器、两种后端、八类故障点的外部观察，保存机器配置、种子、确认与读回集合、效果与回执、越权次数和脱敏日志。人工复核报告来源和原始记录。CI 手动核验通过 `recovery_report_run` 读取指定运行的 `recovery-release/report.json`。机器操作系统须与目标平台匹配，机器提交同步设置和性能样本均须为 `FULL`。仅有自测数据、空样本或不同持久等级均不能支持发布。性能比较分列原始样本、波动、同步和写入量，冷缓存无法控制时仅记录热读。每组另建一个已授权会话，测量最后一次提交确认至副本完整读回的延迟与剩余提交数、主库索引受损后的修复、主库内容损坏后的独立搜救。这些测量与全库热读分别列出。

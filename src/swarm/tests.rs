@@ -1546,3 +1546,38 @@ async fn nested_runs_stay_in_scope_finish_settled_children() {
         }
     }
 }
+
+#[tokio::test]
+async fn interrupted_decision_keeps_its_model_and_rejects_stale_binding() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let open = || rusqlite::Connection::open(file.path()).unwrap();
+    let (store, _) = setup_db(4, open()).await;
+    let before = store.next_decision().await.unwrap().unwrap();
+    assert!(store
+        .bind_decision_model(&before, "alpha", "model-a")
+        .await
+        .unwrap());
+    drop(store);
+    let store = SqliteCoordTaskStore::new(open());
+    store.migrate().await.unwrap();
+    store.interrupt_decisions(false).await.unwrap();
+    let after = store.next_decision().await.unwrap().unwrap();
+    assert_eq!(after.interruptions, 1);
+    assert!(after.decision_started_at.is_some());
+    assert_eq!(
+        after.model_binding,
+        Some(("alpha".into(), "model-a".into()))
+    );
+    assert!(!store
+        .bind_decision_model(&before, "alpha", "model-a")
+        .await
+        .unwrap());
+    assert!(!store
+        .bind_decision_model(&after, "beta", "model-b")
+        .await
+        .unwrap());
+    assert!(store
+        .bind_decision_model(&after, "alpha", "model-a")
+        .await
+        .unwrap());
+}

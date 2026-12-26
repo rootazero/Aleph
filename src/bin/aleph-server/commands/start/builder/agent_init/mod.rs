@@ -1276,7 +1276,8 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     alephcore::projects::ProjectStore::shared(),
                     dispatcher_cfg,
                     dispatch_signal.clone(),
-                );
+                )
+                .with_resume_config(app_config.resume.clone());
                 if let Some(models) = multi_reg.clone() {
                     dispatcher = dispatcher.with_swarm_models(models);
                 }
@@ -1603,6 +1604,8 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         subagents,
         &router,
         &agent_reg,
+        #[cfg(unix)]
+        multi_reg.as_ref(),
         full_config,
         daemon,
     );

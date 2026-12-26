@@ -20,32 +20,12 @@
 //! * layout `<dir>/run-<run_id>/state.json`, atomically rewritten via
 //!   [`crate::utils::atomic_io::write_atomic`] — once at enqueue, once at the
 //!   terminal tombstone;
-//! * a two-phase `QueuedPhase`: `Queued` → `Settled`. A tombstone is a
-//!   state rewrite, never a deletion — a mechanism that only records "it
-//!   finished" cannot tell "it never ran" from "it ran and the write was
-//!   lost";
-//! * a 7-day retention sweep of settled entries **at boot only** (per-write
-//!   would turn every enqueue into an O(entries) stat storm);
-//! * persistence is **opt-in**: until `init` runs, every entry point is a
-//!   zero-I/O no-op, so tests, the CLI and every non-daemon embedding behave
-//!   exactly as they did before.
-//!
-//! # The four tombstone arms, and why admission is one of them
-//!
-//! A record closes at: `super::mark_admitted` (the message became a run —
-//! its *own* lifecycle and the resume coordinator take over from here),
-//! `super::purge` / `super::cancel_queued_run` (explicit stop), and the
-//! spawn seam's terminal `super::DeliveryOutcome` (covers `TimedOut`, plus
-//! `Executed(Err)` for an attempt the gate refused without ever admitting).
-//! Admission — not completion — is the right "it left the queue" edge: the
-//! window between admission and completion is owned by the run's own crash
-//! recovery, and tombstoning only at completion would let a crash mid-run
-//! reinject a message the resume coordinator is *also* re-triggering (double
-//! drive of one user message).
-//!
-//! Crash between admission and its tombstone write replays as one duplicate
-//! delivery at boot. That is the explicitly chosen direction: a duplicate is
-//! visible, a loss is silent.
+//! * `Queued` permits recovery under the existing fire gate. `ReviewOnly`
+//!   retains input without replaying live approval or cancellation authority.
+//! * `Admitted` is committed before execution. The input remains available for
+//!   review if the process stops before the run writes its own terminal state.
+//! * `Settled` closes a known terminal outcome. Boot may sweep settled entries
+//!   after seven days. It never sweeps unresolved inputs.
 //!
 //! # Reinjection preserves the lane invariants for free
 //!
@@ -110,8 +90,26 @@ pub(in crate::gateway) fn desktop_pending(session: &str) -> bool {
         .any(|addressed| addressed == session)
 }
 
+#[cfg(test)]
+thread_local! {
+    static SANDBOX: tempfile::TempDir = tempfile::tempdir().unwrap();
+    static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 fn store_dir() -> Option<PathBuf> {
-    STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    #[cfg(test)]
+    {
+        // Parallel unit tests use a private file-backed journal for each test thread.
+        Some(
+            TEST_DIR
+                .with(|dir| dir.borrow().clone())
+                .unwrap_or_else(|| SANDBOX.with(|dir| dir.path().to_owned())),
+        )
+    }
+    #[cfg(not(test))]
+    {
+        STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 /// The serializable subset of `RunRequest` the wait lane needs to re-deliver
@@ -166,9 +164,14 @@ pub struct QueuedRunPayload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum QueuedPhase {
-    /// Waiting in the lane (or believed to be — a crash may have lost the
-    /// tombstone; boot treats this as "reinfect").
+    /// Legacy entries predate the separate replay marker.
     Queued,
+    /// Only the marker for this reservation and these exact bytes permits replay.
+    PendingReplay(uuid::Uuid),
+    /// Stored without the live cancellation grant. Never replay or sweep it on boot.
+    ReviewOnly,
+    /// The slot was claimed but its worker has not yet reported an outcome.
+    Admitted,
     /// Closed. The reason is recorded, never the payload erased.
     Settled,
 }
@@ -238,8 +241,7 @@ impl QueuedRunPayload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettleReason {
-    /// `mark_admitted`: the message became a run; the run's own lifecycle
-    /// (and crash recovery) owns it from here.
+    /// `mark_admitted` removed the input from replay before execution.
     Admitted,
     /// `/stop` purged the lane, or a run-scoped abort reached it.
     Purged,
@@ -280,28 +282,30 @@ impl JournalEntry {
 }
 
 /// Enable persistence rooted at `dir` (created if missing). Until this runs,
-/// every entry point below is a zero-I/O no-op.
+/// no queued message can be acknowledged.
 pub fn init(dir: PathBuf) {
     if let Err(e) = std::fs::create_dir_all(&dir) {
+        *STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()) = None;
         tracing::warn!(error = %e, dir = %dir.display(), "busy-queue journal disabled (cannot create dir)");
         return;
     }
     let mut pending = PENDING_DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
     *pending = entries(&dir)
-        .filter(|(_, entry)| entry.phase == QueuedPhase::Queued && entry.addresses_desktop())
-        .map(|(_, entry)| (entry.payload.run_id, entry.payload.addressed_session_key))
+        .filter(|(_, entry, _)| {
+            matches!(
+                entry.phase,
+                QueuedPhase::Queued | QueuedPhase::PendingReplay(_)
+            ) && entry.addresses_desktop()
+        })
+        .map(|(_, entry, _)| (entry.payload.run_id, entry.payload.addressed_session_key))
         .collect();
     *STORE_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
 }
 
-/// `true` when persistence is armed. Read by the spawn seams so the no-op
-/// path does not even serialize the payload.
+/// Whether the journal has been initialized. A write can still fail.
 #[must_use]
 pub fn is_armed() -> bool {
-    STORE_DIR
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some()
+    store_dir().is_some()
 }
 
 fn entry_dir(root: &std::path::Path, run_id: &str) -> PathBuf {
@@ -322,25 +326,93 @@ fn entry_dir(root: &std::path::Path, run_id: &str) -> PathBuf {
     root.join(format!("run-{safe}"))
 }
 
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub static BEFORE_QUEUE_PUBLISH: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub static BEFORE_DIRECTORY_SYNC: std::sync::OnceLock<fn(&std::path::Path) -> std::io::Result<()>> =
+    std::sync::OnceLock::new();
+
 fn write_entry(root: &std::path::Path, entry: &JournalEntry) -> std::io::Result<()> {
     let dir = entry_dir(root, &entry.payload.run_id);
-    std::fs::create_dir_all(&dir)?;
     let bytes = serde_json::to_vec_pretty(entry)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if entry.reason.is_none() {
+        // Reserve the key without overwriting a concurrent, settled or ambiguous write.
+        std::fs::create_dir(&dir)?;
+    }
+    use crate::session::continuity::{export::FileChange, PublicFact, Source};
+    let phase = match entry.phase {
+        QueuedPhase::Queued | QueuedPhase::PendingReplay(_) => "queued",
+        QueuedPhase::ReviewOnly => "review",
+        QueuedPhase::Admitted => "admitted",
+        QueuedPhase::Settled => "settled",
+    };
+    let change = FileChange {
+        source: Source::Queue,
+        native_id: &entry.payload.run_id,
+        session: &entry.payload.addressed_session_key,
+        creating: entry.reason.is_none(),
+        payload: PublicFact::Queue {
+            phase: phase.to_owned(),
+            reason: entry.reason,
+            attachments: entry
+                .payload
+                .attachments
+                .iter()
+                .map(|a| a.id.clone())
+                .collect(),
+        },
+    };
+    change.write(&dir, &bytes, |bytes| {
+        publish_entry(root, &dir, entry, bytes)
+    })
+}
+
+fn publish_entry(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    entry: &JournalEntry,
+    bytes: &[u8],
+) -> std::io::Result<()> {
     let pending = entry
         .addresses_desktop()
         .then(|| PENDING_DESKTOP.lock().unwrap_or_else(|e| e.into_inner()));
-    crate::utils::atomic_io::write_atomic(&dir.join("state.json"), &bytes)?;
+    crate::utils::atomic_io::write_atomic_checked(&dir.join("state.json"), bytes, || {
+        #[cfg(feature = "test-helpers")]
+        if let Some(pause) = BEFORE_QUEUE_PUBLISH.get() {
+            pause();
+        }
+        Ok(())
+    })?;
+    if let Err(error) = sync_entry_dirs(root, dir, "state.json") {
+        // Rename succeeded. Check the entire reservation, including its input and scope.
+        // Visibility alone cannot establish durability, so never enable replay here.
+        let visible = std::fs::read(dir.join("state.json")).is_ok_and(|saved| saved == bytes);
+        tracing::warn!(run_id = %entry.payload.run_id, visible, %error, "queue publication durability unknown");
+        return Err(error);
+    }
+    if matches!(entry.phase, QueuedPhase::PendingReplay(_)) {
+        // The full input is already durable. Missing derived state leaves it for review.
+        let marker = replay_marker(bytes);
+        if let Err(error) = crate::utils::atomic_io::write_atomic(&dir.join("replay"), &marker)
+            .and_then(|()| sync_entry_dirs(root, dir, "replay"))
+        {
+            tracing::warn!(run_id = %entry.payload.run_id, %error, "durable queue input has uncertain replay marker");
+        }
+    }
     if let Some(mut pending) = pending {
         let payload = &entry.payload;
         match entry.phase {
-            QueuedPhase::Queued => {
+            QueuedPhase::Queued | QueuedPhase::PendingReplay(_) => {
                 pending.insert(
                     payload.run_id.clone(),
                     payload.addressed_session_key.clone(),
                 );
             }
-            QueuedPhase::Settled => {
+            QueuedPhase::Settled | QueuedPhase::ReviewOnly | QueuedPhase::Admitted => {
                 pending.remove(&payload.run_id);
             }
         }
@@ -348,43 +420,78 @@ fn write_entry(root: &std::path::Path, entry: &JournalEntry) -> std::io::Result<
     Ok(())
 }
 
-/// Persist a freshly-queued message. Called from the two spawn seams right
-/// after [`super::register_run`] succeeds (a `None` ticket means REJECT_NEWEST
-/// — nothing to persist, the sender already heard no).
-///
-/// Returns `false` (and logs `warn`) when the inline attachment bytes exceed
-/// `MAX_INLINE_ATTACHMENT_BYTES` — the record is skipped whole rather than
-/// written degraded.
+fn replay_marker(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+fn sync_entry_dirs(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    _name: &str,
+) -> std::io::Result<()> {
+    #[cfg(feature = "test-helpers")]
+    if let Some(check) = BEFORE_DIRECTORY_SYNC.get() {
+        check(&dir.join(_name))?;
+    }
+    // The generic atomic writer treats directory sync as best effort.
+    std::fs::File::open(dir)?.sync_all()?;
+    std::fs::File::open(root)?.sync_all()?;
+    if let Some(parent) = root.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[must_use]
 pub fn record_enqueued(payload: QueuedRunPayload) -> bool {
+    record(payload, QueuedPhase::PendingReplay(uuid::Uuid::new_v4()))
+}
+
+#[must_use]
+pub(super) fn record_for_review(payload: QueuedRunPayload) -> bool {
+    record(payload, QueuedPhase::ReviewOnly)
+}
+
+fn record(payload: QueuedRunPayload, phase: QueuedPhase) -> bool {
     let Some(root) = store_dir() else {
-        return true; // unarmed: the pre-existing in-memory behaviour, not a failure
+        return false;
     };
+    if payload.run_id.is_empty()
+        || payload.lane_key.is_empty()
+        || payload.addressed_session_key.is_empty()
+    {
+        return false;
+    }
     let inline_bytes: usize = payload
         .attachments
         .iter()
         .filter_map(|a| a.data.as_ref().map(Vec::len))
         .sum();
-    if inline_bytes > MAX_INLINE_ATTACHMENT_BYTES {
+    let cap = if phase == QueuedPhase::ReviewOnly {
+        super::PANEL_ATTACHMENT_BYTES
+    } else {
+        MAX_INLINE_ATTACHMENT_BYTES
+    };
+    if inline_bytes > cap {
         tracing::warn!(
             run_id = %payload.run_id,
             inline_bytes,
-            cap = MAX_INLINE_ATTACHMENT_BYTES,
+            cap,
             "queued message NOT journaled: inline attachments exceed the byte cap"
         );
         return false;
     }
     let entry = JournalEntry {
-        phase: QueuedPhase::Queued,
+        phase,
         reason: None,
         detail: None,
         payload,
     };
     let run_id = entry.payload.run_id.clone();
     if let Err(e) = write_entry(&root, &entry) {
-        // Durability is best-effort: a failed write degrades to the
-        // pre-feature behaviour (crash loses the message), it must never
-        // fail the queueing itself.
         tracing::warn!(run_id = %run_id, error = %e, "busy-queue journal write failed");
+        return false;
     }
     true
 }
@@ -402,31 +509,79 @@ pub fn record_settled_because(run_id: &str, reason: SettleReason, detail: &str) 
     settle_entry(run_id, reason, Some(detail.to_string()));
 }
 
-fn settle_entry(run_id: &str, reason: SettleReason, detail: Option<String>) {
-    let Some(root) = store_dir() else { return };
+pub(super) fn record_admission(run_id: &str) -> bool {
+    settle_entry(run_id, SettleReason::Admitted, None)
+}
+
+fn settle_entry(run_id: &str, reason: SettleReason, detail: Option<String>) -> bool {
+    let Some(root) = store_dir() else {
+        return false;
+    };
     let path = entry_dir(&root, run_id).join("state.json");
     let Ok(bytes) = std::fs::read(&path) else {
-        return; // never journaled — the common case is uninteresting
+        return false; // never journaled — the common case is uninteresting
     };
     let mut entry: JournalEntry = match serde_json::from_slice(&bytes) {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!(run_id = %run_id, error = %e, "busy-queue journal entry unreadable; leaving as-is");
-            return;
+            return false;
         }
     };
-    if entry.phase == QueuedPhase::Settled {
-        return;
+    if entry.payload.run_id != run_id || entry.phase == QueuedPhase::Settled {
+        return false;
     }
-    entry.phase = QueuedPhase::Settled;
+    entry.phase = match reason {
+        SettleReason::Admitted if entry.reason.is_some() => return false,
+        SettleReason::Admitted => QueuedPhase::Admitted,
+        // A gate failure before durable admission owes the user a recoverable input.
+        SettleReason::AttemptConcluded if entry.phase != QueuedPhase::Admitted => {
+            QueuedPhase::ReviewOnly
+        }
+        _ => QueuedPhase::Settled,
+    };
     entry.reason = Some(reason);
     entry.detail = detail;
     if let Err(e) = write_entry(&root, &entry) {
         tracing::warn!(run_id = %run_id, error = %e, "busy-queue tombstone write failed");
+        return false;
     }
+    true
 }
 
-fn entries(root: &std::path::Path) -> impl Iterator<Item = (std::fs::DirEntry, JournalEntry)> {
+// Called under the lane mutex, after async authority checks. A stale scan
+// cannot enqueue a second copy after the first ticket crossed admission.
+pub(super) fn still_queued(payload: &QueuedRunPayload) -> bool {
+    let Some(root) = store_dir() else {
+        return false;
+    };
+    let dir = entry_dir(&root, &payload.run_id);
+    let Ok(bytes) = std::fs::read(dir.join("state.json")) else {
+        return false;
+    };
+    let Ok(entry) = serde_json::from_slice::<JournalEntry>(&bytes) else {
+        return false;
+    };
+    replayable(&entry, &dir, &bytes)
+        && serde_json::to_value(&entry.payload).is_ok_and(|saved| {
+            serde_json::to_value(payload).is_ok_and(|candidate| candidate == saved)
+        })
+}
+
+fn replayable(entry: &JournalEntry, dir: &std::path::Path, bytes: &[u8]) -> bool {
+    entry.reason.is_none()
+        && match entry.phase {
+            QueuedPhase::Queued => true,
+            QueuedPhase::PendingReplay(_) => {
+                std::fs::read(dir.join("replay")).is_ok_and(|marker| marker == replay_marker(bytes))
+            }
+            _ => false,
+        }
+}
+
+fn entries(
+    root: &std::path::Path,
+) -> impl Iterator<Item = (std::fs::DirEntry, JournalEntry, Vec<u8>)> {
     let read = std::fs::read_dir(root).inspect_err(|error| {
         tracing::warn!(%error, "busy-queue journal directory unreadable");
     });
@@ -437,15 +592,17 @@ fn entries(root: &std::path::Path) -> impl Iterator<Item = (std::fs::DirEntry, J
         let record = serde_json::from_slice(&bytes).inspect_err(|error| {
             tracing::warn!(path = %path.display(), %error, "busy-queue journal entry unreadable; skipped");
         }).ok()?;
-        Some((entry, record))
+        Some((entry, record, bytes))
     })
 }
 
 pub(super) fn purge_desktop(session_key: &str) {
     let Some(root) = store_dir() else { return };
-    for (_, entry) in entries(&root) {
-        if entry.phase == QueuedPhase::Queued
-            && entry.payload.addressed_session_key == session_key
+    for (_, entry, _) in entries(&root) {
+        if matches!(
+            entry.phase,
+            QueuedPhase::Queued | QueuedPhase::PendingReplay(_)
+        ) && entry.payload.addressed_session_key == session_key
             && !super::lock()
                 .get(&entry.payload.lane_key)
                 .is_some_and(|lane| lane.settling.contains(&entry.payload.run_id))
@@ -473,9 +630,19 @@ pub fn survivors() -> Vec<QueuedRunPayload> {
     };
     let mut out: Vec<QueuedRunPayload> = Vec::new();
     let now = std::time::SystemTime::now();
-    for (entry, record) in entries(&root) {
+    for (entry, record, bytes) in entries(&root) {
         match record.phase {
-            QueuedPhase::Queued => out.push(record.payload),
+            _ if entry.path() == entry_dir(&root, &record.payload.run_id)
+                && replayable(&record, &entry.path(), &bytes) =>
+            {
+                out.push(record.payload)
+            }
+            QueuedPhase::Queued
+            | QueuedPhase::PendingReplay(_)
+            | QueuedPhase::ReviewOnly
+            | QueuedPhase::Admitted => {
+                tracing::info!(run_id = %record.payload.run_id, "queued input retained for review without automatic delivery");
+            }
             QueuedPhase::Settled => {
                 let old = entry
                     .metadata()
@@ -484,7 +651,7 @@ pub fn survivors() -> Vec<QueuedRunPayload> {
                     .and_then(|t| now.duration_since(t).ok())
                     .is_some_and(|age| age > SETTLED_RETENTION);
                 if old {
-                    let _ = std::fs::remove_dir_all(entry.path());
+                    let _ = crate::session::continuity::export::remove_journal_entry(&entry.path());
                 }
             }
         }
@@ -604,14 +771,20 @@ where
     })
 }
 
-fn still_queued(run_id: &str) -> bool {
+#[cfg(test)]
+fn queued_id(run_id: &str) -> bool {
     let Some(root) = store_dir() else {
         return false;
     };
     std::fs::read(entry_dir(&root, run_id).join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<JournalEntry>(&bytes).ok())
-        .is_some_and(|entry| entry.phase == QueuedPhase::Queued && entry.payload.run_id == run_id)
+        .is_some_and(|entry| {
+            matches!(
+                entry.phase,
+                QueuedPhase::Queued | QueuedPhase::PendingReplay(_)
+            ) && entry.payload.run_id == run_id
+        })
 }
 
 struct Reinjection {
@@ -877,11 +1050,7 @@ where
         // The lane is the one the record was admitted to, read back from the
         // record instead of derived again here: the derivation rule may move,
         // and a queued message must not follow it onto another session.
-        let ticket = if desktop {
-            super::register_desktop_survivor(&lane_key, cfg.max_per_session, &run_id)
-        } else {
-            super::register_run_in_lane(&lane_key, cfg.max_per_session, &run_id)
-        };
+        let ticket = super::recovery::claim_waiter(&lane_key, cfg.max_per_session, &payload);
         let Some(ticket) = ticket else {
             tracing::warn!(run_id = %run_id,
                 "busy-queue reinject: lane full or run already queued; skipping replay");
@@ -889,7 +1058,7 @@ where
         };
         // A late pass may have scanned this live submission just before it
         // was admitted or cancelled. Its tombstone wins over the old snapshot.
-        if desktop && !still_queued(&run_id) {
+        if desktop && !still_queued(&payload) {
             tracing::warn!(run_id = %run_id, "busy-queue reinject: queue record no longer confirmed; skipping replay");
             continue;
         }
@@ -988,7 +1157,7 @@ where
                             message_args: None,
                         },
                     )),
-                    TicketSettlement::Cancelled => Some((
+                    TicketSettlement::Unconfirmed | TicketSettlement::Cancelled => Some((
                         ExecutionError::Cancelled.user_receipt(locale),
                         Default::default(),
                     )),
@@ -1071,16 +1240,74 @@ mod tests {
         }
     }
 
-    /// STORE_DIR is process-global; tests that arm it must not interleave
-    /// (same discipline as `ALEPH_HOME_TEST_GUARD`).
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    struct TestJournal(Option<PathBuf>);
+    impl Drop for TestJournal {
+        fn drop(&mut self) {
+            TEST_DIR.with(|root| root.replace(self.0.take()));
+        }
+    }
 
-    fn arm(dir: &std::path::Path) -> crate::sync_primitives::MutexGuard<'static, ()> {
-        let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // Re-arming is legal (mirrors `process_journal`'s re-settable static)
-        // and is what keeps these tests independent of process-global state.
-        init(dir.to_path_buf());
-        guard
+    fn arm(dir: &std::path::Path) -> TestJournal {
+        TestJournal(TEST_DIR.with(|root| root.replace(Some(dir.to_path_buf()))))
+    }
+
+    #[test]
+    fn a_queued_snapshot_loses_its_claim_after_admission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        assert!(record_enqueued(payload("boot-queue")));
+        let item = survivors().pop().unwrap();
+        assert!(record_admission(&item.run_id));
+        assert!(super::super::recovery::claim_waiter(&item.lane_key, 4, &item).is_none());
+    }
+
+    #[test]
+    fn admitted_and_exact_cancellable_inputs_survive_restart_without_reinjection() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let _guard = arm(tmp.path());
+            assert!(record_for_review(payload("exact")));
+            assert!(record_enqueued(payload("accepted")));
+            assert!(record_admission("accepted"));
+            assert!(!record_admission("accepted"));
+            assert!(record_enqueued(payload("waiting")));
+        }
+        let _reopened = arm(tmp.path());
+        for _ in 0..2 {
+            let queued = survivors();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].run_id, "waiting");
+            for (run, phase) in [
+                ("exact", QueuedPhase::ReviewOnly),
+                ("accepted", QueuedPhase::Admitted),
+            ] {
+                let entry: JournalEntry = serde_json::from_slice(
+                    &std::fs::read(entry_dir(tmp.path(), run).join("state.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(entry.phase, phase);
+                assert_eq!(entry.payload.run_id, run);
+                assert_eq!(entry.payload.input, "hello");
+            }
+        }
+    }
+
+    #[test]
+    fn failed_admission_is_recoverable_by_the_same_key_on_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = entry_dir(tmp.path(), "pending").join("state.json");
+        let saved = tmp.path().join("unavailable");
+        {
+            let _guard = arm(tmp.path());
+            assert!(record_enqueued(payload("pending")));
+            std::fs::rename(&path, &saved).unwrap();
+            assert!(!record_admission("pending"));
+            std::fs::rename(saved, path).unwrap();
+        }
+        let _reopened = arm(tmp.path());
+        assert_eq!(survivors()[0].run_id, "pending");
+        assert!(!record_enqueued(payload("pending")));
+        assert_eq!(survivors().len(), 1);
     }
 
     #[test]
@@ -1294,6 +1521,8 @@ mod tests {
 
     #[test]
     fn directory_admission_force_insert_preserves_pinned_drafts_on_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let _guard = arm(root.path());
         use crate::gateway::busy_queue::{register_panel_draft, ticket_cancelled};
         let session = crate::routing::session_key::SessionKey::main("directory-force");
         let draft = |id: &str, revision: u64, cwd: Option<&str>| {
@@ -1330,9 +1559,22 @@ mod tests {
             assert_eq!(next.input, "next");
             assert!(!ticket_cancelled(&session.to_key_string(), "first"));
         }
+        let mut failed = draft("unwritable", 7, Some("/repo/a"));
+        std::fs::write(root.path().join("run-unwritable"), b"file").unwrap();
+        assert!(register_panel_draft(&mut failed, "alice".into(), 3, true).is_err());
+        assert!(!panel_draft_cancelled(&session.to_key_string(), "first"));
         let mut compatible = draft("same", 7, Some("/repo/a"));
         let _merged = register_panel_draft(&mut compatible, "alice".into(), 3, true).unwrap();
         assert_eq!(compatible.input, "first\n\nsame");
+        let path = root.path().join("run-same/state.json");
+        assert!(survivors().is_empty());
+        let retained: JournalEntry = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(retained.phase, QueuedPhase::ReviewOnly);
+        assert_eq!(retained.payload.input, compatible.input);
+        assert_eq!(
+            retained.payload.metadata[crate::gateway::execution_engine::AUTHOR_USER_KEY],
+            "alice"
+        );
     }
 
     #[test]
@@ -1794,16 +2036,16 @@ mod tests {
             "executor.rs (channel seam) must journal registered tickets"
         );
         for (arm, reason) in [
-            ("pub fn mark_admitted", "Admitted"),
-            ("pub fn purge", "Purged"),
-            ("pub fn cancel_queued_run", "Cancelled"),
+            ("pub fn mark_admitted", "record_admission"),
+            ("pub fn purge", "record_settled"),
+            ("pub fn cancel_queued_run", "record_settled"),
         ] {
             let start = lanes.find(arm).unwrap_or_else(|| panic!("{arm} missing"));
             let rest = &lanes[start..];
             let end = rest.find("\npub fn").map(|i| i + 1).unwrap_or(rest.len());
             let body = &rest[..end.min(rest.len())];
             assert!(
-                body.contains("record_settled"),
+                body.contains(reason),
                 "{arm} must tombstone the journal ({reason})"
             );
         }
@@ -2088,7 +2330,8 @@ mod tests {
             crate::gateway::busy_queue::mark_admitted(
                 &request.session_key.to_key_string(),
                 &request.run_id,
-            );
+            )
+            .unwrap();
             std::future::pending::<()>().await;
             Ok(())
         }
@@ -2515,7 +2758,7 @@ mod tests {
                 );
             }
             if id == "unknown" {
-                assert!(still_queued(id));
+                assert!(queued_id(id));
                 record_settled(id, SettleReason::Cancelled);
             }
             wait_for_admission().await;

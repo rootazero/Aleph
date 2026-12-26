@@ -610,6 +610,35 @@ pub(super) async fn gate_test_agent(
     Arc::new(AgentInstance::new(config, sm).unwrap())
 }
 
+#[tokio::test]
+async fn queue_refuses_a_failed_write_and_repeated_run_without_starting_a_worker() {
+    use crate::gateway::busy_queue::{self, durable, BusyQueueConfig};
+    use crate::gateway::i18n::Locale;
+    let temp = tempfile::tempdir().unwrap();
+    let session = SessionKey::ephemeral("queue-write-refusal");
+    let agent = gate_test_agent(&temp, "queue-write-refusal").await;
+    let engine = Arc::new(test_engine());
+    let emitter = Arc::new(TestEmitter::new());
+    let request = gate_test_request(&session, "duplicate-queue-key");
+    let submit = || {
+        busy_queue::spawn_queued_run(
+            engine.clone(),
+            request.clone(),
+            agent.clone(),
+            emitter.clone(),
+            BusyQueueConfig::default(),
+            Locale::En,
+            "queue refusal",
+        )
+    };
+    let payload = durable::QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+    assert!(durable::record_enqueued(payload));
+    assert!(submit().is_err());
+    assert!(busy_queue::session_of_queued_run(&request.run_id).is_none());
+    assert_eq!(durable::survivors().len(), 1);
+    assert!(emitter.get_events().await.is_empty());
+}
+
 pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
     use crate::gateway::agent_instance::AgentRegistry;
     use crate::gateway::busy_queue::{
@@ -691,7 +720,8 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
         &manager,
         Some(owners),
     )
-    .await;
+    .await
+    .unwrap();
     let origin = tokio::time::timeout(std::time::Duration::from_secs(5), observations.recv())
         .await
         .expect("the exact Chat worker reached the engine");
@@ -3329,7 +3359,8 @@ async fn thinking_queued_slash_records_only_authenticated_default() {
                 busy_queue::BusyQueueConfig::default(),
                 Locale::En,
                 "thinking-test",
-            );
+            )
+            .unwrap();
         };
         if authenticated {
             with_verified_caller_identity(

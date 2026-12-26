@@ -828,6 +828,8 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("canvas.asset.read_chunk", Treatment::KeyChecked),
     ("canvas.selection.set", Treatment::KeyChecked),
     // --- on-demand resume ---
+    ("agent.rescue", Treatment::KeyChecked),
+    ("agent.rescue.create", Treatment::KeyChecked),
     ("agent.resume", Treatment::KeyChecked),
     // --- goal.list / loop.list (Kanban data plane, handlers/kanban.rs) ---
     // Both read a process-global store (`goal::global()` / `looping::global()`)

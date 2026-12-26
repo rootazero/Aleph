@@ -230,11 +230,14 @@ pub enum Outcome {
 }
 
 struct Active {
+    _recovery_slot: Option<tokio::sync::OwnedSemaphorePermit>,
     dispatch: DispatchRef,
     cancel: CancellationToken,
 }
 
 pub struct WorkflowScheduler {
+    pub(crate) recovery_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) resume: Option<Arc<tokio::sync::RwLock<crate::Config>>>,
     store: Arc<SqliteCoordTaskStore>,
     agents: Arc<AgentRegistry>,
     adapter: Arc<dyn ExecutionAdapter>,
@@ -262,6 +265,10 @@ impl WorkflowScheduler {
     ) -> Self {
         let defaults = crate::teams::dispatcher::DispatcherConfig::default();
         Self {
+            resume: None,
+            recovery_slots: Arc::new(tokio::sync::Semaphore::new(
+                crate::ResumeConfig::default().max_concurrent,
+            )),
             store,
             agents,
             adapter,

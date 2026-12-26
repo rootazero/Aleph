@@ -113,6 +113,7 @@ pub(crate) fn list_snapshot(meta: &SessionMetadata) -> SessionSnapshot {
         .as_ref()
         .is_some_and(crate::teams::run_mode::is_team_session);
     SessionSnapshot {
+        recovery: None,
         session_key: meta.key.clone(),
         agent_id: meta.agent_id.clone(),
         agent_binding: None,

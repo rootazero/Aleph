@@ -41,7 +41,7 @@ pub(super) enum Health {
 }
 
 pub(super) struct Supervisor {
-    instance: Uuid,
+    pub(super) instance: Uuid,
     lifecycle: ProviderHandle,
     inner: Mutex<State>,
 }

@@ -29,6 +29,10 @@ pub enum FlowError {
     #[error("invalid flow config: {0}")]
     InvalidConfig(String),
 
+    /// Neither redispatch nor synthesize a completion when the session write failed.
+    #[error("session receipt unavailable")]
+    ReceiptUnavailable,
+
     #[error("internal dispatch error: {0}")]
     Internal(String),
 

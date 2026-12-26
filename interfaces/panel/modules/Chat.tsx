@@ -34,6 +34,7 @@ import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { Sessions, title, type SessionRow } from "./Sessions";
+import { Recovery, recoveryControls, type RecoveryView } from "./chat/Recovery";
 import { RunActivity } from "./chat/RunActivity";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { TeamRosterPopover } from "./chat/TeamRosterPopover";
@@ -110,6 +111,7 @@ type History = {
   recoverable_drafts?: RecoverableDraft[];
   queue_controls?: boolean;
   session?: {
+    recovery?: RecoveryView | null;
     agent_binding?: AgentBinding | null; agent_id?: string | null; mode?: string | null; fixed_mode?: string | null;
     default_mode?: string | null; mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
     last_run?: { disposition?: string; run_id?: string | null } | null;
@@ -824,6 +826,7 @@ export function Chat(props: {
   const denyHistory = (key: string) => {
     exporting.set(null);
     ++childNavigation;
+    recovery.reset();
     sdk.rememberObservation(null);
     releasePlan("deleted");
     model.reset(key);
@@ -920,6 +923,7 @@ export function Chat(props: {
     if (deferred || recovering()) thinking.refresh();
     const request = { pending: true };
     historyRequest = request;
+    const recoveryRead = recovery.begin();
     outcome.set(null);
     const optionRequest = ++sessionOptionRead;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.terminalRead ??= optionRequest;
@@ -931,7 +935,7 @@ export function Chat(props: {
     const generation = planGeneration;
     const readGeneration = fullHistoryGeneration;
     const valid = () => sdk.active() && readGeneration === fullHistoryGeneration && key === sessionKey();
-    const current = () => valid() && request === historyRequest;
+    const current = () => valid() && recovery.current(recoveryRead) && request === historyRequest;
     if (recovering()) historyError.set(null);
     try {
       const room = roomProjectId();
@@ -954,6 +958,7 @@ export function Chat(props: {
         if (!refreshChangedBinding(confirmed)) applyModeAndTier(history, optionRequest);
         return;
       }
+      if (!recovery.accept(recoveryRead, history.session?.recovery) && history.session?.recovery) return;
       const messages = history.messages;
       const previous = binding();
       const change = agentChange();
@@ -1032,6 +1037,7 @@ export function Chat(props: {
     } catch (failure) {
       if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
+        recovery.clear();
         if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
         historyError.set((failure as Error).message);
       }
@@ -1248,12 +1254,23 @@ export function Chat(props: {
     const session = (data as { session_key?: string } | null)?.session_key;
     if (!session || session === sessionKey()) flushReveal();
   });
+  const recovery = recoveryControls(sdk, () => ({ key: sessionKey(), selection: conversationEpoch }),
+    () => load(), () => stop(true), key => roomProjectId() !== null
+      ? sdk.navigate("aleph:chat", { session_key: key })
+      : switchConversation(key), () => props.t.locale() === "zh-Hans");
+  sdk.on("sessions.changed", ({ topic, data }) => {
+    if (topic === "sessions.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
+      workflowRevision.update(n => n + 1);
+      void load();
+    }
+  });
   sdk.on("connection.", (event) => {
     if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
       childRequest = null;
       ++childNavigation;
       invalidateHistory();
       ++discovery;
+      recovery.reset();
       recovering.set(true);
       workbench.invalidateOffers();
       pendingSendEvents?.forEach((events) => { delete events.canvas; delete events.context; delete events.window; });
@@ -1284,6 +1301,7 @@ export function Chat(props: {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
     exporting.set(null);
+    recovery.reset();
     submittingFollowUp = false;
     ++childNavigation;
     closeVoice();
@@ -3395,6 +3413,10 @@ export function Chat(props: {
             <PanelAction class="shrink-0" onPress={() => void load()} label={props.t("chat.panel.refresh_history")} />
           </View>
         </If>
+        <If when={!fullscreen() && historyReady() && !historyFailed() ? recovery.view() : null}>{view =>
+          <Recovery view={view()} sessionKey={sessionKey()!} chinese={props.t.locale() === "zh-Hans"} generating={!!activeRun()}
+            busy={recovery.busy()} message={recovery.message()} evidence={recovery.evidence()} onAction={recovery.act} />}
+        </If>
         <If when={droppedUnconfirmed()}><PanelStatus message={props.t("chat.panel.turn_preview_limit")} /></If>
         <If when={limited()}><PanelStatus message={props.t("chat.panel.details_missing")} /></If>
         <If when={resolution()?.run === latestRun() ? resolution() : null}>{row => <ModelResolution model={row().model} chinese={props.t.locale() === "zh-Hans"} />}</If>
@@ -3504,7 +3526,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() && !reservedTask() ? sessionKey() : null}>
-          {(key) => <RunActivity sdk={sdk} session={key()} t={props.t} revision={workflowRevision()} projectId={roomProjectId()}
+          {(key) => <RunActivity sdk={sdk} session={key()} t={props.t} recovery={recovery.view()} revision={workflowRevision()} projectId={roomProjectId()}
             agentRevision={() => projectConversation() ? undefined : binding()?.revision} onAnswered={() => void load()} onOpenTask={(runId, id, target) => {
             if (!target) return;
             openTeam(target, { runId, id });

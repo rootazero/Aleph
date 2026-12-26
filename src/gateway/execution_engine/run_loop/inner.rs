@@ -587,8 +587,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         input: &serde_json::Value,
         cancel: &CancellationToken,
     ) -> Result<(), ExecutionError> {
-        use crate::agents::subagent_tool::BackgroundLaunchError;
-
         use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
 
         if cancel.is_cancelled() {
@@ -712,11 +710,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 self.batch_admission(request, agent),
             )
             .await
-            .map_err(|error| match error {
-                BackgroundLaunchError::BeforeDispatch(reason) => ExecutionError::Failed(reason),
-                BackgroundLaunchError::ExistingDispatch => ExecutionError::DeliveryUnconfirmed,
-                BackgroundLaunchError::Cancelled => ExecutionError::Cancelled,
-            })
+            .map_err(ExecutionError::from)
         };
 
         super::with_request_scope(
@@ -1259,7 +1253,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     if let Some(cancellation) = chat_cancellation {
                         cancellation.begin_terminal_commit()?;
                     }
-                    journal_hook_stop(request, RunOutcome::Errored, &reason).await;
+                    journal_hook_stop(request, RunOutcome::Errored, &reason).await?;
                     return Err(ExecutionError::Failed(format!(
                         "UserPromptSubmit hook aborted the run: {reason}"
                     )));
@@ -1287,7 +1281,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         if let Some(cancellation) = chat_cancellation {
                             cancellation.begin_terminal_commit()?;
                         }
-                        journal_hook_stop(request, RunOutcome::Cancelled, &stop_msg).await;
+                        journal_hook_stop(request, RunOutcome::Cancelled, &stop_msg).await?;
                         emitter
                             .emit_response_chunk(run_id, &stop_msg, &stop_msg, 0, true, false)
                             .await;

@@ -1,5 +1,7 @@
 # Multi-Agent System
 
+[恢复父子任务](WORK_CONTINUITY.md)按每次实际调用保存模型。普通后台子代理中断后保留记录，已受监督的任务由原调度器核对上次派发和当前领取权。
+
 Aleph supports delegated child runs, peer messaging, and persistent team collaboration. Teams is the main entry point for new multi-agent collaboration. Rust Core owns rosters, authorization, task state, and execution policy. Gateway and Panel adapt the Core contracts. / Aleph 支持委派子运行、同级消息和持久团队协作。新增多代理协作以 Teams 为主入口。Rust Core 持有成员、授权、任务状态和执行策略。Gateway 与 Panel 适配 Core 契约。
 
 **Runtime topology**: Named agents (Delegate, Team) dispatch through the

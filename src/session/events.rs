@@ -474,22 +474,10 @@ pub struct RunEnvelopeSnapshot {
     /// `MemoryMode::id()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mode: Option<String>,
-    /// Model id the run was **served by** — the directive's model when it
-    /// carried one, else what the provider chain said it was about to serve.
-    ///
-    /// `None` means the writer could not name a model, not "the run carried
-    /// no pin" — either because the chain could not say what served (a
-    /// dynamic route with no `serving_model_hint`) or because nothing served
-    /// at all (the slash-command fast path makes no LLM call). The narrower
-    /// reading is load-bearing: a resume that finds `None` here re-derives
-    /// the model from today's session, which is a different model than the
-    /// crashed run used whenever the session was re-pinned in between — so
-    /// `plan_resume` treats `None` as a degrade and says so, rather than
-    /// answering on a substitute in silence.
+    /// Initial concrete model. RunModelBound supersedes this on a route change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Provider the model above was pinned to, or `None` for an unqualified
-    /// pin (the resolver picks the provider by model-name heuristic).
+    /// A missing provider or model blocks replay of this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
     /// The `allowed-tools` restriction (a plugin `/<command>`'s) this run
@@ -616,6 +604,14 @@ pub enum SessionEvent {
             skip_serializing_if = "crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::is_legacy"
         )]
         telecom_provenance: crate::gateway::telecom::persisted_marker::PersistedTelecomMarker,
+    },
+    /// A concrete route changed after RunStarted. Bind to both keys so a
+    /// delayed writer cannot change the route of a newer run.
+    RunModelBound {
+        target: EventSeq,
+        run_id: String,
+        provider: String,
+        model: Option<String>,
     },
     /// A harness run reached a terminal state on this session.
     RunFinished {
@@ -1075,49 +1071,54 @@ pub enum Durability {
     Barrier,
 }
 
-/// THE durability policy table (U3). One function; no wildcard arm on purpose —
-/// a new variant must state its column here or the crate does not compile.
-pub const fn durability_of(event: &SessionEvent) -> Durability {
+/// An acknowledged fact must survive independently of a later turn or checkpoint.
+/// Keep the decision exhaustive so a new event cannot silently inherit Normal.
+pub const fn requires_receipt(event: &SessionEvent) -> bool {
     match event {
-        SessionEvent::ToolCallRequested { .. }
-        | SessionEvent::ToolCallEffectiveInput { .. }
-        | SessionEvent::ToolExecutionTracked { .. }
-        | SessionEvent::ToolExecutionAdmitted { .. }
-        | SessionEvent::ToolExecutionSettled { .. }
-        | SessionEvent::ToolResult { .. }
-        | SessionEvent::ToolError { .. }
-        | SessionEvent::RunStarted { .. }
-        | SessionEvent::ResumeAttempted { .. }
-        | SessionEvent::ViewFoldsCommitted { .. }
-        | SessionEvent::UserMessage { .. } => Durability::Barrier,
-        SessionEvent::SessionWoken { .. }
-        | SessionEvent::RunFinished { .. }
-        // The marker is committed BEFORE the Barrier `UserMessage` it binds;
-        // WAL order means that message's fsync also covers the marker, and
-        // losing both reads "no unanswered seed" (Clean) — the safe side.
-        | SessionEvent::SeedProvenance { .. }
-        | SessionEvent::TurnStarted { .. }
-        | SessionEvent::ScratchpadReconcile { .. }
+        SessionEvent::ApprovalMemo { .. }
         | SessionEvent::AssistantMessage { .. }
-        | SessionEvent::AssistantRunMeta { .. }
+        | SessionEvent::CompactionPerformed { .. }
+        | SessionEvent::EffectClaimClaimed { .. }
+        | SessionEvent::EffectClaimInvoking { .. }
+        | SessionEvent::EffectClaimPrepared { .. }
+        | SessionEvent::EffectClaimTerminal { .. }
+        | SessionEvent::Error { .. }
+        | SessionEvent::FoldRecorded { .. }
+        | SessionEvent::HookMemo { .. }
+        | SessionEvent::RunModelBound { .. }
+        | SessionEvent::ResumeAttempted { .. }
+        | SessionEvent::RunFinished { .. }
+        | SessionEvent::RunStarted { .. }
+        | SessionEvent::SessionForked { .. }
+        | SessionEvent::SubagentReturned { .. }
+        | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SystemMessage { .. }
         | SessionEvent::ToolCallApproved { .. }
         | SessionEvent::ToolCallDenied { .. }
-        // U3: an intent stamp whose LOSS reads "outcome unknown" — the safe
-        // direction — so it does not buy an fsync.
+        | SessionEvent::ToolCallEffectiveInput { .. }
         | SessionEvent::ToolCallParked { .. }
-        | SessionEvent::SubagentSpawned { .. }
-        | SessionEvent::SubagentReturned { .. }
-        | SessionEvent::CompactionPerformed { .. }
-        | SessionEvent::FoldRecorded { .. }
-        | SessionEvent::SessionForked { .. }
-        | SessionEvent::Error { .. }
-        | SessionEvent::EffectClaimPrepared { .. }
-        | SessionEvent::EffectClaimClaimed { .. }
-        | SessionEvent::EffectClaimInvoking { .. }
-        | SessionEvent::EffectClaimTerminal { .. }
-        | SessionEvent::ApprovalMemo { .. }
-        | SessionEvent::HookMemo { .. } => Durability::Normal,
+        | SessionEvent::ToolCallRequested { .. }
+        | SessionEvent::ToolError { .. }
+        | SessionEvent::ToolExecutionAdmitted { .. }
+        | SessionEvent::ToolExecutionSettled { .. }
+        | SessionEvent::ToolExecutionTracked { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::UserMessage { .. }
+        | SessionEvent::ViewFoldsCommitted { .. } => true,
+        // Provenance precedes the user seed and is covered by its barrier.
+        SessionEvent::SessionWoken { .. }
+        | SessionEvent::TurnStarted { .. }
+        | SessionEvent::SeedProvenance { .. }
+        | SessionEvent::ScratchpadReconcile { .. }
+        | SessionEvent::AssistantRunMeta { .. } => false,
+    }
+}
+
+pub const fn durability_of(event: &SessionEvent) -> Durability {
+    if requires_receipt(event) {
+        Durability::Barrier
+    } else {
+        Durability::Normal
     }
 }
 
@@ -1197,6 +1198,15 @@ pub(crate) mod fixtures {
                     run_id: "r".into(),
                     outcome: RunOutcome::Cancelled,
                     at: 0,
+                },
+            ),
+            (
+                "RunModelBound",
+                SessionEvent::RunModelBound {
+                    target: 1,
+                    run_id: "run".into(),
+                    provider: "test".into(),
+                    model: Some("model".into()),
                 },
             ),
             (
@@ -1524,7 +1534,7 @@ mod tests {
     use crate::tools::descriptor::ReplayPolicy;
 
     #[test]
-    fn durable_capability_events_round_trip_and_are_normal() {
+    fn durable_capability_events_round_trip_and_require_receipts() {
         for (_, event) in fixtures::sample_of_every_kind()
             .into_iter()
             .filter(|(name, _)| {
@@ -1545,7 +1555,7 @@ mod tests {
                 serde_json::to_string(&parsed).unwrap(),
                 serde_json::to_string(&event).unwrap()
             );
-            assert_eq!(durability_of(&parsed), Durability::Normal);
+            assert_eq!(durability_of(&parsed), Durability::Barrier);
         }
     }
 
@@ -2431,9 +2441,28 @@ mod tests {
         assert_eq!(
             barrier,
             [
+                "ApprovalMemo",
+                "AssistantMessage",
+                "CompactionPerformed",
+                "EffectClaimClaimed",
+                "EffectClaimInvoking",
+                "EffectClaimPrepared",
+                "EffectClaimTerminal",
+                "Error",
+                "FoldRecorded",
+                "HookMemo",
                 "ResumeAttempted",
+                "RunFinished",
+                "RunModelBound",
                 "RunStarted",
+                "SessionForked",
+                "SubagentReturned",
+                "SubagentSpawned",
+                "SystemMessage",
+                "ToolCallApproved",
+                "ToolCallDenied",
                 "ToolCallEffectiveInput",
+                "ToolCallParked",
                 "ToolCallRequested",
                 "ToolError",
                 "ToolExecutionAdmitted",
@@ -2441,7 +2470,7 @@ mod tests {
                 "ToolExecutionTracked",
                 "ToolResult",
                 "UserMessage",
-                "ViewFoldsCommitted"
+                "ViewFoldsCommitted",
             ]
         );
         assert!(
@@ -2453,7 +2482,7 @@ mod tests {
             include_str!("events.rs"),
         );
         let fn_body = src
-            .split("fn durability_of")
+            .split("fn requires_receipt")
             .nth(1)
             .unwrap()
             .split("\n}")
@@ -2461,7 +2490,7 @@ mod tests {
             .unwrap();
         assert!(
             !fn_body.contains("_ =>"),
-            "durability_of must force a decision on every new variant"
+            "requires_receipt must force a decision on every new variant"
         );
         assert_eq!(
             batch_durability(

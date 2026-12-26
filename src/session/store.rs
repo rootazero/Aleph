@@ -57,11 +57,12 @@ use crate::context::compact::{
 use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
 use crate::error::AlephError;
 use crate::extension::registry::PluginRegistry;
+use crate::session::continuity::{self, Position, ScopeKey};
 use crate::session::events::{
     durability_of, Durability, EventSeq, Retire, SessionEvent, SessionEventRecord, Timestamp,
     TurnId,
 };
-use crate::session::replay::{RecoveryCut, ReplayCandidate, ReplayDispatch};
+use crate::session::replay::{RecoveryCut, ReplayCandidate, ReplayContractLease, ReplayDispatch};
 use crate::session::service::{SessionError, SessionId};
 use crate::session::tool_execution::{
     self, ToolExecutionEvidence, ToolExecutionKey, ToolExecutionState,
@@ -85,6 +86,7 @@ pub enum ToolExecutionAppend {
 /// Retired payloads stay outside the recovery and transcript event streams.
 #[derive(Default)]
 pub struct RecoveryEvents {
+    pub(crate) history_gap: bool,
     pub events: Vec<SessionEventRecord>,
     pub cut: Option<RecoveryCut>,
     pub(crate) retired_tool_executions: RetiredToolExecutions,
@@ -118,6 +120,10 @@ pub struct SubagentRelation {
 
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
+    fn recovery_store(&self) -> Option<&SqliteEventStore> {
+        None
+    }
+
     async fn committed_folds(&self, _access: &FoldAccess) -> Result<CommittedFolds, SessionError> {
         Err(rejected())
     }
@@ -162,8 +168,7 @@ pub trait SessionEventStore: Send + Sync + 'static {
     /// race a clear, and silently brings back the race it exists to close: a
     /// summary of turns the user erased, at the head of every future prompt.
     /// `retire` runs BEFORE the inserts so the batch's own rows stay live.
-    /// `durability` decides whether the commit fsyncs the WAL
-    /// ([`Durability::Barrier`]) or rides the store's resting level.
+    /// `durability` is a lower bound. Receipt events and retirements always require a barrier.
     /// Return [`SessionError::AppendOutcomeUnknown`] if the commit cannot be
     /// confirmed and the batch may already be durable. Other errors must
     /// mean the attempted batch did not land; callers may retry those errors.
@@ -582,6 +587,18 @@ pub trait SessionEventStore: Send + Sync + 'static {
         ))
     }
 
+    /// Record a verified receipt for the original attempt without entering a handler.
+    async fn confirm_replay_effect(
+        &self,
+        _session: &SessionId,
+        _candidate: &ReplayCandidate,
+        _contract: &dyn ReplayContractLease,
+    ) -> Result<ToolExecutionAppend, SessionError> {
+        Err(tool_execution::refused(
+            "conditional receipt writer unavailable",
+        ))
+    }
+
     /// Refresh the lease and durable dispatch proof at the handler boundary.
     async fn validates_replay_claim(&self, _claim: &ReplayClaim) -> Result<bool, SessionError> {
         Ok(false)
@@ -708,9 +725,16 @@ pub struct ReplayClaim {
     candidate: ReplayCandidate,
     token: String,
     invocation_taken: bool,
+    pub(crate) effect_valid_until_ms: Option<Timestamp>,
 }
 
 impl ReplayClaim {
+    /// Idempotency gates handler entry only. An admitted result still belongs to its live claim.
+    pub(crate) fn effect_allows_entry(&self) -> bool {
+        self.effect_valid_until_ms
+            .is_none_or(|until| crate::session::events::now_ms() < until)
+    }
+
     pub(crate) fn take_invocation(
         &mut self,
         session: &SessionId,
@@ -980,6 +1004,7 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
         .and_then(|()| add_retired_at_column(conn))
         .and_then(|()| migrate_replay_cursor_dispatches(conn))
         .and_then(|()| activity::migrate(conn))
+        .and_then(|()| continuity::migrate(conn))
         .and_then(|()| {
             conn.execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_session_events_live_run_boundary
@@ -1140,6 +1165,9 @@ pub fn migrate_add_session_events_fts(conn: &Connection) -> Result<(), AlephErro
 /// the async-sqlite pattern used elsewhere in the codebase (`teams::sessions`,
 /// `gateway::session_manager`, `resilience::database::state_database`).
 pub struct SqliteEventStore {
+    pub(crate) subagents_instance: std::sync::OnceLock<uuid::Uuid>,
+    #[cfg(unix)]
+    pub(crate) recovery_wake: std::sync::OnceLock<continuity::catchup::Wake>,
     conn: Arc<Mutex<Connection>>,
     // Access only while holding conn. Active readers share the revocation token.
     policy_leases:
@@ -1161,7 +1189,92 @@ tokio::task_local! {
     pub(crate) static OBSERVATION_PAUSE: std::sync::Arc<tokio::sync::Barrier>;
 }
 
+#[async_trait]
+impl continuity::RecoverySource for SqliteEventStore {
+    async fn read_page(
+        &self,
+        scope: &ScopeKey,
+        after: Position,
+        limit: u32,
+    ) -> Result<Vec<continuity::RecoveryRecord>, SessionError> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        continuity::export::session_page(&tx, scope, after, limit)
+    }
+}
+
 impl SqliteEventStore {
+    // A committed run marker, not a later lookup by display key, binds a live
+    // producer to its incarnation. Queue admission also checks the claimed run.
+    pub(crate) async fn scope_for_run(
+        &self,
+        id: &SessionId,
+        seq: Option<EventSeq>,
+        run: &str,
+    ) -> Option<ScopeKey> {
+        let mut db = self.conn.lock().await;
+        let tx = db.transaction().ok()?;
+        let raw = serde_json::to_string(id).ok()?;
+        let cursor:u64=tx.query_row("SELECT c.cursor FROM session_continuity_scopes c
+            JOIN session_continuity_batches b ON b.scope_cursor=c.cursor
+            JOIN session_events e ON e.session_id=c.session_id AND e.seq BETWEEN b.first_seq AND b.last_seq
+            WHERE c.session_id=?1 AND (?2 IS NULL OR e.seq=?2) AND e.retired_at IS NULL
+            AND e.event_type='run_started' AND json_extract(e.payload_json,'$.run_id')=?3
+            GROUP BY c.cursor HAVING count(*)=1",rusqlite::params![raw,seq,run],|r|r.get(0)).ok()?;
+        let (current, scope, _) = continuity::page(&tx, cursor.checked_sub(1), 1)
+            .ok()?
+            .pop()?;
+        (cursor == current && &scope.session == id).then_some(scope)
+    }
+
+    /// Validate the full incarnation before an original source creates a row.
+    /// The binding is lexical, never inferred from a later lookup by display key.
+    pub async fn with_recovery_scope<F: std::future::Future>(
+        &self,
+        scope: &ScopeKey,
+        write: F,
+    ) -> Result<F::Output, SessionError> {
+        let source = {
+            let mut conn = self.conn.lock().await;
+            let tx = conn.transaction().map_err(recovery_sql_error)?;
+            let cursor = continuity::export::verify_scope(&tx, scope)?;
+            let mask: Option<u8> = tx
+                .query_row(
+                    "SELECT source_mask FROM session_continuity_scopes WHERE cursor=?1",
+                    [cursor],
+                    |r| r.get(0),
+                )
+                .map_err(recovery_sql_error)?;
+            tx.path()
+                .filter(|path| !path.is_empty())
+                .zip(mask)
+                .map(|(path, mask)| (std::path::PathBuf::from(path), mask))
+        };
+        Ok(continuity::export::in_scope(scope, source, write).await)
+    }
+}
+
+impl SqliteEventStore {
+    pub(crate) async fn recovery_head(&self, id: &SessionId) -> Option<continuity::view::Head> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().ok()?;
+        continuity::view::head(&tx, id)
+    }
+
+    /// Enumerate current, attributable incarnations by exclusive stable cursor.
+    /// A page item names the last complete batch, regardless of its event count.
+    pub async fn continuity_page(
+        &self,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<(u64, ScopeKey, Position)>, SessionError> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        let page = continuity::page(&tx, after, limit).map_err(recovery_sql_error)?;
+        tx.commit().map_err(recovery_sql_error)?;
+        Ok(page)
+    }
+
     /// Wrap an already-migrated `Connection`. Callers must invoke
     /// [`migrate_add_session_events`] on the connection before use; the
     /// `session_events_fts` BM25 mirror is ensured here automatically so every
@@ -1171,6 +1284,9 @@ impl SqliteEventStore {
     pub fn new(conn: Connection) -> Self {
         let _ = migrate_add_session_events_fts(&conn);
         Self {
+            subagents_instance: Default::default(),
+            #[cfg(unix)]
+            recovery_wake: Default::default(),
             conn: Arc::new(Mutex::new(conn)),
             policy_leases: Default::default(),
             #[cfg(test)]
@@ -1390,6 +1506,66 @@ pub fn fold_strict(rows: Vec<DecodedRow>) -> Result<Vec<SessionEventRecord>, Und
     Ok(out)
 }
 
+fn retire_range(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &SessionId,
+    session_key: &str,
+    from_seq: EventSeq,
+    at: i64,
+) -> Result<(usize, Option<u64>), SessionError> {
+    // Only a standalone full reset changes the session incarnation. A
+    // batch rewind, individual record retirement or fold retains the mode.
+    if from_seq == 1 {
+        // Keep the log append-only, but start raw recovery after this incarnation.
+        let head = observation::head_seq(tx, session_key)?;
+        tx.execute(
+            "INSERT INTO session_raw_resets(session_id, through_seq) VALUES (?1, ?2)
+                 ON CONFLICT(session_id) DO UPDATE SET through_seq=excluded.through_seq",
+            params![session_key, head],
+        )
+        .map_err(recovery_sql_error)?;
+        write_context_policy(
+            tx,
+            &session_id.to_key_string(),
+            ContextMode::default(),
+            true,
+        )?;
+    }
+    let before = observation::retire_generation(tx, session_key)?;
+    let n = retire_in_txn(tx, session_key, Retire::From(from_seq), at)
+        .map_err(|e| SessionError::Storage(e.to_string()))?;
+    if n > 0 {
+        bump_retire_generation(tx, session_key)
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+    }
+    let after = observation::retire_generation(tx, session_key)?;
+    if n > 0 || after != before {
+        continuity::record_batch(tx, session_key, None).map_err(recovery_sql_error)?;
+    }
+    if from_seq == 1 {
+        continuity::close_incarnation(tx, session_key).map_err(recovery_sql_error)?;
+    }
+    Ok((n, (after != before).then_some(after)))
+}
+
+// Gateway handlers normally retire the log first. Direct metadata removal
+// and expiry must cover a still-bound journal in the same transaction.
+#[cfg(unix)]
+pub(crate) fn retire_bound_metadata(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+) -> Result<Vec<continuity::revocation::Invalidation>, SessionError> {
+    let Some(session) = SessionId::parse(key) else {
+        return Ok(Vec::new());
+    };
+    let raw = session_id_to_string(&session)?;
+    let guards = continuity::revocation::before(tx, &raw, true, Some((1, u64::MAX)))?;
+    if !guards.is_empty() {
+        retire_range(tx, &session, &raw, 1, crate::session::events::now_ms())?;
+    }
+    Ok(guards)
+}
+
 /// Retire a range inside an already-open transaction. Returns how many rows
 /// this newly retired.
 ///
@@ -1553,86 +1729,183 @@ fn invalidate_summaries(
 
 // Only after commit, while still holding the event-store lock. A failed
 // filesystem cleanup cannot turn a committed edit into a retryable write.
-fn clean_retired_sources(conn: &Connection, id: &SessionId, key: &str, from: u64, to: u64) {
-    let Some(blobs) = super::raw_view::scoped_store(&id.to_key_string()) else {
-        return;
+pub(super) fn clean_retired_sources(
+    conn: &Connection,
+    id: &SessionId,
+    key: &str,
+    from: u64,
+    to: u64,
+    closed_through: Option<u64>,
+    store_unused: bool,
+) -> Result<(), SessionError> {
+    let cutoff = closed_through.unwrap_or(i64::MAX as u64);
+    let snapshot = SqliteFoldRecovery {
+        conn,
+        session_key: key,
     };
-    let result = (|| -> Result<(), SessionError> {
-        let snapshot = SqliteFoldRecovery {
-            conn,
-            session_key: key,
-        };
-        let spans: Vec<_> = snapshot
-            .fold_records(Some(&mut Vec::new()))?
-            .iter()
-            .filter_map(checkpoint_span)
-            .collect();
-        let mut stmt = conn
-            .prepare(
-                "SELECT seq,created_at,payload_json,retired_at IS NOT NULL,
+    let spans: Vec<_> = snapshot
+        .fold_records(Some(&mut Vec::new()))?
+        .iter()
+        .filter_map(checkpoint_span)
+        .collect();
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq,created_at,payload_json,retired_at IS NOT NULL,
                     seq IN (SELECT seq FROM session_events_fts WHERE session_id=?1)
-                 FROM session_events WHERE session_id=?1 AND event_type='tool_result'",
-            )
-            .map_err(recovery_sql_error)?;
-        let mut rows = stmt.query([key]).map_err(recovery_sql_error)?;
-        let mut removed = Vec::new();
-        let mut retained = HashSet::new();
-        let mut affected = false;
-        let mut clear = from <= 1 && to == u64::MAX;
-        while let Some(row) = rows.next().map_err(recovery_sql_error)? {
-            let seq: u64 = row.get(0).map_err(recovery_sql_error)?;
-            let retired: bool = row.get(3).map_err(recovery_sql_error)?;
-            let remove = (from..=to).contains(&seq) && retired;
-            affected |= remove;
-            clear &= remove;
-            // A previous genuine deletion can no longer pin a shared digest.
-            if retired
-                && !remove
-                && !(row.get::<_, bool>(4).map_err(recovery_sql_error)?
-                    && spans
-                        .iter()
-                        .any(|&(start, end)| (start..=end).contains(&seq)))
-            {
-                continue;
-            }
-            let Ok(Some(record)) = recovery_record(row) else {
-                continue;
-            };
-            let SessionEvent::ToolResult { output, .. } = record.event else {
-                continue;
-            };
-            let mut refs = output.metadata.linked_sources;
-            if let Some(super::events::ToolResultSource::Archived(primary)) = output.metadata.source
-            {
-                refs.push(primary);
-            }
-            if remove {
-                removed.extend(refs);
-            } else {
-                retained.extend(refs.into_iter().map(|r| r.digest));
-            }
+                 FROM session_events WHERE session_id=?1 AND (event_type='tool_result'
+                    OR (seq>?2 AND event_type IN ('tool_call_requested','tool_error','tool_call_denied')))
+                 ORDER BY seq",
+        )
+        .map_err(recovery_sql_error)?;
+    let mut rows = stmt
+        .query(params![key, cutoff])
+        .map_err(recovery_sql_error)?;
+    let mut removed = Vec::new();
+    let mut retained = HashSet::new();
+    let mut newer_sources = Vec::new();
+    let mut pending_calls = HashSet::new();
+    let mut unreadable = None;
+    let mut affected = false;
+    let whole = from <= 1 && to == u64::MAX;
+    let mut clear = whole;
+    while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+        let seq: u64 = row.get(0).map_err(recovery_sql_error)?;
+        let retired: bool = row.get(3).map_err(recovery_sql_error)?;
+        let remove = seq <= cutoff && (from..=to).contains(&seq) && retired;
+        affected |= remove;
+        clear &= remove || seq > cutoff;
+        // A whole-generation reset owns even results that never reached the
+        // journal. Only surviving owners need to be decoded in this case.
+        if whole && remove && closed_through.is_some() {
+            continue;
         }
-        if clear || affected {
-            blobs.invalidate_session_cache();
+        // A previous genuine deletion can no longer pin a shared digest.
+        let erased = retired
+            && !remove
+            && !(row.get::<_, bool>(4).map_err(recovery_sql_error)?
+                && spans
+                    .iter()
+                    .any(|&(start, end)| (start..=end).contains(&seq)));
+        // In sequence order an erased event can only close an earlier live
+        // request. After a full reset no such request survives to need it.
+        if erased && pending_calls.is_empty() {
+            continue;
         }
-        if clear {
-            blobs
-                .delete_session_raw()
-                .map_err(|e| SessionError::Storage(e.to_string()))?;
-        } else {
-            for source in removed {
-                if !retained.contains(&source.digest) {
-                    blobs
-                        .delete_raw(&source)
-                        .map_err(|e| SessionError::Storage(e.to_string()))?;
+        let record = match recovery_record(row) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(err) => {
+                unreadable = Some(err);
+                continue;
+            }
+        };
+        let (turn_id, output) = match record.event {
+            SessionEvent::ToolResult {
+                turn_id,
+                call_id,
+                output,
+                ..
+            } => {
+                pending_calls.remove(&(turn_id, call_id));
+                if erased {
+                    continue;
                 }
+                (turn_id, output)
+            }
+            SessionEvent::ToolCallRequested {
+                turn_id, call_id, ..
+            } => {
+                if !erased {
+                    pending_calls.insert((turn_id, call_id));
+                }
+                continue;
+            }
+            SessionEvent::ToolCallDenied {
+                turn_id, call_id, ..
+            }
+            | SessionEvent::ToolError {
+                turn_id, call_id, ..
+            } => {
+                pending_calls.remove(&(turn_id, call_id));
+                continue;
+            }
+            _ => continue,
+        };
+        let mut refs = output.metadata.linked_sources;
+        if let Some(super::events::ToolResultSource::Archived(primary)) = output.metadata.source {
+            refs.push(primary);
+        }
+        if remove {
+            removed.extend(refs);
+        } else {
+            for source in refs {
+                if seq > cutoff {
+                    newer_sources.push((turn_id, source.clone()));
+                }
+                retained.insert(source.digest);
             }
         }
-        Ok(())
-    })();
-    if let Err(err) = result {
-        tracing::warn!(%err, "retired raw source cleanup incomplete");
     }
+    let Some(blobs) = super::raw_view::scoped_store(&id.to_key_string()) else {
+        // Files can be published before their ToolResult is committed.
+        return if affected || !pending_calls.is_empty() || (whole && !store_unused) {
+            Err(SessionError::Storage(
+                "tool result store unavailable".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    // A cache failure cannot excuse skipping the independent raw deletion.
+    let mut errors = Vec::new();
+    let mut attempt = |result: std::io::Result<()>| {
+        if let Err(err) = result {
+            errors.push(err.to_string());
+        }
+    };
+    if whole || affected {
+        attempt(blobs.invalidate_session_cache(&newer_sources, &pending_calls));
+    }
+    // A pending call may already own raw bytes. It cannot authorize a
+    // searchable cache entry without a committed reference to its content.
+    if !pending_calls.is_empty() {
+        errors.push("newer tool calls still pending".into());
+    } else if clear && closed_through.is_none() {
+        attempt(blobs.delete_session_raw());
+    } else if let Some(err) = unreadable {
+        errors.push(err.to_string());
+    } else if clear {
+        attempt(blobs.delete_session_raw_except(&retained));
+    } else {
+        for source in removed {
+            if !retained.contains(&source.digest) {
+                attempt(blobs.delete_raw(&source));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(SessionError::Storage(errors.join(", ")));
+    }
+    Ok(())
+}
+
+fn finish_retirement(
+    conn: &Connection,
+    id: &SessionId,
+    key: &str,
+    sources: Option<(u64, u64)>,
+    #[cfg(unix)] guards: Vec<continuity::revocation::Invalidation>,
+) -> Result<(), SessionError> {
+    #[cfg(unix)]
+    if !guards.is_empty() {
+        return continuity::revocation::after(conn, guards);
+    }
+    if let Some((from, to)) = sources {
+        if let Err(err) = clean_retired_sources(conn, id, key, from, to, None, true) {
+            tracing::warn!(%err, "retired raw source cleanup incomplete");
+        }
+    }
+    Ok(())
 }
 
 fn replay_effective_input(
@@ -1837,18 +2110,30 @@ fn bump_retire_generation(
     activity::retire(tx, session_key)
 }
 
-/// Run `f` with `PRAGMA synchronous=FULL` in force, then put the connection
-/// back at NORMAL — on every exit path. `f` returns a plain value, so no `?`
-/// inside it can skip the restore; the only early return here is a raise that
-/// never took effect. A failed restore is logged, not propagated: stuck at
-/// FULL is slower, never less durable.
-///
-/// This is what [`Durability::Barrier`] means at the SQLite level: the
-/// commit inside `f` fsyncs the WAL, the commits after it ride NORMAL again.
-fn with_synchronous_full<T>(
+/// Raise NORMAL to FULL for this transaction, leaving stricter connections intact.
+/// Failing to restore NORMAL after a commit only leaves a stronger setting.
+pub(crate) fn with_synchronous_full<T>(
     conn: &mut Connection,
     f: impl FnOnce(&mut Connection) -> T,
 ) -> Result<T, SessionError> {
+    let (journal, level): (String, i64) = conn
+        .query_row(
+            "SELECT journal_mode, synchronous FROM pragma_journal_mode, pragma_synchronous",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(recovery_sql_error)?;
+    if journal == "off" || (journal == "memory" && conn.path().is_some_and(|p| !p.is_empty())) {
+        return Err(SessionError::Storage(
+            "persistent journal unavailable for receipt".into(),
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    conn.execute_batch("PRAGMA fullfsync=ON")
+        .map_err(|e| SessionError::Storage(format!("PRAGMA fullfsync=ON: {e}")))?;
+    if level >= 2 {
+        return Ok(f(conn));
+    }
     conn.execute_batch("PRAGMA synchronous=FULL")
         .map_err(|e| SessionError::Storage(format!("PRAGMA synchronous=FULL: {e}")))?;
     let out = f(conn);
@@ -1868,6 +2153,7 @@ fn with_synchronous_full<T>(
 /// one and two behind with it, and leaves the retired range live.
 fn write_batch(
     conn: &mut Connection,
+    session_id: &SessionId,
     session_key: &str,
     rows: &[EncodedRow],
     effect: Option<BatchEffect>,
@@ -1884,7 +2170,19 @@ fn write_batch(
         }
     }
     // Retire FIRST so the batch's own rows, appended after, stay live.
+    let mut retirement = None;
+    let sources = match effect {
+        Some(BatchEffect::Retire(Retire::From(from))) => Some((from, u64::MAX)),
+        _ => None,
+    };
+    #[cfg(unix)]
+    let invalidation = if matches!(effect, Some(BatchEffect::Retire(_))) {
+        continuity::revocation::before(&tx, session_key, false, sources)?
+    } else {
+        Vec::new()
+    };
     if let Some(BatchEffect::Retire(r)) = effect {
+        let before = observation::retire_generation(&tx, session_key)?;
         let retired = retire_in_txn(&tx, session_key, r, at)
             .map_err(|e| SessionError::Storage(e.to_string()))?;
         // The head-side condition (see `Retire::Through`): checked inside the
@@ -1903,6 +2201,8 @@ fn write_batch(
             bump_retire_generation(&tx, session_key)
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
         }
+        let after = observation::retire_generation(&tx, session_key)?;
+        retirement = (after != before).then_some(after);
     }
     if rows
         .iter()
@@ -1965,6 +2265,33 @@ fn write_batch(
     insert_event_rows(&tx, session_key, rows)?;
     activity::record_batch(&tx, session_key, rows, effect)?;
     commit_event_write(tx)
+        .map_err(|err| reconcile_retirement(conn, session_key, retirement, err))?;
+    index_event_rows(conn, session_key, rows);
+    finish_retirement(
+        conn,
+        session_id,
+        session_key,
+        sources,
+        #[cfg(unix)]
+        invalidation,
+    )
+}
+
+// The generation must have advanced in this transaction. An unchanged value
+// cannot distinguish an empty retirement from a rolled-back write.
+fn reconcile_retirement(
+    conn: &Connection,
+    key: &str,
+    expected: Option<RetireGeneration>,
+    mut error: SessionError,
+) -> SessionError {
+    if let (Some(expected), SessionError::AppendOutcomeUnknown(reason)) = (expected, &mut error) {
+        let visible =
+            observation::retire_generation(conn, key).is_ok_and(|value| value == expected);
+        let status = if visible { "visible" } else { "unconfirmed" };
+        reason.push_str(&format!(", retirement generation {expected} {status}"));
+    }
+    error
 }
 
 fn begin_event_write(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>, SessionError> {
@@ -1993,7 +2320,11 @@ fn insert_event_rows(
         )
         .map_err(|e| SessionError::Storage(e.to_string()))?;
     }
-    Ok(())
+    let inserted = rows.first().zip(rows.last()).map(|(first, last)| {
+        // encode_event_row already checked the lossless EventSeq -> i64 conversion.
+        (first.seq as EventSeq, last.seq as EventSeq)
+    });
+    continuity::record_batch(tx, session_key, inserted).map_err(recovery_sql_error)
 }
 
 fn commit_event_write(tx: rusqlite::Transaction<'_>) -> Result<(), SessionError> {
@@ -2226,29 +2557,34 @@ fn next_event_seq(
 }
 
 fn index_event_rows(conn: &Connection, session_key: &str, rows: &[EncodedRow]) {
-    // Mirror content-bearing events into the FTS index so prior turns stay
-    // BM25-searchable after compaction evicts them from context. Strictly
-    // best-effort and outside the transaction: an indexing failure must
-    // never block the authoritative append above (continuity of the log
-    // outranks searchability).
-    for row in rows.iter().filter(|r| r.fts_body.is_some()) {
-        if let Err(e) = conn.execute(
+    // Keep the derived index outside the authoritative commit. One transaction
+    // avoids a separate FULL sync for every message in a committed batch.
+    if !rows.iter().any(|row| row.fts_body.is_some()) {
+        return;
+    }
+    let index = || -> rusqlite::Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        let mut insert = tx.prepare(
             "INSERT INTO session_events_fts
              (body, session_id, seq, event_type, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (
+               SELECT 1 FROM session_events WHERE session_id=?2 AND seq=?3 AND retired_at IS NULL
+             )",
+        )?;
+        for row in rows.iter().filter(|row| row.fts_body.is_some()) {
+            insert.execute(params![
                 row.fts_body,
                 session_key,
                 row.seq,
                 row.event_type,
                 row.created_at
-            ],
-        ) {
-            tracing::debug!(
-                error = %e,
-                "session_events_fts index insert failed; session_search degraded"
-            );
+            ])?;
         }
+        drop(insert);
+        tx.commit()
+    };
+    if let Err(error) = index() {
+        tracing::debug!(%error, "session_events_fts index batch failed; session_search degraded");
     }
 }
 
@@ -2828,12 +3164,105 @@ fn write_view_folds(
     }
     // A read guard freezes registration, not the grant's wall-clock expiry.
     check()?;
-    commit_event_write(tx)?;
+    commit_event_write(tx).map_err(|mut error| {
+        if let SessionError::AppendOutcomeUnknown(reason) = &mut error {
+            // Reuse replay validation, including the original scope, digest and event binding.
+            let visible = load_view_folds(conn, key, access, registry, Some(write))
+                .is_ok_and(|(_, found)| found.as_ref() == Some(&receipt));
+            reason.push_str(if visible {
+                ", fold request visible"
+            } else {
+                ", fold request unconfirmed"
+            });
+        }
+        error
+    })?;
     Ok(FoldOutcome { receipt, replayed })
+}
+
+impl SqliteEventStore {
+    async fn write_tool_execution(
+        &self,
+        session_id: &SessionId,
+        event: &SessionEvent,
+        at: Timestamp,
+        confirmation: Option<(&ReplayCandidate, &dyn ReplayContractLease)>,
+    ) -> Result<ToolExecutionAppend, SessionError> {
+        let key = tool_execution::transition_key(event)
+            .ok_or_else(|| tool_execution::refused("expected an admission or a settlement"))?;
+        let session_key = session_id_to_string(session_id)?;
+        let mut conn = self.conn.lock().await;
+        let result = with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn)?;
+            if let Some((candidate, contract)) = confirmation {
+                let now = crate::session::events::now_ms();
+                let generation = observation::retire_generation(&tx, &session_key)?;
+                if !contract.is_current()
+                    || generation != candidate.cut.retirement_generation
+                    || observation::head_seq(&tx, &session_key)? != candidate.cut.head
+                    || !matches_replay_dispatch(&tx, &session_key, candidate)?
+                    || dispatch_cursor(&tx, &session_key, &candidate.dispatch)?
+                        .is_some_and(|cursor| cursor.is_live(now, generation))
+                    || legacy_cursor(&tx, &session_key, &candidate.dispatch)?
+                        .is_some_and(|(cursor, _)| cursor.is_live(now, generation))
+                {
+                    return Err(tool_execution::refused(
+                        "receipt has stale or busy execution evidence",
+                    ));
+                }
+            }
+            let (rows, retired) = read_execution_rows(&tx, &session_key, key)?;
+            if retired {
+                return Err(tool_execution::refused(
+                    "same-key execution evidence was retired",
+                ));
+            }
+            let evidence = ToolExecutionEvidence::from_rows(&rows);
+            if evidence
+                .check_transition(event)
+                .map_err(tool_execution::refused)?
+            {
+                return Ok(ToolExecutionAppend::AlreadyRecorded);
+            }
+            if let SessionEvent::ToolExecutionAdmitted { attempt, .. } = event {
+                let parent = rows.iter().find_map(|row| match &row.event {
+                    SessionEvent::ToolExecutionTracked {
+                        parent: Some(parent),
+                        ..
+                    } if parent.turn_id == key.turn_id => Some(parent),
+                    _ => None,
+                });
+                if unresolved_operation(&tx, &session_key, attempt, parent)? {
+                    return Ok(ToolExecutionAppend::ReplayBlocked);
+                }
+            }
+            let seq = next_event_seq(&tx, &session_key)?;
+            let mut row = encode_event_row(seq, event, at)?;
+            let mut envelope: serde_json::Value = serde_json::from_str(&row.payload)?;
+            envelope["tool_execution_write_id"] = serde_json::json!(uuid::Uuid::new_v4());
+            row.payload = envelope.to_string();
+            insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
+            match commit_event_write(tx) {
+                Ok(()) => Ok(ToolExecutionAppend::Committed(seq)),
+                Err(error) => reconcile_tool_execution(conn, &session_key, &row, seq, error),
+            }
+        })??;
+        #[cfg(unix)]
+        if !matches!(result, ToolExecutionAppend::AlreadyRecorded) {
+            if let Some(wake) = self.recovery_wake.get() {
+                wake.request(session_id, true);
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[async_trait]
 impl SessionEventStore for SqliteEventStore {
+    fn recovery_store(&self) -> Option<&SqliteEventStore> {
+        Some(self)
+    }
+
     async fn committed_folds(&self, access: &FoldAccess) -> Result<CommittedFolds, SessionError> {
         access.verify_sources(self).await?;
         let key = session_id_to_string(&access.id)?;
@@ -2969,6 +3398,10 @@ impl SessionEventStore for SqliteEventStore {
                 write_view_folds(c, &key, write, &registry, &row)
             })??;
             write.outcome.set(outcome).map_err(|_| rejected())?;
+            #[cfg(unix)]
+            if let Some(wake) = self.recovery_wake.get() {
+                wake.request(session_id, false);
+            }
             return Ok(());
         }
         if events
@@ -2990,17 +3423,41 @@ impl SessionEventStore for SqliteEventStore {
 
         let mut conn = self.conn.lock().await;
         // Direct store callers must also persist the tracking fence at FULL.
-        if durability == Durability::Barrier || !tracked.is_empty() {
+        if durability == Durability::Barrier
+            || effect.is_some()
+            || !tracked.is_empty()
+            || events
+                .iter()
+                .any(|(event, _)| super::events::requires_receipt(event))
+        {
             with_synchronous_full(&mut conn, |c| {
-                write_batch(c, &session_key, &rows, effect.clone(), at, &tracked)
+                write_batch(c, session_id, &session_key, &rows, effect, at, &tracked)
             })??;
         } else {
-            write_batch(&mut conn, &session_key, &rows, effect.clone(), at, &tracked)?;
+            write_batch(
+                &mut conn,
+                session_id,
+                &session_key,
+                &rows,
+                effect,
+                at,
+                &tracked,
+            )?;
         }
 
-        index_event_rows(&conn, &session_key, &rows);
-        if let Some(BatchEffect::Retire(Retire::From(from))) = effect {
-            clean_retired_sources(&conn, session_id, &session_key, from, u64::MAX);
+        #[cfg(unix)]
+        if let Some(wake) = self.recovery_wake.get() {
+            wake.request(
+                session_id,
+                events.iter().any(|(e, _)| {
+                    matches!(
+                        e,
+                        SessionEvent::RunFinished { .. }
+                            | SessionEvent::ToolResult { .. }
+                            | SessionEvent::ToolError { .. }
+                    )
+                }),
+            );
         }
         Ok(())
     }
@@ -3086,6 +3543,7 @@ impl SessionEventStore for SqliteEventStore {
             let lease_until = now
                 .checked_add(REPLAY_LEASE_TTL_MS)
                 .ok_or_else(|| SessionError::Storage("replay lease expiry overflow".into()))?;
+            // The durable cursor UUID identifies this physical attempt, never the logical call.
             let token = uuid::Uuid::new_v4().to_string();
             tx.execute(
                 "INSERT INTO session_replay_cursors
@@ -3110,6 +3568,7 @@ impl SessionEventStore for SqliteEventStore {
                 candidate: candidate.clone(),
                 token,
                 invocation_taken: false,
+                effect_valid_until_ms: None,
             })))
         })?
     }
@@ -3167,6 +3626,10 @@ impl SessionEventStore for SqliteEventStore {
             return Ok(ReplayOutcomeResult::ClaimLost);
         };
         index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
+        #[cfg(unix)]
+        if let Some(wake) = self.recovery_wake.get() {
+            wake.request(&claim.session_id, true);
+        }
         Ok(ReplayOutcomeResult::Committed { seq })
     }
 
@@ -3176,48 +3639,24 @@ impl SessionEventStore for SqliteEventStore {
         event: &SessionEvent,
         at: Timestamp,
     ) -> Result<ToolExecutionAppend, SessionError> {
-        let key = tool_execution::transition_key(event)
-            .ok_or_else(|| tool_execution::refused("expected an admission or a settlement"))?;
-        let session_key = session_id_to_string(session_id)?;
-        let mut conn = self.conn.lock().await;
-        with_synchronous_full(&mut conn, |conn| {
-            let tx = begin_event_write(conn)?;
-            let (rows, retired) = read_execution_rows(&tx, &session_key, key)?;
-            if retired {
-                return Err(tool_execution::refused(
-                    "same-key execution evidence was retired",
-                ));
-            }
-            let evidence = ToolExecutionEvidence::from_rows(&rows);
-            if evidence
-                .check_transition(event)
-                .map_err(tool_execution::refused)?
-            {
-                return Ok(ToolExecutionAppend::AlreadyRecorded);
-            }
-            if let SessionEvent::ToolExecutionAdmitted { attempt, .. } = event {
-                let parent = rows.iter().find_map(|row| match &row.event {
-                    SessionEvent::ToolExecutionTracked {
-                        parent: Some(parent),
-                        ..
-                    } if parent.turn_id == key.turn_id => Some(parent),
-                    _ => None,
-                });
-                if unresolved_operation(&tx, &session_key, attempt, parent)? {
-                    return Ok(ToolExecutionAppend::ReplayBlocked);
-                }
-            }
-            let seq = next_event_seq(&tx, &session_key)?;
-            let mut row = encode_event_row(seq, event, at)?;
-            let mut envelope: serde_json::Value = serde_json::from_str(&row.payload)?;
-            envelope["tool_execution_write_id"] = serde_json::json!(uuid::Uuid::new_v4());
-            row.payload = envelope.to_string();
-            insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
-            match commit_event_write(tx) {
-                Ok(()) => Ok(ToolExecutionAppend::Committed(seq)),
-                Err(error) => reconcile_tool_execution(conn, &session_key, &row, seq, error),
-            }
-        })?
+        self.write_tool_execution(session_id, event, at, None).await
+    }
+
+    async fn confirm_replay_effect(
+        &self,
+        session: &SessionId,
+        candidate: &ReplayCandidate,
+        contract: &dyn ReplayContractLease,
+    ) -> Result<ToolExecutionAppend, SessionError> {
+        let at = crate::session::events::now_ms();
+        let event = SessionEvent::ToolExecutionSettled {
+            key: candidate.dispatch.key.clone(),
+            attempt_id: candidate.attempt_id,
+            settlement: tool_execution::ToolExecutionSettlement::Succeeded,
+            at,
+        };
+        self.write_tool_execution(session, &event, at, Some((candidate, contract)))
+            .await
     }
 
     async fn load_recovery_events(
@@ -3234,8 +3673,16 @@ impl SessionEventStore for SqliteEventStore {
             head: observation::head_seq(&tx, &session_key)?,
             retirement_generation: observation::retire_generation(&tx, &session_key)?,
         };
+        let history_gap = !continuity::export::history_complete(
+            &tx,
+            &session_key,
+            cut.head,
+            cut.retirement_generation,
+        )
+        .unwrap_or(false);
         tx.commit().map_err(recovery_sql_error)?;
         Ok(RecoveryEvents {
+            history_gap,
             events,
             cut: Some(cut),
             retired_tool_executions,
@@ -3360,6 +3807,10 @@ impl SessionEventStore for SqliteEventStore {
         })??;
         if !written.is_empty() {
             index_event_rows(&conn, &session_key, &written);
+            #[cfg(unix)]
+            if let Some(wake) = self.recovery_wake.get() {
+                wake.request(session_id, true);
+            }
         }
         Ok(result)
     }
@@ -3510,38 +3961,49 @@ impl SessionEventStore for SqliteEventStore {
         let at = crate::session::events::now_ms();
 
         let mut conn = self.conn.lock().await;
-        // `retired_at IS NULL` is what makes a second call answer `false`
-        // instead of re-stamping the row. The retire and its generation bump
-        // share one transaction: a claim that read the pre-fix generation
-        // must fail, and a partial failure must not leave one without the
-        // other.
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| SessionError::Storage(format!("retire_record BEGIN failed: {e}")))?;
-        let changed = tx
-            .execute(
-                "UPDATE session_events SET retired_at = ?1
+        with_synchronous_full(&mut conn, |conn| {
+            // `retired_at IS NULL` is what makes a second call answer `false`
+            // instead of re-stamping the row. The retire and its generation bump
+            // share one transaction: a claim that read the pre-fix generation
+            // must fail, and a partial failure must not leave one without the
+            // other.
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| SessionError::Storage(format!("retire_record BEGIN failed: {e}")))?;
+            #[cfg(unix)]
+            let invalidation =
+                continuity::revocation::before(&tx, &session_key, false, Some((seq, seq)))?;
+            let changed = tx
+                .execute(
+                    "UPDATE session_events SET retired_at = ?1
                  WHERE session_id = ?2 AND seq = ?3 AND retired_at IS NULL",
-                params![at, session_key, seq_i64],
-            )
-            .map_err(|e| SessionError::Storage(format!("retire_record failed: {e}")))?;
-        let erased = tx
-            .execute(
-                "DELETE FROM session_events_fts WHERE session_id=?1 AND seq=?2",
-                params![session_key, seq_i64],
-            )
-            .map_err(recovery_sql_error)?;
-        if changed > 0 || erased > 0 {
-            invalidate_summaries(&tx, &session_key, seq, at)?;
-            bump_retire_generation(&tx, &session_key)
-                .map_err(|e| SessionError::Storage(e.to_string()))?;
-        }
-        tx.commit()
-            .map_err(|e| SessionError::Storage(format!("retire_record COMMIT failed: {e}")))?;
-        if changed > 0 || erased > 0 {
-            clean_retired_sources(&conn, session_id, &session_key, seq, seq);
-        }
-        Ok(changed == 1)
+                    params![at, session_key, seq_i64],
+                )
+                .map_err(|e| SessionError::Storage(format!("retire_record failed: {e}")))?;
+            let erased = tx
+                .execute(
+                    "DELETE FROM session_events_fts WHERE session_id=?1 AND seq=?2",
+                    params![session_key, seq_i64],
+                )
+                .map_err(recovery_sql_error)?;
+            if changed > 0 || erased > 0 {
+                invalidate_summaries(&tx, &session_key, seq, at)?;
+                bump_retire_generation(&tx, &session_key)
+                    .map_err(|e| SessionError::Storage(e.to_string()))?;
+                continuity::record_batch(&tx, &session_key, None).map_err(recovery_sql_error)?;
+            }
+            tx.commit()
+                .map_err(|e| SessionError::Storage(format!("retire_record COMMIT failed: {e}")))?;
+            finish_retirement(
+                conn,
+                session_id,
+                &session_key,
+                (changed > 0 || erased > 0).then_some((seq, seq)),
+                #[cfg(unix)]
+                invalidation,
+            )?;
+            Ok(changed == 1)
+        })?
     }
 
     async fn recent_routing_events(
@@ -3717,44 +4179,38 @@ impl SessionEventStore for SqliteEventStore {
         let at = crate::session::events::now_ms();
 
         let mut conn = self.conn.lock().await;
-        // The UPDATE and the FTS DELETE in `retire_in_txn` must share one
-        // transaction or a partial failure (e.g. disk-full mid-statement)
-        // leaves rows marked retired while their content stays in the BM25
-        // mirror — exactly the leak this method exists to prevent. Dropping
-        // the `Transaction` on the error path rolls back.
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| SessionError::Storage(format!("retire_from BEGIN failed: {e}")))?;
-        // Only a standalone full reset changes the session incarnation. A
-        // batch rewind, individual record retirement or fold retains the mode.
-        if from_seq == 1 {
-            // Keep the log append-only, but start raw recovery after this incarnation.
-            let head = observation::head_seq(&tx, &session_key)?;
-            tx.execute(
-                "INSERT INTO session_raw_resets(session_id, through_seq) VALUES (?1, ?2)
-                 ON CONFLICT(session_id) DO UPDATE SET through_seq=excluded.through_seq",
-                params![session_key, head],
-            )
-            .map_err(recovery_sql_error)?;
-            write_context_policy(
+        let n = with_synchronous_full(&mut conn, |conn| -> Result<_, SessionError> {
+            // The UPDATE and the FTS DELETE in `retire_in_txn` must share one
+            // transaction or a partial failure (e.g. disk-full mid-statement)
+            // leaves rows marked retired while their content stays in the BM25
+            // mirror — exactly the leak this method exists to prevent. Dropping
+            // the `Transaction` on the error path rolls back.
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| SessionError::Storage(format!("retire_from BEGIN failed: {e}")))?;
+            #[cfg(unix)]
+            let invalidation = continuity::revocation::before(
                 &tx,
-                &session_id.to_key_string(),
-                ContextMode::default(),
-                true,
+                &session_key,
+                from_seq == 1,
+                Some((from_seq, u64::MAX)),
             )?;
-        }
-        let n = retire_in_txn(&tx, &session_key, Retire::From(from_seq), at)
-            .map_err(|e| SessionError::Storage(e.to_string()))?;
-        if n > 0 {
-            bump_retire_generation(&tx, &session_key)
-                .map_err(|e| SessionError::Storage(e.to_string()))?;
-        }
-        if from_seq == 1 {
-            self.invalidate_context_policy(&session_id.to_key_string());
-        }
-        tx.commit()
-            .map_err(|e| SessionError::Storage(format!("retire_from COMMIT failed: {e}")))?;
-        clean_retired_sources(&conn, session_id, &session_key, from_seq, u64::MAX);
+            let (n, changed) = retire_range(&tx, session_id, &session_key, from_seq, at)?;
+            if from_seq == 1 {
+                self.invalidate_context_policy(&session_id.to_key_string());
+            }
+            commit_event_write(tx)
+                .map_err(|err| reconcile_retirement(conn, &session_key, changed, err))?;
+            finish_retirement(
+                conn,
+                session_id,
+                &session_key,
+                Some((from_seq, u64::MAX)),
+                #[cfg(unix)]
+                invalidation,
+            )?;
+            Ok(n)
+        })??;
         Ok(n)
     }
 
@@ -4423,7 +4879,7 @@ fn session_id_to_string(id: &SessionId) -> Result<String, SessionError> {
 
 /// Extract the `turn_id` from any `SessionEvent` variant that carries one,
 /// so it can be indexed for per-turn replay/trim.
-const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
+pub(super) const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
     match event {
         SessionEvent::ToolExecutionTracked { key, .. }
         | SessionEvent::ToolExecutionAdmitted { key, .. }
@@ -4448,6 +4904,7 @@ const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
         | SessionEvent::SessionForked { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::RunFinished { .. }
+        | SessionEvent::RunModelBound { .. }
         | SessionEvent::ResumeAttempted { .. }
         // Marker-class: it names the seed turn it vouches for in its payload
         // but does not belong to the turn (per-turn replay/trim must not
@@ -4490,6 +4947,7 @@ pub(crate) const fn event_type_tag(event: &SessionEvent) -> &'static str {
         SessionEvent::SessionWoken { .. } => "session_woken",
         SessionEvent::RunStarted { .. } => "run_started",
         SessionEvent::RunFinished { .. } => "run_finished",
+        SessionEvent::RunModelBound { .. } => "run_model_bound",
         SessionEvent::ResumeAttempted { .. } => "resume_attempted",
         SessionEvent::SeedProvenance { .. } => "seed_provenance",
         SessionEvent::TurnStarted { .. } => "turn_started",
@@ -4595,7 +5053,7 @@ pub(crate) fn event_content_text(event: &SessionEvent) -> Option<(&'static str, 
     }
 }
 
-fn render_event_text(event: &SessionEvent) -> Option<String> {
+pub(super) fn render_event_text(event: &SessionEvent) -> Option<String> {
     let (_, body) = event_content_text(event)?;
     if let EventContent::Text(text) = body {
         return Some(cap_chars(text.trim(), MAX_FTS_BODY_CHARS));
@@ -4643,6 +5101,14 @@ fn cap_chars(s: &str, max: usize) -> String {
 /// documentation the tree can contradict, not runtime data.
 #[cfg(test)]
 pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
+    (
+        "src/session/continuity/catchup.rs",
+        "a committed source remains due for the next scan",
+    ),
+    (
+        "src/session/continuity/export.rs",
+        "a source without a run stamp stays unbound",
+    ),
     (
         "src/builtin_tools/recall_events.rs",
         "`Ok(empty)` plus a note to the model (\"not available in this deployment\")",
@@ -4709,6 +5175,10 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "`chat.transcript_details` returns statuses and marks presentation bodies as omitted",
     ),
     (
+        "src/gateway/resume_coordinator/view.rs",
+        "without a coordinator or global event store, the recovery view is omitted",
+    ),
+    (
         "src/gateway/session_projector.rs",
         "`resolve_events` falls back to the handle as a fn pointer when no store is pinned, at \
          two sites: the drain treats every seq as live (`event_retired` → `Ok(false)`, so a \
@@ -4723,6 +5193,10 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "src/tasks/coordination/scheduler/reclaim.rs",
         "the crashed attempt's member-session repair is skipped with no log line; the reclaim \
          to `Pending` itself still happens",
+    ),
+    (
+        "src/teams/dispatcher/schedule/mod.rs",
+        "interrupted dispatch cannot recover its original model binding",
     ),
 ];
 
@@ -7118,12 +7592,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receipt_policy_is_enforced_on_the_real_wal_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn =
+            crate::utils::sqlite_open::open_sqlite_safe(&dir.path().join("receipt.db")).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let store = SqliteEventStore::new(conn);
+        let sid = sample_session_id();
+        let at = now_ms();
+        let finish = SessionEvent::RunFinished {
+            run_id: "run".into(),
+            outcome: crate::session::events::RunOutcome::Completed,
+            at,
+        };
+        store
+            .append_batch(
+                &sid,
+                1,
+                &[(run_started("run", at), at), (finish, at)],
+                None,
+                Durability::Normal,
+            )
+            .await
+            .unwrap();
+        let mut conn = store.conn.lock().await;
+        assert_eq!(pragma_synchronous(&conn), 1);
+        with_synchronous_full(&mut conn, |c| {
+            let tx = begin_event_write(c).unwrap();
+            let mode: String = tx
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            let fullfsync: i64 = tx.query_row("PRAGMA fullfsync", [], |r| r.get(0)).unwrap();
+            let level = pragma_synchronous(&tx);
+            eprintln!(
+                "platform={} journal_mode={mode} synchronous={level} fullfsync={fullfsync}",
+                std::env::consts::OS
+            );
+            assert_eq!(mode, "wal");
+            assert_eq!(level, 2);
+            #[cfg(target_os = "macos")]
+            assert_eq!(fullfsync, 1);
+        })
+        .unwrap();
+        assert_eq!(pragma_synchronous(&conn), 1);
+    }
+
+    #[tokio::test]
     async fn barrier_restores_normal_after_success_and_after_failure() {
         async fn sync(s: &SqliteEventStore) -> i64 {
             let conn = s.conn.lock().await;
             pragma_synchronous(&conn)
         }
         let store = make_store();
+        rest_at_normal(&*store.conn.lock().await);
         let sid = sample_session_id();
         let at = now_ms();
         store
@@ -7181,7 +7702,10 @@ mod tests {
         rest_at_normal(&conn);
         let (inside, written) = with_synchronous_full(&mut conn, |c| {
             let inside = pragma_synchronous(c);
-            (inside, write_batch(c, &session_key, &rows, None, at, &[]))
+            (
+                inside,
+                write_batch(c, &sid, &session_key, &rows, None, at, &[]),
+            )
         })
         .unwrap();
         written.unwrap();
@@ -7219,7 +7743,7 @@ mod tests {
             .append_batch(
                 &sid,
                 1,
-                &[(run_started("r", at), at)],
+                &[(SessionEvent::SessionWoken { prior_head: 0, at }, at)],
                 None,
                 Durability::Normal,
             )

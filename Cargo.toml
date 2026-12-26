@@ -237,7 +237,7 @@ aleph-slot-api = { path = "crates/aleph-slot-api" }
 # The CDP transport (spec §3.1). Its `testkit` feature is NOT enabled here — see
 # the `[features] testkit` comment in crates/aleph-cdp/Cargo.toml for why the
 # dev-dependency below can turn it on without it reaching a production build.
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "functions", "hooks"] }
 sqlite-vec = "0.1.9"
 uuid = { version = "1.28", features = ["v4", "serde"] }
 regex = "1.13"
@@ -575,6 +575,10 @@ required-features = ["test-helpers"]
 
 [[test]]
 name = "resume_coordinator_integration"
+required-features = ["test-helpers"]
+
+[[test]]
+name = "work_continuity"
 required-features = ["test-helpers"]
 
 # Channel instanceless testing framework

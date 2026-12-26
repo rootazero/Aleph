@@ -1135,6 +1135,21 @@ impl FailoverProvider {
                             }
                             first_attempt = Some(dialed);
                         }
+                        if cand.name != super::NESTED_CHAIN_NODE {
+                            if let Some(session) = witness_session {
+                                crate::session::continuity::binding::before_dial(
+                                    session,
+                                    &cand.name,
+                                    model.clone().or_else(|| {
+                                        cand.provider.serving_model_hint().map(Cow::into_owned)
+                                    }),
+                                )
+                                .await
+                                .map_err(|_| {
+                                    AlephError::provider("cannot persist the run model binding")
+                                })?;
+                            }
+                        }
                         let call = async {
                             match &emission {
                                 Some(guard) => {

@@ -67,14 +67,9 @@ pub async fn handle_create_db(
     let ts = chrono::Utc::now().timestamp_millis();
     let random_component: u64 = rand::random();
     let session_key_str = format!("session_{ts}_{random_component:016x}");
-    let session_key = SessionKey::Main {
-        agent_id: name.clone().unwrap_or_else(|| "main".to_string()),
-        main_key: session_key_str.clone(),
-        epoch: 0,
-    };
-
-    match manager.get_or_create(&session_key).await {
-        Ok(_meta) => JsonRpcResponse::success(
+    let agent = name.clone().unwrap_or_else(|| "main".to_string());
+    match create_main(manager.as_ref(), agent, session_key_str.clone()).await {
+        Ok(session_key) => JsonRpcResponse::success(
             request.id,
             json!({
                 "session_key": session_key.to_key_string(),
@@ -87,6 +82,20 @@ pub async fn handle_create_db(
             format!("Failed to create session: {e}"),
         ),
     }
+}
+
+pub(crate) async fn create_main(
+    manager: &dyn SessionStore,
+    agent_id: String,
+    main_key: String,
+) -> Result<SessionKey, crate::gateway::session_store::error::SessionStoreError> {
+    let key = SessionKey::Main {
+        agent_id,
+        main_key,
+        epoch: 0,
+    };
+    manager.get_or_create(&key).await?;
+    Ok(key)
 }
 
 /// Handle sessions.new RPC request — close current session and create a new epoch

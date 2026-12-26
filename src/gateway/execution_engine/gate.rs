@@ -169,7 +169,14 @@ where
 
         let key = request.session_key.to_key_string();
         if mode == ChatQueueMode::Queue {
-            return busy_queue::register_panel_draft(request, issuer, max_per_session, false);
+            let claimed = self.session_run_registry.run_id_for(&key);
+            return crate::session::continuity::export::with_run(
+                &request.session_key.clone(),
+                None,
+                claimed.as_deref(),
+                async { busy_queue::register_panel_draft(request, issuer, max_per_session, false) },
+            )
+            .await;
         }
 
         // Serialize removal of waiting tickets with their claim of the slot.
@@ -185,7 +192,13 @@ where
             request,
             &issuer,
         )?;
-        let ticket = busy_queue::register_panel_draft(request, issuer, max_per_session, true)?;
+        let ticket = crate::session::continuity::export::with_run(
+            &request.session_key.clone(),
+            None,
+            claimed_id.as_deref(),
+            async { busy_queue::register_panel_draft(request, issuer, max_per_session, true) },
+        )
+        .await?;
         if let Some(target) = target {
             target.signal_cancel();
         }

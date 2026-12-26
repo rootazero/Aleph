@@ -159,6 +159,7 @@ pub(super) fn register_common_handlers(
     subagents: Arc<alephcore::gateway::subagents::SubagentsCapability>,
     router: &Arc<AgentRouter>,
     agent_registry: &Option<Arc<alephcore::gateway::agent_instance::AgentRegistry>>,
+    #[cfg(unix)] providers: Option<&Arc<alephcore::MultiProviderRegistry>>,
     full_config: &FullGatewayConfig,
     daemon: bool,
 ) {
@@ -290,6 +291,28 @@ pub(super) fn register_common_handlers(
     // Simulated-execution build, which has no registry and runs no tools —
     // see `resume_named_session`'s doc for why that is a construction fact
     // rather than a hole, and why this is a parameter and not a global.
+    #[cfg(unix)]
+    {
+        let sessions = session_store.clone();
+        let agents = agent_registry.clone();
+        let models = providers
+            .cloned()
+            .map(|p| p as Arc<dyn alephcore::providers::DefaultProviderHandle>);
+        let rescue = move |req| {
+            alephcore::gateway::handlers::resume::handle_rescue(
+                req,
+                sessions.clone(),
+                agents.clone(),
+                models.clone(),
+            )
+        };
+        server
+            .handlers_mut()
+            .register("agent.rescue", rescue.clone());
+        server
+            .handlers_mut()
+            .register("agent.rescue.create", rescue);
+    }
     let sm_resume = session_store.clone();
     let reg_resume = agent_registry.clone();
     server.handlers_mut().register("agent.resume", move |req| {

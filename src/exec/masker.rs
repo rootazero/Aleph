@@ -1,4 +1,6 @@
-use crate::exec::secret_patterns::{mask_incomplete_private_key, secret_masker_patterns};
+use crate::exec::secret_patterns::{
+    mask_incomplete_private_key, redact_pattern, secret_masker_patterns,
+};
 use regex::{NoExpand, Regex};
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -105,7 +107,7 @@ impl SecretMasker {
     pub fn mask_cow<'a>(&self, text: &'a str) -> Cow<'a, str> {
         let mut result = mask_incomplete_private_key(text);
         for (regex, replacement) in SECRET_PATTERNS.iter() {
-            if let Cow::Owned(masked) = regex.replace_all(&result, *replacement) {
+            if let Cow::Owned(masked) = redact_pattern(regex, &result, replacement) {
                 result = Cow::Owned(masked);
             }
         }

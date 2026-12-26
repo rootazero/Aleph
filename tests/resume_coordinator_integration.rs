@@ -109,6 +109,39 @@ async fn registry_with_agents(agent_ids: &[&str]) -> Arc<AgentRegistry> {
     use alephcore::gateway::agent_instance::AgentInstanceConfig;
     use alephcore::gateway::session_manager::{SessionManager, SessionManagerConfig};
 
+    // This test binary only exercises configured deployments. The unpublished
+    // catalog case runs in work_continuity, with its own process-wide slot.
+    static CATALOG: std::sync::Once = std::sync::Once::new();
+    CATALOG.call_once(|| {
+        use alephcore::providers::session_model_handle::{
+            publish_selectable_models, SelectableModelsSnapshot,
+        };
+        let mut config = alephcore::Config::default();
+        let mut signed = alephcore::ProviderConfig::test_config("signed-model");
+        signed.protocol = Some("anthropic".into());
+        signed.models.push(cross_model::OPUS.into());
+        signed.models.push(cross_model::SONNET.into());
+        config.providers = [
+            ("signed".into(), signed),
+            (
+                "openai".into(),
+                alephcore::ProviderConfig::test_config("aleph-test-model"),
+            ),
+            (
+                "backup".into(),
+                alephcore::ProviderConfig::test_config("active"),
+            ),
+        ]
+        .into();
+        let names: std::collections::BTreeSet<_> = config.providers.keys().cloned().collect();
+        publish_selectable_models(SelectableModelsSnapshot::from_config(
+            &config,
+            names.clone(),
+            &names,
+            |_| true,
+        ));
+    });
+
     let temp = tempfile::tempdir().unwrap();
     let sm = Arc::new(
         SessionManager::new(SessionManagerConfig {
@@ -190,13 +223,9 @@ fn shared_goal_store() -> Arc<alephcore::goal::GoalStore> {
         .clone()
 }
 
-/// Seed a complete interrupted run: user message, a turn, a dangling tool
-/// call, then a trailing `RunStarted` with no `RunFinished`.
-///
-/// The marker carries NO envelope, which is both the pre-④ shape every older
-/// log has and the shape the coordinator must keep resuming unchanged.
+/// A user turn with a concrete model envelope and an unfinished tool call.
 async fn seed_interrupted_run(store: &Arc<dyn SessionEventStore>, sid: &SessionKey) {
-    seed_interrupted_run_with_envelope(store, sid, None).await;
+    seed_interrupted_run_with_envelope(store, sid, Some(served())).await;
 }
 
 /// The same crash, with ④'s knob envelope frozen onto the `RunStarted` marker
@@ -254,14 +283,22 @@ async fn seed_interrupted_run_with(
             input: serde_json::json!({"cmd": "sleep 999"}),
             at: at + 3,
         },
-        // <-- process dies here: no ToolResult, no RunFinished.
+        // A crash before admission is safe to repair. Legacy requests are tested separately.
+        SessionEvent::ToolExecutionTracked {
+            key: alephcore::session::ToolExecutionKey {
+                turn_id: tid,
+                call_id: "dangling-1".into(),
+            },
+            parent: None,
+            operation_owner_user_id: None,
+            at: at + 3,
+        },
     ];
-    for (i, ev) in events.into_iter().enumerate() {
-        store
-            .append(sid, (i as u64) + 1, &ev, now_ms())
-            .await
-            .unwrap();
-    }
+    let batch: Vec<_> = events.into_iter().map(|event| (event, at)).collect();
+    store
+        .append_batch(sid, 1, &batch, None, Durability::Barrier)
+        .await
+        .unwrap();
 }
 
 /// I2: a resumed run in a project room must reach the engine carrying the
@@ -361,13 +398,11 @@ async fn interrupted_run_is_repaired_and_retriggered() {
         .collect();
     assert_eq!(synthetic_errors.len(), 1);
     assert_eq!(synthetic_errors[0].0, "dangling-1");
-    // The repair reports an unknown outcome, not a failure: `sleep 999` may
-    // have run, and a text that reads as "it failed" invites the model to run
-    // it again. It must also name the tool so the model knows what to check.
+    // The tracking pair proves the process stopped before handler admission.
     let repair = &synthetic_errors[0].1;
     assert!(
-        repair.contains("OUTCOME UNKNOWN"),
-        "expected an unknown-outcome repair, got: {repair}"
+        repair.contains("NOT EXECUTED"),
+        "expected a pre-admission repair, got: {repair}"
     );
     assert!(
         repair.contains("bash_exec"),
@@ -526,7 +561,7 @@ async fn on_demand_resume_repairs_and_retriggers_the_named_session() {
     assert!(
         all.iter().any(|r| matches!(
             &r.event,
-            SessionEvent::ToolError { error, .. } if error.contains("OUTCOME UNKNOWN")
+            SessionEvent::ToolError { error, .. } if error.contains("NOT EXECUTED")
         )),
         "on-demand resume must repair the crash boundary, not just re-trigger"
     );
@@ -642,6 +677,7 @@ async fn on_demand_resume_of_a_finished_session_is_a_no_op() {
 
     let report = coordinator.resume_session(&sid).await.expect("resume ok");
     assert_eq!(report.scanned, 1);
+    assert_eq!(report.effects_confirmed, 0);
     assert_eq!(report.skipped, 1);
     assert_eq!(report.resumed, 0);
     assert!(
@@ -759,7 +795,7 @@ async fn seed_crash_looped_run(store: &Arc<dyn SessionEventStore>, sid: &Session
                 run_id: "r1".into(),
                 at,
                 project_root: None,
-                envelope: None,
+                envelope: Some(served()),
                 telecom_provenance: PersistedTelecomMarker::Ordinary,
             },
             at,
@@ -780,7 +816,7 @@ async fn seed_crash_looped_run(store: &Arc<dyn SessionEventStore>, sid: &Session
 }
 
 #[tokio::test]
-async fn crash_loop_cap_abandons_instead_of_retriggering() {
+async fn crash_loop_cap_preserves_the_run_for_a_linked_manual_attempt() {
     let store = store();
     // Unique agent/session key: the goal store is process-global in this
     // test binary, so each abandon-path test owns its own session.
@@ -788,12 +824,7 @@ async fn crash_loop_cap_abandons_instead_of_retriggering() {
     // One RunStarted + 3 intent stamps == default max_attempts.
     seed_crash_looped_run(&store, &sid, 3).await;
 
-    // Active goal in the session — its crash recovery hangs entirely on the
-    // coordinator's retrigger→post_run chain, so abandoning must block it
-    // honestly instead of leaving it lying "Active" in goal(list) forever.
-    // Active-pursuit goal: its crash recovery hangs on the coordinator's
-    // retrigger→post_run chain. A passive goal (seeded below) must NOT be
-    // collateral-blocked.
+    // Automatic limits leave the native goal owner and interrupted run intact.
     let goals = shared_goal_store();
     goals
         .put_with_origin(
@@ -819,39 +850,36 @@ async fn crash_loop_cap_abandons_instead_of_retriggering() {
 
     assert_eq!(report.scanned, 1);
     assert_eq!(report.resumed, 0);
-    assert_eq!(report.abandoned, 1);
+    assert_eq!(report.abandoned, 0);
+    assert_eq!(report.refused[0].1.reason(), "attempt_limit");
     assert!(
         calls.lock().await.is_empty(),
         "capped run must not re-trigger"
     );
 
-    // An `Abandoned` marker was appended so the run is not re-scanned.
     let all = store.load_all_events(&sid).await.unwrap();
-    let abandoned = all.iter().any(|r| {
-        matches!(
-            &r.event,
-            SessionEvent::RunFinished {
-                outcome: RunOutcome::Abandoned,
-                ..
+    assert_eq!(all.len(), 4);
+    let manual = coordinator.resume_session(&sid).await.unwrap();
+    assert_eq!(manual.resumed, 1, "{manual:?}");
+    assert!(store
+        .load_all_events(&sid)
+        .await
+        .unwrap()
+        .iter()
+        .any(|row| matches!(
+            row.event,
+            SessionEvent::ResumeAttempted {
+                target: 1,
+                attempt: 4
             }
-        )
-    });
-    assert!(abandoned, "expected a RunFinished{{Abandoned}} marker");
-
-    // The Active-pursuit goal was honestly terminated with a note naming the cause.
+        )));
     let goal = goals
         .get(&sid.to_key_string())
         .unwrap()
         .expect("goal row survives");
-    assert_eq!(goal.status, alephcore::goal::GoalStatus::Blocked);
-    assert!(
-        goal.note.as_deref().unwrap_or("").contains("abandoned"),
-        "blocked note must name the abandon: {:?}",
-        goal.note
-    );
+    assert_eq!(goal.status, alephcore::goal::GoalStatus::Active);
 
-    // A PASSIVE goal in a different session must NOT be collateral-blocked by
-    // an unrelated abandon (its recovery never depended on the coordinator).
+    // Passive goals also retain their original disposition.
     let passive_sid = SessionKey::main("cap-passive");
     goals
         .put_with_origin(
@@ -886,18 +914,28 @@ async fn crash_loop_cap_abandons_instead_of_retriggering() {
             .unwrap()
             .status,
         alephcore::goal::GoalStatus::Active,
-        "a passive goal must survive an unrelated abandon untouched"
+        "a passive goal must survive an automatic hold untouched"
     );
 }
 
-/// An abandoned interrupted run is closed under ITS OWN run id, so a by-id
-/// reader (`snap_out_of_open_run`) pairs the closer with its opener. The old
-/// `abandoned-<uuid>` closer paired with nothing.
 #[tokio::test]
-async fn an_abandoned_interrupted_run_is_closed_under_its_own_run_id() {
+async fn a_legacy_abandoned_run_stays_closed_on_scan_and_explicit_continue() {
     let store = store();
     let sid = SessionKey::main("abandon-id-agent");
     seed_crash_looped_run(&store, &sid, 3).await;
+    store
+        .append(
+            &sid,
+            5,
+            &SessionEvent::RunFinished {
+                run_id: "r1".into(),
+                outcome: RunOutcome::Abandoned,
+                at: now_ms(),
+            },
+            now_ms(),
+        )
+        .await
+        .unwrap();
 
     let adapter = Arc::new(RecordingAdapter::new());
     let registry = registry_with_agent(sid.agent_id()).await;
@@ -910,27 +948,10 @@ async fn an_abandoned_interrupted_run_is_closed_under_its_own_run_id() {
         test_bus(),
     ));
     let report = coordinator.resume_interrupted_runs().await;
-    assert_eq!(report.abandoned, 1, "{report:?}");
-
-    let closers: Vec<String> = store
-        .load_all_events(&sid)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter_map(|r| match r.event {
-            SessionEvent::RunFinished {
-                run_id,
-                outcome: RunOutcome::Abandoned,
-                ..
-            } => Some(run_id),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        closers,
-        vec!["r1".to_string()],
-        "the abandon closer names the run it closes"
-    );
+    assert_eq!((report.resumed, report.abandoned), (0, 0));
+    let manual = coordinator.resume_session(&sid).await.unwrap();
+    assert_eq!((manual.resumed, manual.abandoned), (0, 0));
+    assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 5);
 }
 
 /// §5.1 / §5.6: three boots whose retrigger never reaches `RunStarted` — the
@@ -967,13 +988,11 @@ async fn a_retrigger_that_never_starts_is_capped_by_the_intent_stamp() {
     let r2 = boot().await;
     assert_eq!((r2.resumed, r2.abandoned), (1, 0));
     let r3 = boot().await;
-    assert_eq!(
-        (r3.resumed, r3.abandoned),
-        (0, 1),
-        "attempts == max_attempts: abandon, no retrigger"
-    );
+    assert_eq!((r3.resumed, r3.abandoned), (0, 0));
+    assert_eq!(r3.refused[0].1.reason(), "attempt_limit");
     let r4 = boot().await;
-    assert_eq!((r4.resumed, r4.abandoned, r4.skipped), (0, 0, 1));
+    assert_eq!((r4.resumed, r4.abandoned), (0, 0));
+    assert_eq!(r4.refused[0].1.reason(), "attempt_limit");
     assert_eq!(
         calls.lock().await.len(),
         2,
@@ -1077,10 +1096,8 @@ async fn the_intent_stamp_is_durable_before_the_engine_is_handed_the_run() {
     );
 }
 
-/// Recency-filter abandon (candidate older than `max_age_secs`) takes the
-/// same honest-termination path: marker + goal block, no re-trigger.
 #[tokio::test]
-async fn too_old_candidate_abandons_and_blocks_the_goal() {
+async fn too_old_candidate_preserves_interruption_and_goal() {
     let store = store();
     let sid = SessionKey::main("old-agent");
     let old_at = now_ms() - 2 * 86_400 * 1000; // 2 days > default max_age 1 day
@@ -1093,7 +1110,7 @@ async fn too_old_candidate_abandons_and_blocks_the_goal() {
                 run_id: "r-old".into(),
                 at: old_at,
                 project_root: None,
-                envelope: None,
+                envelope: Some(served()),
                 telecom_provenance: PersistedTelecomMarker::Ordinary,
             },
             old_at,
@@ -1123,7 +1140,8 @@ async fn too_old_candidate_abandons_and_blocks_the_goal() {
     ));
     let report = coordinator.resume_interrupted_runs().await;
 
-    assert_eq!(report.abandoned, 1);
+    assert_eq!(report.abandoned, 0);
+    assert_eq!(report.refused[0].1.reason(), "too_old");
     assert_eq!(report.resumed, 0);
     assert!(calls.lock().await.is_empty(), "too-old must not re-trigger");
 
@@ -1131,12 +1149,8 @@ async fn too_old_candidate_abandons_and_blocks_the_goal() {
         .get(&sid.to_key_string())
         .unwrap()
         .expect("goal row survives");
-    assert_eq!(goal.status, alephcore::goal::GoalStatus::Blocked);
-    assert!(
-        goal.note.as_deref().unwrap_or("").contains("too old"),
-        "blocked note must carry the reason: {:?}",
-        goal.note
-    );
+    assert_eq!(goal.status, alephcore::goal::GoalStatus::Active);
+    assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 1);
 }
 
 /// `max_age_secs` is measured from the interruption, not from the last
@@ -1159,7 +1173,7 @@ async fn a_fresh_stamp_does_not_resurrect_a_run_interrupted_too_long_ago() {
                 run_id: "r-old".into(),
                 at: old_at,
                 project_root: None,
-                envelope: None,
+                envelope: Some(served()),
                 telecom_provenance: PersistedTelecomMarker::Ordinary,
             },
             old_at,
@@ -1192,7 +1206,8 @@ async fn a_fresh_stamp_does_not_resurrect_a_run_interrupted_too_long_ago() {
     ));
     let report = coordinator.resume_interrupted_runs().await;
 
-    assert_eq!((report.abandoned, report.resumed), (1, 0));
+    assert_eq!((report.abandoned, report.resumed), (0, 0));
+    assert_eq!(report.refused[0].1.reason(), "too_old");
     assert!(
         calls.lock().await.is_empty(),
         "a fresh stamp must not make a two-day-old run resumable"
@@ -1218,6 +1233,27 @@ struct FaultingStore {
 
 #[async_trait]
 impl SessionEventStore for FaultingStore {
+    async fn load_recovery_events(
+        &self,
+        session_id: &SessionKey,
+    ) -> Result<alephcore::session::store::RecoveryEvents, SessionError> {
+        self.inner.load_recovery_events(session_id).await
+    }
+
+    async fn append_tool_execution_repair(
+        &self,
+        sid: &SessionKey,
+        request: EventSeq,
+        generation: Option<u64>,
+        expected: alephcore::session::ToolExecutionState,
+        event: &SessionEvent,
+        at: i64,
+    ) -> Result<alephcore::session::store::RepairWrite, SessionError> {
+        self.inner
+            .append_tool_execution_repair(sid, request, generation, expected, event, at)
+            .await
+    }
+
     async fn append_batch(
         &self,
         session_id: &SessionKey,
@@ -1394,7 +1430,10 @@ async fn resumed_channel_run_reinherits_the_channels_guest_clamp_and_deny_layer(
         .get(sid.agent_id())
         .await
         .expect("agent registered");
-    agent.ensure_session(&sid).await;
+    agent
+        .ensure_session(&sid)
+        .await
+        .expect("seed Telegram session");
     agent
         .set_session_source_channel(&sid, "telegram", Some("chat-42"))
         .await;
@@ -2849,12 +2888,8 @@ async fn a_task_whose_session_has_an_open_run_is_left_to_the_resume_arm() {
     );
 }
 
-/// An abandoned run gets its in-band note AFTER the `RunFinished { Abandoned }`
-/// closer, so a reader of the log sees the verdict before the sentence about
-/// it, and the note is a `SystemMessage` event — the one voice the coordinator
-/// has, never a direct write into the `messages` projection.
 #[tokio::test]
-async fn an_abandoned_run_gets_a_system_note_after_its_closer() {
+async fn an_age_hold_writes_neither_a_closer_nor_an_abandonment_note() {
     let store = store();
     let sid = SessionKey::main("orphan-abandoned");
     // A few seconds old: with `max_age_secs: 0` the age is strictly positive
@@ -2869,7 +2904,7 @@ async fn an_abandoned_run_gets_a_system_note_after_its_closer() {
                 run_id: "r-old".into(),
                 at: old_at,
                 project_root: None,
-                envelope: None,
+                envelope: Some(served()),
                 telecom_provenance: PersistedTelecomMarker::Ordinary,
             },
             old_at,
@@ -2890,33 +2925,10 @@ async fn an_abandoned_run_gets_a_system_note_after_its_closer() {
         test_bus(),
     ));
     let report = coordinator.resume_interrupted_runs().await;
-    assert_eq!(report.abandoned, 1, "{report:?}");
-    assert!(
-        calls.lock().await.is_empty(),
-        "abandoned must not re-trigger"
-    );
-
-    let all = store.load_all_events(&sid).await.unwrap();
-    let [closer, note] = &all[all.len() - 2..] else {
-        panic!("expected a closer and a note at the tail: {all:?}");
-    };
-    assert!(
-        matches!(
-            closer.event,
-            SessionEvent::RunFinished {
-                outcome: RunOutcome::Abandoned,
-                ..
-            }
-        ),
-        "the closer comes first: {:?}",
-        closer.event
-    );
-    match &note.event {
-        SessionEvent::SystemMessage { content, .. } => {
-            assert!(content.contains("abandoned"), "{content}");
-        }
-        other => panic!("the note follows its closer, got {other:?}"),
-    }
+    assert_eq!((report.resumed, report.abandoned), (0, 0));
+    assert_eq!(report.refused[0].1.reason(), "too_old");
+    assert!(calls.lock().await.is_empty());
+    assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 1);
 }
 
 /// A resume re-trigger writes a task row with `task_prompt = ""` (`retrigger`
@@ -3237,12 +3249,13 @@ async fn provenance_refusal_precedes_the_attempt_gate() {
     let sid = SessionKey::main("prov-cap");
     seed_interrupted_run_with(&store, &sid, None, PersistedTelecomMarker::Legacy).await;
     // RunStarted sits at seq 3 in this seed; three stamps == default cap.
+    let head = store.load_head_seq(&sid).await.unwrap();
     let at = now_ms();
     for attempt in 1..=3u32 {
         store
             .append(
                 &sid,
-                4 + u64::from(attempt),
+                head + u64::from(attempt),
                 &SessionEvent::ResumeAttempted { target: 3, attempt },
                 at + i64::from(attempt),
             )
@@ -3262,10 +3275,59 @@ async fn provenance_refusal_precedes_the_attempt_gate() {
 /// Consumer end: a journaled Public marker is restored into the very
 /// `RunRequest` the adapter receives; an Ordinary marker restores to `None`.
 #[tokio::test]
+async fn telecom_public_recovery_limit_is_not_an_ordinary_user_limit() {
+    // Both the spend policy and the ledger are process-wide.
+    if std::env::var_os("ALEPH_TEST_PUBLIC_RECOVERY_LIMIT").is_none() {
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "telecom_public_recovery_limit_is_not_an_ordinary_user_limit",
+                "--nocapture"
+            ])
+            .env("ALEPH_TEST_PUBLIC_RECOVERY_LIMIT", "1")
+            .status()
+            .unwrap()
+            .success());
+        return;
+    }
+    use alephcore::spend;
+    spend::install_ledger(Arc::new(spend::InMemorySpendLedger::default()));
+    let mut policy = spend::current_policy();
+    policy.telecom_public_usd = Some(0.0);
+    spend::install_policy(policy);
+    let public = store();
+    let sid = SessionKey::main("limit-public");
+    seed_interrupted_run_with(&public, &sid, Some(served()), public_marker_json()).await;
+    let before = public.load_all_events(&sid).await.unwrap().len();
+    let (c, calls, _) = coordinator_with(&public, &sid).await;
+    for report in [
+        c.resume_session(&sid).await.unwrap(),
+        c.resume_interrupted_runs().await,
+    ] {
+        assert_eq!(report.resumed, 0, "{report:?}");
+        assert_eq!(report.refused[0].1.reason(), "budget_exhausted");
+    }
+    assert!(calls.lock().await.is_empty());
+    assert_eq!(public.load_all_events(&sid).await.unwrap().len(), before);
+    let ordinary = store();
+    let sid = SessionKey::main("limit-ordinary");
+    seed_interrupted_run_with(
+        &ordinary,
+        &sid,
+        Some(served()),
+        PersistedTelecomMarker::Ordinary,
+    )
+    .await;
+    let (c, calls, _) = coordinator_with(&ordinary, &sid).await;
+    assert_eq!(c.resume_interrupted_runs().await.resumed, 1);
+    assert_eq!(calls.lock().await.len(), 1);
+}
+
+#[tokio::test]
 async fn resume_restores_public_into_the_dispatched_request() {
     let store1 = store();
     let sid = SessionKey::main("prov-public");
-    seed_interrupted_run_with(&store1, &sid, None, public_marker_json()).await;
+    seed_interrupted_run_with(&store1, &sid, Some(served()), public_marker_json()).await;
     let (c, calls, telecom) = coordinator_with(&store1, &sid).await;
     let r = c.resume_interrupted_runs().await;
     assert_eq!((r.resumed, r.abandoned), (1, 0), "{r:?}");
@@ -3281,7 +3343,13 @@ async fn resume_restores_public_into_the_dispatched_request() {
 
     let store2 = store();
     let sid = SessionKey::main("prov-ordinary");
-    seed_interrupted_run_with(&store2, &sid, None, PersistedTelecomMarker::Ordinary).await;
+    seed_interrupted_run_with(
+        &store2,
+        &sid,
+        Some(served()),
+        PersistedTelecomMarker::Ordinary,
+    )
+    .await;
     let (c, _calls, telecom) = coordinator_with(&store2, &sid).await;
     let r = c.resume_interrupted_runs().await;
     assert_eq!(r.resumed, 1, "{r:?}");
@@ -3301,6 +3369,7 @@ async fn workspace_evidence_refuses_ambiguous_turn_once_across_two_boots() {
         let records = store.load_all_events(&sid).await.unwrap();
         // Use the event store's normal append contract for a marker with a dangling call.
         let fresh = self::store();
+        let mut batch = vec![];
         for record in records {
             let mut wire = serde_json::to_value(&record.event).unwrap();
             if matches!(&record.event, SessionEvent::RunStarted { .. }) {
@@ -3310,11 +3379,12 @@ async fn workspace_evidence_refuses_ambiguous_turn_once_across_two_boots() {
                 }
             }
             let event = serde_json::from_value(wire).unwrap();
-            fresh
-                .append(&sid, record.seq, &event, record.created_at_ms)
-                .await
-                .unwrap();
+            batch.push((event, record.created_at_ms));
         }
+        fresh
+            .append_batch(&sid, 1, &batch, None, Durability::Barrier)
+            .await
+            .unwrap();
         let adapter = Arc::new(RecordingAdapter::new());
         let calls = adapter.calls.clone();
         let registry = registry_with_agent(sid.agent_id()).await;
@@ -3378,6 +3448,7 @@ async fn workspace_evidence_valid_roots_preserve_directory_and_authorization() {
         let sid = SessionKey::main("workspace-valid");
         seed_interrupted_run(&original, &sid).await;
         let fresh = store();
+        let mut batch = vec![];
         for record in original.load_all_events(&sid).await.unwrap() {
             let mut wire = serde_json::to_value(&record.event).unwrap();
             if matches!(&record.event, SessionEvent::RunStarted { .. }) {
@@ -3386,16 +3457,12 @@ async fn workspace_evidence_valid_roots_preserve_directory_and_authorization() {
                     wire["workspace_evidence"] = evidence.clone();
                 }
             }
-            fresh
-                .append(
-                    &sid,
-                    record.seq,
-                    &serde_json::from_value(wire).unwrap(),
-                    record.created_at_ms,
-                )
-                .await
-                .unwrap();
+            batch.push((serde_json::from_value(wire).unwrap(), record.created_at_ms));
         }
+        fresh
+            .append_batch(&sid, 1, &batch, None, Durability::Barrier)
+            .await
+            .unwrap();
         let sessions = sessions();
         alephcore::scope::with_scope(
             Some(alephcore::scope::ScopeAttribution {
@@ -3430,5 +3497,393 @@ async fn workspace_evidence_valid_roots_preserve_directory_and_authorization() {
             scope.scope,
             alephcore::scope::ScopeId::Project("workspace-room".into())
         );
+    }
+}
+
+fn served() -> alephcore::session::events::RunEnvelopeSnapshot {
+    alephcore::session::events::RunEnvelopeSnapshot {
+        model_provider: Some("openai".into()),
+        model: Some("aleph-test-model".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn recovery_policy_missing_or_retired_binding_never_dispatches() {
+    for envelope in [
+        None,
+        Some(Default::default()),
+        Some(alephcore::session::events::RunEnvelopeSnapshot {
+            model: Some("no-longer-configured".into()),
+            ..served()
+        }),
+        Some(alephcore::session::events::RunEnvelopeSnapshot {
+            model_provider: None,
+            ..served()
+        }),
+        Some(alephcore::session::events::RunEnvelopeSnapshot {
+            model_provider: Some("deepseek".into()),
+            model: Some("deepseek-chat".into()),
+            ..served()
+        }),
+    ] {
+        let store = store();
+        let sid = SessionKey::main("model-required");
+        seed_interrupted_run_with_envelope(&store, &sid, envelope).await;
+        let adapter = Arc::new(RecordingAdapter::new());
+        let coordinator = Arc::new(ResumeCoordinator::new(
+            store.clone(),
+            ResumeConfig::default(),
+            adapter.clone(),
+            registry_with_agent(sid.agent_id()).await,
+            sessions(),
+            test_bus(),
+        ));
+        for report in [
+            coordinator.resume_interrupted_runs().await,
+            coordinator.resume_session(&sid).await.unwrap(),
+        ] {
+            assert_eq!(report.resumed, 0, "{report:?}");
+            assert_eq!(report.refused[0].1.reason(), "model_unavailable");
+        }
+        assert!(adapter.calls.lock().await.is_empty());
+        assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 5);
+    }
+}
+
+#[tokio::test]
+async fn recovery_policy_manual_continue_keeps_link_and_pin_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || -> Arc<dyn SessionEventStore> {
+        let db = rusqlite::Connection::open(dir.path().join("events.sqlite")).unwrap();
+        migrate_add_session_events(&db).unwrap();
+        Arc::new(SqliteEventStore::new(db))
+    };
+    let sid = SessionKey::main("manual-pin");
+    seed_interrupted_run_with_envelope(&open(), &sid, Some(served())).await;
+    let store = open();
+    let adapter = Arc::new(RecordingAdapter::new());
+    let config: ResumeConfig =
+        toml::from_str("max_age_secs=0\nmax_attempts=0\n[by_kind]\nchat='A'").unwrap();
+    let coordinator = Arc::new(ResumeCoordinator::new(
+        store.clone(),
+        config,
+        adapter.clone(),
+        registry_with_agent(sid.agent_id()).await,
+        sessions(),
+        test_bus(),
+    ));
+    let auto = coordinator.resume_interrupted_runs().await;
+    assert_eq!((auto.resumed, auto.abandoned), (0, 0));
+    assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 5);
+    let manual = coordinator.resume_session(&sid).await.unwrap();
+    assert_eq!(manual.resumed, 1, "{manual:?}");
+    assert_eq!(
+        adapter.calls.lock().await[0].2,
+        Some(
+            alephcore::gateway::model_override::ModelOverride::Qualified {
+                provider: "openai".into(),
+                model: "aleph-test-model".into()
+            }
+        )
+    );
+    assert!(store
+        .load_all_events(&sid)
+        .await
+        .unwrap()
+        .iter()
+        .any(|row| matches!(
+            row.event,
+            SessionEvent::ResumeAttempted {
+                target: 3,
+                attempt: 1
+            }
+        )));
+}
+
+#[tokio::test]
+async fn recovery_policy_reopens_last_bound_route_for_this_run_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || -> Arc<dyn SessionEventStore> {
+        let db = rusqlite::Connection::open(dir.path().join("events.sqlite")).unwrap();
+        migrate_add_session_events(&db).unwrap();
+        Arc::new(SqliteEventStore::new(db))
+    };
+    use alephcore::agents::thinking::{
+        ThinkLevel, THINK_LEVEL_SESSION_KEY, THINK_LEVEL_VERSION_KEY,
+    };
+    let sid = SessionKey::main("changed-route");
+    let store = open();
+    let mut envelope = served();
+    envelope.think_level = Some(ThinkLevel::Max.id().into());
+    seed_interrupted_run_with_envelope(&store, &sid, Some(envelope)).await;
+    for (target, run, model) in [
+        (3, "run-1", "active"),
+        (3, "stale-run", "unrelated"),
+        (1, "run-1", "wrong-anchor"),
+    ] {
+        let seq = store.load_head_seq(&sid).await.unwrap() + 1;
+        let event = SessionEvent::RunModelBound {
+            target,
+            run_id: run.into(),
+            provider: "backup".into(),
+            model: Some(model.into()),
+        };
+        store.append(&sid, seq, &event, now_ms()).await.unwrap();
+    }
+    drop(store);
+    let adapter = Arc::new(RecordingAdapter::new());
+    let coordinator = Arc::new(ResumeCoordinator::new(
+        open(),
+        ResumeConfig::default(),
+        adapter.clone(),
+        registry_with_agent(sid.agent_id()).await,
+        sessions(),
+        test_bus(),
+    ));
+    let report = coordinator.resume_session(&sid).await.unwrap();
+    assert_eq!(report.resumed, 1, "{report:?}");
+    let calls = adapter.calls.lock().await;
+    assert_eq!(
+        calls[0].1.get(THINK_LEVEL_VERSION_KEY).map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        calls[0].1.get(THINK_LEVEL_SESSION_KEY).map(String::as_str),
+        Some(ThinkLevel::Max.id())
+    );
+    assert_eq!(
+        calls[0].2,
+        Some(
+            alephcore::gateway::model_override::ModelOverride::Qualified {
+                provider: "backup".into(),
+                model: "active".into()
+            }
+        )
+    );
+}
+
+#[tokio::test]
+async fn legacy_and_uncertain_settlements_never_reach_the_model() {
+    use alephcore::session::{
+        ToolExecutionAttempt, ToolExecutionInputEvidence, ToolExecutionSettlement as Settlement,
+    };
+    for outcome in [
+        None,
+        Some(Settlement::Cancelled),
+        Some(Settlement::Failed),
+        Some(Settlement::OutcomeUnknown),
+    ] {
+        let events = store();
+        let sid = SessionKey::main("unknown-effect");
+        seed_interrupted_run(&events, &sid).await;
+        let records = events.load_all_events(&sid).await.unwrap();
+        let SessionEvent::ToolExecutionTracked { key, .. } = &records.last().unwrap().event else {
+            panic!("missing tracked pair")
+        };
+        let events = if let Some(settlement) = outcome {
+            let at = now_ms();
+            let attempt_id = uuid::Uuid::new_v4();
+            let attempt = ToolExecutionAttempt {
+                attempt_id,
+                target: alephcore::capability::descriptor::CapabilityId {
+                    namespace: "aleph/tools".into(),
+                    name: "bash_exec".into(),
+                },
+                input: ToolExecutionInputEvidence::Withheld,
+                owner_generation: Some(1),
+                replay: None,
+            };
+            for event in [
+                SessionEvent::ToolExecutionAdmitted {
+                    key: key.clone(),
+                    attempt,
+                    at,
+                },
+                SessionEvent::ToolExecutionSettled {
+                    key: key.clone(),
+                    attempt_id,
+                    settlement,
+                    at,
+                },
+            ] {
+                events
+                    .append_tool_execution(&sid, &event, at)
+                    .await
+                    .unwrap();
+            }
+            if settlement == Settlement::Failed {
+                // Delivery of an error is not proof that the service did nothing.
+                let error = SessionEvent::ToolError {
+                    turn_id: key.turn_id,
+                    call_id: key.call_id.clone(),
+                    error: "connection lost".into(),
+                    delivery_unavailable: false,
+                    at,
+                };
+                let next = events.load_head_seq(&sid).await.unwrap() + 1;
+                events.append(&sid, next, &error, at).await.unwrap();
+            }
+            events
+        } else {
+            let legacy = store();
+            for record in &records[..records.len() - 1] {
+                legacy
+                    .append(&sid, record.seq, &record.event, record.created_at_ms)
+                    .await
+                    .unwrap();
+            }
+            legacy
+        };
+        let head = events.load_head_seq(&sid).await.unwrap();
+        let (coordinator, calls, _) = coordinator_with(&events, &sid).await;
+        for report in [
+            coordinator.resume_interrupted_runs().await,
+            coordinator.resume_session(&sid).await.unwrap(),
+        ] {
+            assert_eq!(report.resumed, 0, "{outcome:?}: {report:?}");
+            assert_eq!((report.replayed, report.effects_confirmed), (0, 0));
+            assert_eq!(report.refused[0].1.reason(), "unverified");
+            assert!(report.refused[0].1.detail().contains("重复"));
+            assert_eq!(events.load_head_seq(&sid).await.unwrap(), head);
+            assert!(calls.lock().await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn missing_signed_tool_reasoning_blocks_manual_and_boot_before_repair() {
+    assert_missing_tool_reasoning_is_held("signed-model", Some("private".into())).await;
+}
+
+#[tokio::test]
+async fn missing_adaptive_tool_block_blocks_manual_and_boot_before_repair() {
+    assert_missing_tool_reasoning_is_held("claude-opus-4-7", None).await;
+}
+
+async fn assert_missing_tool_reasoning_is_held(model: &str, thinking: Option<String>) {
+    let store = store();
+    let sid = SessionKey::main("missing-signature");
+    seed_interrupted_run_with_envelope(
+        &store,
+        &sid,
+        Some(alephcore::session::events::RunEnvelopeSnapshot {
+            model_provider: Some("signed".into()),
+            model: Some(model.into()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let at = now_ms();
+    store
+        .append(
+            &sid,
+            6,
+            &SessionEvent::AssistantMessage {
+                turn_id: TurnId::new_v4(),
+                at,
+                usage: None,
+                model: Some(model.into()),
+                model_provider: Some("signed".into()),
+                model_generation: None,
+                content: alephcore::session::events::MessageContent {
+                    text: "visible".into(),
+                    blocks: vec![
+                        serde_json::json!({"type":"tool_use","id":"x","name":"lookup","input":{}}),
+                    ],
+                    thinking,
+                    thinking_signature: None,
+                },
+            },
+            at,
+        )
+        .await
+        .unwrap();
+    let adapter = Arc::new(RecordingAdapter::new());
+    let coordinator = Arc::new(ResumeCoordinator::new(
+        store.clone(),
+        ResumeConfig::default(),
+        adapter.clone(),
+        registry_with_agent(sid.agent_id()).await,
+        sessions(),
+        test_bus(),
+    ));
+    let before = store.load_recovery_events(&sid).await.unwrap().cut;
+    let manual = coordinator.resume_session(&sid).await.unwrap();
+    let boot = coordinator.resume_interrupted_runs().await;
+    assert_eq!(manual.resumed + boot.resumed, 0);
+    for report in [manual, boot] {
+        assert_eq!(report.refused[0].1.reason(), "protocol_unavailable");
+    }
+    assert!(adapter.calls.lock().await.is_empty());
+    assert_eq!(store.load_recovery_events(&sid).await.unwrap().cut, before);
+}
+
+#[path = "work_continuity/cross_model.rs"]
+mod cross_model;
+
+#[tokio::test]
+async fn boot_sonnet_to_opus_requires_prior_signature() {
+    assert_cross_model_boot(
+        cross_model::SONNET,
+        ("signed", cross_model::OPUS),
+        Some("protocol_unavailable"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn boot_sonnet_to_openai_drops_prior_reasoning() {
+    assert_cross_model_boot(cross_model::SONNET, cross_model::OPENAI, None).await;
+}
+
+#[tokio::test]
+async fn boot_sonnet_to_unpublished_refuses_dispatch() {
+    assert_cross_model_boot(
+        cross_model::SONNET,
+        cross_model::UNPUBLISHED,
+        Some("model_unavailable"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn boot_opus_to_sonnet_strips_prior_reasoning() {
+    assert_cross_model_boot(cross_model::OPUS, ("signed", cross_model::SONNET), None).await;
+}
+
+async fn assert_cross_model_boot(source: &str, target: (&str, &str), refusal: Option<&str>) {
+    let store = store();
+    let sid = SessionKey::main("cross-model");
+    cross_model::seed(
+        store.as_ref(),
+        &sid,
+        "signed",
+        source,
+        target,
+        Some("private reasoning"),
+    )
+    .await;
+    let adapter = Arc::new(RecordingAdapter::new());
+    let coordinator = Arc::new(ResumeCoordinator::new(
+        store.clone(),
+        ResumeConfig::default(),
+        adapter.clone(),
+        registry_with_agent(sid.agent_id()).await,
+        sessions(),
+        test_bus(),
+    ));
+    let before = store.load_recovery_events(&sid).await.unwrap().cut;
+    let report = coordinator.resume_interrupted_runs().await;
+    let calls = adapter.calls.lock().await;
+    assert_eq!(calls.len(), usize::from(refusal.is_none()));
+    if let Some(reason) = refusal {
+        assert_eq!(report.refused[0].1.reason(), reason);
+        assert_eq!(store.load_recovery_events(&sid).await.unwrap().cut, before);
+    } else {
+        assert_eq!(report.resumed, 1);
+        let route = calls[0].2.as_ref().unwrap();
+        assert_eq!(route.provider(), Some(target.0));
+        assert_eq!(route.model(), target.1);
     }
 }

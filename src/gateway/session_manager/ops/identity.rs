@@ -235,7 +235,7 @@ impl SessionManager {
         let expiry_threshold =
             chrono::Utc::now().timestamp() - self.config.session_expiry_secs as i64;
 
-        self.query_blocking(move |conn| {
+        self.query_retirement(move |conn| {
 
         let keys: Vec<String> = {
             // `created_at` as well as `last_active_at`: nothing can have been
@@ -257,20 +257,22 @@ impl SessionManager {
         };
 
         let mut deleted = 0;
+        let db_error = |e: rusqlite::Error| SessionManagerError::DatabaseError(e.to_string());
         for key in &keys {
-            conn.execute(
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
+            let expired:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE key=?1 AND last_active_at<?2 AND created_at<?2 AND session_type='ephemeral')",params![key,expiry_threshold],|r|r.get(0)).map_err(db_error)?;
+            if !expired {continue;}
+            #[cfg(unix)]
+            let guard = crate::session::store::retire_bound_metadata(&tx,key).map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+            tx.execute(
                 "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_key = ?)",
                 params![key],
-            )
-            .ok();
-            conn.execute("DELETE FROM messages WHERE session_key = ?", params![key])
-                .ok();
-            if conn
-                .execute("DELETE FROM sessions WHERE key = ?", params![key])
-                .is_ok()
-            {
-                deleted += 1;
-            }
+            ).ok();
+            tx.execute("DELETE FROM messages WHERE session_key = ?", params![key]).map_err(db_error)?;
+            deleted += tx.execute("DELETE FROM sessions WHERE key = ?",params![key]).map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+            #[cfg(unix)]
+            crate::session::continuity::revocation::after(conn, guard).map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
         }
 
         if deleted > 0 {

@@ -1028,17 +1028,16 @@ impl AgentHarness {
             .deps
             .session
             .emit_event(session_id, assistant_event)
-            .await;
+            .await?;
         if !text.is_empty() {
             self.emit(|| crate::harness::trace::LoopTraceEvent::TextEmitted {
                 iteration: iterations,
                 stream: crate::harness::trace::LoopTraceTextKind::Final,
                 text: text.clone(),
-                assistant_source_seq: assistant_seq.as_ref().ok().copied(),
+                assistant_source_seq: Some(assistant_seq),
             });
         }
         self.emit_reasoning(iterations, response.thinking.as_deref());
-        assistant_seq?;
 
         // Record activity after Think completes so a long Think doesn't
         // falsely trip the stall detector on the next iteration.

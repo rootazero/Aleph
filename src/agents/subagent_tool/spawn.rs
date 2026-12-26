@@ -58,6 +58,8 @@ pub(super) struct StartingContext {
 pub(crate) enum BackgroundLaunchError {
     #[error("{0}")]
     BeforeDispatch(String),
+    #[error("Could not persist interrupted child intent: {0}")]
+    InterruptedIntent(std::io::Error),
     #[error("subagent dispatch intent already exists")]
     ExistingDispatch,
     #[error("subagent launch cancelled")]
@@ -597,20 +599,31 @@ impl SubagentTool {
         )
         .to_string();
 
+        use crate::agents::background_persistence::{BackgroundDispatch, INTERRUPTED_DISPATCH};
+        let prior = INTERRUPTED_DISPATCH
+            .try_with(|(current, prior)| {
+                (supervised && current == &request_id).then(|| prior.clone())
+            })
+            .ok()
+            .flatten();
         let generation = lease
             .as_ref()
             .map(crate::gateway::subagents::Lease::generation);
         let record = || {
-            self.background.background_tracker.store().record_intent(
-                &request_id,
-                &root_session,
-                &task,
-                &agent_def.id,
-                generation,
-                supervised,
-            )
+            self.background
+                .background_tracker
+                .store()
+                .record_dispatch_intent(
+                    &request_id,
+                    &root_session,
+                    &task,
+                    &agent_def.id,
+                    generation,
+                    supervised,
+                    prior.as_deref(),
+                )
         };
-        match &lease {
+        let restored = match &lease {
             Some(lease) => lease
                 .commit_if_current(record)
                 .ok_or_else(|| BeforeDispatch("Subagents generation was revoked".to_owned()))?,
@@ -619,6 +632,8 @@ impl SubagentTool {
         .map_err(|error| {
             if supervised && error.kind() == std::io::ErrorKind::AlreadyExists {
                 ExistingDispatch
+            } else if prior.is_some() {
+                BackgroundLaunchError::InterruptedIntent(error)
             } else {
                 BeforeDispatch(format!("Could not persist subagent intent: {error}"))
             }
@@ -679,6 +694,11 @@ impl SubagentTool {
         let mut runtime =
             self.build_runtime(child_chain, cancel_token, true, lease.clone(), &child_model);
         runtime.workflow = workflow;
+        runtime.dispatch = Some(BackgroundDispatch {
+            tracker: self.background.background_tracker.clone(),
+            parent_run_id: self.parent_run_id.clone(),
+            restored,
+        });
         if let Some(harness_sink) = self.trace.trace_sink.clone() {
             let wrapper: std::sync::Arc<dyn crate::harness::TraceSink> = std::sync::Arc::new(
                 crate::agents::forwarding_trace_sink::ForwardingTraceSink::new(
@@ -852,7 +872,7 @@ impl SubagentTool {
                 Some(lease) => lease.commit_if_current(persist),
                 None => Some(persist()),
             };
-            let complete = match committed {
+            let mut complete = match committed {
                 Some(Ok(())) => !no_notice_outcome,
                 Some(Err(error)) => {
                     tracing::warn!(%error, request_id = %rid, "Subagent terminal result could not be persisted");
@@ -883,6 +903,24 @@ impl SubagentTool {
             // lifecycles never diverge. Computed here rather than beside its
             // `Settled` emit below because the announce gate reads it too, and
             // the two must not disagree about what "cancelled" means.
+            // The child's terminal record and the parent's receipt are separate commits.
+            // A failed receipt must not publish a successful completion to the parent.
+            if complete {
+                if let Some(receive) = deferred_effects {
+                    let receipt = match receive.await {
+                        Ok(effects) => effects.await,
+                        Err(_) if matches!(outcome, CompletedOutcome::Ok { .. }) => {
+                            Err(format!("{UNKNOWN}: parent receipt channel closed"))
+                        }
+                        Err(_) => Ok(()),
+                    };
+                    if let Err(error) = receipt {
+                        outcome = CompletedOutcome::Err(error);
+                        complete = false;
+                    }
+                }
+            }
+
             let tree_lifecycle =
                 crate::agents::background_tracker::lifecycle_from_outcome(&outcome);
 
@@ -943,11 +981,6 @@ impl SubagentTool {
                     (sid, result)
                 });
             if complete {
-                if let Some(receive) = deferred_effects {
-                    if let Ok(effects) = receive.await {
-                        effects.await;
-                    }
-                }
                 // The workflow observer owns capture even for disabled and cancelled children.
                 if let Some(reg) = deleg_registry.filter(|_| {
                     !archive

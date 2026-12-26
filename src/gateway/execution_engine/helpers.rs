@@ -550,6 +550,11 @@ pub(crate) async fn run_dispatch_and_drain_classified(
             // text stops the flattened internal chain from being pushed to a
             // bound channel as the assistant's answer. Dropping either one
             // restores a shipped defect.
+            // The engine reports this as RunError. A synthetic RunComplete
+            // would claim a terminal record the session store could not confirm.
+            if matches!(e, FlowError::ReceiptUnavailable) {
+                return Err(map_flow_error(e));
+            }
             let failure = map_flow_error(e);
             // The third guard, and the newest: an attempt the caller is about
             // to retry says nothing terminal at all. Its numbers are real but

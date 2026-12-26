@@ -1,34 +1,22 @@
 //! On-demand resume of an interrupted run.
 //!
 //! Surfaces:
-//! - `agent.resume` (JSON-RPC) — [`handle_resume`]. **No client calls it yet**:
-//!   it is registered and member-carved so a WS client *can*, and the doc line
-//!   here used to say "Panel / WS clients" as though one did. Nothing in
-//!   `interfaces/` sends the method; the sentence described a plan, and a
-//!   reader auditing the surface would have gone looking for a caller that
-//!   does not exist (criterion #1 — the cheapest lie is the one in a comment).
-//! - `POST /v1/admin/resume` — the surface with a real caller today:
-//!   `aleph-server resume` over admin HTTP.
+//! - `agent.resume` (JSON-RPC) requires the incarnation and revision observed
+//!   in the caller's current session view. Admission is rechecked under claim.
+//! - `POST /v1/admin/resume` is the local operator's explicit CLI command.
 //!
-//! Both render [`aleph_protocol::ResumeReceipt`], so the counters, the status
-//! vocabulary and the key names are one shape rather than three.
-//!
-//! [`crate::gateway::ResumeCoordinator`] scans for interrupted runs exactly
-//! once, at boot. That covers the case it was built for (the daemon died and
-//! came back) and nothing else: a run interrupted while the daemon kept
-//! running, or one whose candidate was skipped because a transient store error
-//! ate it, stayed interrupted forever with no way for anyone to say "pick that
-//! back up". Boot was the only trigger face, so the answer here is more faces —
-//! not more implementations. Both surfaces call [`resume_named_session`], which
-//! calls `ResumeCoordinator::resume_session`, which shares
-//! `resume_from_markers` with the boot scan. Every judgement (recency filter,
-//! crash-loop cap, crash-boundary repair, concurrency permit) is made in
-//! exactly one place.
+//! Both render `aleph_protocol::ResumeReceipt` and share the coordinator's
+//! concurrency limits, durable admission and interrupted-run recovery path.
 //!
 //! Deliberately not a builtin tool. A model cannot resume the run it is
 //! currently executing — there is nothing to resume — and the surface that
 //! needs this verb is the operator's. A catalog entry costs prompt bytes on
 //! every request; one with no caller costs them for nothing.
+
+#[cfg(unix)]
+mod rescue;
+#[cfg(unix)]
+pub use rescue::handle_rescue;
 
 use crate::sync_primitives::Arc;
 use aleph_protocol::resume::{RefusedEntry, ResumeReceipt};
@@ -50,6 +38,8 @@ use crate::gateway::{ResumeRefusal, ResumeReport};
 pub struct ResumeParams {
     /// The session whose interrupted run should be re-triggered.
     pub session_key: String,
+    pub incarnation: Option<uuid::Uuid>,
+    pub revision: Option<u64>,
 }
 
 /// Every way an on-demand resume can end, decided once and rendered per
@@ -114,7 +104,11 @@ pub fn receipt_from_report(
             .map(|(session, refusal)| RefusedEntry {
                 session_key: session.to_key_string(),
                 reason: refusal.reason().to_string(),
-                detail: refusal.detail(),
+                // Native errors may contain paths, inputs or another principal.
+                detail: match refusal {
+                    ResumeRefusal::Policy(_) => refusal.detail(),
+                    _ => refusal.reason().to_owned(),
+                },
             })
             .collect(),
         contradictions: report.contradictions as u32,
@@ -230,6 +224,8 @@ fn status_of(report: &ResumeReport) -> &'static str {
         ResumeReceipt::RESUMED
     } else if report.abandoned > 0 {
         ResumeReceipt::ABANDONED
+    } else if report.effects_confirmed > 0 {
+        ResumeReceipt::EFFECT_CONFIRMED
     } else if report.skipped > 0 {
         ResumeReceipt::ALREADY_FINISHED
     } else if report.scanned > 0 {
@@ -287,6 +283,15 @@ pub async fn resume_named_session(
     session_manager: &Arc<dyn SessionStore>,
     agents: Option<&Arc<AgentRegistry>>,
 ) -> ResumeOutcome {
+    resume_with_version(raw_key, session_manager, agents, None).await
+}
+
+async fn resume_with_version(
+    raw_key: &str,
+    session_manager: &Arc<dyn SessionStore>,
+    agents: Option<&Arc<AgentRegistry>>,
+    rpc: Option<&ResumeParams>,
+) -> ResumeOutcome {
     let Some(session_key) = SessionKey::from_key_string(raw_key) else {
         return ResumeOutcome::InvalidKey;
     };
@@ -333,12 +338,26 @@ pub async fn resume_named_session(
         return ResumeOutcome::Unavailable;
     };
 
+    if let Some(params) = rpc {
+        if let (Some(incarnation), Some(revision)) = (params.incarnation, params.revision) {
+            if let Some(report) = coordinator
+                .resume_checked(&session_key, incarnation, revision)
+                .await
+            {
+                return ResumeOutcome::Done {
+                    status: status_of(&report),
+                    report,
+                };
+            }
+        }
+        return ResumeOutcome::Failed("recovery_state_changed".into());
+    }
     match coordinator.resume_session(&session_key).await {
         Ok(report) => ResumeOutcome::Done {
             status: status_of(&report),
             report,
         },
-        Err(e) => ResumeOutcome::Failed(e.to_string()),
+        Err(_) => ResumeOutcome::Failed("recovery_unavailable".into()),
     }
 }
 
@@ -394,8 +413,13 @@ pub async fn handle_resume(
         Err(e) => return e,
     };
 
-    let outcome =
-        resume_named_session(&params.session_key, &session_manager, agents.as_ref()).await;
+    let outcome = resume_with_version(
+        &params.session_key,
+        &session_manager,
+        agents.as_ref(),
+        Some(&params),
+    )
+    .await;
     match &outcome {
         ResumeOutcome::InvalidKey => {
             JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid session_key format")
@@ -413,9 +437,7 @@ pub async fn handle_resume(
             INTERNAL_ERROR,
             "Resume is unavailable: this server has no run executor wired.".to_string(),
         ),
-        ResumeOutcome::Failed(e) => {
-            JsonRpcResponse::error(request.id, INTERNAL_ERROR, format!("Resume failed: {e}"))
-        }
+        ResumeOutcome::Failed(e) => JsonRpcResponse::error(request.id, INVALID_PARAMS, e.clone()),
         ResumeOutcome::Done { .. } => {
             JsonRpcResponse::success(request.id, outcome.to_json(&params.session_key))
         }
@@ -441,6 +463,7 @@ mod tests {
             unsnapshotted: 0,
             notified: 0,
             replayed: 0,
+            effects_confirmed: 0,
         }
     }
 
@@ -557,6 +580,7 @@ mod tests {
             unsnapshotted: 10,
             notified: 11,
             replayed: 12,
+            effects_confirmed: 13,
             refused: vec![(
                 crate::routing::session_key::SessionKey::ephemeral("wire"),
                 ResumeRefusal::AgentMissing,
@@ -595,7 +619,8 @@ mod tests {
     /// …and each counter carries the report's value, not a default that
     /// happens to look plausible.
     ///
-    /// One counter is bound here and deliberately NOT compared: `notified`.
+    /// `effects_confirmed` is represented by status, not a new wire field.
+    /// `replayed` and `notified` remain internal counters.
     /// This receipt is built only from `resume_session` — one session, on
     /// demand — while the lost-input adjudication that produces `notified`
     /// runs only in the boot scan's `settle`. A wire field this route can
@@ -619,6 +644,7 @@ mod tests {
             unsnapshotted,
             notified: _,
             replayed: _,
+            effects_confirmed: _,
             refused,
         } = &report;
         assert!(

@@ -118,6 +118,14 @@ impl ProtocolRegistry {
         write_recover(&self.dynamic).remove(name);
     }
 
+    /// Read an already mounted YAML adapter without initializing the registry
+    /// or calling a built-in factory (which would construct an HTTP client).
+    pub(crate) fn registered_wire_family(name: &str) -> Option<&'static str> {
+        let registry = Lazy::get(&PROTOCOL_REGISTRY)?;
+        let adapter = read_recover(&registry.dynamic).get(name)?.clone();
+        Some(adapter.wire_family())
+    }
+
     /// Get a protocol by name
     pub fn get(&self, name: &str) -> Option<Arc<dyn ProtocolAdapter>> {
         self.get_with_origin(name).map(|(adapter, _)| adapter)

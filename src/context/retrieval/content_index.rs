@@ -579,14 +579,51 @@ impl ContentIndex {
         Self::clear_chunks(&self.lock(), session_id)
     }
 
-    pub(crate) fn clear_tool_session(&self, session_id: &str) -> Result<(), IndexError> {
+    pub(crate) fn clear_tool_session(
+        &self,
+        session_id: &str,
+        keep: &std::collections::HashSet<(String, String, String)>,
+    ) -> Result<(), IndexError> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1",
-            [session_id],
-        )?;
-        Self::clear_chunks(&tx, session_id)?;
+        if keep.is_empty() {
+            tx.execute(
+                "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1",
+                [session_id],
+            )?;
+            Self::clear_chunks(&tx, session_id)?;
+        } else {
+            let mut stmt = tx.prepare(
+                "SELECT s.source, b.file_name, b.digest FROM (
+                    SELECT source FROM chunks WHERE session_id=?1
+                    UNION SELECT source FROM chunks_tri WHERE session_id=?1
+                    UNION SELECT source FROM tool_cache_sources_v1 WHERE session_id=?1
+                 ) s LEFT JOIN tool_cache_sources_v1 b ON b.session_id=?1 AND b.source=s.source",
+            )?;
+            let sources = stmt
+                .query_map([session_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (source, file, digest) in sources {
+                // Fileless rows cannot establish which generation wrote them.
+                if !file
+                    .zip(digest)
+                    .is_some_and(|(file, digest)| keep.contains(&(file, source.clone(), digest)))
+                {
+                    for table in ["chunks", "chunks_tri", "tool_cache_sources_v1"] {
+                        tx.execute(
+                            &format!("DELETE FROM {table} WHERE session_id=?1 AND source=?2"),
+                            params![session_id, source],
+                        )?;
+                    }
+                }
+            }
+        }
         tx.commit()?;
         Ok(())
     }

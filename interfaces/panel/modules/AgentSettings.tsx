@@ -2,6 +2,7 @@ import type { Translator, MessageRef } from "../i18n";
 import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelCheck, PanelInput, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { newIdempotencyKey } from "./chatIdempotency";
 
 type ModelRef = { provider: string; model: string };
 export type AgentDefinition = {
@@ -45,6 +46,55 @@ export function createAgentOptions(sdk: PanelSdk) {
     catalog: read<CatalogEntry>("providers.catalog", { view: "configured" }, (value) => (value as { items?: CatalogEntry[] } | null)?.items),
     principals: read<Principal>("users.list", {}, (value) => (value as { users?: Principal[] } | null)?.users),
   };
+}
+
+const recoveryKinds = [
+  ["chat", "普通对话", "Chat"], ["child", "子代理", "Subagent"], ["task", "协调任务", "Task"], ["team", "团队", "Team"],
+  ["swarm", "群体协作", "Swarm"], ["workflow", "工作流", "Workflow"], ["wakeup", "计划唤醒", "Wakeup"], ["tool", "独立工具", "Tool"],
+] as const;
+type RecoveryKind = typeof recoveryKinds[number][0];
+type Modes = Partial<Record<RecoveryKind, string>>;
+
+export function recoverySettings(sdk: Pick<PanelSdk, "active" | "invoke">) {
+  const modes = signal<Modes | null>(null);
+  const changes = signal<Modes>({});
+  const status = signal<"idle" | "loading" | "saving" | "saved" | "failed">("idle");
+  const enabled = signal(false);
+  const busy = () => status() === "loading" || status() === "saving";
+  const dirty = () => Object.keys(changes()).length > 0;
+  const mode = (kind: RecoveryKind) => changes()[kind] ?? modes()?.[kind] ?? "B";
+  function change(kind: RecoveryKind, value: string) {
+    if (busy() || !modes() || !["A", "B", "C"].includes(value)) return;
+    const next = { ...changes(), [kind]: value };
+    if (value === (modes()?.[kind] ?? "B")) delete next[kind];
+    changes.set(next);
+    status.set("idle");
+  }
+  async function update(save: boolean) {
+    if (!sdk.active() || busy() || (save && (!modes() || !dirty()))) return;
+    status.set(save ? "saving" : "loading");
+    try {
+      if (save) {
+        const reply = await sdk.invoke("config.patch", {
+          path: "resume", patch: { by_kind: changes() }, idempotency_key: newIdempotencyKey(),
+        }) as { success: boolean };
+        if (!sdk.active()) return;
+        if (!reply?.success) throw new Error();
+      }
+      const config = await sdk.invoke("config.get", { section: "resume" }) as { enabled: boolean; by_kind: Modes };
+      if (!sdk.active()) return;
+      if (typeof config?.enabled !== "boolean" || !config.by_kind || typeof config.by_kind !== "object" ||
+          recoveryKinds.some(([kind]) => !["A", "B", "C"].includes(config.by_kind[kind] ?? "B") ||
+            (save && changes()[kind] && changes()[kind] !== (config.by_kind[kind] ?? "B")))) throw new Error();
+      enabled.set(config.enabled);
+      modes.set(config.by_kind);
+      changes.set({});
+      status.set(save ? "saved" : "idle");
+    } catch {
+      if (sdk.active()) { modes.set(null); status.set("failed"); }
+    }
+  }
+  return { modes, mode, change, dirty, enabled, status, busy, load: () => update(false), save: () => update(true) };
 }
 
 export function createAgentSettingsState(props: {
@@ -180,7 +230,7 @@ export function createAgentSettingsState(props: {
 
   const locked = () => saving() || acknowledged() !== null;
   void loadOptions();
-  return { loadOptions, acceptDefinition, name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, saving, status, acknowledged, patch, save, confirmReadBack, locked };
+  return { recovery: recoverySettings({ active, invoke: (method, params) => sdk.invoke(method, params) }), loadOptions, acceptDefinition, name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, saving, status, acknowledged, patch, save, confirmReadBack, locked };
 }
 
 export function AgentSettings(props: {
@@ -213,6 +263,7 @@ export function AgentSettings(props: {
       }))];
   };
 
+  const recovery = props.state.recovery;
   void props.state.loadOptions();
   return <View class="flex-1 min-h-0 gap-2">
     <Scroll class="flex-1 min-h-0" scrollbar>
@@ -283,6 +334,21 @@ export function AgentSettings(props: {
                 : `(${user().user_id})${user().status === "active" ? "" : ` · ${user().status}`}`}</Text>
             </View>}
           </Each>
+        </PanelSection>
+        <PanelSection title={label("全局恢复策略", "Global recovery policy")}>
+          <If when={recovery.modes()} else={<PanelAction disabled={recovery.busy()} label={label("读取恢复策略", "Read recovery policy")} onPress={() => void recovery.load()} />}>
+            <Text class="text-sm text-muted-foreground">{recovery.enabled() ? label("自动接续已启用", "Automatic continuation is enabled") : label("自动接续已关闭，仍可手动继续", "Automatic continuation is off. Manual continuation remains available.")}</Text>
+            <Each of={recoveryKinds}>{kind => <View class="gap-1">
+              <Text class="text-sm">{label(kind()[1], kind()[2])}</Text>
+              <PanelSelect label={label(kind()[1], kind()[2])} value={recovery.mode(kind()[0])}
+                items={[{ value: "A", title: label("A 等待用户", "A Wait for user") }, { value: "B", title: label("B 安全续跑", "B Continue safe steps") },
+                  { value: "C", title: label("C 尽量自动，仍需核验", "C Automate with verification") }]}
+                disabled={recovery.busy()} onChange={value => { if (value) recovery.change(kind()[0], value); }} />
+            </View>}</Each>
+            <PanelAction disabled={!recovery.dirty() || recovery.busy() || props.pending()} onPress={() => void recovery.save()} label={label("保存恢复策略", "Save recovery policy")} />
+          </If>
+          <If when={recovery.status() === "saved"}><PanelStatus message={label("已保存，将在 Core 重启后生效。", "Saved. Takes effect when Core restarts.")} /></If>
+          <If when={recovery.status() === "failed"}><PanelStatus error message={label("无法核实策略，请重新读取。", "Unable to verify the policy. Read it again.")} /></If>
         </PanelSection>
       </View>
     </Scroll>

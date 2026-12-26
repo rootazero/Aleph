@@ -118,6 +118,8 @@ impl ResumeReceipt {
     pub const RESUMED: &'static str = "resumed";
     /// The interrupted run was marked `Abandoned` and will not be retried.
     pub const ABANDONED: &'static str = "abandoned";
+    /// A tool receipt was confirmed. The run is still open and was not dispatched.
+    pub const EFFECT_CONFIRMED: &'static str = "effect_confirmed";
     /// The newest run marker is a `RunFinished` — nothing to resume.
     pub const ALREADY_FINISHED: &'static str = "already_finished";
     /// Scanned and interrupted, but the repair or the re-trigger failed.
@@ -177,6 +179,7 @@ impl ResumeReceipt {
         match self.status.as_str() {
             Self::RESUMED => ResumeStatus::Resumed,
             Self::ABANDONED => ResumeStatus::Abandoned,
+            Self::EFFECT_CONFIRMED => ResumeStatus::EffectConfirmed,
             Self::ALREADY_FINISHED => ResumeStatus::AlreadyFinished,
             Self::NOT_RESUMED => ResumeStatus::NotResumed,
             Self::NO_RUNS => ResumeStatus::NoRuns,
@@ -205,6 +208,8 @@ pub enum ResumeStatus {
     Resumed,
     /// [`ResumeReceipt::ABANDONED`].
     Abandoned,
+    /// [`ResumeReceipt::EFFECT_CONFIRMED`].
+    EffectConfirmed,
     /// [`ResumeReceipt::ALREADY_FINISHED`].
     AlreadyFinished,
     /// [`ResumeReceipt::NOT_RESUMED`].
@@ -246,6 +251,10 @@ mod tests {
     fn every_constant_the_server_writes_has_a_distinct_reading() {
         for (word, expected) in [
             (ResumeReceipt::RESUMED, ResumeStatus::Resumed),
+            (
+                ResumeReceipt::EFFECT_CONFIRMED,
+                ResumeStatus::EffectConfirmed,
+            ),
             (ResumeReceipt::ABANDONED, ResumeStatus::Abandoned),
             (
                 ResumeReceipt::ALREADY_FINISHED,

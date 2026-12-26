@@ -258,6 +258,11 @@ async fn start_server_body(
     >,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
+    let primary = alephcore::utils::paths::get_sessions_db_path()?;
+    #[cfg(unix)]
+    let recovery_root = primary.with_file_name("recovery");
+    #[cfg(unix)]
+    let primary = alephcore::session::continuity::catchup::startup_primary(&primary)?;
 
     #[cfg(unix)]
     let private_ipc_dir = args
@@ -706,6 +711,7 @@ async fn start_server_body(
     let (session_store, sqlite_sm) = initialize_session_store(
         args.daemon,
         &loaded_app_config.general.session_store_backend,
+        &primary,
         event_bus.clone(),
         Some(raw_store.clone()),
     )
@@ -796,11 +802,8 @@ async fn start_server_body(
         ]),
     );
 
-    let session_service_and_store = build_sqlite_session_service(
-        &alephcore::gateway::SessionManagerConfig::default().db_path,
-        Some(projector),
-        raw_store.clone(),
-    );
+    let session_service_and_store =
+        build_sqlite_session_service(&primary, Some(projector), raw_store.clone());
     let session_service_for_orchestrator = session_service_and_store
         .as_ref()
         .map(|(svc, _store)| svc.clone());
@@ -810,7 +813,9 @@ async fn start_server_body(
     // Install the session event store process-wide so the `recall_events`
     // builtin tool can BM25-search this session's event log to restore
     // continuity after compaction evicts old turns from the context window.
+    let subagents = Arc::new(alephcore::gateway::subagents::SubagentsCapability::default());
     if let Some(store) = session_event_store_for_resume.clone() {
+        subagents.bind_recovery_store(store.as_ref());
         alephcore::session::store::set_global_session_event_store(store);
     } else {
         alephcore::session::store::decline_global_session_event_store(
@@ -1212,7 +1217,6 @@ async fn start_server_body(
         event_bus.clone(),
     );
     startup_resources.install_group_runtime(group_runtime.clone());
-    let subagents = Arc::new(alephcore::gateway::subagents::SubagentsCapability::default());
     let config_patcher = {
         let config_path = alephcore::Config::effective_path();
         let backup = alephcore::ConfigBackup::new(alephcore::ConfigBackup::default_dir()?, 10);
@@ -3309,6 +3313,7 @@ async fn start_server_body(
             // whose seed never reached the log (§8.2(b)). `None` on a
             // deployment without the resilience database — then no such row
             // exists and the coordinator's pass is a no-op.
+            let recovery_scheduler = agent_result.team_dispatcher.clone();
             let state_db_for_resume = agent_result.state_db.clone();
             // The resumed run's owner/scope comes off this store's persisted
             // session row — see `ResumeCoordinator::stamp_persisted_scope`.
@@ -3359,6 +3364,10 @@ async fn start_server_body(
                             facade_for_replay,
                         ),
                     ));
+                    let coordinator = match recovery_scheduler {
+                        Some(scheduler) => coordinator.with_task_scheduler(&scheduler),
+                        None => coordinator,
+                    };
                     let coordinator = std::sync::Arc::new(match state_db_for_resume {
                         Some(db) => coordinator.with_state_database(db),
                         None => coordinator,
@@ -4021,6 +4030,21 @@ async fn start_server_body(
         }
     }
 
+    // Boot reconciliation can retire tool artifacts even with publication off.
+    // Wait for the original result store's installation or explicit decline.
+    #[cfg(unix)]
+    let recovery_publisher = {
+        let enabled = app_config_for_channels.read().await.resume.replica_enabled;
+        session_event_store_for_resume.clone().and_then(|store| {
+            alephcore::session::continuity::catchup::Publisher::start(
+                store,
+                recovery_root,
+                enabled,
+                Some(message_projector.clone()),
+            )
+        })
+    };
+
     // Inject ChannelRegistry into BuiltinToolRegistry (deferred — channels created after tools)
     if let Some(ref cell) = agent_result.channel_registry_cell {
         if cell.set(channel_registry.clone()).is_err() {
@@ -4347,6 +4371,10 @@ async fn start_server_body(
             "message projector did not drain before shutdown; the next boot's \
              activity-window repair will fill whatever was still queued"
         ),
+    }
+    #[cfg(unix)]
+    if let Some(publisher) = recovery_publisher {
+        publisher.shutdown().await;
     }
     memory_monitor.shutdown().await;
 

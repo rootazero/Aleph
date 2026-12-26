@@ -19,6 +19,7 @@ import { TeamDetails } from "./TeamDetails";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
+import { recoveryStatus, type RecoveryView } from "./chat/Recovery";
 export const SidebarFocus = context<{
   open: () => boolean;
   ready: () => boolean;
@@ -26,6 +27,7 @@ export const SidebarFocus = context<{
 } | null>(null);
 
 export type SessionRow = {
+  recovery?: RecoveryView | null;
   activity?: SessionActivity | null;
   key: string;
   agent_id?: string | null;
@@ -59,6 +61,11 @@ function activity(t: Translator, value?: string) {
 }
 
 function statusLabel(t: Translator, row: SessionRow) {
+  const chinese = t.locale() === "zh-Hans";
+  if (row.recovery) {
+    const status = recoveryStatus(row.recovery, false, chinese);
+    return row.recovery.actions.includes("continue") ? `${status} · ${chinese ? "可接续" : "Continuation available"}` : status;
+  }
   switch (row.last_run?.disposition) {
     case "interrupted": return t("conversations.panel.last_run_interrupted");
     case "unanswered": return t("conversations.panel.unanswered");
@@ -262,10 +269,19 @@ export function Sessions(props: {
       } else {
         // The Core scope stays authoritative: the filter is only an extra RPC argument.
         const scoped = filterAgentId();
+        const subject = props.sdk.connection().subject;
+        const connection = props.sdk.connectionScope();
+        const workspace = props.sdk.workspaceGeneration();
         const params = scoped ? { agent_id: scoped } : undefined;
         deferredActivity = null;
         sessionRead = refresh ? props.sdk.refreshSession("sessions.list", params) : null;
         const result = await (sessionRead?.result ?? props.sdk.invoke("sessions.list", params)) as { sessions?: SessionRow[] } | null;
+        if (active() && (subject !== props.sdk.connection().subject || connection !== props.sdk.connectionScope() ||
+          workspace !== props.sdk.workspaceGeneration())) {
+          sessions.set(null);
+          sessionsStale = true;
+          return;
+        }
         if (active() && !sessionsStale && scoped === filterAgentId()) {
           const rows = result?.sessions ?? [];
           sessions.set(rows);
@@ -314,6 +330,7 @@ export function Sessions(props: {
       deferredActivity = key;
     } else if ((props.workspace && topic === "stream.session_updated") || sessions()?.some((row) => row.key === key)) invalidate();
   });
+  const stopRecovery = props.sdk.on("sessions.changed", invalidate);
   const stopApprovals = props.sdk.on("approval.", invalidate);
   // Frames are not replayed: after a gap, a rename made meanwhile is only
   // found by reading again.
@@ -327,6 +344,7 @@ export function Sessions(props: {
   }) : undefined;
   cleanup(() => {
     stopUpdates();
+    stopRecovery();
     stopApprovals();
     stopGaps();
     stopTeamUpdates?.();
@@ -647,6 +665,7 @@ export function Sessions(props: {
           confirm={{ label: t("conversations.panel.delete_conversation"), tone: "danger", disabled: actionDisabled() || loading(), run: save }}
           cancel={{ label: t("common.cancel"), run: () => action.set(null) }}>
           <Text class="text-sm text-foreground">{t("conversations.panel.delete_this_conversation_and_its_history")}</Text>
+          <Text class="text-sm text-muted-foreground">{t.locale() === "zh-Hans" ? "独立分叉会保留，指向此会话的动态引用将失效。" : "Independent forks are kept. Live references to this conversation will stop working."}</Text>
           <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
         </PanelDialog>
       </If>

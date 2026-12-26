@@ -138,36 +138,65 @@ impl SessionActor {
     /// be durable, and the current head alone cannot prove which rows landed.
     ///
     /// Returns the first seq of the batch; the caller derives the rest.
-    /// `head_seq` is NOT advanced here — `finish_emitted` does that per row.
+    /// `finish_emitted` advances the head for acknowledged rows.
     async fn write_batch(
         &mut self,
         events: &[(SessionEvent, i64)],
         effect: Option<BatchEffect>,
     ) -> Result<EventSeq, SessionError> {
         let durability = batch_durability(events.iter().map(|(e, _)| e));
-        if let Some(BatchEffect::CommitFolds(write)) = &effect {
-            let first = write.version;
-            self.store
-                .append_batch_with_effect(&self.id, first, events, effect, durability)
-                .await?;
-            return Ok(first);
-        }
-        let mut first = self.head_seq + 1;
+        // A fold owns its version even if the actor head has moved. Its store
+        // also checks the original request on an unknown commit.
+        let fold_version = match &effect {
+            Some(BatchEffect::CommitFolds(write)) => Some(write.version),
+            _ => None,
+        };
+        let mut first = fold_version.unwrap_or_else(|| self.head_seq + 1);
         let mut result = self
             .store
             .append_batch_with_effect(&self.id, first, events, effect.clone(), durability)
             .await;
-        if matches!(&result, Err(SessionError::AppendOutcomeUnknown(_))) {
+        // The store has acknowledged this exact transaction. Its cleanup error
+        // must neither replay the batch nor turn into an ordinary success reply.
+        if matches!(&result, Err(SessionError::RetirementCommitted(_))) {
+            if !events.is_empty() {
+                self.head_seq = first + (events.len() as u64 - 1);
+            }
             return result.map(|()| first);
         }
-        if result.is_err() {
+        if fold_version.is_none()
+            && result.is_err()
+            && !matches!(&result, Err(SessionError::AppendOutcomeUnknown(_)))
+        {
             if let Ok(stored_head) = self.store.load_head_seq(&self.id).await {
-                self.head_seq = stored_head;
-                first = stored_head + 1;
-                result = self
-                    .store
-                    .append_batch_with_effect(&self.id, first, events, effect, durability)
-                    .await;
+                if stored_head != self.head_seq {
+                    self.head_seq = stored_head;
+                    first = stored_head + 1;
+                    result = self
+                        .store
+                        .append_batch_with_effect(&self.id, first, events, effect, durability)
+                        .await;
+                }
+            }
+        }
+        // Visibility after an I/O error is not proof of stable storage. Reconcile
+        // only this exact append, without retrying it or notifying observers.
+        if matches!(&result, Err(SessionError::AppendOutcomeUnknown(_))) && !events.is_empty() {
+            let end = first.checked_add(events.len() as u64);
+            if let Ok(rows) = self
+                .store
+                .load_events_range(&self.id, Some(first), end)
+                .await
+            {
+                let matches = rows.len() == events.len() && rows.iter().zip(events).enumerate().all(
+                    |(i, (row, (event, at)))| {
+                        row.seq == first + i as u64 && row.created_at_ms == *at
+                            && matches!((serde_json::to_value(&row.event), serde_json::to_value(event)),
+                                (Ok(stored), Ok(expected)) if stored == expected)
+                    });
+                if matches {
+                    self.head_seq = self.head_seq.max(rows[rows.len() - 1].seq);
+                }
             }
         }
         result.map(|()| first)
@@ -715,6 +744,7 @@ mod tests {
         head: AtomicU64,
         fail_first: usize,
         unknown_commit_at: Option<usize>,
+        reconciled: std::sync::Mutex<Vec<(Option<EventSeq>, Option<EventSeq>)>>,
     }
 
     impl ScriptedStore {
@@ -724,6 +754,7 @@ mod tests {
                 head: AtomicU64::new(0),
                 fail_first,
                 unknown_commit_at: None,
+                reconciled: std::sync::Mutex::new(Vec::new()),
             })
         }
 
@@ -772,9 +803,10 @@ mod tests {
         async fn load_events_range(
             &self,
             _id: &SessionId,
-            _from: Option<EventSeq>,
-            _to: Option<EventSeq>,
+            from: Option<EventSeq>,
+            to: Option<EventSeq>,
         ) -> Result<Vec<SessionEventRecord>, SessionError> {
+            self.reconciled.lock().unwrap().push((from, to));
             Ok(vec![])
         }
 
@@ -919,6 +951,10 @@ mod tests {
             "the batch may already be durable"
         );
         assert_eq!(store.head.load(Ordering::SeqCst), expected_head);
+        assert_eq!(
+            *store.reconciled.lock().unwrap(),
+            vec![(Some(expected_head - 1), Some(expected_head + 1))]
+        );
         assert!(
             matches!(result, Err(SessionError::AppendOutcomeUnknown(message)) if message == "commit reply lost")
         );

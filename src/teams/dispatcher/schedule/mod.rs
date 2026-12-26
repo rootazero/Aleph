@@ -29,6 +29,64 @@ pub(crate) struct PreparedMember {
     teams: Arc<dyn TeamStore>,
 }
 
+async fn interrupted_member(
+    owner: &str,
+    task: &str,
+    prior: &str,
+) -> Option<(
+    crate::gateway::model_override::ModelOverride,
+    crate::session::events::RunEnvelopeSnapshot,
+)> {
+    use crate::providers::session_model_handle::{
+        pinnable_providers, validate_persisted_model, SessionModelPref,
+    };
+    use crate::session::{events::SessionEvent, reduction::reduce_recovery_run};
+    let session = crate::routing::session_key::SessionKey::task(
+        owner,
+        crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+        task,
+    );
+    let mut history = crate::session::store::global_session_event_store()?
+        .load_recovery_events(&session)
+        .await
+        .ok()?;
+    // The scheduler may already have closed the interrupted marker. Read the
+    // original attempt only, including its last confirmed transport change.
+    let start = history.events.iter().rposition(
+        |row| matches!(&row.event, SessionEvent::RunStarted { run_id, .. } if run_id == prior),
+    )?;
+    let end = history
+        .events
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, row)| {
+            matches!(
+                &row.event,
+                SessionEvent::RunFinished { .. } | SessionEvent::RunStarted { .. }
+            )
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(history.events.len());
+    history.events.truncate(end);
+    let run = reduce_recovery_run(&history).ok()?;
+    if !run.contradictions.is_empty() || !run.dangling.is_empty() || run.unverified_tool_error {
+        return None;
+    }
+    let facts = run.open_run.filter(|facts| facts.run_id == prior)?;
+    let env = facts.envelope?;
+    let selected =
+        crate::gateway::resume_coordinator::snapshot_model(pinnable_providers().as_ref(), &env)?;
+    let pref = SessionModelPref {
+        provider: env.model_provider.clone(),
+        model: env.model.clone()?,
+    };
+    if validate_persisted_model(&pref).ok()? != pref {
+        return None;
+    }
+    Some((selected, env))
+}
+
 impl TaskScheduler {
     pub(crate) async fn prepare_member(
         &self,
@@ -80,7 +138,7 @@ impl TaskScheduler {
         let task_id = task.id.clone();
         let team_id = task.team_id.clone().unwrap_or_default();
 
-        let task_mode = match queued_task_mode(&task.metadata) {
+        let mut task_mode = match queued_task_mode(&task.metadata) {
             Ok(mode) => mode,
             Err(error) => {
                 self.fail_claim(task, &error.to_string()).await;
@@ -109,11 +167,11 @@ impl TaskScheduler {
         // A workflow step may pin its member run to a specific model; plain team
         // tasks carry no such key, so this is `None` and the run keeps its
         // default model.
-        let model_override = crate::workflow::workflow_model_override(&task.metadata);
+        let mut model_override = crate::workflow::workflow_model_override(&task.metadata);
         // Same contract for the per-step reasoning-effort override: stamped by
         // `workflow::materialize`, normalised here, delivered to the member run
         // as its `think_level` metadata. Absent → session default depth.
-        let think_level = crate::workflow::workflow_effort_think_level(&task.metadata)
+        let mut think_level = crate::workflow::workflow_effort_think_level(&task.metadata)
             .map(|l| l.id().to_string());
         // Tree budget (autonomous dispatch): if the task carries an
         // `origin_session` anchor (stamped by the creating tool while it had a
@@ -123,6 +181,46 @@ impl TaskScheduler {
         // to receive a refusal, so the leader's own pursuit budget still stops
         // the tree at its continuation hook; this only makes the autonomous
         // child's spend visible to that accounting. Best-effort.
+        let unavailable = || {
+            Some(MemberRunOutcome {
+                status: super::runner::MemberRunStatus::Unconfirmed,
+                reply: None,
+                error: Some("Interrupted member binding unavailable or changed".into()),
+            })
+        };
+        match self.coord_store.interrupted_dispatch(task).await {
+            Err(_) => return unavailable(),
+            Ok(Some(prior)) => {
+                if !isolate {
+                    return unavailable();
+                }
+                let Some((selected, env)) = interrupted_member(owner, &task_id, &prior).await
+                else {
+                    return unavailable();
+                };
+                if let Some(mode) = env.session_mode.as_deref() {
+                    let Some(mode) = crate::config::types::policies::SessionMode::from_id(mode)
+                    else {
+                        return unavailable();
+                    };
+                    if task_mode.declared.is_some_and(|declared| declared != mode) {
+                        return unavailable();
+                    }
+                    task_mode.inherited = Some(mode);
+                }
+                model_override = Some(selected);
+                think_level = env.think_level;
+            }
+            Ok(None) => {}
+        }
+        match self.coord_store.begin_dispatch(task).await {
+            Ok(true) => (),
+            Ok(false) => return None,
+            Err(error) => {
+                tracing::warn!(%error, %task_id, "Could not mark member dispatch");
+                return None;
+            }
+        }
         if isolate {
             if let Some(origin) =
                 crate::gateway::goal_budget::origin_session_from_metadata(&task.metadata)

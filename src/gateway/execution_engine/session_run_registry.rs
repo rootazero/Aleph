@@ -541,6 +541,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_queue_admission_releases_the_slot_but_retains_the_ticket() {
+        use crate::gateway::busy_queue;
+        let registry = SessionRunRegistry::default();
+        let session = sk("queue-commit", "failed");
+        let key = session.to_key_string();
+        let _ticket = busy_queue::register_run_in_lane(&key, 2, "uncommitted").unwrap();
+        assert!(registry.admit(&session, "uncommitted", None).await.is_err());
+        assert!(registry.run_id_for(&key).is_none());
+        assert_eq!(
+            busy_queue::session_of_queued_run("uncommitted"),
+            Some(key.clone())
+        );
+        assert!(registry.admit(&session, "not-queued", None).await.unwrap());
+        assert_eq!(registry.run_id_for(&key).as_deref(), Some("not-queued"));
+    }
+
+    #[tokio::test]
     async fn idle_write_and_run_admission_serialize_only_the_same_session() {
         let registry = SessionRunRegistry::default();
         let session = sk("main", "edited");

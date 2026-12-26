@@ -306,14 +306,9 @@ async fn a_refused_input_leaves_a_durable_receipt_on_the_run_it_ended() {
             .expect("seed the log");
     }
 
-    super::callback::record_input_block(
-        service.as_ref(),
-        &sid,
-        &log,
-        Some("blocked by pii guardrail"),
-        0,
-    )
-    .await;
+    let mut terminal = Vec::new();
+    super::callback::record_input_block(&mut terminal, &log, Some("blocked by pii guardrail"), 0);
+    service.emit_batch(&sid, terminal, None).await.unwrap();
 
     let errors = error_events(&service, &sid).await;
     assert_eq!(
@@ -350,37 +345,23 @@ async fn a_refused_input_leaves_a_durable_receipt_on_the_run_it_ended() {
 /// output, and a run that spoke is not the unanswered-message shape this
 /// receipt exists to cure — writing one there would report a refusal to a user
 /// who got an answer.
-#[tokio::test]
-async fn a_run_that_produced_assistant_output_leaves_no_receipt() {
-    let service = fresh_service();
-    let sid = SessionKey::ephemeral("sanitized-run");
+#[test]
+fn a_run_that_produced_assistant_output_leaves_no_receipt() {
     let log = blocked_run_log(uuid::Uuid::new_v4());
-
-    super::callback::record_input_block(
-        service.as_ref(),
-        &sid,
-        &log,
-        Some("output sanitized by pii"),
-        1,
-    )
-    .await;
-
+    let mut terminal = Vec::new();
+    super::callback::record_input_block(&mut terminal, &log, Some("output sanitized by pii"), 1);
     assert!(
-        error_events(&service, &sid).await.is_empty(),
+        terminal.is_empty(),
         "a run with assistant output must not be reported as refused"
     );
 }
 
-/// The common case: no block at all. Costs one comparison and writes nothing.
-#[tokio::test]
-async fn an_ordinary_run_leaves_no_receipt() {
-    let service = fresh_service();
-    let sid = SessionKey::ephemeral("clean-run");
+#[test]
+fn an_ordinary_run_leaves_no_receipt() {
     let log = blocked_run_log(uuid::Uuid::new_v4());
-
-    super::callback::record_input_block(service.as_ref(), &sid, &log, None, 0).await;
-
-    assert!(error_events(&service, &sid).await.is_empty());
+    let mut terminal = Vec::new();
+    super::callback::record_input_block(&mut terminal, &log, None, 0);
+    assert!(terminal.is_empty());
 }
 
 /// The latch is what carries the reason from the harness callback to the
@@ -1509,7 +1490,13 @@ fn probe_spec(agent_id: &str) -> std::sync::Arc<FlowSpec> {
 async fn run_until_it_fails(
     agent_id: &str,
 ) -> (Result<FlowOutcome, FlowError>, Vec<FlowStreamEvent>) {
-    let service = fresh_service();
+    run_failing_provider_with_service(agent_id, fresh_service()).await
+}
+
+async fn run_failing_provider_with_service(
+    agent_id: &str,
+    service: std::sync::Arc<dyn SessionService>,
+) -> (Result<FlowOutcome, FlowError>, Vec<FlowStreamEvent>) {
     let runner = runner_with_failing_provider(service, agent_id);
     let (tx, mut rx) = broadcast::channel::<FlowStreamEvent>(256);
     let key = SessionKey::ephemeral(agent_id).to_key_string();
@@ -1541,6 +1528,28 @@ async fn run_until_it_fails(
         events.push(ev);
     }
     (result, events)
+}
+
+#[tokio::test]
+async fn failed_run_finish_never_broadcasts_a_completion() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER reject_finish BEFORE INSERT ON session_events
+        WHEN NEW.event_type = 'run_finished' BEGIN SELECT RAISE(ABORT, 'terminal refused'); END;",
+    )
+    .unwrap();
+    let service =
+        InProcessActorSessionService::new(std::sync::Arc::new(SqliteEventStore::new(conn)));
+    let (result, events) =
+        run_failing_provider_with_service("terminal-refused", std::sync::Arc::new(service)).await;
+    assert!(
+        matches!(result, Err(FlowError::ReceiptUnavailable)),
+        "{result:?}"
+    );
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, FlowStreamEvent::Complete(_))));
 }
 
 #[tokio::test]

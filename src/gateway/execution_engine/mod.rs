@@ -759,6 +759,10 @@ pub enum ExecutionError {
     #[error("Execution failed: {0}")]
     Failed(String),
 
+    /// The supervised child could not record its inherited intent and was never started.
+    #[error("Could not persist interrupted child intent: {0}")]
+    InterruptedChildIntent(std::io::Error),
+
     #[error("Message delivery could not be confirmed")]
     DeliveryUnconfirmed,
 
@@ -791,6 +795,18 @@ pub enum ExecutionError {
         limit: crate::spend::Limit,
         reset_ms: i64,
     },
+}
+
+impl From<crate::agents::subagent_tool::BackgroundLaunchError> for ExecutionError {
+    fn from(error: crate::agents::subagent_tool::BackgroundLaunchError) -> Self {
+        use crate::agents::subagent_tool::BackgroundLaunchError;
+        match error {
+            BackgroundLaunchError::BeforeDispatch(reason) => Self::Failed(reason),
+            BackgroundLaunchError::InterruptedIntent(error) => Self::InterruptedChildIntent(error),
+            BackgroundLaunchError::ExistingDispatch => Self::DeliveryUnconfirmed,
+            BackgroundLaunchError::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 impl ExecutionError {
@@ -843,6 +859,7 @@ impl ExecutionError {
             | Self::RunNotFound(_)
             | Self::RunNotActive(_)
             | Self::Fallthrough { .. }
+            | Self::InterruptedChildIntent(_)
             | Self::Orchestrator(_) => ReceiptKind::Failed,
             // `reset_ms` is carried on the error (see `Self::SpendExhausted`'s
             // doc) rather than recomputed here — this arm must not read

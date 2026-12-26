@@ -44,6 +44,10 @@ pub(super) fn classify_harness_error(err: HarnessError, provider: &str) -> FlowE
              (`core/session-log`, fix=true) to retire that one record."
         ));
     }
+    if let HarnessError::Session(error) = &err {
+        tracing::warn!(%error, "session receipt unavailable during harness execution");
+        return FlowError::ReceiptUnavailable;
+    }
     let msg = err.to_string();
     if is_transient_harness_message(&msg) {
         FlowError::Transient {
@@ -142,6 +146,14 @@ fn has_any_marker(msg: &str, markers: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_session_commit_never_redispatches_the_run() {
+        let err = HarnessError::Session(SessionError::AppendOutcomeUnknown(
+            "connection reset by peer".into(),
+        ));
+        assert!(!classify_harness_error(err, "p").is_retryable());
+    }
 
     /// A failure raised after the user already saw text must never be
     /// re-dispatched, even though its wording is the most transient-looking

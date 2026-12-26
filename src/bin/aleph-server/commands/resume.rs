@@ -61,6 +61,9 @@ pub fn handle_resume_command(session_key: String, json: bool) -> Result<(), Box<
         ResumeStatus::Resumed => {
             println!("Resumed the interrupted run in {named}. Watch the session for output.")
         }
+        ResumeStatus::EffectConfirmed => println!(
+            "Confirmed the tool receipt in {named}. The run is still open and was not restarted."
+        ),
         ResumeStatus::AlreadyFinished => {
             println!("Nothing to resume: the newest run in {named} already finished.");
         }

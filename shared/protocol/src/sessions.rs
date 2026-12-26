@@ -48,9 +48,70 @@ pub struct SessionOutcome {
     pub kind: OutcomeKind,
 }
 
+/// Re-read after sessions.changed. Continue requires both version fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryView {
+    pub incarnation: uuid::Uuid,
+    pub revision: u64,
+    pub history_complete: bool,
+    pub authority_complete: bool,
+    pub protocol_ready: bool,
+    pub reason: Option<String>,
+    pub actions: Vec<String>,
+    pub lag: Vec<SourceLag>,
+    pub run: Option<RecoveryRun>,
+    pub children: Vec<RecoveryChild>,
+    pub tasks: Vec<RecoveryTask>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLag {
+    pub source: String,
+    pub covered: u64,
+    pub pending: u64,
+    pub oldest_at_ms: Option<i64>,
+    pub error_code: Option<String>,
+}
+
+/// Only the effective routing and execution settings are public. The persisted
+/// run envelope also contains private input and must never be serialized here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryRun {
+    pub run_id: String,
+    pub model_provider: Option<String>,
+    pub model: Option<String>,
+    pub session_mode: Option<String>,
+    pub think_level: Option<String>,
+    pub exec_tier: Option<String>,
+    pub memory_mode: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryChild {
+    #[serde(default)]
+    pub binding_pending: bool,
+    pub request_id: String,
+    pub parent_run_id: Option<String>,
+    pub phase: String,
+    pub model_provider: Option<String>,
+    pub model: Option<String>,
+    pub session_mode: Option<String>,
+    pub think_level: Option<String>,
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryTask {
+    pub task_id: String,
+    pub status: String,
+    pub dependencies: Vec<String>,
+}
+
 /// One conversation, as `sessions.list` reports it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionListRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryView>,
     /// Canonical session key (`agent:{id}:main:s{n}`, …).
     #[serde(default)]
     pub key: String,

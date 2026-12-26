@@ -59,6 +59,8 @@ pub mod projection_host;
 pub mod provider;
 pub mod provider_backend;
 pub mod provider_registry;
+#[cfg(unix)]
+pub mod recovery;
 pub(crate) mod research;
 pub(crate) mod resource_set;
 pub(crate) mod settings;

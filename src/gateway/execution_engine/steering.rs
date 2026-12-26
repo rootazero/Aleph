@@ -1354,7 +1354,7 @@ pub(super) mod tests {
         ));
 
         // A is admitted and becomes the live run.
-        busy_queue::mark_admitted(key, "run-a");
+        busy_queue::mark_admitted(key, "run-a").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
         let a_admitted = std::time::Instant::now();
 
