@@ -846,6 +846,7 @@ mod tests {
             );
             return;
         }
+        alephcore::gateway::busy_queue::durable::init(root.path().join("busy_queue"));
         struct NoTools;
         impl alephcore::executor::ToolRegistry for NoTools {
             fn get_tool(&self, _: &str) -> Option<&alephcore::tool_metadata::UnifiedTool> {

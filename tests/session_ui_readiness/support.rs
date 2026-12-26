@@ -83,6 +83,36 @@ struct GatedSessionService {
 }
 
 impl GatedSessionService {
+    fn loses_ack(&self, event: &SessionEvent) -> bool {
+        match event {
+            SessionEvent::UserMessage {
+                content,
+                synthetic: false,
+                ..
+            } => {
+                self.steering_read
+                    .lose_append_ack_for
+                    .lock()
+                    .unwrap()
+                    .as_deref()
+                    == Some(content.text.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    fn acknowledge(&self, lose_ack: bool) -> Result<(), SessionError> {
+        if lose_ack {
+            self.steering_read
+                .matching_appends
+                .fetch_add(1, Ordering::SeqCst);
+            return Err(SessionError::AppendOutcomeUnknown(
+                "fixture lost append acknowledgement".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn terminal(event: &SessionEvent) -> Option<(String, RunOutcome)> {
         match event {
             SessionEvent::RunFinished {
@@ -168,30 +198,9 @@ impl SessionService for GatedSessionService {
         event: SessionEvent,
     ) -> Result<EventSeq, SessionError> {
         let marker = Self::terminal(&event);
-        let lose_ack = match &event {
-            SessionEvent::UserMessage {
-                content,
-                synthetic: false,
-                ..
-            } => {
-                self.steering_read
-                    .lose_append_ack_for
-                    .lock()
-                    .unwrap()
-                    .as_deref()
-                    == Some(content.text.as_str())
-            }
-            _ => false,
-        };
+        let lose_ack = self.loses_ack(&event);
         let seq = self.inner.emit_event(id, event).await?;
-        if lose_ack {
-            self.steering_read
-                .matching_appends
-                .fetch_add(1, Ordering::SeqCst);
-            return Err(SessionError::AppendOutcomeUnknown(
-                "fixture lost append acknowledgement".into(),
-            ));
-        }
+        self.acknowledge(lose_ack)?;
         self.observe_terminal(marker).await;
         Ok(seq)
     }
@@ -203,7 +212,9 @@ impl SessionService for GatedSessionService {
         retire: Option<Retire>,
     ) -> Result<Vec<EventSeq>, SessionError> {
         let marker = events.iter().find_map(Self::terminal);
+        let lose_ack = events.iter().any(|event| self.loses_ack(event));
         let seqs = self.inner.emit_batch(id, events, retire).await?;
+        self.acknowledge(lose_ack)?;
         self.observe_terminal(marker).await;
         Ok(seqs)
     }
@@ -515,9 +526,11 @@ impl ReadinessRig {
             agents.clone(),
             engine.clone(),
         ));
-        let tasks = Arc::new(alephcore::tasks::coordination::store::SqliteCoordTaskStore::new(
-            rusqlite::Connection::open_in_memory()?,
-        ));
+        let tasks = Arc::new(
+            alephcore::tasks::coordination::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory()?,
+            ),
+        );
         tasks.migrate().await?;
         let context = Arc::new(HandlerContext {
             tasks,
