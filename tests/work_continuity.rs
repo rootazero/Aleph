@@ -10646,10 +10646,12 @@ async fn file_recovery_views_are_personal_and_do_not_expand_offline_access() {
     )
     .await
     .unwrap();
-    let report =
-        alephcore::session::continuity::replica::with_test_limits(4096, u64::MAX, u64::MAX, || {
-            futures::executor::block_on(backfill(&db, &root, true, None)).unwrap()
-        });
+    let report = alephcore::session::continuity::replica::with_test_segment_limit(
+        4096,
+        backfill(&db, &root, true, None),
+    )
+    .await
+    .unwrap();
     assert_eq!(report.failed, 1);
     let behind = recovery_caller(OWNER_USER_ID, list()).await.result.unwrap();
     let lag = &behind["sessions"][0]["recovery"]["lag"];

@@ -73,6 +73,22 @@ pub fn with_test_limits<T>(segment: u64, manifest: u64, total: u64, run: impl Fn
     )
 }
 
+#[cfg(feature = "test-helpers")]
+pub async fn with_test_segment_limit<T>(
+    segment: u64,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    TEST_LIMITS
+        .scope(
+            Limits {
+                segment: segment.min(LIMITS.segment),
+                ..LIMITS
+            },
+            future,
+        )
+        .await
+}
+
 fn limits() -> Limits {
     #[cfg(feature = "test-helpers")]
     if let Ok(limits) = TEST_LIMITS.try_with(|limits| *limits) {

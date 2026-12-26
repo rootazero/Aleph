@@ -731,7 +731,9 @@ mod tests {
     async fn file_priority_keeps_an_older_interruption_in_the_first_256_scopes() {
         use crate::scope::{with_scope, ScopeAttribution};
         let home = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
         let home = home.path().canonicalize().unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let files = FileSessionStore::new(FileSessionStoreConfig {
             base_dir: home.join("sessions"),
             ..Default::default()
