@@ -74,6 +74,8 @@ def verified(report: dict) -> bool:
     version = report.get('version', 'v1')
     if version == 'legacy':
         return complete(report) and report.get('views') == [0, 0]
+    if version == 'v3' and report.get('visual_effect_views') != [1, 1]:
+        return False
     # The scroll run leaves the transcript above the tail after restoring the window.
     scenes = [WIDE_CHAT, dict(WIDE_CHAT, bottom=True)]
     expected = [expected_views(version, **scene) for scene in scenes]
@@ -120,6 +122,13 @@ def count_views(out, pid, stage):
     lines = [line for line in log.splitlines() if 'GlassEffectView' in line or 'NshMaterialBackdrop' in line]
     (out / f'heap-{stage}.txt').write_text('\n'.join(lines))
     return native_views(lines)
+
+
+def check_sidebar(out, report):
+    with Image.open(out.parent / 'frame-0.png') as image:
+        report['ground'] = sidebar_pixels(np.asarray(image.convert('RGB')), report['theme'])
+    report['visual_effect_views'] = [native_views((out / f'heap-{stage}.txt').read_text().splitlines(), 'NshMaterialBackdrop')
+                                    for stage in ('before', 'after')]
 
 
 def placeholder_contrast(path):
@@ -299,6 +308,10 @@ def main():
     if args.controls:
         capture(args.server.resolve(), args.shell.resolve(), root, SCENE, args.theme,
                 exercise=lambda *params: report.update(controls(out, *params)), translucency=args.controls)
+        if version == 'v3' and args.controls == 'frosted':
+            check_sidebar(out, report)
+            if report['visual_effect_views'] != [1, 1]:
+                raise SystemExit('Unexpected native sidebar count')
         save(out / 'controls.json', report)
         scene = dict(WIDE_CHAT, solid=args.controls == 'solid')
         if report['views'] != [expected_views(version, **scene)] * 2:
@@ -307,6 +320,8 @@ def main():
     scene = dict(SCENE, messages=SCENE['messages'] * 4)
     capture(args.server.resolve(), args.shell.resolve(), root, scene, args.theme,
             exercise=lambda *params: report.update(sample(out, *params)))
+    if version == 'v3':
+        check_sidebar(out, report)
     analyze(out, report)
     if args.baseline and (not complete(report) or report['views'] != [0, 0]):
         raise SystemExit('Invalid baseline capture')

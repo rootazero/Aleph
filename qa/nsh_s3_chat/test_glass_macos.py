@@ -127,6 +127,10 @@ class GlassEvidence(unittest.TestCase):
         self.assertFalse(verified(dict(report, views=[11, 11])))
         self.assertTrue(verified(dict(report, version='v1', views=[9, 9])))
         self.assertTrue(verified(report))
+        current = dict(report, version='v3', views=[10, 11])
+        self.assertFalse(verified(current))
+        self.assertFalse(verified(dict(current, visual_effect_views=[1, 0])))
+        self.assertTrue(verified(dict(current, visual_effect_views=[1, 1])))
         self.assertFalse(verified(dict(report, scenes=[dict(scene, pinned=False), scene])))
         self.assertFalse(verified(dict(report, under_glass=0)))
 
