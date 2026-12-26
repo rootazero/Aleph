@@ -3,13 +3,14 @@ import { PanelAction, PanelCheck, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 
 type Binding = { model_provider?: string | null; model?: string | null; session_mode?: string | null; think_level?: string | null };
+type RecoveryRun = Binding & { run_id: string; exec_tier?: string | null; memory_mode?: string | null };
 export type RecoveryView = {
   incarnation: string; revision: number; history_complete: boolean; authority_complete: boolean; protocol_ready: boolean;
   actions: string[]; reason: string | null;
   lag: { source: string; covered: number; pending: number; oldest_at_ms: number | null; error_code: string | null }[];
-  run: Binding & { run_id: string; exec_tier?: string | null; memory_mode?: string | null } | null;
+  run: RecoveryRun | null;
   children: (Binding & { request_id: string; phase: string; parent_run_id?: string | null; timeout_secs?: number | null; binding_pending?: boolean })[];
-  tasks: { task_id: string; status: string; dependencies: string[] }[];
+  tasks: { task_id: string; status: string; dependencies: string[]; run?: RecoveryRun | null; run_status?: string | null }[];
 };
 type Owner = { subject: string | null; connection: object; workspace: number; key: string | null; selection: number };
 function same(a: Owner | null, b: Owner | null) {
@@ -157,9 +158,15 @@ export function Recovery(props: RecoveryProps): JSX.Element {
   };
   const settings = (row: Binding) => [row.session_mode && `${t("Mode", "模式")} ${row.session_mode}`,
     row.think_level && `${t("Effort", "推理强度")} ${row.think_level}`].filter(Boolean).join(" · ");
+  const renderRun = (value: RecoveryRun | null) => <If when={value}>{run => <View class="gap-1">
+        <Text class="text-sm font-semibold">{run().run_id}</Text>
+        <Text class="text-sm">{binding(run())}</Text>
+        <Text class="text-xs">{[settings(run()), run().exec_tier && `${t("Tier", "权限级别")} ${run().exec_tier}`, run().memory_mode && `${t("Memory", "记忆")} ${run().memory_mode}`].filter(Boolean).join(" · ")}</Text>
+      </View>}</If>;
   const reason = () => {
     switch (props.view.reason) {
       case "budget_exhausted": return t("Budget exhausted or unavailable", "额度已耗尽或无法核实");
+      case "seed_confirmation_required": return t("Confirm the original model and settings before resubmitting this input", "请核对原模型及设置后重新提交该输入");
       case "model_unavailable": return t("Original model unavailable", "原模型不可用");
       case "unverified": return t("Verify the previous operation before continuing", "请先核实原操作的结果");
       default: return props.view.reason;
@@ -175,14 +182,13 @@ export function Recovery(props: RecoveryProps): JSX.Element {
     <If when={props.message}>{message => <PanelStatus message={message()} />}</If>
     <If when={expanded()}><Scroll class="max-h-64" scrollbar><View class="gap-2">
       <Text class="text-xs text-muted-foreground">{`${props.sessionKey} · ${props.view.incarnation} · ${props.view.revision}`}</Text>
-      <If when={props.view.run}>{run => <View class="gap-1">
-        <Text class="text-sm font-semibold">{run().run_id}</Text>
-        <Text class="text-sm">{binding(run())}</Text>
-        <Text class="text-xs">{[settings(run()), run().exec_tier && `${t("Tier", "权限级别")} ${run().exec_tier}`, run().memory_mode && `${t("Memory", "记忆")} ${run().memory_mode}`].filter(Boolean).join(" · ")}</Text>
-      </View>}</If>
+      {renderRun(props.view.run)}
       <If when={allowed("continue") && !props.generating}><PanelAction label={t("Continue interrupted run", "继续中断的运行")} disabled={props.busy} onPress={() => act({ kind: "continue" })} /></If>
-      <Each of={props.view.tasks}>{task => <Text class="text-sm">{[task().task_id, task().status,
-        task().dependencies.length ? `${t("Depends on", "依赖")} ${task().dependencies.join(", ")}` : null].filter(Boolean).join(" · ")}</Text>}</Each>
+      <Each of={props.view.tasks}>{task => <View class="gap-1">
+        <Text class="text-sm">{[task().task_id, task().status, task().run_status,
+        task().dependencies.length ? `${t("Depends on", "依赖")} ${task().dependencies.join(", ")}` : null].filter(Boolean).join(" · ")}</Text>
+        <If when={task().run} else={<Text class="text-xs">{t("No verified run binding", "未找到可核实的运行绑定")}</Text>}>{run => renderRun(run())}</If>
+      </View>}</Each>
       <Each of={props.view.children}>{child => <View class="gap-1">
         <Text class="text-sm font-semibold">{[child().request_id, child().phase, child().parent_run_id].filter(Boolean).join(" · ")}</Text>
         <Text class="text-sm">{binding(child())}</Text>
