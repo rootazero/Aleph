@@ -1,10 +1,10 @@
 import { colorScheme, context, horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { DENSITY_CLASSES, paneAppearance, paneBackdrop, type Density } from "../shell/prefs";
+import { DENSITY_CLASSES, paneAppearance, paneBackdrop, paneMaterial, type Density } from "../shell/prefs";
 import { springTransition } from "./motion";
 import { desktopGlass, glassOptions, glassStyle, GlassSurface } from "./Glass";
 import { bandInset, windowScheme } from "./titleBandModel";
-import { resolvePanelGround } from "../shell/windowBackground";
+import { resolvePanelGround, systemSidebar } from "../shell/windowBackground";
 
 // Columns nested inside a pane are flat: only structural columns carry the
 // translucent pane surface, so the backdrop is blurred once, not per layer.
@@ -105,8 +105,10 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
     const inset = bandInset();
     return { ...(backdrop && { backdropFilter: backdrop }), ...props.style, ...(inset > 0 && { paddingTop: inset }) };
   };
+  const sidebar = () => systemSidebar(platform.os, panelGround(), paneMaterial());
   const Frame = navigation && props.column ? (frameProps: ViewProps) =>
-    <GlassSurface {...frameProps} enabled={desktopGlass()} glassVariant={glassOptions.glassVariant}
+    <GlassSurface {...frameProps} enabled={desktopGlass() && !sidebar()} glassVariant={glassOptions.glassVariant}
+      macos={sidebar() ? { backdrop: { material: "sidebar", blending: "behindWindow", state: "followsWindowActiveState" } } : undefined}
       glassRadius={0} fallbackColor={null} /> : View;
   return <Frame role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
     accessibilityLabel={props.label} class={`${frame()} ${edge()} ${surface()} ${props.class ?? ""}`} style={style()}

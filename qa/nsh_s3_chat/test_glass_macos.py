@@ -114,6 +114,10 @@ class GlassEvidence(unittest.TestCase):
         scene = dict(solid=False, tools=6, composer=True, left=True, right=True,
                      sidebar=True, pinned=True, popup=False, bottom=False)
         count = glass_macos.expected_views
+        self.assertEqual(count('v3', **glass_macos.WIDE_CHAT), 10)
+        self.assertEqual(count('v3', **dict(glass_macos.WIDE_CHAT, popup=True)), 11)
+        self.assertEqual(count('v3', **dict(glass_macos.WIDE_CHAT, sidebar=False)), 10)
+        self.assertEqual(count('v3', **dict(glass_macos.WIDE_CHAT, solid=True)), 0)
         self.assertEqual([count(v, **scene) for v in ('legacy', 'v1', 'v2')], [0, 9, 11])
         self.assertEqual(count('v2', **dict(scene, popup=True)), 12)
         self.assertEqual(count('v2', **dict(scene, solid=True, popup=True)), 0)

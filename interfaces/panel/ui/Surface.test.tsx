@@ -1,5 +1,15 @@
 import { expect, test } from "nsh/test";
-import { resolvePanelGround } from "../shell/windowBackground";
+import { resolvePanelGround, systemSidebar } from "../shell/windowBackground";
+
+test("system sidebar replaces only default macOS navigation glass", () => {
+  expect(systemSidebar("macos", "window", "frosted")).toBe(true);
+  expect(systemSidebar("macos", "window", "clear")).toBe(false);
+  expect(systemSidebar("macos", "window", "solid")).toBe(false);
+  expect(systemSidebar("macos", "altitude", "frosted")).toBe(false);
+  expect(systemSidebar("macos", "background", "frosted")).toBe(false);
+  for (const os of ["web", "windows", "linux", "ios", "android"] as const)
+    expect(systemSidebar(os, "window", "frosted")).toBe(false);
+});
 
 test("only the active default desktop altitude exposes a matching window background", () => {
   const defaults = { light: "cloudLine", dark: "andromeda" } as const;

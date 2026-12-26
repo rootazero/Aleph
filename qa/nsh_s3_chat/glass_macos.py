@@ -28,11 +28,13 @@ def complete(report: dict) -> bool:
 
 def expected_views(version: str, *, solid: bool, tools: int, composer: bool, left: bool,
                    right: bool, sidebar: bool, pinned: bool, popup: bool, bottom: bool = False) -> int:
-    if version not in ('legacy', 'v1', 'v2'):
+    if version not in ('legacy', 'v1', 'v2', 'v3'):
         raise ValueError(version)
     if solid or version == 'legacy':
         return 0
-    return tools + composer + left + right + (sidebar + pinned + popup + bottom if version == 'v2' else 0)
+    # v3 uses an NSVisualEffectView for the sidebar, not an NSGlassEffectView.
+    base = tools + composer + left + right
+    return base if version == 'v1' else base + (sidebar and version == 'v2') + pinned + popup + bottom
 
 def pinned_verified(before, after, body_pixels, inside_pixels):
     return (before['labels'] == after['labels'] and 'chat-pinned-prompt' in before['labels']
@@ -267,6 +269,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--baseline', action='store_true')
     mode.add_argument('--v1', action='store_true', help='First release with nine chat surfaces')
+    mode.add_argument('--v2', action='store_true', help='Glass sidebar before the system sidebar')
     parser.add_argument('--controls', choices=['solid', 'frosted'])
     args = parser.parse_args()
     root = args.out.resolve()
@@ -275,7 +278,7 @@ def main():
     out.mkdir()
     for helper in (('p16_mac',) if args.controls else ('p16_mac', 'motion_capture')):
         run('swiftc', '-O', Path(__file__).with_name(helper + '.swift'), '-o', out / helper)
-    version = 'legacy' if args.baseline else 'v1' if args.v1 else 'v2'
+    version = 'legacy' if args.baseline else 'v1' if args.v1 else 'v2' if args.v2 else 'v3'
     report = dict(system=platform.platform(), theme=args.theme, version=version)
     if args.controls:
         capture(args.server.resolve(), args.shell.resolve(), root, SCENE, args.theme,
