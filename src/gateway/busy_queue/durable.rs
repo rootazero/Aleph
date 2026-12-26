@@ -1562,7 +1562,7 @@ mod tests {
         let mut failed = draft("unwritable", 7, Some("/repo/a"));
         std::fs::write(root.path().join("run-unwritable"), b"file").unwrap();
         assert!(register_panel_draft(&mut failed, "alice".into(), 3, true).is_err());
-        assert!(!panel_draft_cancelled(&session.to_key_string(), "first"));
+        assert!(!ticket_cancelled(&session.to_key_string(), "first"));
         let mut compatible = draft("same", 7, Some("/repo/a"));
         let _merged = register_panel_draft(&mut compatible, "alice".into(), 3, true).unwrap();
         assert_eq!(compatible.input, "first\n\nsame");

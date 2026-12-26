@@ -547,13 +547,19 @@ mod tests {
         let session = sk("queue-commit", "failed");
         let key = session.to_key_string();
         let _ticket = busy_queue::register_run_in_lane(&key, 2, "uncommitted").unwrap();
-        assert!(registry.admit(&session, "uncommitted", None).await.is_err());
+        assert!(registry
+            .admit(&session, "uncommitted", None, CancellationToken::new())
+            .await
+            .is_err());
         assert!(registry.run_id_for(&key).is_none());
         assert_eq!(
             busy_queue::session_of_queued_run("uncommitted"),
             Some(key.clone())
         );
-        assert!(registry.admit(&session, "not-queued", None).await.unwrap());
+        assert!(registry
+            .admit(&session, "not-queued", None, CancellationToken::new())
+            .await
+            .unwrap());
         assert_eq!(registry.run_id_for(&key).as_deref(), Some("not-queued"));
     }
 

@@ -749,7 +749,7 @@ async fn queued_resume_uses_new_unanswered_steering_after_the_parent_finishes() 
     .await;
     let mut report = ResumeReport::default();
     chat.coordinator
-        .resume_from_markers(&chat.key, &stale, &mut report)
+        .resume_from_markers(&chat.key, &stale, false, &mut report)
         .await;
     assert_eq!(report.skipped, 0);
     assert_eq!(report.resumed, 1, "{:?}", report.refused);
@@ -768,7 +768,7 @@ async fn queued_resume_observes_attempts_spent_after_the_marker_scan() {
     }
     let mut report = ResumeReport::default();
     chat.coordinator
-        .resume_from_markers(&chat.key, &stale, &mut report)
+        .resume_from_markers(&chat.key, &stale, false, &mut report)
         .await;
     assert_eq!(report.abandoned, 1, "{:?}", report.refused);
     assert!(chat.observed.runs.lock().unwrap().is_empty());
