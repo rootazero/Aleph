@@ -391,13 +391,24 @@ async fn desktop_wakeups(
     for (index, batch) in [false, true, true, false].into_iter().enumerate() {
         let create =
             serde_json::from_value(json!({"message":"start", "independent_chat":true})).unwrap();
-        let key = runs
+        let mut admission = runs
             .admit_chat(&create, &SessionKey::main("main"))
             .await
             .unwrap()
-            .unwrap()
-            .session()
-            .clone();
+            .unwrap();
+        let key = admission.session().clone();
+        let request = alephcore::gateway::handlers::agent::build_run_request(
+            format!("first-wakeup-{index}"),
+            &key,
+            create.agent,
+            None,
+            Some(&sessions),
+            admission.agent().config(),
+        )
+        .await
+        .unwrap();
+        admission.publish_first_send(&request, &bus).await.unwrap();
+        drop(admission);
         let switch = |agent: &str, revision: u64| aleph_protocol::chat_handoff::SwitchAgent {
             session_key: key.to_key_string(),
             agent_id: agent.to_owned(),
