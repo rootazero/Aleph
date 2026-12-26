@@ -449,7 +449,9 @@ export function Sessions(props: {
       <View testID={`history-${key}`} class={`relative flex-row items-center ${glass()
         ? navigationHighlight(selected(), hovered() || armed(), actionDisabled() && !armed()) : "rounded-(--radius)"}`} style={{
         minHeight: navigationRowHeight(props.density?.()),
-        backgroundColor: !glass() && controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
+        backgroundColor: !glass() && controls()
+          ? token(selected() ? "sidebar-accent" : navigation && panelGround() !== "altitude" ? "muted" : "background")
+          : undefined,
       }} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
         onFocusIn={() => focused.set(true)} onFocusOut={() => {
           focused.set(false);
