@@ -143,6 +143,8 @@ pub struct ContextCompactor {
     /// summaries written by `SessionCompactor` (zero API cost) before falling
     /// back to a side-channel LLM call.
     summary_reuse: Option<SummaryReuse>,
+    /// Only the run's main route was verified for local-only input.
+    local_only: bool,
     /// Cheap-tier provider override (Reasonix parity — `summaryModel = "deepseek-v4-flash"`).
     /// When set, summarization calls go to this provider instead of `provider`.
     /// `None` (default) preserves legacy behavior of reusing the main LLM.
@@ -190,6 +192,7 @@ impl ContextCompactor {
             provider,
             config,
             summary_reuse: None,
+            local_only: false,
             cheap_provider: None,
             cache: Mutex::new(None),
             monitor_scope: None,
@@ -314,10 +317,19 @@ impl ContextCompactor {
         self
     }
 
-    /// Route summarization calls to a cheap-tier provider (Reasonix parity —
+    /// Keep restricted transcripts on the verified main route, regardless of builder order.
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        if local_only {
+            self.cheap_provider = None;
+        }
+        self
+    }
+
+    /// Route unrestricted summarization calls to a cheap-tier provider (Reasonix parity —
     /// `summaryModel = "deepseek-v4-flash"`). `None` clears the override.
     pub fn with_cheap_provider(mut self, cheap: Option<Arc<dyn AiProvider>>) -> Self {
-        self.cheap_provider = cheap;
+        self.cheap_provider = cheap.filter(|_| !self.local_only);
         self
     }
 
@@ -1278,8 +1290,17 @@ impl ContextCompactor {
         let msgs = [UnifiedMessage::user(prompt)];
         let summarize = async |provider: &dyn AiProvider| {
             crate::providers::dispatch::before_provider(provider).await?;
+            // The verified primary can still fail over. Carry the turn's restriction
+            // on the summary request even though its transcript has no attachments.
+            let metadata = self
+                .local_only
+                .then(|| [("local_only".into(), "true".into())].into());
             provider
-                .process(RequestPayload::new(&msgs).with_system(Some(system)))
+                .process(
+                    RequestPayload::new(&msgs)
+                        .with_system(Some(system))
+                        .with_metadata(metadata),
+                )
                 .await
         };
         let first = self.summarizer().clone();
@@ -2632,6 +2653,28 @@ pub(super) mod tests {
         }
         fn color(&self) -> &str {
             "#000000"
+        }
+    }
+
+    #[tokio::test]
+    async fn local_only_compaction_uses_main_even_with_a_preconfigured_cheap_provider() {
+        for restricted in [false, true] {
+            let main = Arc::new(ScriptedProvider::ok("local", "local summary"));
+            let cheap = Arc::new(ScriptedProvider::ok("cheap-cloud", "cheap summary"));
+            let compactor = ContextCompactor::new(main.clone(), CompactorConfig::default())
+                .with_cheap_provider(Some(cheap.clone()))
+                .with_local_only(restricted);
+            let mut messages = make_messages(12);
+            let result = compactor.compact(&mut messages, 6, 0, None).await.unwrap();
+            assert_eq!(result.strategy_used, CompactStrategy::LlmSummary);
+            assert_eq!(main.call_count(), usize::from(restricted));
+            assert_eq!(cheap.call_count(), usize::from(!restricted));
+            let expected = if restricted {
+                "local summary"
+            } else {
+                "cheap summary"
+            };
+            assert!(summary_text(&messages).contains(expected));
         }
     }
 

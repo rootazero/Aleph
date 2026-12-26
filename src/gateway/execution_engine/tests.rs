@@ -2517,6 +2517,117 @@ pub(crate) async fn run_compact_alias(
     saved
 }
 
+#[test]
+fn model_policy_journaled_model_command_persists_without_approval() {
+    // The unoptimized gateway future exceeds the default libtest thread stack.
+    let result = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run_journaled_model_command());
+        })
+        .unwrap()
+        .join();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+async fn run_journaled_model_command() {
+    use crate::gateway::session_model_pin::StoreBackedPinSink;
+    use crate::gateway::session_store::SessionStore;
+    use crate::providers::session_model_handle::{
+        with_test_selectable_models, SelectableModelsSnapshot, MODEL_PIN_GENERATION_SESSION_KEY,
+        MODEL_PIN_PROVIDER_SESSION_KEY, MODEL_PIN_SESSION_KEY, TEST_PIN_SINK,
+    };
+
+    struct ModelRegistry(Arc<StoreBackedPinSink>);
+    impl crate::executor::ToolRegistry for ModelRegistry {
+        fn get_tool(&self, _: &str) -> Option<&crate::tool_metadata::UnifiedTool> {
+            None
+        }
+
+        fn execute_tool(
+            &self,
+            name: &str,
+            arguments: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = crate::error::Result<serde_json::Value>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            use crate::AlephTool;
+            assert_eq!(name, "select_model");
+            assert_eq!(arguments, serde_json::json!({"model":"relay/org/model"}));
+            Box::pin(async move {
+                assert!(crate::approval::current_call_identity().is_some());
+                let mut config = crate::Config::default();
+                config.providers.insert(
+                    "relay".into(),
+                    crate::config::ProviderConfig::test_config("org/model"),
+                );
+                let providers = std::collections::BTreeSet::from(["relay".to_owned()]);
+                let catalog = SelectableModelsSnapshot::from_config(
+                    &config,
+                    providers.clone(),
+                    &providers,
+                    |_| true,
+                );
+                let result = TEST_PIN_SINK
+                    .scope(
+                        self.0.clone(),
+                        with_test_selectable_models(
+                            Some(catalog),
+                            crate::builtin_tools::SelectModelTool.call_json(arguments),
+                        ),
+                    )
+                    .await?;
+                assert_eq!(result["ok"], true, "{result}");
+                Ok(result)
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let id = format!("model-slash-{}", uuid::Uuid::new_v4());
+    let session = SessionKey::main(&id);
+    let agent = gate_test_agent(&temp, &id).await;
+    let store = test_session_manager(&temp);
+    store.get_or_create(&session).await.unwrap();
+    let sink = Arc::new(StoreBackedPinSink::new(store.clone()));
+    let mut engine = slash_engine(Arc::new(ModelRegistry(sink)));
+    engine.session_manager = Some(store.clone());
+    let mut request = slash_request(&session, Some("operator"));
+    request.input = "/model relay/org/model".into();
+    super::mark_user_turn(&mut request.metadata);
+    let mode = serde_json::json!({
+        "type":"direct_tool", "tool_id":"select_model", "source":"slash_command",
+        "catalog_command_id":"builtin:select_model", "args":"relay/org/model"
+    });
+    engine
+        .execute_direct_tool(
+            &id,
+            &mode,
+            &request,
+            &agent,
+            Arc::new(TestEmitter::new()),
+            Some(crate::session::in_process::install_test_session_service()),
+            None,
+        )
+        .await
+        .unwrap();
+    let row = store.get_metadata(&session).await.unwrap().unwrap();
+    let saved = row.identity_meta.unwrap().custom;
+    assert_eq!(saved[MODEL_PIN_PROVIDER_SESSION_KEY], "relay");
+    assert_eq!(saved[MODEL_PIN_SESSION_KEY], "org/model");
+    assert_eq!(saved[MODEL_PIN_GENERATION_SESSION_KEY], "1");
+}
+
 struct CronSlashRegistry(crate::builtin_tools::CronManageTool);
 
 impl crate::executor::ToolRegistry for CronSlashRegistry {

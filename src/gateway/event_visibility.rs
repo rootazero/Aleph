@@ -4001,6 +4001,7 @@ mod tests {
                     provider: "p".into(),
                     is_fallback: false,
                     original_model: None,
+                    fallback_reason: None,
                 },
             },
             GatewayEventFrame::RunRetrying {

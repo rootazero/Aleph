@@ -170,6 +170,8 @@ pub struct SubagentTool {
     pub(super) background: BackgroundConfig,
     capability: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
     parent_run_id: Option<String>,
+    local_only: bool,
+    pending_media: Option<Arc<crate::media::processor::PendingMedia>>,
     pub(super) memory: MemoryCapture,
     pub(super) tools: ToolingContext,
     pub(super) sandbox_factory: Option<crate::orchestrator::SandboxFactory>,
@@ -186,6 +188,22 @@ impl SubagentTool {
     ) -> Self {
         self.capability = Some(capability);
         self.parent_run_id = Some(run_id.to_owned());
+        self
+    }
+
+    pub(crate) fn with_parent_local_only(mut self, local_only: bool) -> Self {
+        self.local_only |= local_only;
+        self
+    }
+
+    pub(crate) fn with_pending_media(
+        mut self,
+        run_id: &str,
+        media: Option<Arc<crate::media::processor::PendingMedia>>,
+    ) -> Self {
+        self.parent_run_id = Some(run_id.to_owned());
+        self.local_only |= media.as_ref().is_some_and(|media| media.local_only());
+        self.pending_media = media;
         self
     }
 
@@ -227,6 +245,8 @@ impl SubagentTool {
             },
             capability: None,
             parent_run_id: None,
+            local_only: false,
+            pending_media: None,
             background: BackgroundConfig {
                 background_tracker,
                 // W27 — the operator's `[execution] max_concurrent_subagents`,

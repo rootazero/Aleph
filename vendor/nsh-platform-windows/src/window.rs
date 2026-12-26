@@ -2115,16 +2115,13 @@ fn handle(
             }
             if data.top_level && !client_size_differs(surface, hwnd) {
                 crate::window_state::report_main(surface);
-            } else if data.window.is_none() {
-                // SAFETY: Windows supplies a WINDOWPOS for this message, valid during dispatch.
-                let pos = unsafe { (lparam.0 as *const WINDOWPOS).as_ref() };
-                if pos.is_some_and(|pos| !pos.flags.contains(SWP_NOMOVE)) {
-                    crate::chrome::embedded_moved(surface, hwnd);
-                }
             }
             crate::system::lifecycle_changed(surface);
             crate::box_none::shown_or_hidden(hwnd);
             if lparam_window_moved(lparam) {
+                if !data.top_level && data.window.is_none() {
+                    crate::chrome::embedded_moved(surface, hwnd);
+                }
                 crate::native::window_moved(surface, hwnd);
             }
         }

@@ -48,6 +48,7 @@ use crate::session::events::RunOutcome;
 mod plugin_projection_probe;
 
 struct PhaseState {
+    pending_media: Option<Arc<crate::media::processor::PendingMedia>>,
     research: Option<crate::research::runtime::Run>,
     decision: Option<super::super::turn_mode::Decision>,
     retries: usize,
@@ -57,12 +58,40 @@ struct PhaseState {
 impl Default for PhaseState {
     fn default() -> Self {
         Self {
+            pending_media: None,
             decision: None,
             research: None,
             retries: 0,
             next_scratchpad_completion: Arc::new(AtomicU64::new(1)),
         }
     }
+}
+
+impl PhaseState {
+    fn resume_input(&self) -> crate::orchestrator::FlowInput {
+        use crate::orchestrator::FlowInput;
+        self.pending_media
+            .clone()
+            .map_or(FlowInput::Resume, FlowInput::ResumeWithAttachments)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn directory_phase_keeps_the_original_attachment_owner() {
+    use crate::media::processor::{MediaProcessor, PendingMedia};
+    use crate::orchestrator::FlowInput;
+    let mut state = PhaseState::default();
+    assert!(matches!(state.resume_input(), FlowInput::Resume));
+    let media = Arc::new(PendingMedia::new(
+        Arc::new(MediaProcessor::new(None, None)),
+        vec![],
+    ));
+    state.pending_media = Some(media.clone());
+    let FlowInput::ResumeWithAttachments(resumed) = state.resume_input() else {
+        panic!("missing pending media");
+    };
+    assert!(Arc::ptr_eq(&media, &resumed));
 }
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
@@ -373,6 +402,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             None => t,
         };
         let mut t = t
+            .with_parent_local_only(request.turn_envelope().local_only)
             .with_parent_agent_id(request.execution_key().agent_id().to_string())
             .with_parent_session_id(request.session_key.to_key_string())
             .with_provider_overrides(agent_overrides)
@@ -1347,20 +1377,25 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             (!transient_blocks.is_empty()).then(|| transient_blocks.join("\n\n"));
 
         // Prepare media now. Archive only after the turn mode has been resolved.
-        let pending_media = self
-            .media_processor
-            .as_ref()
-            .filter(|_| !request.attachments.is_empty())
-            .map(|processor| {
-                std::sync::Arc::new(crate::media::processor::PendingMedia::new(
-                    processor.clone(),
-                    request.attachments.clone(),
-                ))
+        let request_envelope = request.turn_envelope();
+        let local_only = request_envelope.local_only;
+        if !continuing && !request.attachments.is_empty() {
+            state.pending_media = self.media_processor.as_ref().map(|processor| {
+                Arc::new(
+                    crate::media::processor::PendingMedia::new(
+                        processor.clone(),
+                        request.attachments.clone(),
+                    )
+                    .with_local_only(local_only),
+                )
             });
-        let attachment_markers: Vec<_> = inbound_attachment_markers(&request.attachments)
-            .iter()
-            .filter_map(|block| serde_json::to_value(block).ok())
-            .collect();
+        }
+        let pending_media = state.pending_media.clone();
+        let attachment_markers: Vec<_> =
+            inbound_attachment_markers(&request.attachments, local_only)
+                .iter()
+                .filter_map(|block| serde_json::to_value(block).ok())
+                .collect();
 
         // === Retry loop: resolve provider → build agent loop → run ===
         const MAX_FALLBACK_ATTEMPTS: usize = 3;
@@ -1427,7 +1462,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let memory_mode = if session_mode == SessionMode::Research {
             crate::memory::session_memory_mode::MemoryMode::Off
         } else {
-            if let Some(media) = &pending_media {
+            if let Some(media) = pending_media.as_ref().filter(|_| !continuing) {
                 archive_inbound_attachments(
                     &request.attachments,
                     &request.session_key.to_key_string(),
@@ -1624,7 +1659,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     session_mode,
                     Some((&run_trace_sinks, &cancel_token)),
                 )
-                .await?,
+                .await?
+                .with_pending_media(run_id, pending_media.clone()),
             );
 
             let tool_service = build_scoped_request_tool_service(
@@ -1716,8 +1752,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             let retry = attempt > 1
                 && crate::gateway::handoff::AdmittedTurn::capture(run_id, &request.session_key)
                     .is_some();
-            let resume = continuing || request.is_resume() || retry;
-            let flow_input = if resume {
+            let resume_in_run = continuing || retry;
+            let resume = resume_in_run || request.is_resume();
+            let flow_input = if resume_in_run {
+                state.resume_input()
+            } else if resume {
                 crate::orchestrator::FlowInput::Resume
             } else if pending_media.is_some() || !attachment_markers.is_empty() {
                 // Prior turns already exist in the event log. Seed only this
@@ -1859,10 +1898,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         names.sort();
                         names
                     }),
-                    btw: request
-                        .metadata
-                        .get(crate::gateway::btw::BTW_METADATA_KEY)
-                        .cloned(),
+                    ..request_envelope.clone()
                 },
                 // This turn's explicit model pick. Cloned because the request is
                 // rebuilt on each retry iteration of the enclosing loop.
@@ -2038,9 +2074,12 @@ fn permits_unattended_subagents(
 
 fn inbound_attachment_markers(
     attachments: &[crate::gateway::channel::Attachment],
+    local_only: bool,
 ) -> Vec<crate::providers::message::ContentBlock> {
     attachments
         .iter()
+        // The marker also contains raw bytes and is persisted in the session log.
+        .filter(|attachment| !local_only || !crate::media::processor::is_image(attachment))
         .filter_map(|attachment| {
             let bytes = attachment.data.as_ref()?;
             Some(crate::providers::message::ContentBlock::Json {
@@ -2054,6 +2093,120 @@ fn inbound_attachment_markers(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn native_subagent_tool_inherits_local_only_from_text_request() {
+    use super::super::tests::{gate_test_request, test_engine};
+    use crate::agents::subagent_tool::BackgroundLaunchError;
+    use crate::orchestrator::{
+        FlowError, FlowInput, FlowOutcome, FlowRegistry, FlowSpec, FlowStreamEvent, HarnessRunner,
+        Orchestrator,
+    };
+    use crate::routing::session_key::SessionKey;
+
+    struct UnusedHarness;
+    #[async_trait::async_trait]
+    impl HarnessRunner for UnusedHarness {
+        async fn run(
+            &self,
+            _: String,
+            _: Arc<FlowSpec>,
+            _: FlowInput,
+            _: Arc<dyn crate::sandbox::Sandbox>,
+            _: tokio::sync::broadcast::Sender<FlowStreamEvent>,
+            _: CancellationToken,
+            _: Option<Arc<dyn crate::tools::service::ToolService>>,
+            _: Option<Arc<dyn crate::harness::TraceSink>>,
+            _: Option<crate::thinker::InteractionManifest>,
+            _: Option<std::path::PathBuf>,
+            _: Option<u32>,
+            _: Option<String>,
+            _: Option<crate::agents::thinking::ThinkLevel>,
+            _: crate::thinker::TurnEnvelope,
+            _: Option<crate::orchestrator::dispatch::RunModelDirective>,
+            _: String,
+            _: Option<crate::gateway::telecom::TelecomPublicContext>,
+        ) -> Result<FlowOutcome, FlowError> {
+            unreachable!("restricted text must be rejected before dispatch")
+        }
+    }
+
+    let engine = test_engine();
+    let orchestrator = Orchestrator::new(
+        Arc::new(FlowRegistry::new(HashMap::new())),
+        Arc::new(HashMap::new()),
+        crate::session::in_process::new_test_session_service(),
+        Arc::new(|_| unreachable!("no child sandbox should be created")),
+        Arc::new(UnusedHarness),
+    )
+    .with_agent_registry(Arc::new(crate::agents::AgentRegistry::with_builtins()));
+    assert!(engine
+        .orchestrator_cell()
+        .set(Arc::new(orchestrator))
+        .is_ok());
+    let mut request = gate_test_request(&SessionKey::main("restricted-text"), "restricted-text");
+    request.metadata.insert("local_only".into(), "true".into());
+    let tool = engine
+        .native_subagent_tool(
+            &request.run_id,
+            &request,
+            Arc::new(crate::tools::NullToolService),
+            None,
+            SessionMode::Chat,
+            None,
+        )
+        .await
+        .unwrap();
+    let error = tool
+        .launch_supervised(
+            &uuid::Uuid::new_v4().to_string(),
+            &serde_json::json!({"task": request.input}),
+            None,
+            &CancellationToken::new(),
+            async { unreachable!("restriction must precede worker acquisition") },
+            async { unreachable!("restriction must precede batch admission") },
+        )
+        .await
+        .unwrap_err();
+    let BackgroundLaunchError::BeforeDispatch(reason) = error else {
+        panic!("unexpected launch error: {error:?}");
+    };
+    assert_eq!(
+        reason,
+        "local-only dispatch requires a verified local route"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn local_only_attachment_markers_exclude_images_from_session_history() {
+    let image = crate::gateway::channel::Attachment {
+        id: "photo".into(),
+        mime_type: "Image/PNG".into(),
+        filename: None,
+        size: None,
+        url: None,
+        path: None,
+        data: Some(b"pixels".to_vec()),
+        is_voice_note: false,
+        is_video_note: false,
+    };
+    let file = crate::gateway::channel::Attachment {
+        id: "text".into(),
+        mime_type: "text/plain".into(),
+        data: Some(b"note".to_vec()),
+        ..image.clone()
+    };
+    let items = [image, file];
+    assert_eq!(inbound_attachment_markers(&items, false).len(), 2);
+    let markers = inbound_attachment_markers(&items, true);
+    assert_eq!(markers.len(), 1);
+    assert!(
+        matches!(&markers[0], crate::providers::message::ContentBlock::Json { value }
+        if value["aleph_attachment"]["mime_type"] == "text/plain")
+    );
 }
 
 /// Copy every inbound attachment into the durable artifact store, then ping

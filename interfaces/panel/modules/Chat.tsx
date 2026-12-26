@@ -52,7 +52,7 @@ import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles, createConversationFiles, exportConversationArtifact, saveConversationMarkdown } from "./chat/ConversationFiles";
 import { conversationFileHost } from "./chat/conversationExport";
-import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
+import { ModelPicker, ModelResolution, type ChatModelChoice, type ResolvedModel } from "./chat/ModelPicker";
 import { createThinking, ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
@@ -252,7 +252,8 @@ export function Chat(props: {
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
   let lastCanvasEvent: CanvasReveal | null = null;
-  type SendEvents = { canvas?: CanvasReveal; context?: PendingContextFrame; window?: RequestWindow };
+  const resolution = signal<{ run: string; model: ResolvedModel } | null>(null);
+  type SendEvents = { model?: ResolvedModel; canvas?: CanvasReveal; context?: PendingContextFrame; window?: RequestWindow };
   let pendingSendEvents: Map<string, SendEvents> | null = null;
   const holdSendEvent = (run: string, event: SendEvents) => {
     if (!pendingSendEvents) return;
@@ -836,6 +837,7 @@ export function Chat(props: {
       fixedMode.set(null);
       modeRoute.set(null);
       latestRun.set(null);
+      resolution.set(null);
       sessionTier.set(null);
       draftTier.set(null);
       tierPickerOpen.set(false);
@@ -1126,7 +1128,7 @@ export function Chat(props: {
   }
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as ReceiptFields & { run_id?: string; session_key?: string; seq?: number; ahead?: number; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
+    const data = event.data as ReceiptFields & { run_id?: string; model_info?: ResolvedModel; session_key?: string; seq?: number; ahead?: number; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
       kind?: string; progress?: unknown; call?: { tool_name?: string; tool_id?: unknown }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
@@ -1152,6 +1154,11 @@ export function Chat(props: {
       if (failed && data?.error_code !== "CANCELLED" && data?.run_id !== run && queued.owned) {
         notice.set(receiptMessage(data ?? {}) ?? data?.error ?? ({ key: "chat.panel.queued_failed", args: undefined }));
       }
+    }
+    if (event.topic === "stream.model_resolved" && data?.run_id && data.model_info?.provider && data.model_info.model &&
+        (!data.session_key || data.session_key === sessionKey())) {
+      if (data.run_id === run) resolution.set({ run, model: data.model_info });
+      else if (pendingSendEvents) holdSendEvent(data.run_id, { model: data.model_info });
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
@@ -1362,6 +1369,7 @@ export function Chat(props: {
       fixedMode.set(null);
       modeRoute.set(null);
       latestRun.set(null);
+      resolution.set(null);
       sessionTier.set(null);
       draftTier.set(restored?.tier ? { value: restored.tier, submitted: false } : null);
       showContext.set(false);
@@ -1896,6 +1904,7 @@ export function Chat(props: {
       apply(patch);
       const pending = pendingSendEvents?.get(result.run_id);
       pendingSendEvents = null;
+      if (pending?.model) resolution.set({ run: result.run_id, model: pending.model });
       if (pending?.canvas) revealCanvas(pending.canvas);
       const window = pending?.window;
       if (window && window.run === result.run_id && window.session === result.session_key && !recovering()) {
@@ -3390,6 +3399,7 @@ export function Chat(props: {
         </If>
         <If when={droppedUnconfirmed()}><PanelStatus message={props.t("chat.panel.turn_preview_limit")} /></If>
         <If when={limited()}><PanelStatus message={props.t("chat.panel.details_missing")} /></If>
+        <If when={resolution()?.run === latestRun() ? resolution() : null}>{row => <ModelResolution model={row().model} chinese={props.t.locale() === "zh-Hans"} />}</If>
         <If when={haltToken()}>{(token) => <PanelStatus message={props.t("errors.run_stopped", { reason: terminationReason(props.t, token()) })} />}</If>
         <If when={!fullscreen() && !projectConversation()}>
           <DirectoryStatus state={directory} t={props.t} draftPath={sessionKey() ? null : initialDirectory()}

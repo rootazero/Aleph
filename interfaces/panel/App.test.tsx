@@ -20405,6 +20405,10 @@ test("an older page failure is retryable without losing the visible transcript",
   await app.waitFor("No earlier messages");
   expect(app.shows("text:Reply 0")).toBe(true);
   expect(app.texts()).not.toContain("Stop");
+  // Measuring newly visible rows can shift the drag endpoint away from the top.
+  for (let page = 0; page < messages.length && !app.shows("First saved message"); page++) {
+    await app.scroll("id:chat-transcript", -5000);
+  }
   await app.waitFor("First saved message");
   await app.press("Jump to bottom");
   await app.waitFor("Earlier answer");
@@ -26483,5 +26487,37 @@ for (const invalidList of [true, false]) {
     await app.waitFor(english);
     expect(rpcCalls(app, "mcp_config.list")).toBe(1);
     expect(rpcCalls(app, "mcp_config.get")).toBe(invalidList ? 0 : 1);
+  });
+}
+
+for (const width of [1180, 390]) {
+  test(`model_policy_chat actual model, reason and scoped decisions ${width}`, async () => {
+    const proposal = (id: string) => ({ record: { id, session_key: "s-1", command: `Change session model to Spare / org/m (${id})`,
+      reason: "Agent reason: vision required", allowed_decisions: ["allow-once", "deny"] }, remaining_ms: 60_000 });
+    const pending: ReturnType<typeof proposal>[] = [];
+    const { handlers } = chatGateway({
+      "exec.approvals.pending": () => ({ pending: [...pending] }),
+      "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
+    });
+    const app = await openChat(handlers, { width, height: 820 });
+    pending.push(proposal("first"), proposal("second"));
+    await app.host.send("aleph.event", { topic: "approval.requested", data: { session_key: "s-1" } });
+    await app.waitFor("Change session model to Spare / org/m (first)");
+    await app.waitFor("Agent reason: vision required");
+    expect(app.shows("Allow for this conversation")).toBe(false);
+    await app.press("Allow once >> nth=0");
+    await app.waitFor("Change session model to Spare / org/m (second)");
+    await app.press("Deny");
+    await app.press("Confirm denial");
+    expect(rpcParams(app, "exec.approval.resolve").map(row => row.decision)).toEqual(["allow-once", "deny"]);
+    await app.type("label:Message", "Continue");
+    await app.submit("label:Message");
+    const resolved = (run_id: string) => app.host.send("aleph.event", { topic: "stream.model_resolved", data: {
+      run_id, model_info: { model: "org/m", provider: "Spare", is_fallback: true, fallback_reason: "rate_limited" },
+    } });
+    await resolved("other");
+    expect(app.shows("Spare / org/m · Rate limited")).toBe(false);
+    await resolved("r-1");
+    await app.waitFor("Spare / org/m · Rate limited");
   });
 }

@@ -1794,8 +1794,25 @@ async fn final_binding_refuses_withdrawn_selection_and_reports_ignored_pin() {
     assert_eq!(old.calls.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
-async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_dispatchable() {
+#[test]
+fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_dispatchable() {
+    let result = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run_blocked_attachment_cancellation());
+        })
+        .unwrap()
+        .join();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+async fn run_blocked_attachment_cancellation() {
     use crate::media::cache::CachedMedia;
     use crate::media::processor::{MediaProcessor, PendingMedia};
     use crate::media::{TranscriptionResult, TranscriptionService};
@@ -2518,6 +2535,7 @@ mod mode_route {
         name: Option<&'static str>,
         models: std::sync::Mutex<Vec<String>>,
         fail: bool,
+        timeout_once: bool,
     }
 
     impl AiProvider for Recorder {
@@ -2532,8 +2550,13 @@ mod mode_route {
             assert_eq!(request.tool_choice, Some(ToolChoice::None));
             self.models.lock().unwrap().push(request.model.unwrap());
             Box::pin(async move {
+                if self.timeout_once && self.models.lock().unwrap().len() == 1 {
+                    return Err(crate::error::AlephError::Timeout { suggestion: None });
+                }
                 if self.fail {
-                    return Err(crate::error::AlephError::provider("private error"));
+                    return Err(crate::error::AlephError::provider(
+                        "HTTP 429 too many requests: private error",
+                    ));
                 }
                 Ok(ProviderResponse::text_only(" raw output ".into()))
             })
@@ -2600,7 +2623,19 @@ mod mode_route {
             );
             let mut host = runner(key.agent_id(), original.clone());
             host.default_provider = Arc::new(StaticDefault::new(Arc::new(chain)));
-            with_test_selectable_models(Some(snapshot(true, true)), async {
+            let mut config = crate::Config::default();
+            config.providers.insert(
+                "openai".into(),
+                crate::ProviderConfig::test_config("transport-default"),
+            );
+            config.providers.insert(
+                "other".into(),
+                crate::ProviderConfig::test_config("transport-default"),
+            );
+            let ready = BTreeSet::from(["openai".to_owned(), "other".to_owned()]);
+            let published =
+                SelectableModelsSnapshot::from_config(&config, ready.clone(), &ready, |_| true);
+            with_test_selectable_models(Some(published), async {
                 let (_, _, guard) = host.bind_mode_model(&brain, &session, None).unwrap();
                 let auto = host
                     .bind_flow_model(&brain, &session, None, Some(&guard))
@@ -2649,6 +2684,153 @@ mod mode_route {
                 .bind_flow_model(&brain, &session, None, Some(&guard))
                 .is_err());
             assert!(host.bind_flow_model(&brain, &session, None, None).is_ok());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn model_policy_strict_preserves_cooling_and_retry_budget() {
+        use crate::providers::message::UnifiedMessage;
+        use crate::providers::ModelCooldown;
+        for streaming in [false, true] {
+            for (cooling, id) in [
+                (true, "chosen"),
+                (false, "chosen"),
+                (false, "custom/unlisted"),
+            ] {
+                let primary = Arc::new(Recorder {
+                    timeout_once: true,
+                    ..Default::default()
+                });
+                let mut host = runner("strict-budget", primary.clone());
+                let cooldown = ModelCooldown::default();
+                if cooling {
+                    cooldown
+                        .cool("openai", "chosen", std::time::Duration::from_secs(60))
+                        .await;
+                }
+                let route = FailoverProvider::new(
+                    Arc::new(StaticDefault::new(primary.clone())),
+                    vec![],
+                    HashMap::from([("openai".into(), vec!["chosen".into(), "gpt-4o-mini".into()])]),
+                    FailoverHealth::default(),
+                    FailoverConfig {
+                        max_retries: 1,
+                        ..Default::default()
+                    },
+                )
+                .with_model_cooldown(cooldown)
+                .with_published_policy();
+                host.named_providers
+                    .insert("openai".into(), Arc::new(route));
+                let strict = BrainRef::Strict {
+                    provider: "openai".into(),
+                    model: Some(id.into()),
+                };
+                let messages = [UnifiedMessage::user("decide")];
+                let mut config = crate::Config::default();
+                let mut provider = crate::config::ProviderConfig::test_config("chosen");
+                provider.models.push("gpt-4o-mini".into());
+                config.providers.insert("openai".into(), provider);
+                let ready = BTreeSet::from(["openai".to_owned()]);
+                let published =
+                    SelectableModelsSnapshot::from_config(&config, ready.clone(), &ready, |_| true);
+                with_test_selectable_models(Some(published), async {
+                    let binding = host
+                        .bind_flow_model(&strict, "strict-budget", None, None)
+                        .unwrap();
+                    let request =
+                        RequestPayload::new(&messages).with_tool_choice(Some(ToolChoice::None));
+                    let result = if streaming {
+                        binding
+                            .transport
+                            .execute_streaming_dyn(request, &crate::providers::NoopSink)
+                            .await
+                    } else {
+                        binding.transport.process(request).await
+                    };
+                    if cooling {
+                        assert!(primary.models.lock().unwrap().is_empty());
+                        assert!(result.is_err());
+                    } else {
+                        assert_eq!(*primary.models.lock().unwrap(), [id, id]);
+                        result.unwrap();
+                    }
+                })
+                .await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn model_policy_binding_priority_and_strict_execution() {
+        use crate::providers::message::UnifiedMessage;
+        let key = SessionKey::ephemeral("model-policy-binding");
+        let session = key.to_key_string();
+        let primary = Arc::new(Recorder {
+            fail: true,
+            ..Default::default()
+        });
+        let other = Arc::new(Recorder {
+            name: Some("other"),
+            ..Default::default()
+        });
+        let mut host = runner(key.agent_id(), other.clone());
+        let route = FailoverProvider::new(
+            Arc::new(StaticDefault::new(primary.clone())),
+            vec![FailoverNode {
+                name: "other".into(),
+                models: vec!["fallback".into()],
+                provider: other.clone(),
+            }],
+            HashMap::from([("openai".into(), vec!["chosen".into(), "pinned".into()])]),
+            FailoverHealth::default(),
+            FailoverConfig::default(),
+        );
+        host.named_providers
+            .insert("openai".into(), Arc::new(route));
+        let strict = BrainRef::Strict {
+            provider: "openai".into(),
+            model: Some("chosen".into()),
+        };
+        let messages = [UnifiedMessage::user("decide")];
+        let request = || RequestPayload::new(&messages).with_tool_choice(Some(ToolChoice::None));
+        with_test_selectable_models(Some(snapshot(true, true)), async {
+            let bound = host.bind_flow_model(&strict, &session, None, None).unwrap();
+            assert!(bound.transport.process(request()).await.is_err());
+            assert!(other.models.lock().unwrap().is_empty());
+            set_session_model(&session, Some("openai".into()), "pinned".into());
+            let pin = get_session_model_snapshot(&session);
+            let selected = RunModelDirective::Selected {
+                provider: "openai".into(),
+                model: "chosen".into(),
+            };
+            let turn = host
+                .bind_flow_model(&strict, &session, Some(selected), None)
+                .unwrap();
+            assert!(turn.transport.process(request()).await.is_err());
+            let pinned = host.bind_flow_model(&strict, &session, None, None).unwrap();
+            assert!(pinned.transport.process(request()).await.is_err());
+            assert_eq!(
+                *primary.models.lock().unwrap(),
+                ["chosen", "chosen", "pinned"]
+            );
+            assert_eq!(get_session_model_snapshot(&session), pin);
+            let preferred = BrainRef::Preferred {
+                provider: "missing".into(),
+            };
+            with_test_selectable_models(Some(snapshot(true, false)), async {
+                let ignored = host
+                    .bind_flow_model(&preferred, &session, None, None)
+                    .unwrap();
+                assert_eq!(ignored.ignored_pin.as_deref(), Some("pinned"));
+                assert_eq!(ignored.initial_route().0, "other");
+                assert_eq!(get_session_model_snapshot(&session), pin);
+                let _ = pinned.transport.process(request()).await;
+                assert_eq!(primary.models.lock().unwrap().len(), 3);
+            })
+            .await;
+            clear_session_model(&session);
         })
         .await;
     }
@@ -2784,5 +2966,935 @@ mod mode_route {
         assert!(!error.contains("private error"));
         assert_eq!(*primary.models.lock().unwrap(), ["chosen"]);
         assert!(other.models.lock().unwrap().is_empty());
+    }
+}
+
+mod model_policy_attachment {
+    use super::*;
+    use crate::media::processor::{MediaProcessor, PendingMedia};
+    use crate::providers::adapter::{ProviderResponse, RequestPayload};
+    use crate::providers::message::ContentBlock;
+    use crate::providers::session_model_handle::{
+        with_test_selectable_models, SelectableModelsSnapshot,
+    };
+    use std::future::Future;
+    use std::pin::Pin;
+
+    use crate::tools::runtime::{LoopTool, ToolResult};
+    use serde_json::json;
+
+    const PARENT: &str = "codex-mini-latest";
+    const CHILD: &str = "claude-sonnet-5.5";
+
+    #[derive(Default)]
+    struct Recorder(
+        std::sync::Mutex<Vec<Vec<ContentBlock>>>,
+        Option<&'static str>,
+    );
+
+    impl AiProvider for Recorder {
+        fn process<'a>(
+            &'a self,
+            payload: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = crate::error::Result<ProviderResponse>> + Send + 'a>>
+        {
+            self.0.lock().unwrap().push(
+                payload
+                    .messages
+                    .iter()
+                    .flat_map(|message| message.content_blocks().iter().cloned())
+                    .collect(),
+            );
+            if self.1 == Some("relay") {
+                return Box::pin(async {
+                    Err(crate::error::AlephError::provider(
+                        "HTTP 429 too many requests",
+                    ))
+                });
+            }
+            Box::pin(async { Ok(ProviderResponse::text_only("done".into())) })
+        }
+        fn name(&self) -> &str {
+            self.1.unwrap_or("relay")
+        }
+        fn color(&self) -> &str {
+            "#000000"
+        }
+        fn serving_provider_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.name().into())
+        }
+        fn serving_model_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(PARENT.into())
+        }
+    }
+
+    fn snapshot(vision: bool) -> SelectableModelsSnapshot {
+        let mut config = crate::Config::default();
+        let models = if vision {
+            format!("{PARENT},{CHILD}")
+        } else {
+            PARENT.to_owned()
+        };
+        let mut provider = crate::config::ProviderConfig::test_config(&models);
+        provider.base_url = Some("https://relay.invalid/v1".into());
+        config.providers.insert("relay".into(), provider);
+        let names = std::collections::BTreeSet::from(["relay".into()]);
+        SelectableModelsSnapshot::from_config(&config, names.clone(), &names, |_| true)
+    }
+
+    async fn parent(
+        session: &str,
+        media: Arc<PendingMedia>,
+        cancel: CancellationToken,
+    ) -> Vec<ContentBlock> {
+        let recorder = Arc::new(Recorder::default());
+        let runner = parent_runner(recorder.clone());
+        run_parent(&runner, session, photo_input(media), cancel)
+            .await
+            .unwrap();
+        let blocks = recorder.0.lock().unwrap().pop().unwrap();
+        blocks
+    }
+
+    fn parent_runner(provider: Arc<dyn AiProvider>) -> AgentHarnessRunner {
+        let agents = Arc::new(AgentRegistry::new());
+        agents.register(crate::agents::AgentDef::new(
+            "default",
+            crate::agents::AgentMode::Primary,
+        ));
+        let mut runner = runner_with_default_provider(fresh_service(), agents, provider.clone());
+        runner.named_providers.insert("relay".into(), provider);
+        runner
+    }
+
+    fn photo_input(media: Arc<PendingMedia>) -> FlowInput {
+        FlowInput::PendingAttachments {
+            message: crate::session::events::MessageContent {
+                text: "describe this photo".into(),
+                blocks: vec![],
+                thinking: None,
+                thinking_signature: None,
+            },
+            media,
+        }
+    }
+
+    async fn run_parent(
+        runner: &AgentHarnessRunner,
+        session: &str,
+        input: FlowInput,
+        cancel: CancellationToken,
+    ) -> Result<FlowOutcome, FlowError> {
+        run_parent_with_envelope(runner, session, input, cancel, Default::default()).await
+    }
+
+    async fn run_parent_with_envelope(
+        runner: &AgentHarnessRunner,
+        session: &str,
+        input: FlowInput,
+        cancel: CancellationToken,
+        envelope: crate::thinker::TurnEnvelope,
+    ) -> Result<FlowOutcome, FlowError> {
+        let (events, _rx) = broadcast::channel(128);
+        runner
+            .run(
+                session.to_owned(),
+                probe_spec("default"),
+                input,
+                Arc::new(crate::sandbox::factory::NoopSandbox),
+                events,
+                cancel,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                envelope,
+                None,
+                "parent-run".into(),
+                None,
+            )
+            .await
+    }
+
+    fn photo() -> PendingMedia {
+        PendingMedia::new(
+            Arc::new(MediaProcessor::new(None, None)),
+            vec![crate::gateway::channel::Attachment {
+                id: "photo".into(),
+                mime_type: "image/png".into(),
+                filename: Some("private-name.png".into()),
+                size: None,
+                url: None,
+                path: None,
+                data: Some(b"pixels".to_vec()),
+                is_voice_note: false,
+                is_video_note: false,
+            }],
+        )
+    }
+
+    fn child_tool(
+        session: &str,
+        run: &str,
+        media: Arc<PendingMedia>,
+        recorder: Arc<Recorder>,
+    ) -> crate::agents::subagent_tool::SubagentTool {
+        use crate::providers::route_witness::{record_success, Dialed};
+        let parent = Dialed::new("relay", Some(PARENT.into()));
+        record_success(session, parent.clone(), parent);
+        child_tool_for_served_parent(session, run, media, recorder)
+    }
+
+    fn child_tool_for_served_parent(
+        session: &str,
+        run: &str,
+        media: Arc<PendingMedia>,
+        recorder: Arc<Recorder>,
+    ) -> crate::agents::subagent_tool::SubagentTool {
+        use crate::providers::{FailoverConfig, FailoverHealth, FailoverProvider, StaticDefault};
+        let route = FailoverProvider::new(
+            Arc::new(StaticDefault::new(recorder)),
+            vec![],
+            Default::default(),
+            FailoverHealth::default(),
+            FailoverConfig::default(),
+        )
+        .with_published_policy();
+        crate::agents::subagent_tool::SubagentTool::new(
+            Arc::new(route),
+            crate::harness::chain_context::ChainContext::new(),
+            Arc::new(AgentRegistry::with_builtins()),
+            Arc::new(crate::agents::background_tracker::BackgroundAgentTracker::new()),
+            fresh_service(),
+            Arc::new(crate::tools::NullToolService::new()),
+        )
+        .with_parent_session_id(session)
+        .with_pending_media(run, Some(media))
+    }
+
+    fn reference(blocks: &[ContentBlock]) -> String {
+        blocks
+            .iter()
+            .filter_map(ContentBlock::as_text)
+            .find_map(|text| {
+                text.split_once("attachment_refs=[\"")
+                    .and_then(|(_, tail)| tail.split_once('"'))
+                    .map(|(id, _)| id.to_owned())
+            })
+            .expect("scoped attachment reference")
+    }
+
+    #[tokio::test]
+    async fn attachment_scope_rejects_stale_or_unauthorized_requests() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let other = SessionKey::ephemeral("default").to_key_string();
+        let media = Arc::new(photo());
+        let cancel = CancellationToken::new();
+        let recorder = Arc::new(Recorder::default());
+        with_test_selectable_models(Some(snapshot(true)), async {
+            let id = reference(&parent(&session, media.clone(), cancel.clone()).await);
+            let input = json!({"task":"describe", "model":CHILD, "attachment_refs":[id]});
+            for (key, run) in [(&other, "parent-run"), (&session, "other-run")] {
+                let tool = child_tool(key, run, media.clone(), recorder.clone());
+                assert!(matches!(tool.execute(input.clone(), CancellationToken::new()).await, ToolResult::Error { .. }));
+            }
+            let tool = child_tool(&session, "parent-run", media.clone(), recorder.clone());
+            for denied in [
+                json!({"task":"describe", "model":PARENT, "attachment_refs":[id]}),
+                json!({"task":"describe", "model":CHILD, "attachment_refs":["/private/photo.png"]}),
+                json!({"task":"describe", "model":CHILD, "attachment_refs":[uuid::Uuid::new_v4().to_string()]}),
+                json!({"batch_tasks":[{"task":"describe", "model":CHILD}], "attachment_refs":[id]}),
+            ] {
+                assert!(matches!(tool.execute(denied, CancellationToken::new()).await, ToolResult::Error { .. }));
+            }
+            with_test_selectable_models(Some(snapshot(false)), async {
+                assert!(matches!(tool.execute(input.clone(), CancellationToken::new()).await, ToolResult::Error { .. }));
+            }).await;
+            cancel.cancel();
+            assert!(matches!(tool.execute(input, CancellationToken::new()).await, ToolResult::Error { .. }));
+            assert!(recorder.0.lock().unwrap().is_empty());
+        }).await;
+        crate::providers::route_witness::clear(&session);
+        crate::providers::route_witness::clear(&other);
+    }
+
+    #[tokio::test]
+    async fn expired_and_local_only_attachments_never_reach_cloud() {
+        for local in [false, true] {
+            let session = SessionKey::ephemeral("default").to_key_string();
+            let media = Arc::new(photo().with_local_only(local));
+            let recorder = Arc::new(Recorder::default());
+            with_test_selectable_models(Some(snapshot(true)), async {
+                let id = if local {
+                    let issued = media
+                        .image_instructions(
+                            &aleph_protocol::providers::ModelTarget {
+                                provider: "relay".into(),
+                                model: PARENT.into(),
+                            },
+                            &session,
+                            "parent-run",
+                            &CancellationToken::new(),
+                            crate::providers::session_model_handle::selectable_models(),
+                        )
+                        .unwrap();
+                    reference(&[ContentBlock::Text {
+                        text: issued,
+                        cache_control: None,
+                    }])
+                } else {
+                    reference(&parent(&session, media.clone(), CancellationToken::new()).await)
+                };
+                let tool = child_tool(&session, "parent-run", media, recorder.clone());
+                if !local {
+                    tokio::time::pause();
+                    tokio::time::advance(std::time::Duration::from_secs(3600)).await;
+                }
+                let result = tool
+                    .execute(
+                        json!({"task":"describe", "model":CHILD, "attachment_refs":[id]}),
+                        CancellationToken::new(),
+                    )
+                    .await;
+                assert!(matches!(result, ToolResult::Error { .. }), "{result:?}");
+                assert!(recorder.0.lock().unwrap().is_empty());
+            })
+            .await;
+            crate::providers::route_witness::clear(&session);
+        }
+    }
+
+    #[tokio::test]
+    async fn model_policy_attachment_delegation() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let media = Arc::new(photo());
+        let cancel = CancellationToken::new();
+        crate::providers::session_model_handle::set_session_model(
+            &session,
+            Some("relay".into()),
+            PARENT.into(),
+        );
+        let blocks = with_test_selectable_models(
+            Some(snapshot(true)),
+            parent(&session, media.clone(), cancel.clone()),
+        )
+        .await;
+        crate::providers::session_model_handle::clear_session_model(&session);
+        let parent_received_image = blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }));
+        assert!(!parent_received_image);
+        let text = format!("{blocks:?}");
+        assert!(
+            text.contains("attachment_refs"),
+            "missing scoped delegation instruction"
+        );
+        assert!(!text.contains("private-name") && !text.contains("cGl4ZWxz"));
+        let id = reference(&blocks);
+        let recorder = Arc::new(Recorder::default());
+        let tool = child_tool_for_served_parent(&session, "parent-run", media, recorder.clone());
+        let result = with_test_selectable_models(
+            Some(snapshot(true)),
+            tool.execute(
+                json!({"batch_tasks":[
+                    {"task":"describe", "model":CHILD, "attachment_refs":[id]},
+                    {"task":"no image", "model":CHILD},
+                ]}),
+                CancellationToken::new(),
+            ),
+        )
+        .await;
+        assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
+        let calls = recorder.0.lock().unwrap();
+        assert_eq!(calls.len(), 2, "{result:?}");
+        let authorized_child_reads = calls
+            .iter()
+            .flatten()
+            .filter(|b| matches!(b, ContentBlock::Image { data, .. } if data == "cGl4ZWxz"))
+            .count();
+        assert_eq!(authorized_child_reads, 1);
+        assert!(calls.iter().any(|call| call
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. }))
+            && call.iter().any(|block| block
+                .as_text()
+                .is_some_and(|text| text.contains("describe")))));
+        crate::providers::route_witness::clear(&session);
+    }
+
+    #[tokio::test]
+    async fn native_vision_keeps_pixels_without_references() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        crate::providers::session_model_handle::set_session_model(
+            &session,
+            Some("relay".into()),
+            CHILD.into(),
+        );
+        let blocks = with_test_selectable_models(
+            Some(snapshot(true)),
+            parent(&session, Arc::new(photo()), CancellationToken::new()),
+        )
+        .await;
+        crate::providers::session_model_handle::clear_session_model(&session);
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image {data,..} if data == "cGl4ZWxz")));
+        assert!(!blocks
+            .iter()
+            .filter_map(ContentBlock::as_text)
+            .any(|s| s.contains("attachment_refs")));
+    }
+
+    #[tokio::test]
+    async fn no_vision_candidate_explains_user_choice() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let blocks = with_test_selectable_models(
+            Some(snapshot(false)),
+            parent(&session, Arc::new(photo()), CancellationToken::new()),
+        )
+        .await;
+        let text = format!("{blocks:?}");
+        assert!(text.contains("no authorized vision model") && text.contains("ask the user"));
+    }
+    struct RedactPhoto;
+
+    #[async_trait::async_trait]
+    impl crate::guardrails::InputGuardrail for RedactPhoto {
+        fn name(&self) -> &str {
+            "redact-photo"
+        }
+        async fn evaluate_input(&self, _: &str) -> crate::guardrails::GuardrailDecision {
+            crate::guardrails::GuardrailDecision::Sanitize(crate::guardrails::Replacement {
+                text: "[redacted]".into(),
+                source: self.name().into(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn sanitized_attachment_loses_notice_and_delegation_authority() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let media = Arc::new(photo());
+        let cancel = CancellationToken::new();
+        let recorder = Arc::new(Recorder::default());
+        let mut runner = parent_runner(recorder.clone());
+        runner.guardrails = Some(Arc::new(
+            crate::guardrails::GuardrailRegistry::builder()
+                .with_input(Arc::new(RedactPhoto))
+                .build(),
+        ));
+        with_test_selectable_models(Some(snapshot(true)), async {
+            let issued = media
+                .image_instructions(
+                    &aleph_protocol::providers::ModelTarget {
+                        provider: "relay".into(),
+                        model: PARENT.into(),
+                    },
+                    &session,
+                    "parent-run",
+                    &cancel,
+                    crate::providers::session_model_handle::selectable_models(),
+                )
+                .unwrap();
+            let (_, ids) = issued.split_once("attachment_refs=").unwrap();
+            let ids: serde_json::Value = serde_json::from_str(ids).unwrap();
+            run_parent(
+                &runner,
+                &session,
+                photo_input(media.clone()),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+            let blocks = recorder.0.lock().unwrap().pop().unwrap();
+            assert!(blocks.iter().any(|b| b.as_text() == Some("[redacted]")));
+            let tool = child_tool(&session, "parent-run", media, recorder.clone());
+            let result = tool
+                .execute(
+                    json!({"task":"describe", "model":CHILD, "attachment_refs":ids}),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(!blocks
+                .iter()
+                .filter_map(ContentBlock::as_text)
+                .any(|s| s.contains("attachment_refs")));
+            assert!(matches!(result, ToolResult::Error { .. }), "{result:?}");
+            assert!(recorder.0.lock().unwrap().is_empty());
+            assert!(!cancel.is_cancelled());
+        })
+        .await;
+        crate::providers::route_witness::clear(&session);
+    }
+
+    fn native_config(local: bool) -> crate::Config {
+        let mut cfg = crate::Config::default();
+        let mut pc = crate::ProviderConfig::test_config(PARENT);
+        pc.base_url = Some(
+            if local {
+                "http://127.0.0.1:1234/v1"
+            } else {
+                "https://relay.invalid/v1"
+            }
+            .into(),
+        );
+        pc.model_defs =
+            serde_json::from_value(json!([{"id":PARENT,"input":{"image":true,"text":true}}]))
+                .unwrap();
+        cfg.providers.insert("relay".into(), pc);
+        cfg
+    }
+
+    fn project(cfg: &crate::Config) -> SelectableModelsSnapshot {
+        let names = cfg
+            .providers
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        SelectableModelsSnapshot::from_config(cfg, names.clone(), &names, |_| true)
+    }
+
+    #[tokio::test]
+    async fn local_only_attachment_receipt_survives_history_rebuild() {
+        use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+        use crate::gateway::session_projector::MessageProjector;
+        use crate::gateway::session_store::SessionStore;
+        use crate::session::service::RawStoreAccess;
+
+        let id = SessionKey::ephemeral("default");
+        let session = id.to_key_string();
+        let runner = parent_runner(Arc::new(Recorder::default()));
+        with_test_selectable_models(
+            Some(project(&native_config(true))),
+            run_parent(
+                &runner,
+                &session,
+                photo_input(Arc::new(photo().with_local_only(true))),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let temp = tempfile::tempdir().unwrap();
+        let rebuilt: Arc<dyn SessionStore> = Arc::new(
+            SessionManager::new(SessionManagerConfig {
+                db_path: temp.path().join("local-image-rebuilt.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        rebuilt.get_or_create(&id).await.unwrap();
+        let log = runner
+            .session_service
+            .raw_store(RawStoreAccess(()))
+            .unwrap();
+        let projector = MessageProjector::with_event_store(rebuilt.clone(), None, Some(log));
+        projector.request_repair(&id).await;
+        let rows = rebuilt.get_history(&id, None).await.unwrap();
+        let mut users = rows.iter().filter(|row| row.role == "user");
+        let user = users.next().unwrap();
+        assert_eq!(user.content, "describe this photo");
+        assert_eq!(
+            user.metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("run_id"))
+                .and_then(|run| run.as_str()),
+            Some("parent-run")
+        );
+        assert!(users.next().is_none());
+        crate::providers::route_witness::clear(&session);
+    }
+
+    #[tokio::test]
+    async fn local_only_attachment_is_absent_from_history_and_later_cloud_turns() {
+        let id = SessionKey::ephemeral("default");
+        let session = id.to_key_string();
+        let recorder = Arc::new(Recorder::default());
+        let runner = parent_runner(recorder.clone());
+        let media = Arc::new(photo().with_local_only(true));
+        with_test_selectable_models(Some(project(&native_config(true))), async {
+            for input in [
+                photo_input(media.clone()),
+                FlowInput::ResumeWithAttachments(media),
+            ] {
+                run_parent(&runner, &session, input, CancellationToken::new())
+                    .await
+                    .unwrap();
+                let calls = recorder.0.lock().unwrap();
+                assert_eq!(
+                    calls
+                        .last()
+                        .unwrap()
+                        .iter()
+                        .filter(|b| {
+                            matches!(b, ContentBlock::Image { data, .. } if data == "cGl4ZWxz")
+                        })
+                        .count(),
+                    1
+                );
+            }
+        })
+        .await;
+        with_test_selectable_models(
+            Some(project(&native_config(false))),
+            run_parent(
+                &runner,
+                &session,
+                FlowInput::Prompt("follow up".into()),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap();
+        let events = runner
+            .session_service
+            .get_events(&id, None, None)
+            .await
+            .unwrap();
+        let calls = recorder.0.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        let cloud = calls.last().unwrap();
+        assert!(cloud
+            .iter()
+            .any(|b| b.as_text() == Some("describe this photo")));
+        assert!(cloud
+            .iter()
+            .filter_map(ContentBlock::as_text)
+            .any(|t| t.contains("follow up")));
+        assert!(!cloud
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. })));
+        let user_blocks: Vec<_> = events
+            .iter()
+            .filter_map(|row| match &row.event {
+                crate::session::events::SessionEvent::UserMessage { content, .. } => {
+                    Some(&content.blocks)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(user_blocks.len(), 2);
+        assert_eq!(
+            *user_blocks[0],
+            vec![json!({"Json":{"value":{"aleph_attachment":{"local_only":true}}}})]
+        );
+        assert!(user_blocks[1].is_empty());
+        crate::providers::route_witness::clear(&session);
+    }
+
+    #[tokio::test]
+    async fn local_only_attachment_blocks_cloud_native_vision_override() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let recorder = Arc::new(Recorder::default());
+        let runner = parent_runner(recorder.clone());
+        let media = Arc::new(photo().with_local_only(true));
+        let result = with_test_selectable_models(
+            Some(project(&native_config(false))),
+            run_parent(
+                &runner,
+                &session,
+                photo_input(media),
+                CancellationToken::new(),
+            ),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(recorder.0.lock().unwrap().is_empty());
+    }
+
+    fn authorized_cloud_fallback() -> (
+        AgentHarnessRunner,
+        SelectableModelsSnapshot,
+        Arc<Recorder>,
+        Arc<Recorder>,
+    ) {
+        use crate::providers::failover::FailoverNode;
+        use crate::providers::{FailoverConfig, FailoverHealth, FailoverProvider, StaticDefault};
+        let local = Arc::new(Recorder(Default::default(), Some("relay")));
+        let cloud = Arc::new(Recorder(Default::default(), Some("cloud")));
+        let mut cfg = native_config(true);
+        cfg.providers
+            .insert("cloud".into(), crate::ProviderConfig::test_config(CHILD));
+        let grant = project(&cfg)
+            .mount_grant(&aleph_protocol::providers::ModelTarget {
+                provider: "cloud".into(),
+                model: CHILD.into(),
+            })
+            .unwrap();
+        cfg.fallback_provider = Some(toml::from_str("selection = 'automatic'").unwrap());
+        cfg.fallback_provider
+            .as_mut()
+            .unwrap()
+            .automatic_grants
+            .push(grant);
+        let provider = FailoverProvider::new(
+            Arc::new(StaticDefault::new(local.clone())),
+            vec![FailoverNode {
+                name: "cloud".into(),
+                models: vec![CHILD.into()],
+                provider: cloud.clone(),
+            }],
+            [("relay".into(), vec![PARENT.into()])].into(),
+            FailoverHealth::default(),
+            FailoverConfig::default(),
+        )
+        .with_published_policy();
+        let runner = parent_runner(Arc::new(provider));
+        (runner, project(&cfg), local, cloud)
+    }
+
+    #[tokio::test]
+    async fn local_only_parent_compaction_skips_cheap_and_blocks_authorized_cloud_fallback() {
+        fn saw_summary(provider: &Recorder) -> bool {
+            provider.0.lock().unwrap().iter().flatten().any(|block| {
+                matches!(block, ContentBlock::Text { text, .. }
+                    if text.contains("<summary>") && text.contains("private history"))
+            })
+        }
+
+        for restricted in [false, true] {
+            for use_cheap in [true, false] {
+                let (mut runner, snapshot, local, cloud) = authorized_cloud_fallback();
+                let cheap = Arc::new(Recorder(Default::default(), Some("cheap-cloud")));
+                if use_cheap {
+                    runner.cheap_provider = Some(cheap.clone());
+                }
+                runner.context_budget_config = Some(crate::context::budget::ContextBudgetConfig {
+                    token_budget: 16_000,
+                    warning_threshold: 0.1,
+                    critical_threshold: 0.85,
+                    token_estimate_ratio: 3.5,
+                    fresh_tail_count: 1,
+                    summarizer_input_budget: 48_000,
+                    circuit_breaker_max: 2,
+                    max_splits: 3,
+                    fold_nudge_growth_tokens: 50_000,
+                });
+                let turns = (0..12)
+                    .flat_map(|i| {
+                        [
+                            FlowHistoryTurn::User(text(&format!("private history {i}"))),
+                            FlowHistoryTurn::Assistant(text(&"previous answer ".repeat(80))),
+                        ]
+                    })
+                    .collect();
+                let session = SessionKey::ephemeral("default").to_key_string();
+                let result = with_test_selectable_models(
+                    Some(snapshot),
+                    run_parent_with_envelope(
+                        &runner,
+                        &session,
+                        FlowInput::History {
+                            turns,
+                            prompt: "continue".into(),
+                        },
+                        CancellationToken::new(),
+                        crate::thinker::TurnEnvelope {
+                            local_only: restricted,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await;
+                // The local primary fails. Distinguish the summary from the turn itself.
+                assert_eq!(saw_summary(&cheap), use_cheap && !restricted);
+                assert_eq!(saw_summary(&local), restricted || !use_cheap);
+                assert_eq!(saw_summary(&cloud), !restricted && !use_cheap);
+                if restricted {
+                    assert!(cheap.0.lock().unwrap().is_empty());
+                    assert!(cloud.0.lock().unwrap().is_empty());
+                    assert!(result.is_err());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn local_only_text_run_request_blocks_authorized_cloud_fallback() {
+        use crate::gateway::execution_engine::{helpers::history_to_flow_input, RunRequest};
+        for restricted in [false, true] {
+            let (runner, snapshot, local, cloud) = authorized_cloud_fallback();
+            let mut request = RunRequest {
+                run_id: "parent-run".into(),
+                input: "summarize this text".into(),
+                session_key: SessionKey::ephemeral("default"),
+                timeout_secs: None,
+                metadata: Default::default(),
+                attachments: vec![],
+                pending_media: Default::default(),
+                workspace_override: None,
+                max_iterations_override: None,
+                model_override: None,
+                telecom_public: None,
+                telecom_authority: None,
+            };
+            if restricted {
+                request.metadata.insert("local_only".into(), "true".into());
+            }
+            let result = with_test_selectable_models(
+                Some(snapshot),
+                run_parent_with_envelope(
+                    &runner,
+                    &request.session_key.to_key_string(),
+                    history_to_flow_input(vec![], request.input.clone()),
+                    CancellationToken::new(),
+                    request.turn_envelope(),
+                ),
+            )
+            .await;
+            assert_eq!(local.0.lock().unwrap().len(), 1);
+            assert_eq!(cloud.0.lock().unwrap().len(), usize::from(!restricted));
+            assert_eq!(result.is_err(), restricted);
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_model_witness_requires_a_successful_call() {
+        use crate::providers::{route_witness, ModelOverrideProvider};
+        with_test_selectable_models(Some(snapshot(true)), async {
+            for fail in [true, false] {
+                let session = SessionKey::ephemeral("default").to_key_string();
+                let recorder = Arc::new(Recorder(Default::default(), fail.then_some("relay")));
+                let provider = ModelOverrideProvider::bound(
+                    recorder.clone(),
+                    "relay".into(),
+                    Some(CHILD.into()),
+                );
+                let request = RequestPayload::new(&[])
+                    .with_metadata(Some([("session_id".into(), session.clone())].into()));
+                assert_eq!(provider.process(request).await.is_err(), fail);
+                assert_eq!(recorder.0.lock().unwrap().len(), 1);
+                assert_eq!(
+                    route_witness::current_served(&session),
+                    (!fail).then(|| route_witness::Dialed::new("relay", Some(CHILD.into())))
+                );
+                route_witness::clear(&session);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn local_only_attachment_blocks_authorized_cloud_fallback_after_local_failure() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let (runner, snapshot, local, cloud) = authorized_cloud_fallback();
+        let result = with_test_selectable_models(
+            Some(snapshot),
+            run_parent(
+                &runner,
+                &session,
+                photo_input(Arc::new(photo().with_local_only(true))),
+                CancellationToken::new(),
+            ),
+        )
+        .await;
+        let local_calls = local.0.lock().unwrap();
+        assert_eq!(local_calls.len(), 1);
+        assert!(local_calls[0]
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { data, .. } if data == "cGl4ZWxz")));
+        assert!(cloud.0.lock().unwrap().is_empty());
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn parallel_attachment_readers_reuse_the_same_authorized_bytes() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let (_scratch, dir) = crate::utils::scratch::scratch_root();
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join("photo.png");
+        tokio::fs::write(&path, b"pixels").await.unwrap();
+        let media = Arc::new(PendingMedia::new(
+            Arc::new(MediaProcessor::new(None, None)),
+            vec![crate::gateway::channel::Attachment {
+                id: "photo".into(),
+                mime_type: "image/png".into(),
+                filename: None,
+                size: None,
+                url: None,
+                path: Some(path.to_string_lossy().into_owned()),
+                data: None,
+                is_voice_note: false,
+                is_video_note: false,
+            }],
+        ));
+        let recorder = Arc::new(Recorder::default());
+        with_test_selectable_models(Some(snapshot(true)), async {
+            let id = reference(&parent(&session, media.clone(), CancellationToken::new()).await);
+            let tool = child_tool(&session, "parent-run", media, recorder.clone());
+            let row = json!({"task":"describe", "model":CHILD, "attachment_refs":[id]});
+            let result = tool
+                .execute(json!({"batch_tasks":[row,row]}), CancellationToken::new())
+                .await;
+            assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
+            tokio::fs::remove_file(&path).await.unwrap();
+            let result = tool.execute(row, CancellationToken::new()).await;
+            assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
+            let calls = recorder.0.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(calls.iter().all(|call| call
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Image { data, .. } if data == "cGl4ZWxz"))));
+        })
+        .await;
+        crate::providers::route_witness::clear(&session);
+    }
+
+    #[tokio::test]
+    async fn directory_resume_reuses_the_same_attachment_without_reseeding() {
+        let session = SessionKey::ephemeral("default").to_key_string();
+        let media = Arc::new(photo());
+        let recorder = Arc::new(Recorder::default());
+        let runner = parent_runner(recorder.clone());
+        let cancel = CancellationToken::new();
+        with_test_selectable_models(Some(snapshot(true)), async {
+            run_parent(
+                &runner,
+                &session,
+                photo_input(media.clone()),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+            let id = reference(&recorder.0.lock().unwrap().pop().unwrap());
+            run_parent(
+                &runner,
+                &session,
+                FlowInput::ResumeWithAttachments(media.clone()),
+                cancel,
+            )
+            .await
+            .unwrap();
+            let blocks = recorder.0.lock().unwrap().pop().unwrap();
+            assert_eq!(reference(&blocks), id);
+            assert_eq!(
+                blocks
+                    .iter()
+                    .filter(|b| b.as_text() == Some("describe this photo"))
+                    .count(),
+                1
+            );
+            let tool = child_tool(&session, "parent-run", media, recorder.clone());
+            let result = tool
+                .execute(
+                    json!({"task":"describe", "model":CHILD, "attachment_refs":[id]}),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
+            assert!(recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .any(|b| matches!(b, ContentBlock::Image { .. })));
+        })
+        .await;
+        crate::providers::route_witness::clear(&session);
     }
 }

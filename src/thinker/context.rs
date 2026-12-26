@@ -222,6 +222,8 @@ pub struct TurnEnvelope {
     /// a resumed side question keeps its read-only ceiling. **No prompt layer
     /// renders it** either.
     pub btw: Option<String>,
+    /// Dispatch restriction for the entire run, including text-only calls. Never rendered.
+    pub local_only: bool,
 }
 
 impl TurnEnvelope {

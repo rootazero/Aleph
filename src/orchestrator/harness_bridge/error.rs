@@ -94,7 +94,9 @@ fn is_transient_harness_message(msg: &str) -> bool {
     // shown, not about whether the underlying failure is recoverable. A cut
     // stream's own wording ("connection reset", "timed out") matches
     // `NETWORK_MARKERS` below and would otherwise win.
-    if msg.contains(crate::providers::failover::PARTIAL_OUTPUT_EMITTED) {
+    if msg.contains(crate::providers::failover::PARTIAL_OUTPUT_EMITTED)
+        || msg.contains(crate::providers::failover::TOOL_DELTA_EMITTED)
+    {
         return false;
     }
 
@@ -180,30 +182,18 @@ mod tests {
         ));
     }
 
-    /// The gate's negative half: a chain-terminal failure that showed the user
-    /// nothing must still be re-dispatchable.
-    ///
-    /// `EmissionGuard::has_emitted` also latches on tool-call deltas, which the
-    /// production sink never renders. If the walk marked off *that* bit instead
-    /// of `has_shown_user_output`, a truncated tool call — the exact case its
-    /// own diagnostic calls "a large file write crossing a proxy timeout" —
-    /// would arrive here as `FlowError::Internal` and hard-fail the run on the
-    /// first truncation, silently deleting a safe recovery. Nothing else pins
-    /// that the marker does not over-fire.
     #[test]
-    fn a_truncated_tool_call_that_showed_no_text_is_still_transient() {
-        let unmarked = crate::error::AlephError::Timeout { suggestion: None };
-        let rendered = unmarked.to_string();
-        assert!(
-            !rendered.contains(crate::providers::failover::PARTIAL_OUTPUT_EMITTED),
-            "the walk leaves a text-free cut unmarked: {rendered}"
-        );
-
-        let flow = classify_harness_error(HarnessError::Llm(unmarked), "p");
-        assert!(
-            matches!(flow, FlowError::Transient { .. }),
-            "a blank screen must keep its re-dispatch, got {flow:?}"
-        );
+    fn model_policy_tool_delta_stops_replay_at_harness_boundary() {
+        let timeout = crate::error::AlephError::Timeout { suggestion: None };
+        let marked = crate::providers::failover::mark_tool_delta_emitted(&timeout);
+        assert!(matches!(
+            classify_harness_error(HarnessError::Llm(marked), "p"),
+            FlowError::Internal(_)
+        ));
+        assert!(matches!(
+            classify_harness_error(HarnessError::Llm(timeout), "p"),
+            FlowError::Transient { .. }
+        ));
     }
 
     /// The structural arm is a gate, not a restatement of the message matcher:

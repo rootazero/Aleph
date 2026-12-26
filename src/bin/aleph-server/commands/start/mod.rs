@@ -2032,6 +2032,7 @@ async fn start_server_body(
             Arc::new(alephcore::tools::NullToolService::new());
         match initialize_orchestrator(
             &cfg_snapshot,
+            &app_config,
             &primary_provider_key,
             orchestrator_agent_registry,
             session_service,

@@ -21,7 +21,7 @@ GROUPS = {
         'modules/chat/RunActivity': 'evidence', 'shell/ChannelAgentBinding': 'agent',
         'shell/DiscordChannelSettings': 'server', 'shell/GatewayChannels': 'dynamic field',
         'shell/GatewayCredentials': 'pairing link', 'shell/GatewayGeneration': 'voice,output format',
-        'shell/GatewaySecurityEditors': 'severity,action',
+        'shell/GatewaySecurityEditors': 'severity,action', 'shell/ModelPolicySettings': 'model',
     },
     ('PanelDatePicker', 'selector'): {'modules/ScheduledJobEditor': 'schedule',
                                       'shell/SessionArchive': 'start,end'},

@@ -20,6 +20,23 @@ use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 
 use super::engine::ExecutionEngine;
 
+fn direct_model_command(
+    request: &RunRequest,
+    mode: &serde_json::Value,
+) -> Option<(String, String)> {
+    if mode["tool_id"] != "select_model"
+        || mode["source"] != "slash_command"
+        || mode["catalog_command_id"] != "builtin:select_model"
+        || !super::is_human_turn(request)
+    {
+        return None;
+    }
+    let (command, model) = request.input.trim().split_once(char::is_whitespace)?;
+    let model = model.trim();
+    (matches!(command, "/model" | "/select_model") && mode["args"] == model)
+        .then(|| (request.session_key.to_key_string(), model.to_owned()))
+}
+
 /// The tool owner runs on its own task. Stopping the run must not drop an
 /// in-flight delivery or infer rollback from cancellation of the join handle.
 async fn await_compact_owner<T>(
@@ -556,6 +573,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .ok_or_else(|| ExecutionError::Failed("Missing tool_id".to_string()))?;
         let args_str = mode["args"].as_str().unwrap_or("");
 
+        let direct_model = direct_model_command(request, mode);
         let launch_tool = matches!(tool_id, "workflow" | "loop" | "swarm");
         let verified_slash = launch_tool
             && mode["source"] == "slash_command"
@@ -640,7 +658,22 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
+        let direct_model = direct_model.map(|(session, model)| {
+            crate::builtin_tools::select_model::DirectModelCommand {
+                session,
+                model,
+                provider: None,
+                identity: crate::approval::CallIdentity {
+                    turn_id: journal.turn_id,
+                    call_id: journal.call_id.clone(),
+                },
+            }
+        });
+        if direct_model.is_some() {
+            self.rehydrate_turn_model_pin(request).await;
+        }
         let scoped_request = (selected
+            || direct_model.is_some()
             || matches!(
                 tool_id,
                 "cron_manage"
@@ -703,6 +736,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await
             });
+            let owner =
+                crate::builtin_tools::select_model::DIRECT_MODEL_COMMAND.scope(direct_model, owner);
             let owner = crate::tools::turn_context::USER_GRANT.scope(grant, owner);
             let owner = async move {
                 if let Some((key, cancel)) = context_scope {
@@ -1100,6 +1135,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
         let envelope = crate::session::events::RunEnvelopeSnapshot {
+            local_only: request.turn_envelope().local_only,
             // The `/btw` stamp, copied verbatim as `run_loop` does for a full
             // turn. On the shipped catalog this is always `None`: the channel
             // router claims `/btw` ahead of the parser, and no shipped command
@@ -1869,6 +1905,33 @@ mod arg_mapping_tests {
             checked > 0,
             "no shorthand target was constructible — this guard went blind"
         );
+    }
+
+    #[test]
+    fn model_policy_direct_command_requires_matching_human_input() {
+        use super::super::{mark_user_turn, tests::gate_test_request};
+        use super::direct_model_command;
+        let key = crate::routing::session_key::SessionKey::main("main");
+        let mut request = gate_test_request(&key, "direct");
+        let mode = serde_json::json!({
+            "tool_id": "select_model", "source": "slash_command",
+            "catalog_command_id": "builtin:select_model", "args": "relay/org/model"
+        });
+        request.input = "/model relay/org/model".into();
+        assert!(direct_model_command(&request, &mode).is_none());
+        mark_user_turn(&mut request.metadata);
+        assert_eq!(
+            direct_model_command(&request, &mode),
+            Some((key.to_key_string(), "relay/org/model".into()))
+        );
+        for input in [
+            "/model new",
+            "please /model relay/org/model",
+            "/other relay/org/model",
+        ] {
+            request.input = input.into();
+            assert!(direct_model_command(&request, &mode).is_none());
+        }
     }
 
     /// The specific regression: `/model claude-sonnet-5` must reach

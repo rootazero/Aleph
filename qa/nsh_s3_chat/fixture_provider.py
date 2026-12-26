@@ -154,6 +154,17 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                     self.close_connection = True
                     return False
                 mode = response_mode(body) if response_mode else None
+                if mode in ('rate_limit', 'brief_rate_limit'):
+                    payload = json.dumps({'type': 'error', 'error': {'type': 'rate_limit_error',
+                        'message': 'Rate limit exceeded for this model'}}).encode()
+                    self.send_response(429)
+                    if mode == 'brief_rate_limit':
+                        self.send_header('Retry-After', '2')
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 if mode == 'overflow':
                     payload = json.dumps({'type': 'error', 'error': {'type': 'invalid_request_error',
                         'message': 'prompt is too long: 20001 tokens > 20000 maximum'}}).encode()
@@ -201,6 +212,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Transfer-Encoding', 'chunked')
+            if mode == 'close_after_stream':
+                self.send_header('Connection', 'close')
             self.end_headers()
 
             def event(kind, **fields):
@@ -209,7 +222,9 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                     fields.pop('usage', None)
                 payload = json.dumps({'type': kind, **fields})
                 data = f'event: {kind}\ndata: {payload}\n\n'.encode()
-                self.wfile.write(f'{len(data):X}\r\n'.encode() + data + b'\r\n')
+                # Send the chunk terminator with the final SSE event before the client disconnects.
+                trailer = b'0\r\n\r\n' if kind == 'message_stop' else b''
+                self.wfile.write(f'{len(data):X}\r\n'.encode() + data + b'\r\n' + trailer)
                 self.wfile.flush()
 
             event('message_start', message={
@@ -227,19 +242,24 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 event('content_block_delta', index=index, delta={'type': 'signature_delta', 'signature': 'QA-fixture-signature'})
                 event('content_block_stop', index=index)
                 index += 1
-            event('content_block_start', index=index, content_block={'type': 'text', 'text': ''})
-            if fixture_turn == MOTION_PROMPT and motion is None:
-                for burst in MOTION_BURSTS:
-                    time.sleep(0.2)
-                    event('content_block_delta', index=index, delta={
-                        'type': 'text_delta', 'text': ('\n\n' if burst != MOTION_BURSTS[0] else '') + burst,
-                    })
-            else:
-                for delta in (text,) if isinstance(text, str) else text:
-                    event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': delta})
-            event('content_block_stop', index=index)
+            if mode != 'tool_drop':
+                event('content_block_start', index=index, content_block={'type': 'text', 'text': ''})
+                if fixture_turn == MOTION_PROMPT and motion is None:
+                    for burst in MOTION_BURSTS:
+                        time.sleep(0.2)
+                        event('content_block_delta', index=index, delta={
+                            'type': 'text_delta', 'text': ('\n\n' if burst != MOTION_BURSTS[0] else '') + burst,
+                        })
+                else:
+                    for delta in (text,) if isinstance(text, str) else text:
+                        event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': delta})
+                event('content_block_stop', index=index)
+                if mode == 'text_drop':
+                    self.close_connection = True
+                    return
             for call_id, name, arguments in steps:
-                index += 1
+                if mode != 'tool_drop':
+                    index += 1
                 time.sleep(0.3)
                 event('content_block_start', index=index, content_block={
                     'type': 'tool_use', 'id': call_id, 'name': name, 'input': {},
@@ -247,6 +267,9 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 event('content_block_delta', index=index, delta={
                     'type': 'input_json_delta', 'partial_json': json.dumps(arguments),
                 })
+                if mode == 'tool_drop':
+                    self.close_connection = True
+                    return
                 event('content_block_stop', index=index)
             if release:
                 if release == desktop_release:
@@ -259,7 +282,6 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 'stop_reason': 'tool_use' if steps else 'end_turn', 'stop_sequence': None,
             }, usage={'output_tokens': 12})
             event('message_stop')
-            self.wfile.write(b'0\r\n\r\n')
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     config = aleph / 'config.toml'

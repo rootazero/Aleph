@@ -788,6 +788,7 @@ async fn emit_route_correction(
         original = %witness.first.label(),
         served_provider = %witness.served.provider,
         served_model = %witness.served.label(),
+        reason = ?witness.reason,
         "run serving model differs from initial route attribution"
     );
     if let Err(e) = emitter
@@ -834,6 +835,7 @@ fn correction_for(
         provider: provider.clone(),
         is_fallback: deviated || ignored_pin.is_some(),
         original_model: ignored_pin.or_else(|| deviated.then(|| witness.first.label())),
+        fallback_reason: witness.reason,
     })
 }
 
@@ -964,7 +966,17 @@ mod route_correction_tests {
             first,
             served,
             answered: true,
+            reason: None,
         }
+    }
+
+    #[test]
+    fn model_policy_correction_carries_only_the_closed_failure_reason() {
+        let mut route = witness(Dialed::endpoint("primary"), Dialed::endpoint("fallback"));
+        route.reason = Some(crate::providers::route_witness::FailoverReason::RateLimited);
+        let info = serde_json::to_value(correction_for(&route).unwrap()).unwrap();
+        assert_eq!(info["fallback_reason"], "rate_limited");
+        assert_eq!(info["provider"], "fallback");
     }
 
     #[test]
@@ -987,6 +999,7 @@ mod route_correction_tests {
             provider: "old-primary".into(),
             is_fallback: true,
             original_model: Some("ignored-pin".into()),
+            fallback_reason: None,
         };
         assert!(!w.deviated());
         let corrected = super::correction_for(&w, Some(&initial)).unwrap();

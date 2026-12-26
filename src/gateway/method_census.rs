@@ -434,6 +434,8 @@ pub(crate) mod tests {
         ("providers.oauthLogin", Class::Admin),
         ("providers.oauthLogout", Class::Admin),
         ("providers.oauthStatus", Class::Admin),
+        ("providers.model_policy.get", Class::Admin),
+        ("providers.model_policy.update", Class::Admin),
         ("providers.setDefault", Class::Admin),
         ("providers.test", Class::Admin),
         ("providers.update", Class::Admin),

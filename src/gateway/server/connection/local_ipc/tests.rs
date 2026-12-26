@@ -1944,3 +1944,32 @@ async fn voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutd
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn model_policy_desktop_ipc_get_and_update() {
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let (_root, endpoint) = fixture();
+    let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
+    super::super::mount_model_policy_fixture(&mut gateway);
+    let (stop, shutdown) = oneshot::channel();
+    let path = endpoint.clone();
+    let task =
+        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    timeout(Duration::from_secs(10), async {
+        let mut stream = connect(&endpoint).await;
+        send(&mut stream, hello(1, 1)).await;
+        assert!(receive(&mut stream).await.get("result").is_some());
+        send(&mut stream, json!({"jsonrpc":"2.0","method":"providers.model_policy.get","id":2})).await;
+        let response = receive(&mut stream).await;
+        assert_eq!(response["result"]["mode"], "auto", "{response}");
+        let mut params = response["result"].clone();
+        params["mode"] = json!("default");
+        params["idempotency_key"] = json!(uuid::Uuid::new_v4());
+        send(&mut stream, json!({"jsonrpc":"2.0","method":"providers.model_policy.update","id":3,"params":params})).await;
+        let response = receive(&mut stream).await;
+        assert_eq!(response["result"]["mode"], "default", "{response}");
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }).await.unwrap();
+}

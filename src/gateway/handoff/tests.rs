@@ -407,6 +407,7 @@ mod handoff_admission {
 
         fn seed(run: &str, id: TurnId, proof: &RunHandoff) -> SessionEvent {
             SessionEvent::SeedProvenance {
+                local_only: false,
                 turn_id: id,
                 source_run_id: Some(run.into()),
                 handoff: Some(proof.clone()),
@@ -1398,6 +1399,7 @@ mod handoff_admission {
             let turn = f.service().admit_turn(&f.key, Some(2)).await.unwrap();
             let turn_id = uuid::Uuid::nil();
             let seed = SessionEvent::SeedProvenance {
+                local_only: false,
                 turn_id,
                 source_run_id: Some("run".into()),
                 handoff: Some(RunHandoff {

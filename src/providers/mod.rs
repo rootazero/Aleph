@@ -81,6 +81,7 @@ pub mod model_behaviors;
 pub mod model_catalog;
 pub mod model_compat;
 pub mod model_override_provider;
+pub mod model_policy;
 pub mod ollama;
 pub mod openai;
 pub mod presets;

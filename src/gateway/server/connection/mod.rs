@@ -166,6 +166,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "behavior_config.update",
     "execution_config.get",
     "execution_config.update",
+    "providers.model_policy.get",
+    "providers.model_policy.update",
     "providers.catalog",
     "providers.list",
     "providers.get",
@@ -1127,7 +1129,7 @@ fn v1_frame_admitted(frame: &serde_json::Value, has_session_store: bool) -> bool
             .and_then(serde_json::Value::as_str)
             == Some("skills");
     }
-    if topic == "stream.agent_trace" {
+    if matches!(topic, "stream.agent_trace" | "stream.model_resolved") {
         return has_session_store
             && matches!(
                 crate::gateway::event_visibility::session_identity_of(
@@ -2928,4 +2930,22 @@ mod response_frame_tests {
         assert!(parse_response_frame("not json").is_none());
         assert!(parse_response_frame("[]").is_none());
     }
+}
+
+#[cfg(test)]
+fn mount_model_policy_fixture(server: &mut crate::gateway::server::GatewayServer) {
+    use crate::gateway::{event_bus::GatewayEventBus, handlers::providers};
+    let config = std::sync::Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+    let events = std::sync::Arc::new(GatewayEventBus::new());
+    server
+        .handlers_mut()
+        .register("providers.model_policy.get", {
+            let config = config.clone();
+            move |request| providers::handle_model_policy_get(request, config.clone())
+        });
+    server
+        .handlers_mut()
+        .register("providers.model_policy.update", move |request| {
+            providers::handle_model_policy_update(request, config.clone(), events.clone())
+        });
 }

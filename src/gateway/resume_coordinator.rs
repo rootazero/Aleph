@@ -629,6 +629,7 @@ pub(crate) fn validate_snapshot_model(
 /// different markers.
 #[derive(Debug, Default)]
 pub(crate) struct ResumePlan {
+    local_only: bool,
     handoff: Option<RunHandoff>,
     /// The project folder to resume in, `None` for the agent's own workspace.
     pub(crate) workspace: Option<std::path::PathBuf>,
@@ -756,7 +757,8 @@ enum ReplayRunContext<'a> {
 /// struct, so `session` keeps depending on nothing in `gateway`. The census
 /// `session::events::tests::the_envelope_carries_exactly_the_published_knob_keys`
 /// asserts the envelope's key set == KNOB ∪ FACT.
-pub const RUN_ENVELOPE_FACT_KEYS: [&str; 6] = [
+pub const RUN_ENVELOPE_FACT_KEYS: [&str; 7] = [
+    "local_only",
     "handoff",
     "memory_partition",
     "allowed_tools",
@@ -825,6 +827,7 @@ pub(crate) fn plan_resume(
         return plan;
     };
 
+    plan.local_only = env.local_only;
     plan.handoff = env.handoff.clone();
     for (key, value) in [
         (
@@ -1248,6 +1251,9 @@ where
     )
     .map_err(|reason| ResumeRefusal::WorkspaceUnverified(reason.into()))?;
 
+    if plan.local_only {
+        metadata.insert("local_only".into(), "true".into());
+    }
     Ok(RunRequest {
         run_id: uuid::Uuid::new_v4().to_string(),
         // Empty input — `FlowInput::Resume` ignores it; the session log
@@ -2876,12 +2882,18 @@ impl ResumeCoordinator {
             report.delegated += 1;
             return;
         }
+        let (local_only, handoff) = match marker {
+            Some(SessionEvent::SeedProvenance {
+                local_only,
+                handoff,
+                ..
+            }) => (*local_only, handoff.clone()),
+            _ => (false, None),
+        };
         let plan = ResumePlan {
+            local_only,
+            handoff,
             telecom_restore: Some(unanswered_seed_provenance(bearing, user_seq).restore()),
-            handoff: match marker {
-                Some(SessionEvent::SeedProvenance { handoff, .. }) => handoff.clone(),
-                _ => None,
-            },
             ..Default::default()
         };
         if self.defer_if_running(session_id, report) {
@@ -4027,6 +4039,7 @@ mod tests {
         exec_tier: Option<&str>,
     ) -> crate::session::events::RunEnvelopeSnapshot {
         crate::session::events::RunEnvelopeSnapshot {
+            local_only: false,
             exec_tier: exec_tier.map(str::to_string),
             session_mode: Some("code".to_string()),
             mode_route_reason: None,
@@ -4910,6 +4923,7 @@ mod tests {
             author_user_id: None,
         };
         let carrier = |turn_id, m| SessionEvent::SeedProvenance {
+            local_only: false,
             handoff: None,
             turn_id,
             source_run_id: None,
