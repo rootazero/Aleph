@@ -157,27 +157,53 @@ def compare(before: Path, after: Path, out: Path) -> int:
                 results[scenario][field] = {'ratio': ratio, 'gap_100x': 100 - ratio if ratio else None}
         delta = {key: b['scope'][key] - a['scope'][key] for key in ('legacy', 'new', 'total')}
         delta['gap_half_lines'] = b['scope']['legacy'] - a['scope']['legacy'] / 2
+        drag_passed = [r['summary']['drag']['passed'] for r in (a, b)]
         report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
-                      'latency': results, 'lines': delta, 'passed': True,
+                      'latency': results, 'lines': delta, 'passed': all(drag_passed), 'drag_passed': drag_passed,
+                      'comparable': True, 'core_options': a['conditions']['core_options'],
                       'workbench_get': [r.get('workbench_get') for r in (a, b)]}
     except (ValueError, KeyError, OSError, TypeError) as exc:
         report = {'passed': False, 'error': str(exc)}
     save(out / 'comparison.json', report)
-    return int(not report['passed'])
+    return int(not report.get('comparable', False))
+
+
+def validate_cold_clients(rows, launches):
+    for group, scenarios in (('drag', ('drag',)), ('sheet', ('edit', 'update', 'burst', 'switch'))):
+        pids = {row['pid'] for row in rows if row['scenario'] in scenarios}
+        if pids:
+            group_launches = [entry for entry in launches if entry.get('group') == group]
+            if len(pids) != 1 or len(group_launches) != 1 or group_launches[0]['pid'] not in pids:
+                raise ValueError('场景组中途更换浏览器或缺少启动记录')
+    clients = [r['pid'] for r in rows if r['scenario'] == 'cold']
+    cold = [entry for entry in launches if entry.get('group', 'cold') == 'cold']
+    if (len(clients) != len(set(clients)) or len(clients) != len(cold)
+            or set(clients) != {entry['pid'] for entry in cold}
+            or any(not entry['paired'] or not entry['ready'] or 204 not in entry['http'] for entry in launches)):
+        raise ValueError('Web 冷开必须有独立进程和真实配对记录')
 
 
 def validated(folder):
     run = read(folder / 'run.json')
-    if not run.get('timing_passed', run['passed']) or run.get('errors') or not run['rows']:
+    if run.get('errors') or not run['rows']:
         raise ValueError('采样未完成')
+    counts = run.get('workbench_get') or {}
+    if counts.get('passed') is not True or type(counts.get('reads')) is not int or counts['reads'] < 0:
+        raise ValueError('缺少有效读取计数')
     conditions = run['conditions']
     if (conditions['load'] != LOAD or conditions['build'] != 'release' or
             not all(conditions.get(k) for k in ('window', 'stage', 'platform', 'device', 'host', 'scope', 'observer', 'connection'))):
         raise ValueError('构建或负载不符')
+    if conditions['host'] == 'windows' and windows_runtime(run['build']) != conditions.get('runtime'):
+        raise ValueError('Windows 运行时与构建记录不符')
+    if core_options(run['core_build'], run['revision']) != conditions['core_options']:
+        raise ValueError('Core 参数与运行记录不符')
     from PIL import Image
     shots = set()
     if Path(run['run']).name != run['run'] or run['run'] in ('', '..'):
         raise ValueError('无效运行号')
+    if conditions['host'] == 'web':
+        validate_cold_clients(run['rows'], [read(f) for f in (folder / run['run']).glob('launch-*.json')])
     for row in run['rows']:
         if (row['run'], row['revision'], row['device']) != (run['run'], run['revision'], conditions['device']):
             raise ValueError('样本身份不一致')
@@ -192,7 +218,7 @@ def validated(folder):
                 raise ValueError('截图与元素位置不符')
             im.verify()
     run['summary'] = summaries(run)
-    if not all(s['passed'] for s in run['summary'].values()):
+    if any(s['wrong'] or s['missing'] or s['p95_ms'] is None for s in run['summary'].values()):
         raise ValueError('样本错误或缺失')
     return run
 
@@ -244,9 +270,14 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
         for name, stats in run['summary'].items():
             stats['measurement'] = ('first_correct_frame' if name in ('cold', 'warm') else
                                     'event_to_data' if name in ('update', 'burst') else 'direct_feedback')
+        run['complete'] = (not run['errors'] and bool(run['summary']) and
+                           all(not stat['wrong'] and not stat['missing'] for stat in run['summary'].values()) and
+                           run.get('workbench_get', {}).get('passed', False))
         run['timing_passed'] = not run['errors'] and bool(run['summary']) and all(s['passed'] for s in run['summary'].values())
         run['passed'] = run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
         save(out / 'run.json', run)
+        if (out / run['run']).is_dir():
+            save(out / run['run'] / 'run.json', run)
     print(json.dumps({'passed': run['passed'], 'errors': run['errors'], 'summary': run['summary'],
                           'workbench_get': run.get('workbench_get')}))
     return int(not run['passed'])
@@ -283,6 +314,14 @@ async def recognize(image):
     if not engine:
         raise RuntimeError('Windows OCR 不可用')
     return ''.join((await engine.recognize_async(bitmap)).text.split())
+
+
+def last_input():
+    import ctypes
+    info = (ctypes.c_uint32 * 2)(8, 0)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        raise ctypes.WinError()
+    return info[1]
 
 
 class Panel:
@@ -339,13 +378,31 @@ class Panel:
     def screen(self):
         from PIL import ImageGrab
         self.check()
-        image = ImageGrab.grab(window=self.hwnd)
+        x, y = self.origin
+        width, height = self.size
+        for point in ((x, y), (x + width - 1, y), (x, y + height - 1),
+                      (x + width - 1, y + height - 1), (x + width // 2, y + height // 2)):
+            if self.gui.GetAncestor(self.gui.WindowFromPoint(point), 2) != self.hwnd:
+                raise RuntimeError('隔离窗口被遮挡')
+        image = ImageGrab.grab((x, y, x + width, y + height), all_screens=True)
         self.check()
         if image.size != self.size or all(lo == hi for lo, hi in image.getextrema()):
             raise RuntimeError(f'窗口截图不可用 {image.size} 预期 {self.size}')
         return image
 
     def tree(self):
+        from _ctypes import COMError
+        for _ in range(8):
+            try:
+                return self.snapshot()
+            except COMError as exc:
+                if exc.hresult != -2147220991:
+                    raise
+                self.check()
+                time.sleep(.15)
+        return self.snapshot()
+
+    def snapshot(self):
         self.check()
         rows = []
         for node in self.window.descendants():
@@ -371,18 +428,42 @@ class Panel:
                 raise RuntimeError(f'未找到可见控件 {names}')
             time.sleep(.05)
 
-    def mouse(self, message, x, y, pressed=False):
+    def hit(self, x, y):
         self.check()
-        if not (0 <= x < self.size[0] and 0 <= y < self.size[1]):
-            raise RuntimeError('输入坐标越界')
-        self.gui.PostMessage(self.hwnd, message, int(pressed), (y << 16) | x)
+        point = self.origin[0] + x, self.origin[1] + y
+        if (not (0 <= x < self.size[0] and 0 <= y < self.size[1]) or
+                self.gui.GetAncestor(self.gui.WindowFromPoint(point), 2) != self.hwnd or
+                last_input() != self.input_stamp or self.gui.GetCursorPos() != self.pointer):
+            raise RuntimeError('窗口被遮挡或有外部输入，停止操作')
+        return point
+
+    def mouse(self, message, x, y, pressed=False):
+        import win32api
+        point = self.hit(x, y)
+        if message == 0x200:
+            win32api.SetCursorPos(point)
+            self.pointer = point
+        elif self.gui.GetCursorPos() != point:
+            raise RuntimeError('指针位置变化')
+        elif message == 0x201:
+            if win32api.GetAsyncKeyState(1) < 0:
+                raise RuntimeError('鼠标按键被占用')
+            self.down = True
+            win32api.mouse_event(2, 0, 0)
+        elif message == 0x202:
+            win32api.mouse_event(4, 0, 0)
+            self.down = False
+        self.input_stamp = last_input()
+        self.hit(x, y)
 
     def click(self, rect):
         x, y, w, h = rect
         x, y = x + w // 2, y + h // 2
-        start = now()
         self.mouse(0x200, x, y)
+        time.sleep(.16)
+        start = now()
         self.mouse(0x201, x, y, True)
+        time.sleep(.04)
         self.mouse(0x202, x, y)
         return start
 
@@ -393,6 +474,9 @@ class Panel:
                    pid=self.pid, scenario=scenario, seq=seq, start_ms=start, visible_ms=end,
                    bounds=rect, shot=str(path.relative_to(self.folder.parent)), sha256=digest(path),
                    correct=True, **fields)
+        if scenario == 'prepare':
+            self.run.setdefault('preparation', []).append(row)
+            return
         self.run['rows'].append(row)
         with (self.folder / 'samples.jsonl').open('a', encoding='utf-8') as log:
             print(json.dumps(row, ensure_ascii=False), file=log)
@@ -405,6 +489,9 @@ class Panel:
             image = self.screen()
             stamp = now()
             crop = image.crop((x, y, x + w, y + h))
+            if isinstance(self, WebPanel):
+                scale = 4 if expected.isdigit() else 2
+                crop = crop.resize((scale * w, scale * h))
             with ThreadPoolExecutor(max_workers=1) as pool:
                 text = pool.submit(asyncio.run, recognize(crop)).result()
             if matches_text(expected, text):
@@ -412,15 +499,33 @@ class Panel:
                 return
             if now() > deadline:
                 image.save(self.folder / f'{scenario}-failed.png')
+                save(self.folder / f"{scenario}-failed.json", {"bounds": rect, "text": text})
                 raise RuntimeError(f'{scenario} 未显示 {expected}，识别为 {text}')
+            if scenario in ("cold", "warm", "prepare"):
+                x, y, w, h = self.locate("panel-workspace-pane", "会话文件", "Conversation files")
+                h = min(h, 145)
+                self.title = rect = [x, y, w, h]
+            if scenario == 'switch':
+                rect = self.locate(expected)
+                x, y, w, h = rect
             time.sleep(.01)
 
     def expand(self, scenario, seq):
-        if scenario == 'cold':
+        if scenario in ('cold', 'prepare'):
             self.click(self.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本'))
+            self.locate('固定工作空间内容')
         opener = self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
         start = self.click(opener)
+        if scenario == 'cold':
+            save(self.folder / f'cold-{seq}-input.json', {'start_ms': start, 'bounds': opener,
+                 'pid': self.pid, 'run': self.run['run'], 'revision': self.run['revision']})
         if not hasattr(self, 'title'):
+            self.locate('关闭会话文件', 'Close conversation files', '关闭画布库', 'Close Canvas library')
+            if any(row['name'] in ('关闭画布库', 'Close Canvas library') for row in self.tree()):
+                if isinstance(self, WebPanel):
+                    self.page.get_by_label('Files', exact=True).first.click()
+                else:
+                    self.click(self.locate('文件', 'Files'))
             self.locate('关闭会话文件', 'Close conversation files')
             x, y, w, h = self.locate('panel-workspace-pane', '会话文件', 'Conversation files')
             self.title = [x, y, w, min(h, 145)]
@@ -429,8 +534,12 @@ class Panel:
     def collapse(self):
         self.click(self.locate('关闭会话文件', 'Close conversation files'))
         self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
-        if any(r['id'] == 'panel-workspace-pane' for r in self.tree()):
-            raise RuntimeError('收起后仍有工作区')
+        deadline = now() + 3000
+        while any(r['id'] == 'panel-workspace-pane' for r in self.tree()):
+            if now() > deadline:
+                self.screen().save(self.folder / 'collapse-failed.png')
+                raise RuntimeError('收起后仍有工作区')
+            time.sleep(.03)
 
     def drags(self):
         x, y, width, height = self.locate('调整工作区宽度', 'Resize workspace')
@@ -481,13 +590,16 @@ class Panel:
                     [left + target - source, top, 220, h], hit[0], position=target, **event)
 
     def enter_value(self):
-        for char in '8888':
-            self.check()
+        for char in '3201':
+            self.hit(*self.gui.ScreenToClient(self.hwnd, self.pointer))
             self.gui.PostMessage(self.hwnd, 0x102, ord(char), 0)
-        self.check()
+        self.hit(*self.gui.ScreenToClient(self.hwnd, self.pointer))
         self.gui.PostMessage(self.hwnd, 0x100, 13, 0)
-        self.check()
-        self.gui.PostMessage(self.hwnd, 0x101, 13, 0)
+        try:
+            self.check()
+        finally:
+            if self.child.poll() is None and self.process.GetWindowThreadProcessId(self.hwnd)[1] == self.child.pid:
+                self.gui.PostMessage(self.hwnd, 0x101, 13, 0)
 
     def sheet(self, rpc, key, instance):
         from workbench_dual import sheet_edit
@@ -497,7 +609,8 @@ class Panel:
         self.click(cell)
         start = now()
         self.enter_value()
-        self.visible('edit', 1, start, cell, '8888')
+        cell = self.locate("A 1")
+        self.visible('edit', 1, start, cell, '3201')
 
         def verify(revision, text):
             current = rpc('workbench.get', {'key': key, 'presentation': 'editor'})
@@ -509,7 +622,7 @@ class Panel:
 
         revision = 2
         time.sleep(.5)
-        verify(revision, '8888')
+        verify(revision, '3201')
         for scenario, count, batch in [('update', LOAD['update'], 1), ('burst', 1, 100)]:
             if isinstance(self, WebPanel):
                 self.traffic.peak = len(self.traffic.pending)
@@ -519,7 +632,7 @@ class Panel:
                 offset = len(self.events)
                 for _ in range(batch):
                     self.check()
-                    text = str(3200 + revision)
+                    text = str(3201 + (revision - 1) % 3)
                     receipt = rpc('workbench.apply', {'edit': sheet_edit(key, revision, text), 'session_instance': instance})
                     revision += 1
                     if receipt['revision'] != str(revision):
@@ -537,7 +650,9 @@ class Panel:
                         self.page.wait_for_timeout(5)
                     else:
                         rpc('workbench.list', {'session': key['session']})
-                self.visible(scenario, seq, matches[0], cell, text, batch=batch, resource=key,
+                revision_bounds = self.locate(f'Saved v{revision}', f'已保存 v{revision}')
+                cell = self.locate('A 1')
+                self.visible(scenario, seq, matches[0], cell, text, batch=batch, resource=key, revision_bounds=revision_bounds,
                              resource_revision=revision, input_ms=start, events=len(self.events) - offset)
                 verify(revision, text)
             self.run[scenario + '_end'] = self.resources()
@@ -587,6 +702,19 @@ def profile_for_windows(root, port, web):
     return env
 
 
+CORE_OPTIONS = ['build', '--locked', '--jobs', '1', '--release', '--config',
+                'profile.release.package.alephcore.opt-level=0', '--config',
+                'profile.release.package.alephcore.codegen-units=512', '-p', 'alephcore', '--bin', 'aleph-server']
+
+
+def core_options(record, revision):
+    command = record.get('command')
+    if (record.get('revision') != revision or record.get('exit') != 0 or not command
+            or Path(command[0]).name.lower() not in ('cargo', 'cargo.exe') or command[1:] != CORE_OPTIONS):
+        raise ValueError('Core 构建配置、修订或退出状态不匹配')
+    return command[1:]
+
+
 def release_server(folder, commit):
     server = folder / 'source/target/release/aleph-server.exe'
     manifest = folder / 'build.json'
@@ -596,15 +724,29 @@ def release_server(folder, commit):
     return server, identity
 
 
+def windows_runtime(identity):
+    if 'runtime' not in identity:
+        return None
+    runtime = identity['runtime']
+    if (not isinstance(runtime, dict) or runtime.get('variant') != 'nsh-0.11.0-rdp'
+            or not all(isinstance(runtime.get(k), str) and re.fullmatch('[0-9a-f]{64}', runtime[k])
+                       for k in ('original_sha256', 'presence_sha256'))
+            or runtime['original_sha256'] == runtime['presence_sha256']):
+        raise ValueError('Windows 运行时配置或依赖摘要无效')
+    return runtime
+
+
 def release(source, out, commit, fresh):
     server, host = [source / 'target/release' / f'{name}.exe' for name in ('aleph-server', 'aleph-nsh-shell')]
     marker = out / 'build.json'
     if fresh:
         with (out / 'build.log').open('wb') as log:
             for command in (['just', 'panel-tsx-bundle'],
-                            ['cargo', 'build', '--locked', '--release', '-p', 'alephcore', '--bin', 'aleph-server'],
+                            ['cargo', *CORE_OPTIONS],
                             ['cargo', 'build', '--locked', '--release', '-p', 'aleph-nsh-shell', '--features', 'packaged-tsx-panel']):
                 sp.run(command, cwd=source, check=True, stdout=log, stderr=sp.STDOUT)
+                if command[1:] == CORE_OPTIONS:
+                    save(out / 'core-build.json', {'revision': commit, 'exit': 0, 'command': command})
         save(marker, {'revision': commit, 'server_sha256': digest(server), 'host_sha256': digest(host)})
     identity = read(marker)
     if (identity['revision'] != commit or digest(server) != identity['server_sha256']
@@ -654,6 +796,15 @@ class WebTraffic:
                     'sent_bytes': self.sent_bytes, 'received_bytes': self.received_bytes}
 
 
+def web_reads(start, end):
+    if (start['reads'] <= 0 or start['pending'] or end['pending'] or end['reads'] < start['reads']
+            or end['received_bytes'] <= start['received_bytes'] or end['sent_bytes'] < start['sent_bytes']):
+        raise ValueError('Web 读取未校准、未结束或传输量无效')
+    return {'passed': True, 'reads': end['reads'] - start['reads'], 'peak': end['peak'],
+            'sent_bytes': end['sent_bytes'] - start['sent_bytes'],
+            'received_bytes': end['received_bytes'] - start['received_bytes']}
+
+
 class WebPanel(Panel):
     title_text = 'Conversationfiles'
 
@@ -661,6 +812,7 @@ class WebPanel(Panel):
         self.gateway, self.browser, self.page, self.folder, self.run = gateway, browser, page, folder, run
         self.traffic = WebTraffic()
         self.page.on('websocket', self.listen)
+        self.capture_session = page.context.new_cdp_session(page)
         self.session = browser.new_browser_cdp_session()
         self.pid = next(p['id'] for p in self.session.send('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'browser')
 
@@ -675,11 +827,14 @@ class WebPanel(Panel):
             raise RuntimeError('Web 客户端或本机服务器退出')
 
     def screen(self):
+        from base64 import b64decode
         from io import BytesIO
 
         from PIL import Image
         self.check()
-        return Image.open(BytesIO(self.page.screenshot())).convert('RGB')
+        # Capture the full surface losslessly without waiting for Playwright's font/layout checks.
+        result = self.capture_session.send('Page.captureScreenshot', {'format': 'png', 'optimizeForSpeed': True})
+        return Image.open(BytesIO(b64decode(result['data']))).convert('RGB')
 
     def tree(self):
         return self.page.evaluate("""() => Array.from(document.querySelectorAll('[aria-label],[data-testid]'))
@@ -687,7 +842,7 @@ class WebPanel(Panel):
             .map(n => ({name:n.getAttribute('aria-label'), id:n.getAttribute('data-testid')}))""")
 
     def locate(self, *names, timeout=12):
-        if names[0].startswith('打开聊天'):
+        if names[0].startswith('打开聊天') and not self.page.get_by_role('button', name=names[1], exact=True).count():
             self.open_sessions()
         deadline = now() + 1000 * timeout
         while True:
@@ -710,7 +865,7 @@ class WebPanel(Panel):
             self.page.wait_for_timeout(50)
 
     def open_sessions(self):
-        row = self.page.get_by_role('button', name='Open Sessions', exact=True).first
+        row = self.page.get_by_role('button', name='Open sessions', exact=True).first
         if row.is_visible():
             row.click()
             return
@@ -727,7 +882,7 @@ class WebPanel(Panel):
         return start
 
     def enter_value(self):
-        self.page.keyboard.type('8888')
+        self.page.keyboard.type('3201')
         self.page.keyboard.press('Enter')
 
     def drags(self):
@@ -744,10 +899,14 @@ class WebPanel(Panel):
             self.page.mouse.down()
             self.page.mouse.move(source + dx, middle)
             self.page.mouse.up()
+            release = time.monotonic_ns()
+            captures = []
             frames = []
-            while now() < start / 1e6 + 1200:
+            while not frames or now() < start / 1e6 + 1200:
+                capture = time.monotonic_ns()
                 image = self.screen()
                 stamp = time.monotonic_ns()
+                captures.append([capture, stamp])
                 pos = -1
                 for delta in (0, dx):
                     region = image.crop((left + delta, top, left + delta + 160, top + height))
@@ -757,10 +916,13 @@ class WebPanel(Panel):
                 frames.append([stamp, pos])
                 if pos == source + dx:
                     self.record('drag', seq, start / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
-                                position=pos, source=source, target=source + dx, frames=frames)
+                                position=pos, source=source, target=source + dx, frames=frames,
+                                release_ns=release, captures_ns=captures)
                     break
             else:
-                save(self.folder / 'drag-failed.json', frames)
+                save(self.folder / 'drag-failed.json', {'start': start, 'release': release, 'frames': frames,
+                                                         'seq': seq, 'source': source, 'target': source + dx})
+                image.save(self.folder / 'drag-failed.png')
                 raise RuntimeError('Web 拖拽未到目标位置')
 
     def resources(self):
@@ -773,7 +935,7 @@ class WebPanel(Panel):
 
 
 @contextmanager
-def web_client(gateway, server, root, env, port, folder, run):
+def web_client(gateway, server, root, env, port, folder, run, group):
     from nsh_s2_shell.run import pairing_ticket
     from playwright.sync_api import Error, sync_playwright
     certificate = root / 'profile/data/tls/cert.pem'
@@ -785,23 +947,46 @@ def web_client(gateway, server, root, env, port, folder, run):
     chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
     with sync_playwright() as driver:
         try:
-            browser = driver.chromium.launch(executable_path=chrome, args=['--ignore-certificate-errors-spki-list=' + spki])
             viewport = {'width': 1320, 'height': 844}
+            context = driver.chromium.launch_persistent_context(
+                user_data_dir=root / ('chrome-' + uuid.uuid4().hex), executable_path=chrome, locale='en-US', viewport=viewport,
+                service_workers='block', args=['--ignore-certificate-errors-spki-list=' + spki])
+            browser = context.browser
             run['conditions'].update(window=viewport, browser=browser.version)
-            page = browser.new_page(locale='en-US', viewport=viewport, service_workers='block')
+            page = context.pages[0]
             page.set_default_timeout(30000)
             panel = WebPanel(gateway, browser, page, folder, run)
+            progress = {'pid': panel.pid, 'group': group, 'paired': False, 'http': []}
+            diag = folder / f'launch-{panel.pid}.json'
+            def response(reply):
+                if reply.status >= 400 or reply.url.endswith('/v1/session'):
+                    progress['http'].append(reply.status)
+            page.on('response', response)
             page.goto(f'https://127.0.0.1:{port}/v1/panel/')
-            page.get_by_placeholder('Pairing ticket or device token').fill(pairing_ticket(server, root, env))
-            page.get_by_text('Pair with ticket', exact=True).click()
-            page.get_by_text('Gateway: healthy', exact=True).or_(
-                page.get_by_role('textbox', name='Message', exact=True)).first.wait_for(timeout=30000)
+            ticket = page.get_by_placeholder('Pairing ticket or device token')
+            ready = page.get_by_text('Gateway: healthy', exact=True).or_(
+                page.get_by_role('textbox', name='Message', exact=True)).or_(
+                page.get_by_role('button', name='Open chat 工作空间样本', exact=True))
+            ready.or_(ticket).first.wait_for()
+            if ticket.is_visible():
+                progress['paired'] = True
+                ticket.fill(pairing_ticket(server, root, env))
+                page.get_by_text('Pair with ticket', exact=True).click()
+            ready.first.wait_for()
+            progress['ready'] = True
+            if not progress['paired'] or 204 not in progress['http']:
+                raise RuntimeError('Web 缺少本轮配对确认')
+            save(diag, progress)
             yield panel
         except Error as exc:
+            if 'progress' in locals() and not page.is_closed():
+                progress['controls'] = [n['name'] for n in panel.tree() if n['name']][:25]
+                save(diag, progress)
+                page.screenshot(path=str(diag.with_suffix('.png')), mask=[page.locator('input,textarea')])
             raise RuntimeError(f'Chrome {exc.__class__.__name__} {str(exc).splitlines()[0]}') from None
         finally:
-            if 'browser' in locals():
-                browser.close()
+            if 'context' in locals():
+                context.close()
 
 
 @contextmanager
@@ -813,7 +998,18 @@ def native_client(gateway, host, identity, root, env, pipe, log, folder, run):
     child = sp.Popen([host], cwd=root, env=env | {'ALEPH_SHELL_PANEL_IPC': pipe}, stdout=log, stderr=sp.STDOUT)
     try:
         check_windows_image(ctypes.WinDLL('kernel32', use_last_error=True), child, identity['host_sha256'])
-        yield Panel(gateway, child, folder, run)
+        import win32api
+        panel = Panel(gateway, child, folder, run)
+        original = panel.pointer = panel.gui.GetCursorPos()
+        panel.down = False
+        panel.input_stamp = last_input()
+        try:
+            yield panel
+        finally:
+            if panel.down:
+                win32api.mouse_event(4, 0, 0)
+            if panel.gui.GetCursorPos() == panel.pointer:
+                win32api.SetCursorPos(original)
     finally:
         stop(child)
 
@@ -848,7 +1044,7 @@ def count_native(panel, rpc, key, instance, log):
     panel.click(panel.locate('打开会话文件', '展开工作区'))
     panel.click(panel.locate('表格', 'Sheets'))
     panel.click(panel.locate(key['id']))
-    rect = panel.locate('A 1')
+    panel.locate('A 1')
     time.sleep(.4)
     offset = log.stat().st_size
     rpc('workbench.list', {'session': key['session']})
@@ -857,11 +1053,12 @@ def count_native(panel, rpc, key, instance, log):
     native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 0, 1)
     for revision in range(1, 101):
         panel.check()
-        text = str(3200 + revision)
+        text = str(3201 + (revision - 1) % 3)
         result = rpc('workbench.apply', {'edit': sheet_edit(key, revision, text), 'session_instance': instance})
         if result['revision'] != str(revision + 1):
             raise RuntimeError('计数轮修订不符')
-    panel.visible('check', 1, now(), rect, text)
+    panel.locate('已保存 v101', 'Saved v101')
+    panel.visible('check', 1, now(), panel.locate('A 1'), text)
     document = rpc('workbench.get', {'key': key})
     if document['revision'] != '101' or document['body']['cells']['r']['c'] != text:
         raise RuntimeError('计数轮最终数据不符')
@@ -886,13 +1083,18 @@ def windows(source, out, run, fresh):
         if not (web / 'index.html').is_file():
             raise ValueError('Web 打包产物缺失')
         run['web_package'] = {str(file.relative_to(web)): digest(file) for file in web.rglob('*') if file.is_file()}
-        run['conditions'].update(connection='https-loopback-paired')
+        run['conditions'].update(connection='https-loopback-paired', cold_interval_s=22, groups=['cold+warm', 'drag', 'sheet'])
     else:
         server, host, identity = release(source, out, run['revision'], fresh)
+        runtime = windows_runtime(identity)
+        if runtime is not None:
+            run['conditions']['runtime'] = runtime
         ctypes.windll.user32.SetProcessDPIAware()
         import pywinauto
         run['conditions'].update(connection='desktop-ipc-only', automation=pywinauto.__version__,
                                  screen=[ctypes.windll.user32.GetSystemMetrics(i) for i in (0, 1)])
+    run['core_build'] = read((sibling if web else out) / 'core-build.json')
+    run['conditions']['core_options'] = core_options(run['core_build'], run['revision'])
     run['build'] = identity
     folder = out / run['run']
     folder.mkdir()
@@ -937,15 +1139,34 @@ def session(server, host, identity, web, folder, run, counting=False):
                 body = {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}
                 rpc('workbench.create', {'document': {'key': key, 'revision': '0', 'body': body},
                                              'request_id': str(uuid.uuid4()), 'session_instance': instance})
-                for seq in range(1, LOAD['cold'] + 1):
+                launch = None
+                groups = ['cold'] * LOAD['cold'] + (['drag', 'sheet'] if web else [])
+                for seq, group in enumerate(groups, 1):
+                    # Pairing and WebSocket upgrades share the ten-per-minute auth window.
+                    if web and launch is not None:
+                        interval = run['conditions']['cold_interval_s']
+                        time.sleep(max(0, interval - (now() - launch) / 1000))
                     launch = now()
-                    client = (web_client(gateway, server, root, env, port, folder, run) if web else
+                    client = (web_client(gateway, server, root, env, port, folder, run, group) if web else
                               native_client(gateway, host, identity, root, env, pipe, log, folder, run))
                     with client as panel:
                         if counting:
                             run['workbench_get'] = count_native(panel, rpc, key, instance, native_log(root / 'profile'))
                             break
                         panel.events = panel.traffic.events if web else events
+                        if group != 'cold':
+                            panel.expand('prepare', seq)
+                            if now() - launch > 30000:
+                                raise RuntimeError('准备过久，未开始连续操作')
+                            run[group + '_opened'] = panel.resources()
+                            if group == 'drag':
+                                panel.drags()
+                            else:
+                                panel.sheet(rpc, key, instance)
+                                start, end = [run[k]['websocket'] for k in ('burst_start', 'burst_end')]
+                                run['workbench_get'] = web_reads(start, end)
+                            run[group + '_finished'] = panel.resources()
+                            continue
                         panel.expand('cold', seq)
                         save(folder / 'progress.json', {'cold': seq, 'pid': panel.pid})
                         run['rows'][-1]['launch_ms'] = launch
@@ -963,27 +1184,20 @@ def session(server, host, identity, web, folder, run, counting=False):
                             time.sleep(1)
                         panel.check()
                         run['hidden_end'] = panel.resources()
-                        panel.click(panel.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace'))
-                        panel.locate('关闭会话文件', 'Close conversation files')
-                        time.sleep(.3)
-                        for action in (panel.drags, lambda: panel.sheet(rpc, key, instance)):
-                            panel.check()
-                            try:
-                                action()
-                            except RuntimeError as exc:
-                                panel.check()
-                                run['errors'].append(str(exc))
+                        if not web:
+                            panel.click(panel.locate('打开会话文件', '展开工作区'))
+                            panel.locate('关闭会话文件')
+                            time.sleep(.3)
+                            panel.drags()
+                            panel.sheet(rpc, key, instance)
                         run['finished'] = panel.resources()
-                        if web and 'burst_end' in run:
-                            start, end = [run[k]['websocket'] for k in ('burst_start', 'burst_end')]
-                            run['workbench_get'] = {'passed': True, 'reads': end['reads'] - start['reads'],
-                                                        'peak': end['peak'], 'sent_bytes': end['sent_bytes'] - start['sent_bytes'],
-                                                        'received_bytes': end['received_bytes'] - start['received_bytes']}
         finally:
             try:
                 gateway.communicate(input=b'\n', timeout=90)
             finally:
                 s2.stop(gateway)
+        if web:
+            validate_cold_clients(run['rows'], [read(f) for f in folder.glob('launch-*.json')])
         if counting:
             raw = native_log(root / 'profile').read_text(encoding='utf-8', errors='replace')
             (folder / 'metrics.log').write_text('\n'.join(line for line in raw.splitlines()

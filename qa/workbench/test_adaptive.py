@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -85,7 +86,7 @@ class AdaptiveTests(unittest.TestCase):
         self.assertFalse(summarize_run([], 0)['passed'])
 
     def test_reject_duplicate_shot_and_mixed_devices_in_complete_comparison(self):
-        from adaptive import LOAD, digest, save
+        from adaptive import CORE_OPTIONS, LOAD, digest, save
         from PIL import Image
         with temporary() as tmp:
             root = Path(tmp)
@@ -108,11 +109,43 @@ class AdaptiveTests(unittest.TestCase):
                         rows.append(row)
                 run = {'conditions': conditions, 'revision': folder.name, 'run': folder.name, 'rows': rows, 'passed': True,
                            'scope': {'legacy': 100 - index * 40, 'new': index * 5, 'total': 100 - index * 35}}
+                run['workbench_get'] = {'passed': True, 'reads': 4}
+                run['build'] = {}
+                conditions['core_options'] = CORE_OPTIONS.copy()
+                run['core_build'] = {'revision': folder.name, 'exit': 0, 'command': ['cargo', *CORE_OPTIONS]}
                 save(folder / 'run.json', run)
             self.assertEqual(compare(before, after, out), 0)
             receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
             self.assertEqual(receipt['latency']['warm']['p95_ms'], {'ratio': 2, 'gap_100x': 98})
             self.assertEqual(receipt['lines'], {'legacy': -40, 'new': 5, 'total': -35, 'gap_half_lines': 10})
+            runtime = {'variant': 'nsh-0.11.0-rdp', 'original_sha256': 'a'*64, 'presence_sha256': 'b'*64}
+            run['build']['runtime'] = runtime
+            save(after / 'run.json', run)
+            self.assertNotEqual(compare(before, after, out), 0)
+            run['conditions']['runtime'] = runtime
+            save(after / 'run.json', run)
+            self.assertNotEqual(compare(before, after, out), 0)
+            del run['build']['runtime'], run['conditions']['runtime']
+            run.update(passed=False, timing_passed=True)
+            for counts in (None, {'passed': False}, {'passed': True, 'reads': None}):
+                run['workbench_get'] = counts
+                save(after / 'run.json', run)
+                self.assertNotEqual(compare(before, after, out), 0)
+            run['workbench_get'] = {'passed': True, 'reads': 4}
+            run['timing_passed'] = False
+            for row in rows:
+                if row['scenario'] == 'drag':
+                    row.update(visible_ms=210, frames=[[210000000, 30]])
+            save(after / 'run.json', run)
+            self.assertEqual(compare(before, after, out), 0)
+            receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
+            self.assertEqual(receipt['latency']['drag']['p95_ms']['ratio'], .2)
+            self.assertEqual(receipt['drag_passed'], [True, False])
+            self.assertFalse(receipt['passed'])
+            run['core_build']['command'][7] = 'profile.release.package.alephcore.opt-level=3'
+            save(after / 'run.json', run)
+            self.assertNotEqual(compare(before, after, out), 0)
+            run['core_build']['command'] = ['cargo', *CORE_OPTIONS]
             run['conditions']['device'] = 'B'
             save(after / 'run.json', run)
             self.assertNotEqual(compare(before, after, out), 0)
@@ -192,3 +225,113 @@ class AdaptiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release_server(folder, 'wrong')
             self.assertEqual(release_server(folder, 'correct')[0], server)
+
+    def test_core_build_requires_successful_matching_release_and_exact_options(self):
+        from adaptive import core_options
+        cmd = ['cargo.exe', 'build', '--locked', '--jobs', '1', '--release', '--config',
+               'profile.release.package.alephcore.opt-level=0', '--config',
+               'profile.release.package.alephcore.codegen-units=512', '-p', 'alephcore', '--bin', 'aleph-server']
+        record = {'revision': 'old', 'exit': 0, 'command': cmd}
+        self.assertEqual(core_options(record, 'old'), cmd[1:])
+        for change in [{'revision': 'new'}, {'exit': 1}, {'command': cmd[:6] + cmd[10:]},
+                       {'command': cmd + ['--features', 'test']}, {'command': cmd[:9] + ['extra'] + cmd[10:]}]:
+            with self.assertRaises(ValueError):
+                core_options(record | change, 'old')
+
+    def test_web_sessions_then_canvas_switches_to_files_and_waits_for_closing_animation(self):
+        import os
+        import sys
+        from unittest.mock import Mock
+
+        from adaptive import WebPanel
+        chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
+        if sys.platform != 'win32' or not Path(chrome).is_file():
+            self.skipTest('requires Windows Chrome and OCR')
+        try:
+            from playwright.sync_api import sync_playwright
+            from winrt.windows.media.ocr import OcrEngine
+        except ImportError:
+            self.skipTest('requires Playwright and Windows OCR')
+        if not OcrEngine.try_create_from_user_profile_languages():
+            self.skipTest('no installed Windows OCR language')
+        with temporary() as tmp, sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=chrome)
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(3000)
+                page.set_content('''<style>body{font:14px Arial}section{width:400px;height:200px;padding:12px}</style>
+                    <button aria-label="Open sessions" onclick="chat.hidden=false">Sessions</button>
+                    <button id="chat" hidden aria-label="Open chat 工作空间样本" onclick="openButton.hidden=false">Sample</button>
+                    <span>固定工作空间内容</span><button id="openButton" hidden aria-label="Open workspace" onclick="pane.hidden=false">Open</button>
+                    <section hidden id="pane" data-testid="panel-workspace-pane">
+                    <div id="title">Canvas library</div><br>
+                    <button aria-label="Files" onclick="document.getElementById('title').textContent='Conversation files';
+                      closer.setAttribute('aria-label','Close conversation files')">Files</button>
+                    <button id="closer" aria-label="Close Canvas library" onclick="setTimeout(()=>pane.hidden=true,250)">Close</button>
+                    </section>''')
+                gateway = Mock()
+                gateway.poll.return_value = None
+                run = {'run': 'probe', 'revision': 'sample', 'conditions': {'device': 'test'}, 'rows': []}
+                panel = WebPanel(gateway, browser, page, Path(tmp), run)
+                panel.expand('cold', 1)
+                panel.collapse()
+                self.assertFalse(page.locator('#pane').is_visible())
+                self.assertIn('Conversationfiles', run['rows'][0]['observed'])
+            finally:
+                browser.close()
+
+    def test_web_burst_count_needs_a_calibrated_idle_observer(self):
+        from adaptive import web_reads
+        start = {'reads': 3, 'pending': 0, 'sent_bytes': 200, 'received_bytes': 500}
+        end = {'reads': 103, 'pending': 0, 'peak': 2, 'sent_bytes': 700, 'received_bytes': 3000}
+        self.assertEqual(web_reads(start, end)['reads'], 100)
+        self.assertEqual(web_reads(start, end | {'reads': 3})['reads'], 0)
+        for first, last in [(start | {'reads': 0}, end), (start, end | {'pending': 1}),
+                            (start, end | {'reads': 1}), (start, end | {'received_bytes': 500})]:
+            with self.assertRaises(ValueError):
+                web_reads(first, last)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows UIA')
+    def test_windows_stale_rectangle_retries_only_snapshot_and_stops_on_focus_loss(self):
+        from _ctypes import COMError
+        from unittest.mock import Mock
+
+        from adaptive import Panel
+        panel = Panel.__new__(Panel)
+        panel.window = Mock()
+        panel.check = Mock()
+        panel.click = Mock()
+        node = Mock()
+        stale = COMError(-2147220991, 'stale rectangle', (None, None, None, 0, None))
+        node.rectangle.side_effect = stale
+        panel.window.descendants.side_effect = [[node], []]
+        self.assertEqual(panel.tree(), [])
+        panel.click.assert_not_called()
+        panel.window.descendants.side_effect = [[node], []]
+        panel.check.side_effect = [None, RuntimeError('focus lost')]
+        with self.assertRaisesRegex(RuntimeError, 'focus lost'):
+            panel.tree()
+        panel.click.assert_not_called()
+        panel.check.side_effect = None
+        panel.window.descendants.side_effect = COMError(-1, 'other', (None, None, None, 0, None))
+        with self.assertRaises(COMError):
+            panel.tree()
+
+    def test_web_cold_clients_use_distinct_pid_and_fresh_pairing(self):
+        from adaptive import validate_cold_clients
+        rows = [{'scenario': 'cold', 'pid': 10}, {'scenario': 'cold', 'pid': 20}, {'scenario': 'warm', 'pid': 20}]
+        launches = [{'pid': pid, 'ready': True, 'paired': True, 'http': [204]} for pid in (10, 20)]
+        validate_cold_clients(rows, launches)
+        for issue in ({'pid': 10}, {'paired': False}, {'http': [429]}, {'ready': False}):
+            with self.assertRaises(ValueError):
+                validate_cold_clients(rows, [launches[0], launches[1] | issue])
+
+    def test_windows_runtime_manifest_missing_is_stock_but_explicit_values_must_be_complete(self):
+        from adaptive import windows_runtime
+        self.assertIsNone(windows_runtime({}))
+        valid = {'variant': 'nsh-0.11.0-rdp', 'original_sha256': 'a'*64, 'presence_sha256': 'b'*64}
+        self.assertEqual(windows_runtime({'runtime': valid}), valid)
+        for value in [None, {}, 'stock', valid | {'variant': 'test'}, valid | {'presence_sha256': '0'},
+                      valid | {'original_sha256': 'a'*63}, valid | {'presence_sha256': 'a'*64}]:
+            with self.assertRaises(ValueError):
+                windows_runtime({'runtime': value})
