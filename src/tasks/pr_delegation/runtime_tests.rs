@@ -108,7 +108,7 @@ impl Rig {
 
     fn build(&self, settings: Settings) -> Runtime {
         Runtime::new(
-            Exclusive::acquire(&self.f.store).unwrap(),
+            Arc::new(Exclusive::acquire(&self.f.store).unwrap()),
             [self.authority.clone()],
             self.observer.clone(),
             settings,

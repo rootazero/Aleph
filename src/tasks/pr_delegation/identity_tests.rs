@@ -323,7 +323,7 @@ async fn disabled_source_and_wrong_receiver() {
     assert!(as_owner(authority.authorize(&row, Action::View("alice")))
         .await
         .is_err());
-    as_owner(authority.authorize(&row, Action::Stop("alice")))
+    as_owner(async { Permit::control(&f.store, &row, "alice") })
         .await
         .unwrap();
     let mut other = f.manifest.clone();
@@ -346,10 +346,7 @@ async fn administrator_and_revoked_owner_have_no_business_access() {
         }),
         async {
             assert!(authority.bind("alice", &f.grant).await.is_err());
-            assert!(authority
-                .authorize(&row, Action::Stop("alice"))
-                .await
-                .is_err());
+            assert!(Permit::control(&f.store, &row, "alice").is_err());
         },
     ))
     .await;
@@ -362,10 +359,7 @@ async fn administrator_and_revoked_owner_have_no_business_access() {
         async {
             assert!(authority.bind("alice", &f.grant).await.is_err());
             assert!(authority.bind("bob", &f.grant).await.is_err());
-            assert!(authority
-                .authorize(&row, Action::Stop("alice"))
-                .await
-                .is_err());
+            assert!(Permit::control(&f.store, &row, "alice").is_err());
             assert!(authority
                 .authorize(&row, Action::View("bob"))
                 .await
@@ -385,7 +379,7 @@ async fn administrator_and_revoked_owner_have_no_business_access() {
     assert!(as_owner(authority.authorize(&row, Action::View("alice")))
         .await
         .is_err());
-    as_owner(authority.authorize(&row, Action::Stop("alice")))
+    as_owner(async { Permit::control(&f.store, &row, "alice") })
         .await
         .unwrap()
         .validate()
@@ -481,14 +475,14 @@ async fn revocation_between_claim_and_dispatch_prevents_executor_handoff() {
     let _live = connect(&mcp);
     let authority = f.authority(&mcp).await.unwrap();
     let row = f.confirm(&authority).await;
-    let stop = as_owner(authority.authorize(&row, Action::Stop("alice")))
+    let stop = as_owner(async { Permit::control(&f.store, &row, "alice") })
         .await
         .unwrap();
     let Outcome::Attempt(attempt) = f.store.apply(Change::ClaimRead(row.due()), 0).unwrap() else {
         panic!()
     };
     stop.validate().expect("progress cannot invalidate a stop");
-    as_owner(authority.authorize(&row, Action::Stop("alice")))
+    as_owner(async { Permit::control(&f.store, &row, "alice") })
         .await
         .unwrap();
     assert!(authority.authorize(&row, Action::Read).await.is_err());

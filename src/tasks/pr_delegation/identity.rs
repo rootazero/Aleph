@@ -23,7 +23,6 @@ use rusqlite::Connection;
 #[derive(Clone, Copy)]
 pub(crate) enum Action<'a> {
     View(&'a str),
-    Stop(&'a str),
     Resume(&'a str),
     Read,
     Send,
@@ -277,7 +276,6 @@ impl Authority {
         let store = &self.source.registration.store;
         let principal = &row.binding.record().principal;
         let access = match action {
-            Action::Stop(user) => return Permit::control(store, row, user),
             Action::View(user) => {
                 verify_owner(row, user)?;
                 let key = self.source.target(user, &row.grant)?;

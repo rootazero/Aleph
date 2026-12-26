@@ -577,6 +577,12 @@ impl StartupResources {
         observation_failure = observation_failure.or(terminal_failure);
         let browser_failure = self.shutdown_browser().await.err();
         observation_failure = observation_failure.or(browser_failure);
+        // Stop automatic MCP calls before quiescing the remaining producers and policy.
+        if let Some(running) = self.delegation.take() {
+            if let Err(error) = running.shutdown().await {
+                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+            }
+        }
         // Join the timers while Memory is available to their dispatch paths.
         quiesce_producers.await;
         if let Some(provider) = &self.sandbox_provider {
@@ -607,11 +613,6 @@ impl StartupResources {
         // A ready Gateway can now announce its stop while the hook's Runtime
         // binding is still live. Startup-failure cleanup has no announcement.
         gateway_stop.await;
-        if let Some(running) = self.delegation.take() {
-            if let Err(error) = running.shutdown().await {
-                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
-            }
-        }
         let mcp_failure = self.shutdown_mcp().await.err();
         observation_failure = observation_failure.or(mcp_failure);
         if !self.runtime_withdrawn {

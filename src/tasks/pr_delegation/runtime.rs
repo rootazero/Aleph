@@ -64,7 +64,7 @@ impl Stop {
 }
 
 pub(crate) struct Exclusive {
-    file: File,
+    pub(super) file: File,
     pub(super) store: Store,
     enabled: AtomicBool,
     stop: Arc<Stop>,
@@ -81,6 +81,7 @@ impl Drop for Exclusive {
 }
 
 impl Exclusive {
+    #[cfg(any(test, all(target_os = "linux", feature = "pr-delegation-qa")))]
     pub(crate) fn acquire(store: &Store) -> Result<Self> {
         if !cfg!(target_os = "linux") {
             return Err(Error::Unavailable);
@@ -89,7 +90,8 @@ impl Exclusive {
         let path = std::fs::canonicalize(conn.path().ok_or(Error::InvalidTarget)?)
             .map_err(|_| Error::InvalidTarget)?;
         // Closing an unrelated descriptor for the database can release SQLite's POSIX locks.
-        let mut name = path.into_os_string();
+        let directory = path.parent().ok_or(Error::InvalidTarget)?;
+        let mut name = path.as_os_str().to_owned();
         name.push(".pr-delegation.lock");
         let mut options = File::options();
         #[cfg(target_os = "linux")]
@@ -99,7 +101,7 @@ impl Exclusive {
         }
         let file = options
             .read(true)
-            .write(true)
+            .append(true)
             .create(true)
             .truncate(false)
             .open(name)
@@ -111,6 +113,18 @@ impl Exclusive {
                 Error::Unavailable
             }
         })?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = file.metadata().map_err(|_| Error::Unavailable)?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(Error::InvalidTarget);
+            }
+        }
+        // A retirement record must survive loss of the process that first created the lock.
+        File::open(directory)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| Error::Storage(e.to_string()))?;
         Ok(Self {
             file,
             store: store.clone(),
@@ -172,6 +186,7 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    #[cfg(any(test, all(target_os = "linux", feature = "pr-delegation-qa")))]
     pub(crate) fn new(clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         Self {
             clock: Arc::new(clock),
@@ -218,12 +233,11 @@ impl Drop for Runtime {
 
 impl Runtime {
     pub(crate) fn new(
-        owner: Exclusive,
+        owner: Arc<Exclusive>,
         sources: impl IntoIterator<Item = Authority>,
         observer: Arc<Observer>,
         settings: Settings,
     ) -> Result<Self> {
-        let owner = Arc::new(owner);
         let store = owner.store.clone();
         let stop = owner.stop.clone();
         let clock = settings.clock.clone();
@@ -345,6 +359,9 @@ impl Runtime {
         let run = async {
             let mut backoff = Duration::from_millis(50);
             loop {
+                if let Some(error) = self.stop.failure.get() {
+                    return Err(error.clone());
+                }
                 let now = self.settings.now();
                 let step = async {
                     self.recover(now).await?;
@@ -393,6 +410,10 @@ impl Runtime {
             }
         };
         let result: Result<()> = tokio::select! {biased; _=cancel.cancelled()=>Ok(()),_=self.stop.local.cancelled()=>Ok(()), result=run=>result};
+        // A shutdown request may race a failed retirement, even while a barrier is held.
+        if let Some(error) = self.stop.failure.get() {
+            return Err(error.clone());
+        }
         if let Err(error) = result {
             // The host retains this runtime and the exclusive lock for owner inspection and revocation.
             if let Some(owner) = &self.scheduler.lock().await.owner {

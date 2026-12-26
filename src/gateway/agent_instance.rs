@@ -703,8 +703,8 @@ impl AgentRegistry {
             instance
         };
         let mut agents = self.agents.write().await;
-        if agents.contains_key(&id) && !self.replaced(&id).await {
-            return;
+        if agents.contains_key(&id) {
+            self.replaced(&id).await;
         }
         agents.insert(id.clone(), AgentEntry::Instance(Arc::new(instance)));
         info!("Registered agent: {}", id);
@@ -718,8 +718,8 @@ impl AgentRegistry {
     ) {
         let id = config.agent_id.clone();
         let mut agents = self.agents.write().await;
-        if agents.contains_key(&id) && !self.replaced(&id).await {
-            return;
+        if agents.contains_key(&id) {
+            self.replaced(&id).await;
         }
         agents.insert(
             id.clone(),
@@ -850,24 +850,20 @@ impl AgentRegistry {
 
     /// A queue can outlive an authorization read. Invalidate before mutating
     /// the entry, while the next authorization read still waits for the writer.
-    async fn replaced(&self, id: &str) -> bool {
+    async fn replaced(&self, id: &str) {
         let mut stamps = self.replacements.write().await;
         self.access_changes.send_replace(());
-        if let Err(error) = stamps.replace(id) {
-            tracing::error!(%error,"Agent replacement refused because its delegation identity could not be retired");
-            return false;
-        }
-        true
+        stamps.replace(id);
     }
 
     pub(crate) async fn bind_delegation_agents(
         &self,
-        store: &Arc<crate::tasks::pr_delegation::store::Store>,
-        witnesses: &std::collections::BTreeMap<String, uuid::Uuid>,
+        owner: &Arc<crate::tasks::pr_delegation::runtime::Exclusive>,
+        witnesses: Option<&std::collections::BTreeMap<String, uuid::Uuid>>,
     ) -> crate::tasks::pr_delegation::domain::Result<()> {
         let agents = self.agents.read().await;
         self.replacements.write().await.bind(
-            store,
+            owner,
             witnesses,
             agents.values().map(|entry| match entry {
                 AgentEntry::Config { config, .. } => config,
@@ -943,8 +939,8 @@ impl AgentRegistry {
     /// registry entry was gone.
     pub async fn remove(&self, agent_id: &str) -> Option<RemovedAgent> {
         let mut agents = self.agents.write().await;
-        if agents.contains_key(agent_id) && !self.replaced(agent_id).await {
-            return None;
+        if agents.contains_key(agent_id) {
+            self.replaced(agent_id).await;
         }
         match agents.remove(agent_id) {
             Some(AgentEntry::Instance(inst)) => Some(RemovedAgent::Instance(inst)),

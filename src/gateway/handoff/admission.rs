@@ -368,10 +368,10 @@ impl DelegationTurn {
 impl HandoffService {
     pub(crate) async fn bind_delegation_agents(
         &self,
-        store: &Arc<crate::tasks::pr_delegation::store::Store>,
-        witnesses: &std::collections::BTreeMap<String, uuid::Uuid>,
+        owner: &Arc<crate::tasks::pr_delegation::runtime::Exclusive>,
+        witnesses: Option<&std::collections::BTreeMap<String, uuid::Uuid>>,
     ) -> crate::tasks::pr_delegation::domain::Result<()> {
-        self.agents.bind_delegation_agents(store, witnesses).await
+        self.agents.bind_delegation_agents(owner, witnesses).await
     }
 
     async fn delegation_access(&self, key: &SessionKey) -> DelegationAccess {

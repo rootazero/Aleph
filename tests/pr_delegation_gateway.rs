@@ -762,14 +762,109 @@ while head := sys.stdin.buffer.read(4):
         rollback.shutdown().await.unwrap();
         manifest["rollback"] = json!(false);
         fs::write(&file, manifest.to_string()).unwrap();
-        let active = boot(prepare().await, after_restart).start().await.unwrap();
+        let active = boot(prepare().await, after_restart.clone())
+            .start()
+            .await
+            .unwrap();
         let still = owner.rpc(MANAGE, get.clone()).await;
         assert_eq!(still["result"]["view"]["phase"], "paused");
         assert!(still["result"]["view"]["details"].is_object());
-        fresh.remove("main").await.unwrap();
+        // Interrupt retirement with an active delegation held before its first admission.
+        fs::remove_file(root.join("BeforeRead.reached")).unwrap();
+        fs::write(root.join("BeforeRead.hold"), "").unwrap();
+        let mut pending = preview.clone();
+        pending["operation_id"] = json!("pending");
+        let p = owner.rpc(MANAGE, pending).await;
+        let created = owner.rpc(MANAGE, json!({"version":1,"action":"confirm_create","operation_id":"pending","handle":p["result"]["handle"]})).await;
+        let pending_id = created["result"]["view"]["delegation_id"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fs::read_to_string(root.join("BeforeRead.reached"))
+                .as_deref()
+                .ok()
+                != Some(pending_id)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_retirement BEFORE UPDATE ON pr_registrations
+            WHEN OLD.role='agent' AND OLD.slot='main' AND NEW.retired=1
+            BEGIN SELECT RAISE(ABORT,'retirement'); END;",
+        )
+        .unwrap();
+        assert!(
+            fresh.remove("main").await.is_some(),
+            "retirement failure left the old agent registered"
+        );
+        assert!(!fresh.contains("main").await);
         fresh.register_config(agent.clone(), sessions.clone()).await;
+        let status = tool_status(&builtin, &after_restart, key, &id).await;
+        assert_eq!(status["reason"], "forbidden", "{status}");
         assert!(owner.rpc(MANAGE, get.clone()).await["result"]["view"]["details"].is_null());
-        active.shutdown().await.unwrap();
+        assert_eq!(
+            owner.rpc(MANAGE, preview.clone()).await["result"]["reason"],
+            "unavailable"
+        );
+        let resume = json!({"version":1,"action":"preview_resume","operation_id":"retry",
+            "delegation_id":id,"control_version":v["control_version"]});
+        let denied = owner.rpc(MANAGE, resume.clone()).await;
+        assert_eq!(denied["result"]["reason"], "unavailable", "{denied}");
+        let active_registration = || {
+            db.query_row(
+                "SELECT count(*) FROM pr_registrations WHERE role='agent' AND slot='main' AND retired=0",
+                [],
+                |row| row.get::<_, i64>(0),
+            ).unwrap()
+        };
+        assert_eq!(active_registration(), 1);
+        fs::remove_file(root.join("BeforeRead.hold")).unwrap();
+        assert!(matches!(
+            active.shutdown().await,
+            Err(DelegationError::Storage(_))
+        ));
+        assert_eq!(active_registration(), 1);
+        let journal = root.join("tasks.db.pr-delegation.lock");
+        assert_eq!(fs::metadata(&journal).unwrap().len(), 16);
+        // Keep the fault active through a cold registry reload. No identity may be
+        // restored from SQLite before the durable retirement has been consumed.
+        let blocked = Arc::new(AgentRegistry::new());
+        blocked
+            .register_config(agent.clone(), sessions.clone())
+            .await;
+        let blocked_runs = runs(blocked.clone());
+        let failed = boot(prepare().await, blocked_runs.clone())
+            .start()
+            .await
+            .unwrap();
+        let status = tool_status(&builtin, &blocked_runs, key, &id).await;
+        assert_eq!(status["reason"], "forbidden", "{status}");
+        let denied = owner.rpc(MANAGE, preview.clone()).await;
+        assert_eq!(denied["result"]["reason"], "unavailable", "{denied}");
+        let blocked_view = owner.rpc(MANAGE, get.clone()).await;
+        assert!(blocked_view["result"]["view"]["details"].is_null());
+        assert_eq!(
+            blocked_view["result"]["view"]["available_actions"],
+            json!(["revoke"])
+        );
+        // Replacing a live config must also complete while retirement is blocked.
+        let mut changed = agent.clone();
+        changed.workspace = root.join("replacement");
+        blocked
+            .register_config(changed.clone(), sessions.clone())
+            .await;
+        assert_eq!(
+            blocked.get_config("main").await.unwrap().workspace,
+            changed.workspace
+        );
+        assert!(matches!(
+            failed.shutdown().await,
+            Err(DelegationError::Storage(_))
+        ));
+        assert_eq!(active_registration(), 1);
+        assert_eq!(fs::metadata(&journal).unwrap().len(), 32);
+        db.execute_batch("DROP TRIGGER fail_retirement").unwrap();
         let replacement = Arc::new(AgentRegistry::new());
         replacement.register_config(agent, sessions.clone()).await;
         let replacement_runs = runs(replacement);
@@ -777,6 +872,30 @@ while head := sys.stdin.buffer.read(4):
             .start()
             .await
             .unwrap();
+        assert_eq!(active_registration(), 0);
+        assert_eq!(fs::metadata(&journal).unwrap().len(), 0);
+        let denied = owner.rpc(MANAGE, resume).await;
+        assert_eq!(denied["result"]["reason"], "forbidden", "{denied}");
+        let check = json!({"action":"get","version":1,"delegation_id":pending_id});
+        let suspended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let response = owner.rpc(MANAGE, check.clone()).await;
+                if response["result"]["view"]["phase"] == "paused" {
+                    break response;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let pending_view = &suspended["result"]["view"];
+        assert!(pending_view["details"].is_null(), "{suspended}");
+        assert_eq!(pending_view["available_actions"], json!(["revoke"]));
+        let cancelled = owner.rpc(MANAGE,json!({"version":1,"action":"revoke","operation_id":"stop-pending","delegation_id":pending_id,"control_version":pending_view["control_version"]})).await;
+        assert_eq!(
+            cancelled["result"]["view"]["phase"], "revoked",
+            "{cancelled}"
+        );
         let status = tool_status(&builtin, &replacement_runs, key, &id).await;
         assert_eq!(status["reason"], "forbidden", "{status}");
         db.execute_batch("CREATE TRIGGER fail_worker BEFORE INSERT ON pr_delegation_clock BEGIN SELECT RAISE(ABORT,'worker'); END;").unwrap();

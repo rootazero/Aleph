@@ -111,8 +111,12 @@ impl Bootstrap {
             rollback,
         } = self.prepared.lock().await.take().ok_or(Error::Conflict)?;
         let handoff = self.runs.handoff().ok_or(Error::Unavailable)?;
-        let store = Arc::new(owner.store.clone());
-        handoff.bind_delegation_agents(&store, &agents).await?;
+        let owner = Arc::new(owner);
+        // When replay is blocked, mount only owner controls, with no trusted agent stamps.
+        let replay = owner.replay_retirements();
+        handoff
+            .bind_delegation_agents(&owner, replay.as_ref().ok().map(|_| &agents))
+            .await?;
         let mut authorities = Vec::new();
         for registration in sources {
             let authority = Authority::new(registration, &manager, handoff).await?;
@@ -138,7 +142,7 @@ impl Bootstrap {
             move || clock.now(),
         ));
         let runtime = Arc::new(Runtime::new(
-            owner,
+            owner.clone(),
             authorities,
             observer,
             settings.clone(),
@@ -147,8 +151,11 @@ impl Bootstrap {
         let start = async {
             let now = settings.now();
             runtime.recover(now).await?;
+            if let Err(error) = replay {
+                owner.fail(&error);
+            }
             if rollback {
-                suspend_all(&store, now)?;
+                suspend_all(&owner.store, now)?;
                 control.restrict();
             }
             control::mount(&self.host, control.clone())
@@ -189,7 +196,6 @@ impl Bootstrap {
             }
         });
         Ok(Running {
-            _store: store,
             host: self.host.clone(),
             capability,
             runtime,
@@ -217,7 +223,6 @@ fn suspend_all(store: &Store, now: i64) -> Result<()> {
 }
 
 pub struct Running {
-    _store: Arc<Store>,
     host: Arc<ProjectionHost>,
     capability: CapabilityId,
     // Keep the owner alive for inspection and revocation after a scheduler error.

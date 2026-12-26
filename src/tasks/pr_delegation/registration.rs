@@ -3,7 +3,9 @@ use super::{
     store::Store,
 };
 use crate::mcp::manager::{McpManagerConfig, McpManagerHandle, McpTransportType};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection};
+#[cfg(any(test, all(target_os = "linux", feature = "pr-delegation-qa")))]
+use rusqlite::{OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -152,6 +154,7 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    #[cfg(any(test, all(target_os = "linux", feature = "pr-delegation-qa")))]
     pub(crate) fn install(store: &Store, manifest: &Manifest) -> Result<Self> {
         let identities = manifest.identities()?;
         let mut connection = store.connect()?;
