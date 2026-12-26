@@ -11,7 +11,8 @@ function interrupted(): RecoveryView {
     run: { run_id: "parent", model_provider: "provider-a", model: "interrupted-model", session_mode: "work", think_level: "high", exec_tier: "ask", memory_mode: "off" },
     children: [{ request_id: "child", parent_run_id: "parent", phase: "waiting", model_provider: "provider-b", model: "child-model", timeout_secs: 90 },
       { request_id: "pending", phase: "queued", binding_pending: true, model_provider: "requested", model: "unconfirmed" }],
-    tasks: [{ task_id: "27", status: "blocked", dependencies: ["26"] }],
+    tasks: [{ task_id: "27", status: "blocked", dependencies: ["26"], run: { run_id: "member-1", model_provider: "first", model: "one", exec_tier: "plan", memory_mode: "off" } },
+      { task_id: "26", status: "completed", dependencies: [], run: { run_id: "member-2", model_provider: "second", model: "two", think_level: "max" } }],
     lag: [{ source: "child", covered: 25, pending: 2, oldest_at_ms: 1700000000000, error_code: "mirror_lag" }],
   };
 }
@@ -168,6 +169,8 @@ for (const width of [390, 1300]) test(`resume controls require a fresh authorize
   await app.waitFor("label:Inspect recovery");
   await app.press("label:Inspect recovery");
   await app.waitFor("Confirmed · provider-b / child-model");
+  await app.waitFor("Confirmed · first / one");
+  await app.waitFor("Confirmed · second / two");
   expect(app.shows("Confirmed · requested / unconfirmed")).toBe(false);
   const actions = () => calls.filter(call => ["agent.resume", "agent.rescue", "agent.rescue.create", "chat.send"].includes(call.method));
   expect(actions()).toHaveLength(0);

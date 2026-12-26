@@ -6920,6 +6920,7 @@ async fn backfill_source_worker() {
     use alephcore::session::continuity::{
         carry_scope, catchup::backfill, replica::*, with_run, Source,
     };
+    use alephcore::session::events::Retire;
     use alephcore::tasks::coordination::TaskScope;
     let home = PathBuf::from(env::var_os("ALEPH_HOME").unwrap());
     let (path, root, key) = revocation_fixture::setup(&home);
@@ -7021,6 +7022,90 @@ async fn backfill_source_worker() {
         .query_row("SELECT metadata FROM coord_tasks", [], |row| row.get(0))
         .unwrap();
     assert!(metadata.contains("child-model"));
+    // A retained journal entry must never acquire a later visibility epoch.
+    for (visibility, run) in [(1, "after-rewind"), (2, "after-compaction")] {
+        let at = now_ms();
+        let seq = if visibility == 1 { 3 } else { 4 };
+        let retire = if visibility == 1 {
+            assert!(db.retire_record(&id, 2).await.unwrap());
+            None
+        } else {
+            Some(Retire::Through {
+                through: 1,
+                live: 1,
+            })
+        };
+        db.append_batch(
+            &id,
+            seq,
+            &[(
+                SessionEvent::RunStarted {
+                    run_id: run.into(),
+                    at,
+                    workspace_evidence: None,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance: PersistedTelecomMarker::Ordinary,
+                },
+                at,
+            )],
+            retire,
+            Durability::Barrier,
+        )
+        .await
+        .unwrap();
+        with_run(&id, Some(seq), Some(run), async {
+            assert!(durable::record_enqueued(queue_payload(run)));
+            let tasks =
+                SqliteCoordTaskStore::new(open_sqlite_safe(&home.join("data/coord.db")).unwrap());
+            tasks.migrate().await.unwrap();
+            tasks
+                .create_scoped(
+                    &TaskScope::Session {
+                        root: id.to_key_string(),
+                    },
+                    NewCoordTask {
+                        team_id: None,
+                        subject: run.into(),
+                        description: String::new(),
+                        owner: None,
+                        priority: Priority::Normal,
+                        blocked_by: vec![],
+                        metadata: json!({}),
+                    },
+                )
+                .await
+                .unwrap();
+        })
+        .await;
+        let restarted = event_store(&path);
+        assert_eq!(
+            backfill(&restarted, &root, true, None)
+                .await
+                .unwrap()
+                .failed,
+            0
+        );
+        let (manifest, rows) = reopen(&root, scope, Protection::Encrypted(&key)).unwrap();
+        for source in [Source::Queue, Source::Task] {
+            assert!(
+                manifest
+                    .covered
+                    .iter()
+                    .any(|p| p.source == source && p.visibility == visibility),
+                "{source:?} at {visibility}"
+            );
+        }
+        let queue = rows
+            .iter()
+            .filter(|r| r.at.source == Source::Queue)
+            .collect::<Vec<_>>();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].native_id, run);
+        assert!(!rows
+            .iter()
+            .any(|r| matches!(r.at.source, Source::Child | Source::Process)));
+    }
 }
 
 #[cfg(unix)]
@@ -9074,6 +9159,11 @@ async fn recovery_caller<T>(who: &str, f: impl std::future::Future<Output = T>) 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResumeCase {
+    Members,
+    SeedWait,
+    SeedDisabled,
+    SeedMissing,
+    SeedUnavailable,
     Normal,
     Adaptive,
     Inherited,
@@ -9116,6 +9206,23 @@ recovery_rpc_case!(rescue_requires_owner_and_confirmation, Signature);
 #[cfg(unix)]
 recovery_rpc_case!(rescue_refuses_replayable_session, Signed);
 recovery_rpc_case!(old_client_cannot_bypass_hold, Normal);
+recovery_rpc_case!(
+    recovery_parent_exposes_only_its_verified_member_attempts,
+    Members
+);
+recovery_rpc_case!(
+    unanswered_wait_restores_exact_seed_on_explicit_continue,
+    SeedWait
+);
+recovery_rpc_case!(
+    unanswered_disabled_restores_exact_seed_on_explicit_continue,
+    SeedDisabled
+);
+recovery_rpc_case!(unanswered_legacy_requires_reconfirmation, SeedMissing);
+recovery_rpc_case!(
+    unanswered_removed_model_never_dials_the_default,
+    SeedUnavailable
+);
 recovery_rpc_case!(
     providerless_recovery_distinguishes_current_and_previous_children,
     Normal
@@ -9291,7 +9398,29 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
         OpusToSonnet => Some(("relay", cross_model::SONNET)),
         _ => None,
     };
+    let unanswered = matches!(
+        case,
+        SeedWait | SeedDisabled | SeedMissing | SeedUnavailable
+    );
     for id in [&sid, &other] {
+        if unanswered {
+            let user = message();
+            let SessionEvent::UserMessage { turn_id, .. } = &user.0 else {
+                unreachable!()
+            };
+            let mut wire = json!({"type":"seed_provenance", "turn_id":turn_id,
+                "source_run_id":"pending", "telecom_provenance": PersistedTelecomMarker::Ordinary, "at":at});
+            if case != SeedMissing {
+                wire["execution"] = json!({"run_id":"pending", "workspace":WorkspaceEvidence::NoWorkspace,
+                    "envelope":{"model_provider":"relay", "model":if case == SeedUnavailable {"removed"} else {"active"},
+                        "memory_mode":"off", "think_level":"max", "exec_tier":"plan", "session_mode":"work"}});
+            }
+            let marker = serde_json::from_value(wire).unwrap();
+            db.append_batch(id, 1, &[(marker, at), user], None, Durability::Barrier)
+                .await
+                .unwrap();
+            continue;
+        }
         if let Some(target) = target {
             cross_model::seed(&db, id, "relay", model, target, None).await;
             continue;
@@ -9577,6 +9706,101 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
         }
         _ => {}
     }
+    if case == Members {
+        use alephcore::tasks::coordination::ScheduledClaim;
+        use alephcore::teams::{
+            run_mode::TEAM_TASK_TASK_TYPE, NewTeam, SqliteTeamStore, TeamStore,
+        };
+        let teams = SqliteTeamStore::new(open_sqlite_safe(&dir.path().join("teams.db")).unwrap());
+        teams.migrate().await.unwrap();
+        let tasks =
+            SqliteCoordTaskStore::new(open_sqlite_safe(&dir.path().join("coord.db")).unwrap());
+        tasks.migrate().await.unwrap();
+        let (_, scope, _) = event_store(&path)
+            .continuity_page(None, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(_, s, _)| s.session == sid)
+            .unwrap();
+        let events = event_store(&path);
+        events
+            .with_recovery_scope(&scope, async {
+                for (user, owner, provider, model) in [
+                    ("alice", "researcher", "relay", "active"),
+                    ("alice", "writer", "old", "initial"),
+                    ("bob", "private", "other", "hidden"),
+                ] {
+                    let team = recovery_caller(
+                        user,
+                        teams.create_team(NewTeam {
+                            name: owner.into(),
+                            leader_id: owner.into(),
+                            description: String::new(),
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                    let task = recovery_caller(
+                        user,
+                        tasks.create_task(NewCoordTask {
+                            team_id: Some(team.id.clone()),
+                            owner: Some(owner.into()),
+                            subject: owner.into(),
+                            description: String::new(),
+                            priority: Priority::Normal,
+                            blocked_by: vec![],
+                            metadata: json!({"origin_session":key,"managed_by":"dispatcher"}),
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                    let claim = tasks
+                        .claim_scheduled_task(&task, ScheduledClaim::Run)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert!(tasks.begin_dispatch(&claim).await.unwrap());
+                    let run_id = tasks
+                        .list_task_runs(&task.id)
+                        .await
+                        .unwrap()
+                        .pop()
+                        .unwrap()
+                        .id;
+                    let member = SessionKey::task(owner, TEAM_TASK_TASK_TYPE, &task.id);
+                    events
+                        .append_batch(
+                            &member,
+                            1,
+                            &[(
+                                SessionEvent::RunStarted {
+                                    run_id,
+                                    at,
+                                    project_root: None,
+                                    workspace_evidence: None,
+                                    envelope: Some(RunEnvelopeSnapshot {
+                                        model: Some(model.into()),
+                                        model_provider: Some(provider.into()),
+                                        think_level: Some("max".into()),
+                                        exec_tier: Some("plan".into()),
+                                        memory_mode: Some("off".into()),
+                                        ..Default::default()
+                                    }),
+                                    telecom_provenance: PersistedTelecomMarker::Ordinary,
+                                },
+                                at,
+                            )],
+                            None,
+                            Durability::Barrier,
+                        )
+                        .await
+                        .unwrap();
+                }
+            })
+            .await
+            .unwrap();
+    }
     let db = Arc::new(event_store(&path));
     subagents.bind_recovery_store(db.as_ref());
     set_global_session_event_store(db.clone());
@@ -9755,9 +9979,17 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
         .await;
     let calls = Arc::new(Dispatches::default());
     if !providerless {
+        use alephcore::config::types::resume::{RecoveryKind, ResumeConfig, ResumeMode};
+        let mut policy = ResumeConfig::default();
+        if case == SeedDisabled {
+            policy.enabled = false;
+        }
+        if case == SeedWait {
+            policy.by_kind.insert(RecoveryKind::Chat, ResumeMode::Wait);
+        }
         set_global_resume_coordinator(Arc::new(ResumeCoordinator::new(
             db.clone(),
-            Default::default(),
+            policy,
             calls.clone(),
             agents.clone(),
             manager.clone(),
@@ -9869,6 +10101,69 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
     let view =
         recovery_caller("alice", list()).await.result.unwrap()["sessions"][0]["recovery"].clone();
     let params = resume_params(&view);
+    if case == Members {
+        let rows = view["tasks"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{view}");
+        assert_eq!(view["tasks"], selected["session"]["recovery"]["tasks"]);
+        for (provider, model) in [("relay", "active"), ("old", "initial")] {
+            let task = rows
+                .iter()
+                .find(|t| t["run"]["model_provider"] == provider)
+                .unwrap();
+            assert_eq!(task["run"]["model"], model);
+            assert_eq!(task["run"]["memory_mode"], "off");
+            assert_eq!(task["run"]["exec_tier"], "plan");
+            assert_eq!(task["run"]["think_level"], "max");
+            assert!(task["run"]["run_id"].is_string());
+        }
+        return;
+    }
+    if unanswered {
+        let can_continue = view["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("continue"));
+        if matches!(case, SeedMissing | SeedUnavailable) {
+            assert!(!can_continue, "{view}");
+            assert_eq!(
+                view["reason"],
+                if case == SeedMissing {
+                    "seed_confirmation_required"
+                } else {
+                    "model_unavailable"
+                }
+            );
+            assert!(recovery_caller("alice", resume(params))
+                .await
+                .error
+                .is_some());
+            assert!(calls.0.lock().unwrap().is_empty());
+            return;
+        }
+        assert!(can_continue, "{view}");
+        assert_eq!(view["run"]["model"], "active");
+        let mut stale = params.clone();
+        stale["revision"] = json!(0);
+        assert!(recovery_caller("alice", resume(stale))
+            .await
+            .error
+            .is_some());
+        let response = recovery_caller("alice", resume(params.clone())).await;
+        assert_eq!(response.result.unwrap()["status"], "resumed");
+        assert!(recovery_caller("alice", resume(params))
+            .await
+            .error
+            .is_some());
+        let sent = calls.0.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let route = sent[0].model_override.as_ref().unwrap();
+        assert_eq!((route.provider(), route.model()), (Some("relay"), "active"));
+        assert_eq!(sent[0].metadata["memory_mode"], "off");
+        assert_eq!(sent[0].metadata["think_level_version"], "2");
+        assert_eq!(sent[0].metadata["resume_tier_ceiling"], "plan");
+        return;
+    }
+
     #[cfg(unix)]
     if test == "rescue_requires_owner_and_confirmation"
         || test == "rescue_refuses_replayable_session"
@@ -10327,6 +10622,32 @@ async fn file_recovery_views_are_personal_and_do_not_expand_offline_access() {
         local["sessions"][0]["recovery"]["lag"][0]["covered"],
         scopes[0].2.commit
     );
+    let db = event_store(&path);
+    let messages = (0..64).map(|_| message()).collect::<Vec<_>>();
+    db.append_batch(
+        &SessionKey::main("personal"),
+        2,
+        &messages,
+        None,
+        Durability::Barrier,
+    )
+    .await
+    .unwrap();
+    let report =
+        alephcore::session::continuity::replica::with_test_limits(4096, u64::MAX, u64::MAX, || {
+            futures::executor::block_on(backfill(&db, &root, true, None)).unwrap()
+        });
+    assert_eq!(report.failed, 1);
+    let behind = recovery_caller(OWNER_USER_ID, list()).await.result.unwrap();
+    let lag = &behind["sessions"][0]["recovery"]["lag"];
+    assert_eq!(lag[0]["error_code"], "replica_limit_exceeded", "{lag}");
+    assert_eq!(lag[0]["covered"], scopes[0].2.commit);
+    assert!(lag.as_array().unwrap()[1..]
+        .iter()
+        .all(|row| row["error_code"].is_null()));
+    assert_eq!(backfill(&db, &root, true, None).await.unwrap().failed, 0);
+    let current = recovery_caller(OWNER_USER_ID, list()).await.result.unwrap();
+    assert!(current["sessions"][0]["recovery"]["lag"][0]["error_code"].is_null());
     let rows = recovery_caller("alice", list()).await.result.unwrap();
     assert_eq!(rows["count"], 1);
     assert_eq!(

@@ -29,7 +29,14 @@ const PAIRS: [(&str, &str); 2] = [("alpha", "model-a"), ("beta", "model-b")];
 
 struct Adapter {
     sessions: Arc<FileSessionStore>,
-    calls: Mutex<Vec<(String, Option<ModelOverride>, String)>>,
+    calls: Mutex<
+        Vec<(
+            String,
+            Option<ModelOverride>,
+            String,
+            std::collections::HashMap<String, String>,
+        )>,
+    >,
     release: tokio::sync::Semaphore,
 }
 #[async_trait::async_trait]
@@ -40,10 +47,12 @@ impl ExecutionAdapter for Adapter {
         agent: Arc<AgentInstance>,
         _: Arc<dyn EventEmitter + Send + Sync>,
     ) -> Result<(), ExecutionError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((agent.id().into(), request.model_override, request.input));
+        self.calls.lock().unwrap().push((
+            agent.id().into(),
+            request.model_override,
+            request.input,
+            request.metadata,
+        ));
         self.release.acquire().await.unwrap().forget();
         self.sessions
             .get_or_create(&request.session_key)
@@ -191,6 +200,9 @@ pub(super) async fn exercise(test: &str, limit: Option<usize>) {
                             envelope: Some(RunEnvelopeSnapshot {
                                 model: Some(model.into()),
                                 model_provider: Some(provider.into()),
+                                exec_tier: Some("plan".into()),
+                                think_level: Some("max".into()),
+                                memory_mode: Some("off".into()),
                                 ..Default::default()
                             }),
                             telecom_provenance: PersistedTelecomMarker::Ordinary,
@@ -456,6 +468,18 @@ pub(super) async fn run_boot() -> bool {
         );
         if boot == "restored" {
             let (p, m) = PAIRS[i];
+            for (key, value) in [
+                ("resume_tier_ceiling", "plan"),
+                ("think_level", "max"),
+                ("think_level_version", "2"),
+                ("memory_mode", "off"),
+            ] {
+                assert_eq!(
+                    child.3.get(key).map(String::as_str),
+                    Some(value),
+                    "{id} {key}"
+                );
+            }
             assert!(
                 matches!(&child.1,Some(ModelOverride::Qualified{provider,model}) if provider==p && model==m)
             );

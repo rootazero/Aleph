@@ -135,6 +135,49 @@ mod tests {
     use ThinkLevel::*;
 
     #[tokio::test]
+    async fn redispatched_member_restores_the_recorded_settings_under_current_policy() {
+        use super::super::tests::gate_test_agent;
+        use crate::{config::types::policies::ExecTier, memory::session_memory_mode::MemoryMode};
+        let temp = tempfile::tempdir().unwrap();
+        let agent = gate_test_agent(&temp, "member").await;
+        let mut config = crate::Config::default();
+        config.policies.exec_tier = ExecTier::Full;
+        let config = Arc::new(tokio::sync::RwLock::new(config));
+        let engine = test_engine().with_app_config(config.clone());
+        let key = SessionKey::task(
+            "member",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            "task",
+        );
+        let mut request = gate_test_request(&key, "new-claim");
+        for (key, value) in [
+            ("resume_tier_ceiling", "plan"),
+            ("think_level", "max"),
+            ("think_level_version", "2"),
+            ("memory_mode", "off"),
+        ] {
+            request.metadata.insert(key.into(), value.into());
+        }
+        assert_eq!(engine.resolve_turn_think_level(&request).await, Some(Max));
+        assert_eq!(
+            engine.resolve_turn_memory_mode(&request).await,
+            MemoryMode::Off
+        );
+        assert_eq!(
+            engine.resolve_turn_permissions(&request, &agent).await.tier,
+            ExecTier::Plan
+        );
+        config.write().await.policies.exec_tier = ExecTier::Ask;
+        request
+            .metadata
+            .insert("resume_tier_ceiling".into(), "full".into());
+        assert_eq!(
+            engine.resolve_turn_permissions(&request, &agent).await.tier,
+            ExecTier::Ask
+        );
+    }
+
+    #[tokio::test]
     async fn recovery_reopens_dialed_model_with_max_thinking() {
         use crate::gateway::resume_coordinator::{plan_resume, resume_metadata};
         use crate::gateway::telecom::PersistedTelecomMarker;

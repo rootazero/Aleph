@@ -610,3 +610,72 @@ async fn refresh(
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::session_store::{
+        file_backend::{FileSessionStore, FileSessionStoreConfig},
+        SessionStore,
+    };
+    use crate::session::{
+        events::{Durability, RunOutcome, SessionEvent},
+        store::migrate_add_session_events,
+    };
+
+    #[tokio::test]
+    async fn file_priority_keeps_an_older_interruption_in_the_first_256_scopes() {
+        use crate::scope::{with_scope, ScopeAttribution};
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let files = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: home.join("sessions"),
+            ..Default::default()
+        })
+        .unwrap();
+        let path = home.join("sessions.db");
+        let db = open_sqlite_safe(&path).unwrap();
+        migrate_add_session_events(&db).unwrap();
+        let store = SqliteEventStore::new(db);
+        for index in 0..=256 {
+            let id = SessionId::main(format!("priority-{index}"));
+            with_scope(
+                Some(ScopeAttribution::personal(OWNER_USER_ID)),
+                files.get_or_create(&id),
+            )
+            .await
+            .unwrap();
+            let at = crate::session::events::now_ms();
+            let mut batch = vec![(
+                SessionEvent::RunStarted {
+                    run_id: "run".into(),
+                    at,
+                    workspace_evidence: None,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance: crate::gateway::telecom::PersistedTelecomMarker::Ordinary,
+                },
+                at,
+            )];
+            if index > 0 {
+                batch.push((
+                    SessionEvent::RunFinished {
+                        run_id: "run".into(),
+                        at,
+                        outcome: RunOutcome::Completed,
+                    },
+                    at,
+                ));
+            }
+            store
+                .append_batch(&id, 1, &batch, None, Durability::Normal)
+                .await
+                .unwrap();
+        }
+        let priority = priority_scopes(&open_sqlite_safe(&path).unwrap()).unwrap();
+        assert_eq!(priority.len(), 256);
+        assert!(priority
+            .iter()
+            .any(|(_, scope, _)| scope.session == SessionId::main("priority-0")));
+    }
+}
