@@ -3,6 +3,58 @@ import unittest
 import numpy as np
 
 
+class AndroidDevice(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from glass_android import preflight
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.sdk = root / 'sdk'
+        self.image = self.sdk / 'system-images/android-36/google_apis/arm64-v8a/system.img'
+        self.image.parent.mkdir(parents=True)
+        self.image.touch()
+        self.avds = root / 'avds'
+        (self.avds / 'Test.avd').mkdir(parents=True)
+        (self.avds / 'Test.ini').write_text(f'path={self.avds}/Test.avd\n')
+        self.env = dict(ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.avds),
+                        ANDROID_SERIAL='emulator-5584', ADB_SERVER_SOCKET='tcp:5049',
+                        PATH=f'{self.sdk}/platform-tools:{self.sdk}/emulator')
+        for tool in ['platform-tools/adb', 'emulator/emulator']:
+            path = self.sdk / tool
+            path.parent.mkdir()
+            path.write_text('#!/bin/sh\necho Test\necho OK\n')
+            path.chmod(0o700)
+        self.check = lambda: preflight(self.env, 'Test', 'emulator-5584')
+
+    def test_missing_sdk(self):
+        self.env.pop('ANDROID_HOME')
+        with self.assertRaisesRegex(ValueError, 'ANDROID_HOME'):
+            self.check()
+
+    def test_path(self):
+        self.env['PATH'] = '/nonexistent'
+        with self.assertRaisesRegex(ValueError, 'PATH'):
+            self.check()
+
+    def test_image(self):
+        self.image.unlink()
+        with self.assertRaisesRegex(ValueError, 'system.img'):
+            self.check()
+
+    def test_serial(self):
+        self.env['ANDROID_SERIAL'] = 'emulator-5554'
+        with self.assertRaisesRegex(ValueError, 'serial'):
+            self.check()
+
+    def test_avd(self):
+        self.check()
+        (self.avds / 'Test.ini').write_text('path=/elsewhere\n')
+        with self.assertRaisesRegex(ValueError, 'AVD'):
+            self.check()
+
+
 class DesktopInput(unittest.TestCase):
     def test_reject_host_with_stale_panel_despite_matching_filename(self):
         import tempfile

@@ -29,6 +29,22 @@ export async function captureGallery(app: App, input: "desktop" | "touch") {
   await sweep("bare");
   await press("scene");
   await press("top");
+  if (input === "touch") {
+    await press("material");
+    if (!app.shows("Clear")) throw Error("Clear material not selected");
+    await sweep("clear-lens");
+    await app.wait(1100);
+    await snap("clear-idle");
+    await press("top");
+    await press("scene");
+    await press("scene");
+    await sweep("clear-bare");
+    await press("scene");
+    await press("top");
+    await press("material");
+    await press("material");
+    if (!app.shows("Frosted") || !app.shows("Gallery")) throw Error("Gallery not restored");
+  }
   if (input === "desktop") {
     await app.hover("id:material");
     await snap("button");

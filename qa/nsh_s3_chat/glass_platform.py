@@ -43,7 +43,9 @@ def steps(platform=None):
     print(fixture.read_text(encoding="utf-8"), end="")
 
 
-def measure(folder, platform):
+def measure(folder, platform, variant="frosted"):
+    if variant == "clear" and platform != "android":
+        raise ValueError("Clear sweep requires Android")
     log = (folder / "capture.log").read_text(encoding="utf8", errors="replace")
     records = [json.loads(line.split("GLASS ", 1)[1]) for line in log.splitlines() if "GLASS {" in line]
     if len(records) != 2 or not records[-1].get("interactions"):
@@ -58,8 +60,9 @@ def measure(folder, platform):
     # The report packs sixteen full-size frames in each lossless 4x4 sheet.
     sheets = {}
     def image(name):
-        path = folder / (name + ".png")
-        if path.is_file():
+        prefix = "clear-" if variant == "clear" else ""
+        path = folder / (prefix + name + ".png")
+        if prefix or path.is_file():
             with Image.open(path) as im:
                 return np.asarray(im.convert("RGB"), dtype=float)
         kind = name.rstrip("0123456789")
@@ -115,11 +118,12 @@ if __name__ == "__main__":
     parser.add_argument("--steps", action="store_true")
     parser.add_argument("--platform", choices=["macos", "linux", "windows", "android"])
     parser.add_argument("--folder", type=Path)
+    parser.add_argument("--variant", choices=["frosted", "clear"], default="frosted")
     args = parser.parse_args()
     if args.steps:
         steps(args.platform)
     elif args.folder and args.platform:
-        result = measure(args.folder, args.platform)
+        result = measure(args.folder, args.platform, args.variant)
         print(json.dumps(result, indent=2))
         if not result["refracted"]:
             raise SystemExit("Refraction was not demonstrated")
