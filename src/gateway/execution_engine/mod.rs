@@ -599,6 +599,11 @@ impl RunRequest {
     pub fn is_resume(&self) -> bool {
         self.metadata.get("resume").map(String::as_str) == Some("true")
     }
+
+    // Redispatched members seed a new task but must not rewrite user preferences.
+    pub(super) fn carries_run_settings(&self) -> bool {
+        self.is_resume() || crate::teams::run_mode::is_team_session(&self.session_key)
+    }
 }
 
 /// The knob value a turn should stamp onto its session, if any.

@@ -495,6 +495,26 @@ pub struct RunEnvelopeSnapshot {
 }
 
 impl RunEnvelopeSnapshot {
+    pub(crate) fn valid_settings(&self) -> bool {
+        use crate::config::types::policies::{ExecTier, SessionMode};
+        use crate::memory::session_memory_mode::MemoryMode;
+        self.exec_tier
+            .as_deref()
+            .is_none_or(|s| ExecTier::from_id(s).is_some())
+            && self
+                .session_mode
+                .as_deref()
+                .is_none_or(|s| SessionMode::from_id(s).is_some())
+            && self
+                .memory_mode
+                .as_deref()
+                .is_none_or(|s| MemoryMode::from_id(s).is_some())
+            && self
+                .think_level
+                .as_deref()
+                .is_none_or(|s| crate::agents::thinking::stored_level(s, Some(2)).is_some())
+    }
+
     /// The knob half of a snapshot, spelled once.
     ///
     /// Both writers — the harness bridge (`runner_impl::run_envelope_snapshot`)

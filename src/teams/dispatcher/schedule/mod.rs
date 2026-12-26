@@ -29,27 +29,20 @@ pub(crate) struct PreparedMember {
     teams: Arc<dyn TeamStore>,
 }
 
-async fn interrupted_member(
+pub(crate) async fn member_envelope(
+    store: &dyn crate::session::SessionEventStore,
     owner: &str,
     task: &str,
     prior: &str,
-) -> Option<(
-    crate::gateway::model_override::ModelOverride,
-    crate::session::events::RunEnvelopeSnapshot,
-)> {
-    use crate::providers::session_model_handle::{
-        pinnable_providers, validate_persisted_model, SessionModelPref,
-    };
+) -> Option<crate::session::events::RunEnvelopeSnapshot> {
     use crate::session::{events::SessionEvent, reduction::reduce_recovery_run};
+
     let session = crate::routing::session_key::SessionKey::task(
         owner,
         crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
         task,
     );
-    let mut history = crate::session::store::global_session_event_store()?
-        .load_recovery_events(&session)
-        .await
-        .ok()?;
+    let mut history = store.load_recovery_events(&session).await.ok()?;
     // The scheduler may already have closed the interrupted marker. Read the
     // original attempt only, including its last confirmed transport change.
     let start = history.events.iter().rposition(
@@ -74,7 +67,25 @@ async fn interrupted_member(
         return None;
     }
     let facts = run.open_run.filter(|facts| facts.run_id == prior)?;
-    let env = facts.envelope?;
+    facts.envelope
+}
+
+async fn interrupted_member(
+    owner: &str,
+    task: &str,
+    prior: &str,
+) -> Option<(
+    crate::gateway::model_override::ModelOverride,
+    crate::session::events::RunEnvelopeSnapshot,
+)> {
+    use crate::providers::session_model_handle::{
+        pinnable_providers, validate_persisted_model, SessionModelPref,
+    };
+    let store = crate::session::store::global_session_event_store()?;
+    let env = member_envelope(store.as_ref(), owner, task, prior).await?;
+    if !env.valid_settings() {
+        return None;
+    }
     let selected =
         crate::gateway::resume_coordinator::snapshot_model(pinnable_providers().as_ref(), &env)?;
     let pref = SessionModelPref {
@@ -171,8 +182,15 @@ impl TaskScheduler {
         // Same contract for the per-step reasoning-effort override: stamped by
         // `workflow::materialize`, normalised here, delivered to the member run
         // as its `think_level` metadata. Absent → session default depth.
-        let mut think_level = crate::workflow::workflow_effort_think_level(&task.metadata)
-            .map(|l| l.id().to_string());
+        let mut settings =
+            crate::workflow::workflow_effort_think_level(&task.metadata).map(|level| {
+                crate::session::events::RunEnvelopeSnapshot::from_knobs(
+                    None,
+                    None,
+                    Some(level),
+                    None,
+                )
+            });
         // Tree budget (autonomous dispatch): if the task carries an
         // `origin_session` anchor (stamped by the creating tool while it had a
         // live turn context) and this is an in-process member (ACP runs accrue
@@ -209,7 +227,7 @@ impl TaskScheduler {
                     task_mode.inherited = Some(mode);
                 }
                 model_override = Some(selected);
-                think_level = env.think_level;
+                settings = Some(env);
             }
             Ok(None) => {}
         }
@@ -253,7 +271,7 @@ impl TaskScheduler {
                 crate::gateway::goal_budget::origin_session_from_metadata(&task.metadata),
             )),
             model_override,
-            think_level,
+            settings,
             task_mode,
             Some(completion),
         )

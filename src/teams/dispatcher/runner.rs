@@ -286,11 +286,8 @@ where
 /// per-step `model`); `None` keeps the run on the agent's default. It is ignored
 /// for `AcpSession` targets — an external coding CLI owns its own model.
 ///
-/// `think_level` pins the member run's reasoning depth (a workflow step's
-/// per-step `effort`, already normalised to a canonical think-level id); it is
-/// delivered via the run's `think_level` metadata — the same per-run channel a
-/// composer pill uses. `None` keeps the session default. Ignored for
-/// `AcpSession` targets, exactly like `model_override`.
+/// `settings` carries the declared effort or a validated interrupted envelope.
+/// The member gets a new dispatch identity, so this is not a chat retrigger.
 ///
 /// `run_id` is the caller-minted engine run id used as `RunRequest::run_id`.
 /// Callers that register the run in the `BackgroundAgentTracker` (e.g.
@@ -307,7 +304,7 @@ pub(crate) async fn execute_member_task(
     timeout_secs: u64,
     scheduled: Option<(&crate::projects::ProjectStore, Option<String>)>,
     model_override: Option<crate::gateway::model_override::ModelOverride>,
-    think_level: Option<String>,
+    settings: Option<crate::session::events::RunEnvelopeSnapshot>,
     task_mode: TaskMode,
     completion: Option<&tokio_util::task::TaskTracker>,
 ) -> MemberRunOutcome {
@@ -512,7 +509,38 @@ pub(crate) async fn execute_member_task(
         crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
         task_id,
     );
-    let mut metadata = task_run_metadata(team_id, task_id, think_level.as_deref(), task_mode);
+    let mut metadata = task_run_metadata(
+        team_id,
+        task_id,
+        settings.as_ref().and_then(|env| env.think_level.as_deref()),
+        task_mode,
+    );
+    if let Some(env) = settings {
+        if env.think_level.is_some() {
+            metadata.insert(
+                crate::agents::thinking::THINK_LEVEL_VERSION_KEY.into(),
+                "2".into(),
+            );
+        }
+        if let Some(tier) = env.exec_tier {
+            metadata.insert(
+                crate::gateway::execution_engine::RESUME_TIER_CEILING_KEY.into(),
+                tier,
+            );
+        }
+        if let Some(memory) = env.memory_mode {
+            metadata.insert(
+                crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY.into(),
+                memory,
+            );
+        }
+        if env.local_only {
+            metadata.insert("local_only".into(), "true".into());
+        }
+        if let Some(tools) = env.allowed_tools {
+            crate::gateway::execution_engine::slash_skill_scope::stamp_list(&mut metadata, &tools);
+        }
+    }
     if let Some(key) = origin {
         metadata.insert(crate::projects::binding::WORKTREE_SESSION.into(), key);
         if crate::tools::turn_context::turn_caller_is_loopback() {

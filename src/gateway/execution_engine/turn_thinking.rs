@@ -101,7 +101,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             },
             None => None,
         };
-        let snapshot_v2 = request.is_resume()
+        let snapshot_v2 = request.carries_run_settings()
             && request
                 .metadata
                 .get(THINK_LEVEL_VERSION_KEY)
