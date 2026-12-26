@@ -270,6 +270,15 @@ pub struct ResumeLaunch {
 }
 
 impl ResumeLaunch {
+    fn spawn_candidate(
+        &mut self,
+        future: impl std::future::Future<Output = (usize, ResumeReport)> + Send + 'static,
+    ) -> tokio::task::AbortHandle {
+        #[cfg(test)]
+        let future = crate::providers::session_model_handle::carry_test_catalog(future);
+        self.tasks.spawn(future)
+    }
+
     /// Wait for every candidate task and fold its part into one report, then
     /// adjudicate the task rows the scan could not see (§8.2(b)).
     pub async fn settle(mut self) -> ResumeReport {
@@ -1600,7 +1609,7 @@ impl ResumeCoordinator {
             let me = Arc::clone(self);
             let semaphore = Arc::clone(&self.semaphore);
             let named = session_id.clone();
-            let task = launch.tasks.spawn(async move {
+            let task = launch.spawn_candidate(async move {
                 let mut part = ResumeReport::default();
                 match semaphore.acquire_owned().await {
                     Ok(_permit) => {
@@ -1663,7 +1672,7 @@ impl ResumeCoordinator {
                     // marker candidates first and window candidates after.
                     let ordinal = group_count + offset;
                     let named = id.clone();
-                    let task = launch.tasks.spawn(async move {
+                    let task = launch.spawn_candidate(async move {
                         let mut part = ResumeReport::default();
                         match semaphore.acquire_owned().await {
                             Ok(_permit) => {

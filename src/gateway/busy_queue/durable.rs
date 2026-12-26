@@ -2564,7 +2564,9 @@ mod tests {
             let barrier = Arc::new(Barrier::new(2));
             let closing = barrier.clone();
             let key = lane.clone();
+            let journal = tmp.path().to_owned();
             let worker = std::thread::spawn(move || {
+                let _guard = arm(&journal);
                 busy_queue::mark_admitted_with(&key, id, |id, reason| {
                     closing.wait();
                     closing.wait();
