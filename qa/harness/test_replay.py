@@ -26,6 +26,28 @@ import e2e
 import replay
 
 
+class ArtifactPathsTests(unittest.TestCase):
+    def test_qa_outputs_leave_graphify_directory_untouched(self):
+        import benchmark
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            with patch.object(replay, "__file__", str(root / "qa/harness/replay.py")), \
+                    patch.dict(os.environ, {"TMPDIR": "", "ALEPH_QA_IPC_DIR": ""}):
+                replay._prepare_environment()
+                for key in ("TMPDIR", "ALEPH_QA_IPC_DIR"):
+                    self.assertTrue(Path(os.environ[key]).is_dir())
+            samples = {case: [1] for case in benchmark.CALLS}
+            with patch.object(benchmark.subprocess, "check_output", return_value=""), \
+                    patch.object(benchmark, "measure", return_value=samples), patch("builtins.print"):
+                benchmark.paired(root, {"baseline": "old", "after": "new"})
+                with patch.object(sys, "argv", ["benchmark.py", "--root", str(root), "--label", "baseline"]):
+                    benchmark.main()
+            self.assertFalse((root / "graphify-out").exists())
+            for name in ("paired.json", "baseline.json"):
+                self.assertTrue((root / "target/qa/harness" / name).is_file())
+
+
 class TelemetryTests(unittest.TestCase):
     def test_same_size_overwrite_and_repeat_completion(self):
         with tempfile.TemporaryDirectory() as folder:

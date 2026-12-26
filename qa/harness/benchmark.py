@@ -41,8 +41,8 @@ def paired(root, programs):
                 groups[label][case].extend(values)
     for label, cases in groups.items():
         print(label, {case: summarize(values) for case, values in cases.items()})
-    out = root / "graphify-out"
-    out.mkdir(exist_ok=True)
+    out = root / "target/qa/harness"
+    out.mkdir(parents=True, exist_ok=True)
     (out / "paired.json").write_text(json.dumps(groups))
 
 
@@ -75,8 +75,8 @@ def main():
                 lines=lines, real_service=None, scripted_calls=CALLS, success=1.0,
                 timing={k: summarize(v) for k, v in samples.items()})
     print(json.dumps(data, ensure_ascii=False))
-    out = args.root / "graphify-out"
-    out.mkdir(exist_ok=True)
+    out = args.root / "target/qa/harness"
+    out.mkdir(parents=True, exist_ok=True)
     (out / f"{args.label}.json").write_text(json.dumps(dict(data, samples=samples)))
 
 

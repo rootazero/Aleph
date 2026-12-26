@@ -870,8 +870,8 @@ def _prepare_environment():
     is around 104 bytes and the worktree path is already long.
     """
     worktree = Path(__file__).resolve().parents[2]
-    ipc_dir = Path(os.environ.get("ALEPH_QA_IPC_DIR") or worktree / "graphify-out" / "ipc")
-    tmp_dir = Path(os.environ.get("TMPDIR") or worktree / "graphify-out" / "tmp")
+    ipc_dir = Path(os.environ.get("ALEPH_QA_IPC_DIR") or worktree / "target" / "qa" / "ipc")
+    tmp_dir = Path(os.environ.get("TMPDIR") or worktree / "target" / "qa" / "tmp")
     for folder in (ipc_dir, tmp_dir):
         folder.mkdir(parents=True, exist_ok=True)
     os.environ["ALEPH_QA_IPC_DIR"] = str(ipc_dir)
