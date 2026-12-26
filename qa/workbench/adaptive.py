@@ -12,8 +12,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
+from itertools import pairwise
 from math import ceil, isfinite
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import metrics
 
@@ -194,11 +195,63 @@ def archive(commit, out):
     return src
 
 
+WEB_COMMAND = ['bash', 'scripts/nsh_web_package.sh']
+WEB_DIR = 'interfaces/panel/out-web/Aleph Panel'
+
+
+def validate_web_build(manifest, files, revision):
+    if (not isinstance(files, dict) or 'index.html' not in files
+            or any(PureWindowsPath(k).anchor or '..' in PureWindowsPath(k).parts or '\\' in k
+                   or PureWindowsPath(k).as_posix() != k or not re.fullmatch('[0-9a-f]{64}', v)
+                   for k, v in files.items())
+            or manifest != {'revision': revision, 'command': WEB_COMMAND, 'exit_code': 0, 'files': files}):
+        raise ValueError('Web 产物与构建不符')
+
+
+def web_manifest(web, out, revision, *, create=False):
+    path = out / 'web-build.json'
+    files = {f.relative_to(web).as_posix(): digest(f) for f in web.rglob('*') if f.is_file()}
+    manifest = {'revision': revision, 'command': WEB_COMMAND, 'exit_code': 0, 'files': files}
+    validate_web_build(manifest, files, revision)
+    if create:
+        save(path, manifest)
+    elif read(path) != manifest:
+        raise ValueError('Web 打包清单与提交或产物不符')
+    return manifest
+
+
+def build_web(web, out, revision):
+    (out / 'web-build.json').unlink(missing_ok=True)
+    sp.run(WEB_COMMAND, cwd=out / 'source', check=True)
+    web_manifest(web, out, revision, create=True)
+
+
+def package_web(revision, out):
+    out.mkdir(parents=True, exist_ok=True)
+    commit = resolve(revision)
+    source = archive(commit, out)
+    build_web(source / WEB_DIR, out, commit)
+    return 0
+
+
+def burst_counts(run):
+    row = next(r for r in run['rows'] if r['scenario'] == 'burst')
+    return {'writes': len(row['writes']), 'notifications': len(row['notifications']),
+            'reads': run['workbench_get']['reads']}
+
+
 def compare(before: Path, after: Path, out: Path) -> int:
     try:
         a, b = [validated(folder) for folder in (before, after)]
         if a['run'] == b['run'] or a['conditions'] != b['conditions']:
             raise ValueError('运行重复或负载条件不一致')
+
+        def opening_paths(run):
+            return sorted((r['scenario'], r['seq'], r['first_workspace'], r['actions'])
+                          for r in run['rows'] + run['preparation'] if r['scenario'] in ('cold', 'warm', 'prepare'))
+
+        if opening_paths(a) != opening_paths(b):
+            raise ValueError('首次工作区或展开操作序列不符')
         results = {}
         for scenario in LOAD:
             results[scenario] = {}
@@ -213,8 +266,9 @@ def compare(before: Path, after: Path, out: Path) -> int:
         report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
                       'latency': results, 'lines': delta, 'passed': all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution), 'drag_passed': drag_passed,
                       'comparable': True, 'drag_resolution': resolution, 'core_options': a['conditions']['core_options'],
+                      'burst': [burst_counts(r) for r in (a, b)],
                       'workbench_get': [r.get('workbench_get') for r in (a, b)]}
-    except (ValueError, KeyError, OSError, TypeError) as exc:
+    except (ValueError, KeyError, OSError, TypeError, IndexError, AttributeError) as exc:
         report = {'passed': False, 'error': str(exc)}
     save(out / 'comparison.json', report)
     return int(not report.get('comparable', False))
@@ -235,6 +289,127 @@ def validate_cold_clients(rows, launches):
         raise ValueError('Web 冷开必须有独立进程和真实配对记录')
 
 
+SHEET = {'kind': 'sheet', 'session': 'agent:main:main:s120', 'id': 'sample-sheet'}
+
+
+def validate_identity(run):
+    conditions, build = run['conditions'], run['build']
+    host = conditions['host']
+    if host not in ('windows', 'web') or build.get('revision') != run['revision']:
+        raise ValueError('宿主或构建提交不符')
+    hashes = [build['server_sha256'], conditions['scope'], conditions['observer']]
+    if host == 'windows':
+        hashes.append(build['host_sha256'])
+        if conditions['drag_capture'] != 'desktop-title-strip' or conditions['connection'] != 'desktop-ipc-only':
+            raise ValueError('原生捕获条件不符')
+        counts = run['workbench_get']
+        notification_batch(counts['notifications'], SHEET, 101, 100)
+        if (len(counts['notifications']) != 100 or counts['writes'] != 100 or counts['revision'] != 101
+                or counts['driver_reads'] != 2 or counts['timing'] is not False):
+            raise ValueError('原生读取校准不符')
+    else:
+        if conditions['drag_capture'] != 'cdp-screencast-png' or conditions['connection'] != 'https-loopback-paired':
+            raise ValueError('Web 捕获条件不符')
+        validate_web_build(run['web_build'], run['web_package'], run['revision'])
+        if run['workbench_get'] != web_reads(run['burst_start']['websocket'], run['burst_end']['websocket']):
+            raise ValueError('Web 读取计数与资源记录不符')
+    if not all(re.fullmatch('[a-f0-9]{64}', value) for value in hashes):
+        raise ValueError('构建或观测器摘要无效')
+    for group in [('opened', 'hidden_start', 'hidden_end', 'finished'), ('drag_opened', 'drag_finished'),
+                  ('sheet_opened', 'update_start', 'update_end', 'burst_start', 'burst_end', 'sheet_finished')]:
+        previous = 0
+        for name in group:
+            snapshot = run[name]
+            if (not previous <= snapshot['time_ms'] or snapshot['handles'] <= 0 or snapshot['working_set_bytes'] <= 0
+                    or not snapshot['cpu_ms'] >= 0 or any(snapshot['process_io'][k] < 0 for k in
+                                                       ('ReadTransferCount', 'WriteTransferCount'))):
+                raise ValueError('资源采样无效')
+            previous = snapshot['time_ms']
+    if run['hidden_end']['time_ms'] - run['hidden_start']['time_ms'] < 1000:
+        raise ValueError('隐藏观察不足一秒')
+
+
+def validate_clients(run):
+    rows = run['rows']
+    cold = sorted((r for r in rows if r['scenario'] == 'cold'), key=lambda r: r['seq'])
+    preparation = run['preparation']
+    if (len(cold) != LOAD['cold'] or len({r['pid'] for r in cold}) != len(cold)
+            or [r['seq'] for r in preparation] != [LOAD['cold'] + 1, LOAD['cold'] + 2]
+            or any(r['scenario'] != 'prepare' for r in preparation)):
+        raise ValueError('冷开进程重复或缺少分组准备')
+    drag, sheet = preparation
+    for name in LOAD:
+        samples = sorted((r for r in rows if r['scenario'] == name), key=lambda r: r['seq'])
+        if any(a['visible_ms'] > b.get('input_ms', b['start_ms']) for a, b in pairwise(samples)):
+            raise ValueError('同场景连续操作时序重叠')
+    for row in rows + preparation:
+        pid = row['pid']
+        if type(pid) is not int or pid <= 0:
+            raise ValueError('客户端进程无效')
+        scenario = row['scenario']
+        if scenario not in ('cold', 'prepare'):
+            owner = cold[-1] if scenario == 'warm' else drag if scenario == 'drag' else sheet
+            if owner['pid'] != pid or row['start_ms'] < owner['visible_ms']:
+                raise ValueError('客户端或操作时序不符')
+    revision = 102 + LOAD['update']
+    doc = run['final_document']
+    if (doc['key'] != SHEET or doc['revision'] != str(revision)
+            or doc['body']['cells']['r']['c'] != str(3201 + (revision-2) % 3)):
+        raise ValueError('最终文档不符')
+
+
+def validate_operation(row, folder, host):
+    scenario, start = row['scenario'], row['start_ms']
+    if scenario == 'drag':
+        x, _, width, _ = row['final_bounds']
+        if (x + width // 2 != row['position'] or not row['frames']
+                or any(t1 >= t2 for (t1, _), (t2, _) in pairwise(row['frames']))):
+            raise ValueError('拖拽终点证据不符')
+        if host == 'web':
+            evidence = read(folder / f"drag-clock-{row['seq']}.json")
+            before, after = row['clock_pairs']
+            stamps = [compositor_stamp(before, after, meta['timestamp'], arrival) for arrival, meta in evidence['metadata']]
+            if (evidence['seq'] != row['seq'] or evidence['clock_pairs'] != row['clock_pairs'] or evidence['release_ns'] != row['release_ns']
+                    or not before[2] < row['release_ns'] <= after[2]
+                    or [stamp for stamp in stamps if stamp is not None] != [t for t, _ in row['frames']]):
+                raise ValueError('合成帧序列截断或时序不符')
+        elif not start * 1e6 <= row['captured_ns'] <= row['move_ns'] <= row['visible_ms'] * 1e6 <= row['release']:
+            raise ValueError('拖拽输入时序不符')
+        return
+    if scenario in ('cold', 'warm', 'prepare'):
+        if scenario == 'cold':
+            receipt = read(folder / f"cold-{row['seq']}-input.json")
+            identity = {k: row[k] for k in ('start_ms', 'pid', 'run', 'revision')}
+            if not 0 <= row['launch_ms'] < start or receipt != identity | {'bounds': row['input_bounds']}:
+                raise ValueError('冷开输入不符')
+        if (row['first_workspace'], row['actions']) not in [('files', ['open']), ('canvas', ['open', 'files'])]:
+            raise ValueError('展开路径不符')
+        expected = '会话文件' if host == 'windows' else 'Conversationfiles'
+    elif scenario == 'switch':
+        expected = '独立会话内容'
+    else:
+        if row['resource'] != SHEET:
+            raise ValueError('资源身份错误')
+        if scenario == 'edit':
+            revision = 2
+            if (row['commit'] != 'Enter' or not 0 <= row['input_ms'] <= start
+                    or row['typing_ms'] != start - row['input_ms']):
+                raise ValueError('提交输入时序错误')
+        else:
+            batch = 1 if scenario == 'update' else 100
+            revision = 2 + (row['seq'] if batch == 1 else LOAD['update'] + batch)
+            events = notification_batch(row['notifications'], SHEET, revision, batch)
+            if (row['batch'] != batch or row['events'] != batch or len(row['notifications']) != batch
+                    or row['writes'] != [event['revision'] for _, event in events]
+                    or not 0 <= row['input_ms'] <= events[0][0] or events[-1][0] != start):
+                raise ValueError('写入与通知不符')
+        if row['resource_revision'] != revision:
+            raise ValueError('资源修订不符')
+        expected = str(3201 + (revision-2) % 3)
+    if row['expected'] != expected or not matches_text(expected, row['observed']):
+        raise ValueError('画面内容不符')
+
+
 def validated(folder):
     run = read(folder / 'run.json')
     if run.get('errors') or not run['rows']:
@@ -246,32 +421,44 @@ def validated(folder):
     if (conditions['load'] != LOAD or conditions['build'] != 'release' or
             not all(conditions.get(k) for k in ('window', 'stage', 'platform', 'device', 'host', 'scope', 'observer', 'connection'))):
         raise ValueError('构建或负载不符')
+    validate_identity(run)
+    validate_clients(run)
     if conditions['host'] == 'windows' and windows_runtime(run['build']) != conditions.get('runtime'):
         raise ValueError('Windows 运行时与构建记录不符')
     if core_options(run['core_build'], run['revision']) != conditions['core_options']:
         raise ValueError('Core 参数与运行记录不符')
     from PIL import Image
     shots = set()
-    if Path(run['run']).name != run['run'] or run['run'] in ('', '..'):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', run['run']) or (folder / run['run']).resolve() != folder.resolve() / run['run']:
         raise ValueError('无效运行号')
     if conditions['host'] == 'web':
         validate_cold_clients(run['rows'], [read(f) for f in (folder / run['run']).glob('launch-*.json')])
-    for row in run['rows']:
-        if (conditions.get('drag_capture') == 'cdp-screencast-png' and row['scenario'] == 'drag'
-                and 'clock_pairs' not in row):
-            raise ValueError('合成帧缺少校准证据')
+    if any(row['scenario'] not in LOAD for row in run['rows']):
+        raise ValueError('未知场景')
+    for row in run['rows'] + run['preparation']:
+        validate_operation(row, folder / run['run'], conditions['host'])
         if (row['run'], row['revision'], row['device']) != (run['run'], run['revision'], conditions['device']):
             raise ValueError('样本身份不一致')
-        shot = folder / row['shot']
-        if (row['scenario'] not in LOAD or shot.resolve().parent != (folder / run['run']).resolve()
+        relative = Path(row['shot'].replace('\\', '/'))
+        shot = folder / relative
+        if (relative.parts != (run['run'], f"{row['scenario']}-{row['seq']}.png") or shot.is_symlink()
+                or shot.resolve().parent != folder.resolve() / run['run']
                 or shot.resolve() in shots or digest(shot) != row['sha256']):
             raise ValueError('截图索引无效')
         shots.add(shot.resolve())
         with Image.open(shot) as im:
+            if im.format != 'PNG' or row['correct'] is not True or not 0 < row['start_ms'] < row['visible_ms']:
+                raise ValueError('截图格式或可见时间无效')
+            keys = ['bounds']
+            if row['scenario'] != 'drag':
+                keys.append('revision_bounds' if row['scenario'] in ('update', 'burst') else 'input_bounds')
+            for key in keys:
+                x, y, w, h = row[key]
+                if not (0 <= x < x + w <= im.width and 0 <= y < y + h <= im.height):
+                    raise ValueError('截图与元素位置不符')
             x, y, w, h = row['bounds']
-            if not (0 <= x < x + w <= im.width and 0 <= y < y + h <= im.height):
-                raise ValueError('截图与元素位置不符')
-            im.verify()
+            if im.crop((x, y, x+w, y+h)).convert('RGB').getcolors(1) is not None:
+                raise ValueError('目标区域为空白')
     run['summary'] = summaries(run)
     if any(s['wrong'] or s['missing'] or s['p95_ms'] is None for s in run['summary'].values()):
         raise ValueError('样本错误或缺失')
@@ -351,10 +538,12 @@ def main():
     diff = commands.add_parser('compare')
     for key in ('--before', '--after'):
         diff.add_argument(key, required=True, type=Path)
-    for command in (record, diff):
+    package = commands.add_parser('package-web')
+    package.add_argument('--revision', required=True)
+    for command in (record, diff, package):
         command.add_argument('--out', type=Path, required=True)
     args = vars(parser.parse_args())
-    return (capture if args.pop('command') == 'capture' else compare)(**args)
+    return {'capture': capture, 'compare': compare, 'package-web': package_web}[args.pop('command')](**args)
 
 
 def now():
@@ -607,17 +796,21 @@ class Panel:
         if scenario == 'cold':
             save(self.folder / f'cold-{seq}-input.json', {'start_ms': start, 'bounds': opener,
                  'pid': self.pid, 'run': self.run['run'], 'revision': self.run['revision']})
-        if not hasattr(self, 'title'):
-            self.locate('关闭会话文件', 'Close conversation files', '关闭画布库', 'Close Canvas library')
-            if any(row['name'] in ('关闭画布库', 'Close Canvas library') for row in self.tree()):
-                if isinstance(self, WebPanel):
-                    self.page.get_by_label('Files', exact=True).first.click()
-                else:
-                    self.click(self.locate('文件', 'Files'))
+        self.locate('关闭会话文件', 'Close conversation files', '关闭画布库', 'Close Canvas library')
+        canvas = any(row['name'] in ('关闭画布库', 'Close Canvas library') for row in self.tree())
+        actions = ['open']
+        if canvas:
+            actions.append('files')
+            if isinstance(self, WebPanel):
+                self.page.get_by_label(re.compile('^(Files|文件)$')).first.click()
+            else:
+                self.click(self.locate('文件', 'Files'))
             self.locate('关闭会话文件', 'Close conversation files')
+        if not hasattr(self, 'title'):
             x, y, w, h = self.locate('panel-workspace-pane', '会话文件', 'Conversation files')
             self.title = [x, y, w, min(h, 145)]
-        self.visible(scenario, seq, start, self.title, self.title_text, input_bounds=opener)
+        self.visible(scenario, seq, start, self.title, self.title_text, input_bounds=opener,
+                     first_workspace='canvas' if canvas else 'files', actions=actions)
 
     def collapse(self):
         names = ('关闭会话文件', 'Close conversation files')
@@ -781,12 +974,15 @@ class Panel:
     def enter_value(self):
         import win32api
         time.sleep(.25)
+        typing = now()
         for key in [ord(c) for c in '3201'] + [13]:
             point = self.gui.ScreenToClient(self.hwnd, self.pointer)
             self.hit(*point)
             if any(win32api.GetAsyncKeyState(k) < 0 for k in (key, 16, 17, 18, 91, 92)):
                 raise RuntimeError('检测到外部按键')
             try:
+                if key == 13:
+                    commit = now()
                 win32api.keybd_event(key, 0, 0, 0)
                 self.input_stamp = last_input()
                 self.hit(*point)
@@ -794,18 +990,21 @@ class Panel:
                 win32api.keybd_event(key, 0, 2, 0)
             self.input_stamp = last_input()
             self.hit(*point)
-            time.sleep(.055)
+            if key != 13:
+                time.sleep(.055)
+        return typing, commit
 
     def sheet(self, rpc, key, instance):
         from workbench_dual import sheet_edit
         self.click(self.locate('表格', 'Sheets'))
         self.click(self.locate(key['id']))
         cell = self.locate('A 1')
+        input_bounds = cell
         self.click(cell)
-        start = now()
-        self.enter_value()
+        typing, start = self.enter_value()
         cell = self.locate("A 1")
-        self.visible('edit', 1, start, cell, '3201')
+        self.visible('edit', 1, start, cell, '3201', input_bounds=input_bounds, input_ms=typing,
+                     typing_ms=start - typing, commit='Enter', resource=key, resource_revision=2)
 
         def verify(revision, text):
             current = rpc('workbench.get', {'key': key, 'presentation': 'editor'})
@@ -818,6 +1017,7 @@ class Panel:
         revision = 2
         time.sleep(.5)
         verify(revision, '3201')
+        first_event = len(self.events)
         for scenario, count, batch in [('update', LOAD['update'], 1), ('burst', 1, 100)]:
             if isinstance(self, WebPanel):
                 self.traffic.peak = len(self.traffic.pending)
@@ -825,6 +1025,7 @@ class Panel:
             for seq in range(1, count + 1):
                 start = now()
                 offset = len(self.events)
+                writes = []
                 for _ in range(batch):
                     self.check()
                     text = str(3201 + (revision - 1) % 3)
@@ -832,6 +1033,7 @@ class Panel:
                     revision += 1
                     if receipt['revision'] != str(revision):
                         raise RuntimeError('更新修订错误')
+                    writes.append(receipt['revision'])
                 expected = {'session_key': key['session'], 'kind': 'sheet', 'id': key['id'], 'revision': str(revision)}
                 deadline = now() + 2000
                 while True:
@@ -845,16 +1047,19 @@ class Panel:
                         self.page.wait_for_timeout(5)
                     else:
                         rpc('workbench.list', {'session': key['session']})
+                notifications = notification_batch(self.events[offset:], key, revision, batch)
                 revision_bounds = self.locate(f'Saved v{revision}', f'已保存 v{revision}')
                 cell = self.locate('A 1')
                 self.visible(scenario, seq, matches[0], cell, text, batch=batch, resource=key, revision_bounds=revision_bounds,
-                             resource_revision=revision, input_ms=start, events=len(self.events) - offset)
+                             resource_revision=revision, input_ms=start, events=len(notifications),
+                             notifications=notifications, writes=writes)
                 verify(revision, text)
             self.run[scenario + '_end'] = self.resources()
         switch = self.locate('打开聊天 对照会话', 'Open chat 对照会话')
         start = self.click(switch)
         rect = self.locate('独立会话内容')
         self.visible('switch', 1, start, rect, '独立会话内容', input_bounds=switch)
+        notification_batch(self.events[first_event:], key, revision, revision - 2)
         if any(r['name'] == 'A 1' for r in self.tree()):
             raise RuntimeError('切换后残留旧表格')
 
@@ -948,6 +1153,15 @@ def release(source, out, commit, fresh):
             or digest(host) != identity['host_sha256']):
         raise ValueError('release 产物与归档不符')
     return server, host, identity
+
+
+def notification_batch(events, key, revision, batch):
+    identity = {'session_key': key['session'], 'kind': key['kind'], 'id': key['id']}
+    matched = [(stamp, event) for stamp, event in events if all(event.get(k) == v for k, v in identity.items())]
+    if ([event.get('revision') for _, event in matched] != [str(i) for i in range(revision - batch + 1, revision + 1)]
+            or any(a[0] > b[0] for a, b in pairwise(matched))):
+        raise ValueError('通知资源或修订序列不符')
+    return matched
 
 
 def record_event(events, message):
@@ -1080,8 +1294,11 @@ class WebPanel(Panel):
         return start
 
     def enter_value(self):
+        typing = now()
         self.page.keyboard.type('3201')
+        commit = now()
         self.page.keyboard.press('Enter')
+        return typing, commit
 
     def drags(self):
         for seq in range(1, LOAD['drag'] + 1):
@@ -1092,10 +1309,10 @@ class WebPanel(Panel):
         from io import BytesIO
 
         from PIL import Image, ImageChops
-        x, y, w, h = self.locate('Resize workspace')
+        x, y, w, h = self.locate('Resize workspace', '调整工作区宽度')
         source, middle = x + w // 2, y + h // 2
         dx = -48 if seq % 2 else 48
-        left, top, _, height = self.locate('Conversation files')
+        left, top, _, height = self.locate('Conversation files', '会话文件')
         height = min(58, height)
         template = self.screen().crop((left, top, left + 160, top + height))
         session = self.capture_session
@@ -1126,6 +1343,7 @@ class WebPanel(Panel):
                     'metadata': [[arrival, frame['metadata']] for arrival, frame in received]}
         save(self.folder / f'drag-clock-{seq}.json', evidence)
         frames = []
+        first = None
         for arrival, frame in received:
             stamp = compositor_stamp(before, after, frame['metadata'].get('timestamp'), arrival)
             if stamp is None:
@@ -1140,13 +1358,19 @@ class WebPanel(Panel):
                     pos = source + delta
                     break
             frames.append([stamp, pos])
-            if pos == source + dx:
-                self.record('drag', seq, before[2] / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
-                            position=pos, source=source, target=source + dx, frames=frames,
-                            release_ns=release, clock_pairs=[before, after], received_ns=arrival,
-                            compositor_timestamp=frame['metadata']['timestamp'], first_frame_upper_bound=True)
-                return
-            image.save(self.folder / f'drag-{seq}-prior-{len(frames)}.png', compress_level=1)
+            if pos == source + dx and first is None:
+                first = stamp, arrival, frame['metadata']['timestamp'], image
+            else:
+                phase = 'tail' if first else 'prior'
+                image.save(self.folder / f'drag-{seq}-{phase}-{len(frames)}.png', compress_level=1)
+        if first:
+            stamp, arrival, timestamp, image = first
+            rect = self.locate('Resize workspace', '调整工作区宽度')
+            self.record('drag', seq, before[2] / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
+                        position=rect[0] + rect[2] // 2, final_bounds=rect, source=source, target=source + dx,
+                        frames=frames, release_ns=release, clock_pairs=[before, after], received_ns=arrival,
+                        compositor_timestamp=timestamp, first_frame_upper_bound=True)
+            return
         save(self.folder / 'drag-failed.json', evidence | {'frames': frames})
         raise RuntimeError('未观测到目标位置的有效合成帧，门槛不可判定')
 
@@ -1276,6 +1500,7 @@ def count_native(panel, rpc, key, instance, log):
     rpc('workbench.get', {'key': key})
     time.sleep(.2)
     native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 0, 1)
+    first_event = len(panel.events)
     for revision in range(1, 101):
         panel.check()
         text = str(3201 + (revision - 1) % 3)
@@ -1289,9 +1514,11 @@ def count_native(panel, rpc, key, instance, log):
         raise RuntimeError('计数轮最终数据不符')
     time.sleep(.5)
     panel.check()
+    rpc('workbench.list', {'session': key['session']})
+    notifications = notification_batch(panel.events[first_event:], key, 101, 100)
     reads = native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 100, 2)
     return {'passed': True, 'reads': reads, 'writes': 100, 'driver_reads': 2, 'revision': 101, 'peak': None,
-                'timing': False, 'log_offset': offset}
+                'timing': False, 'log_offset': offset, 'notifications': notifications}
 
 
 def windows(source, out, run, fresh):
@@ -1299,15 +1526,14 @@ def windows(source, out, run, fresh):
     sys.path.insert(0, str(HERE.parent))
     web = None
     if run['conditions']['host'] == 'web':
+        web = source / WEB_DIR
         if fresh:
-            sp.run(['bash', 'scripts/nsh_web_package.sh'], cwd=source, check=True)
-        web = source / 'interfaces/panel/out-web/Aleph Panel'
+            build_web(web, out, run['revision'])
+        run['web_build'] = web_manifest(web, out, run['revision'])
+        run['web_package'] = run['web_build']['files']
         sibling = out.parent / 'windows'
         server, identity = release_server(sibling, run['revision'])
         host = None
-        if not (web / 'index.html').is_file():
-            raise ValueError('Web 打包产物缺失')
-        run['web_package'] = {str(file.relative_to(web)): digest(file) for file in web.rglob('*') if file.is_file()}
         run['conditions'].update(connection='https-loopback-paired', cold_interval_s=22, groups=['cold+warm', 'drag', 'sheet'], drag_capture='cdp-screencast-png')
     else:
         server, host, identity = release(source, out, run['revision'], fresh)
@@ -1361,7 +1587,7 @@ def session(server, host, identity, web, folder, run, counting=False):
             with s2.desktop_rpc(pipe, child=gateway, observe_event=lambda f: record_event(events, f),
                                 expected=identity['server_sha256'],
                                 features=['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']) as rpc:
-                key = {'kind': 'sheet', 'session': 'agent:main:main:s120', 'id': 'sample-sheet'}
+                key = SHEET
                 instance = rpc('workbench.list', {'session': key['session'], 'presentation': 'editor'})['session_instance']
                 body = {'kind': 'sheet', 'rows': ['r'], 'columns': ['c'], 'cells': {}}
                 rpc('workbench.create', {'document': {'key': key, 'revision': '0', 'body': body},
@@ -1377,10 +1603,10 @@ def session(server, host, identity, web, folder, run, counting=False):
                     client = (web_client(gateway, server, root, env, port, folder, run, group) if web else
                               native_client(gateway, host, identity, root, env, pipe, log, folder, run))
                     with client as panel:
+                        panel.events = panel.traffic.events if web else events
                         if counting:
                             run['workbench_get'] = count_native(panel, rpc, key, instance, native_log(root / 'profile'))
                             break
-                        panel.events = panel.traffic.events if web else events
                         if group != 'cold':
                             panel.expand('prepare', seq)
                             if now() - launch > 30000:

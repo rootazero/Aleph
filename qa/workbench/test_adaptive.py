@@ -13,6 +13,63 @@ def temporary():
     return tempfile.TemporaryDirectory(dir=root)
 
 
+
+def complete_evidence(folder, run):
+    from adaptive import LOAD, SHEET, digest, save
+    from PIL import Image, ImageDraw
+    conditions = run['conditions']
+    conditions.update(scope='a'*64, observer='b'*64, drag_capture='desktop-title-strip', window={'size': [180, 50], 'dpi': 96})
+    run['build'] = {'revision': run['revision'], 'host_sha256': 'c'*64, 'server_sha256': 'd'*64}
+    run['workbench_get'].update(writes=100, revision=101, driver_reads=2, timing=False)
+    run['workbench_get']['notifications'] = [[i, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
+                                                 'revision': str(i)}] for i in range(2, 102)]
+    for i, name in enumerate(('opened', 'hidden_start', 'hidden_end', 'finished', 'drag_opened', 'drag_finished',
+                              'sheet_opened', 'update_start', 'update_end', 'burst_start', 'burst_end', 'sheet_finished')):
+        run[name] = {'time_ms': i*1000, 'handles': 3, 'working_set_bytes': 2048, 'cpu_ms': 1,
+                     'process_io': {'ReadTransferCount': 100, 'WriteTransferCount': 40}}
+    final = 102 + LOAD['update']
+    run['final_document'] = {'key': SHEET, 'revision': str(final), 'body': {'cells': {'r': {'c': str(3201+(final-2)%3)}}}}
+    run['preparation'] = [run['rows'][0] | {'scenario': 'prepare', 'seq': LOAD['cold']+i} for i in (1, 2)]
+    for row in run['rows'] + run['preparation']:
+        name, seq = row['scenario'], row['seq']
+        path = folder / run['run'] / f'{name}-{seq}.png'
+        duration = row['visible_ms'] - row['start_ms']
+        pid = {'warm': LOAD['cold'], 'drag': LOAD['cold']+1}.get(name, LOAD['cold']+2)
+        if name in ('cold', 'prepare'):
+            pid = seq
+        start = {'cold': seq*100, 'warm': 2000+seq*100, 'prepare': seq*100,
+                 'drag': 20000+seq*300, 'edit': 51000, 'update': 52000+seq*100, 'burst': 64000, 'switch': 66000}[name]
+        bounds = [0, 0, 180, 50]
+        row.update(pid=pid, start_ms=start, visible_ms=start+duration, bounds=bounds, input_bounds=bounds)
+        if name == 'cold':
+            row['launch_ms'] = start-5
+            save(path.with_name(f'cold-{seq}-input.json'), {k: row[k] for k in ('start_ms', 'pid', 'run', 'revision')} | {'bounds': bounds})
+        if name in ('cold', 'warm', 'prepare'):
+            row.update(first_workspace='files', actions=['open'], expected='会话文件')
+        elif name == 'switch':
+            row['expected'] = '独立会话内容'
+        elif name == 'drag':
+            row.update(final_bounds=[29, 0, 2, 10], captured_ns=start*1000000+1, move_ns=start*1000000+2,
+                       release=(start+250)*1000000, frames=[[(start+duration)*1000000, 30]])
+        else:
+            revision = {'edit': 2, 'update': 2+seq, 'burst': final}[name]
+            row.update(resource=SHEET, resource_revision=revision, expected=str(3201+(revision-2)%3), input_ms=start-1)
+            if name == 'edit':
+                row.update(typing_ms=1, commit='Enter')
+            else:
+                batch = 1 if name == 'update' else 100
+                writes = [str(n) for n in range(revision-batch+1, revision+1)]
+                row.update(batch=batch, events=batch, revision_bounds=bounds, writes=writes,
+                           notifications=[[start, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
+                                                   'revision': n}] for n in writes])
+        image = Image.new('RGB', (180, 50), 'white')
+        row['observed'] = row.get('expected', 'drag')
+        ImageDraw.Draw(image).text((2, 2), row['observed'], fill='black')
+        image.save(path)
+        row.update(sha256=digest(path), shot=path.relative_to(folder).as_posix())
+    save(folder / 'run.json', run)
+
+
 class AdaptiveTests(unittest.TestCase):
     def test_missing_or_wrong_frame_fails(self):
         rows = [{'seq': i, 'start_ms': 0, 'visible_ms': i, 'correct': True} for i in range(1, 101)]
@@ -114,10 +171,38 @@ class AdaptiveTests(unittest.TestCase):
                 conditions['core_options'] = CORE_OPTIONS.copy()
                 run['core_build'] = {'revision': folder.name, 'exit': 0, 'command': ['cargo', *CORE_OPTIONS]}
                 save(folder / 'run.json', run)
+            from adaptive import validated
+            with self.assertRaises(ValueError):
+                validated(before)
+            self.assertNotEqual(compare(before, after, out), 0)
+            complete_evidence(before, json.loads((before / 'run.json').read_text(encoding='utf-8')))
+            complete_evidence(after, run)
+            validated(after)
             self.assertEqual(compare(before, after, out), 0)
             receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
             self.assertEqual(receipt['latency']['warm']['p95_ms'], {'ratio': 2, 'gap_100x': 98})
             self.assertEqual(receipt['lines'], {'legacy': -40, 'new': 5, 'total': -35, 'gap_half_lines': 10})
+            self.assertEqual(receipt['burst'][0], {'writes': 100, 'notifications': 100, 'reads': 4})
+            burst = next(r for r in rows if r['scenario'] == 'burst')
+            edit = next(r for r in rows if r['scenario'] == 'edit')
+            warm = next(r for r in rows if r['scenario'] == 'warm')
+            for record, key, value in [(rows[0], 'pid', rows[1]['pid']), (warm, 'pid', rows[0]['pid']),
+                                       (edit, 'input_ms', edit['visible_ms']), (burst, 'batch', 1),
+                                       (burst, 'notifications', burst['notifications'][-1:]),
+                                       (burst, 'resource_revision', 3), (rows[0], 'observed', 'wrong'),
+                                       (rows[0], 'expected', ''), (run['opened'], 'handles', 0),
+                                       (run['workbench_get'], 'notifications', [])]:
+                with self.subTest(key=key):
+                    old = record.get(key)
+                    record[key] = value
+                    save(after / 'run.json', run)
+                    with self.assertRaises((KeyError, ValueError)):
+                        validated(after)
+                    record[key] = old
+            rows[0].update(first_workspace='canvas', actions=['open', 'files'])
+            save(after / 'run.json', run)
+            self.assertNotEqual(compare(before, after, out), 0)
+            rows[0].update(first_workspace='files', actions=['open'])
             runtime = {'variant': 'nsh-0.11.0-rdp', 'original_sha256': 'a'*64, 'presence_sha256': 'b'*64}
             run['build']['runtime'] = runtime
             save(after / 'run.json', run)
@@ -127,15 +212,17 @@ class AdaptiveTests(unittest.TestCase):
             self.assertNotEqual(compare(before, after, out), 0)
             del run['build']['runtime'], run['conditions']['runtime']
             run.update(passed=False, timing_passed=True)
+            calibrated = run['workbench_get']
             for counts in (None, {'passed': False}, {'passed': True, 'reads': None}):
                 run['workbench_get'] = counts
                 save(after / 'run.json', run)
                 self.assertNotEqual(compare(before, after, out), 0)
-            run['workbench_get'] = {'passed': True, 'reads': 4}
+            run['workbench_get'] = calibrated
             run['timing_passed'] = False
             for row in rows:
                 if row['scenario'] == 'drag':
-                    row.update(visible_ms=210, frames=[[210000000, 30]])
+                    end = row['start_ms'] + 200
+                    row.update(visible_ms=end, frames=[[end*1000000, 30]])
             save(after / 'run.json', run)
             self.assertEqual(compare(before, after, out), 0)
             receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
@@ -277,6 +364,7 @@ class AdaptiveTests(unittest.TestCase):
                 panel.collapse()
                 self.assertFalse(page.locator('#pane').is_visible())
                 self.assertIn('Conversationfiles', run['rows'][0]['observed'])
+                self.assertEqual(run['rows'][0]['actions'], ['open', 'files'])
             finally:
                 browser.close()
 
@@ -481,3 +569,125 @@ class AdaptiveTests(unittest.TestCase):
                 self.assertEqual(panel.run['errors'], [f'drag 4: {reason}'])
                 released = [c for c in panel.mouse.call_args_list if c.args[0] == 0x202]
                 self.assertEqual(released, [call(0x202, 100 if reason == 'capture_timeout' else 52, 15)])
+
+    def test_web_package_requires_successful_bound_manifest(self):
+        from unittest.mock import patch
+
+        import adaptive as a
+        with temporary() as tmp:
+            out = Path(tmp)
+            web = out / 'source/interfaces/panel/out-web/Aleph Panel'
+            web.mkdir(parents=True)
+            index = web / 'index.html'
+            index.write_text('old')
+            with self.assertRaises(FileNotFoundError):
+                a.web_manifest(web, out, 'a')
+            with patch('adaptive.sp.run') as build:
+                build.side_effect = lambda *args, **kwargs: index.write_text('new')
+                a.build_web(web, out, 'a')
+            self.assertEqual(a.web_manifest(web, out, 'a')['files']['index.html'], a.digest(index))
+            with self.assertRaises(ValueError):
+                a.web_manifest(web, out, 'b')
+            index.write_text('stale')
+            with self.assertRaises(ValueError):
+                a.web_manifest(web, out, 'a')
+
+    def test_web_offline_manifest_rejects_missing_stale_or_unsafe_files(self):
+        import adaptive as a
+        files = {'index.html': 'a'*64}
+        manifest = {'revision': 'r', 'files': files, 'command': a.WEB_COMMAND, 'exit_code': 0}
+        for bad in [manifest | {'exit_code': 1}, manifest | {'revision': 'q'}, manifest | {'files': {}},
+                    manifest | {'command': []}, manifest | {'files': files | {'../other': 'b'*64}},
+                    manifest | {'files': files | {'C:/other': 'c'*64}}]:
+            with self.assertRaises(ValueError):
+                a.validate_web_build(bad, bad['files'], 'r')
+        a.validate_web_build(manifest, files, 'r')
+        with self.assertRaises(ValueError):
+            a.validate_web_build(manifest, {'index.html': 'b'*64}, 'r')
+
+    def test_web_drag_retains_tail_and_final_position(self):
+        from base64 import b64encode
+        from io import BytesIO
+        from unittest.mock import Mock, patch
+
+        import adaptive as a
+        from PIL import Image
+        for tail, final in [(200, 152), (-1, 152), (152, 200), (152, 152)]:
+            with self.subTest(tail=tail, final=final), temporary() as tmp:
+                panel = a.WebPanel.__new__(a.WebPanel)
+                panel.run = {'rows': [], 'run': 'r', 'revision': 'v', 'conditions': {'device': 'd'}}
+                panel.folder, panel.pid = Path(tmp), 3
+                panel.locate = Mock(side_effect=[[199, 0, 2, 10], [210, 0, 160, 10], [final-1, 0, 2, 10]])
+                panel.page, panel.capture_session = Mock(), Mock()
+
+                def screen(pos=200):
+                    im = Image.new('RGB', (400, 10))
+                    if pos > 0:
+                        im.putpixel((pos+10, 2), (255, 255, 255))
+                    return im
+
+                def emit(panel=panel, tail=tail):
+                    for stamp, pos in [(71, 152), (91, tail)]:
+                        buf = BytesIO()
+                        screen(pos).save(buf, format='PNG')
+                        panel.capture_session.on.call_args.args[1]({'sessionId': 1, 'data': b64encode(buf.getvalue()),
+                                                                    'metadata': {'timestamp': stamp}})
+                panel.screen = screen
+                panel.page.mouse.up.side_effect = emit
+                with patch('adaptive.clock_pair', return_value=[0, 0, 1000000]), patch(
+                        'adaptive.compositor_stamp', side_effect=lambda b, e, t, r: t*1000000):
+                    panel.drag_frame(1)
+                    row = panel.run['rows'][0]
+                    self.assertEqual(row['frames'], [[71000000, 152], [91000000, tail]])
+                    self.assertEqual(row['visible_ms'], 71)
+                    self.assertEqual(summarize_run([row], 1)['passed'], tail == final == 152)
+
+    def test_edit_commit_excludes_typing_and_last_wait(self):
+        from unittest.mock import Mock, patch
+
+        import adaptive as a
+        clock = [0]
+
+        def delay(seconds):
+            clock[0] += seconds * 1000
+        panel = a.Panel.__new__(a.Panel)
+        panel.gui = Mock()
+        panel.gui.ScreenToClient.return_value = (1, 2)
+        panel.hwnd, panel.pointer, panel.hit = 1, (1, 2), Mock()
+        api = Mock()
+        api.GetAsyncKeyState.return_value = 0
+        with patch.dict(sys.modules, win32api=api), patch('adaptive.last_input'), patch('adaptive.time.sleep', delay), patch(
+                'adaptive.now', side_effect=lambda: clock[0]):
+            self.assertEqual(panel.enter_value(), (250, 470))
+            self.assertEqual(clock[0], 470)
+            web = a.WebPanel.__new__(a.WebPanel)
+            web.page = Mock()
+            web.page.keyboard.type.side_effect = lambda _: delay(.1)
+            self.assertEqual(web.enter_value(), (470, 570))
+
+    def test_notification_sequence_exact_identity_and_order(self):
+        import adaptive as a
+        key = {'session': 's', 'id': 'x', 'kind': 'sheet'}
+        events = [(i, {'session_key': 's', 'kind': 'sheet', 'id': 'x', 'revision': str(i)}) for i in range(3, 103)]
+        for bad in [events[-1:], events + events[-1:], events[::-1], events[1:],
+                    [(3, events[0][1] | {'session_key': 'b'})] + events[1:]]:
+            with self.assertRaises(ValueError):
+                a.notification_batch(bad, key, 102, 100)
+        self.assertEqual(a.notification_batch([(1, {'id': 'other'})] + events, key, 102, 100), events)
+
+    def test_first_workspace_tracks_each_open_even_with_cached_title(self):
+        from unittest.mock import Mock
+
+        import adaptive as a
+        panel = a.Panel.__new__(a.Panel)
+        panel.title = [0, 0, 40, 12]
+        panel.title_text = '会话文件'
+        panel.locate = Mock(return_value=panel.title)
+        panel.tree = Mock(return_value=[{'name': '关闭画布库'}])
+        panel.activate, panel.click, panel.visible = Mock(return_value=1), Mock(return_value=2), Mock()
+        panel.expand('warm', 1)
+        self.assertEqual(panel.visible.call_args.kwargs['actions'], ['open', 'files'])
+        self.assertEqual(panel.visible.call_args.kwargs['first_workspace'], 'canvas')
+        panel.tree.return_value = [{'name': 'Close conversation files'}]
+        panel.expand('warm', 2)
+        self.assertEqual(panel.visible.call_args.kwargs['actions'], ['open'])
