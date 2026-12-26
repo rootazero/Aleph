@@ -234,6 +234,17 @@ class GlassEvidence(unittest.TestCase):
                     [dict(field, bounds=[300, 625, 300, 22]), *buttons]):
             self.assertFalse(valid(bad))
 
+    def test_sidebar_and_body_are_distinct(self):
+        import numpy as np
+        image = np.full((815, 1200, 3), 255, dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            glass_macos.sidebar_pixels(image, 'light')
+        image[:, :240] = 230
+        self.assertEqual(glass_macos.sidebar_pixels(image, 'light')['sidebar'], [230]*3)
+        with self.assertRaises(ValueError):
+            glass_macos.sidebar_pixels(image, 'dark')
+        self.assertEqual(native_views(['  1 123 123 NSVisualEffectView ObjC AppKit'], 'NSVisualEffectView'), 1)
+
     def test_count_only_appkit_views(self):
         self.assertEqual(native_views([
             '  9 8064 896.0 NSKVONotifying_NSGlassEffectView ObjC AppKit',

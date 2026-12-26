@@ -7,7 +7,7 @@ export function isNativeDesktop(os: typeof platform.os): boolean {
 
 /** Only the default frosted preset delegates the column to AppKit. */
 export function systemSidebar(os: typeof platform.os, ground: ReturnType<typeof resolvePanelGround>, material: Appearance["translucency"]) {
-  return os === "macos" && ground === "window" && material === "frosted";
+  return os === "macos" && ground !== "altitude" && material === "frosted";
 }
 
 /** Match the active Rust default altitude after resolving the system scheme. */

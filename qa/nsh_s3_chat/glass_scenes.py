@@ -161,6 +161,13 @@ def exercise(out, report, desktop, gateway, pid, before, window):
     action('activate')
     action('scroll', 510, 420, 0)
     first = snap('rest')
+    if version == 'v3' and not solid:
+        lines = (out / 'heap-rest.txt').read_text().splitlines()
+        report['visual_effect_views'] = glass.native_views(lines, 'NSVisualEffectView')
+        if not report['visual_effect_views']:
+            raise ValueError('No AppKit visual effect view')
+        with Image.open(out / 'rest.png') as image:
+            report['ground'] = glass.sidebar_pixels(np.asarray(image.convert('RGB')), report['theme'])
     if report.get('appearance'):
         action('press', '外观与设置')
         time.sleep(.9)

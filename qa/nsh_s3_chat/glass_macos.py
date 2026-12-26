@@ -93,15 +93,29 @@ def run(*args):
     return read_snapshot(command)
 
 
-def native_views(lines):
+def sidebar_pixels(rgb, theme):
+    # Sample clear margins of the wide West Lake fixture in logical points.
+    scale = rgb.shape[1] / 1200
+    def sample(x, width):
+        strip = rgb[round(200*scale):round(550*scale), round(x*scale):round((x+width)*scale)]
+        return np.median(strip, axis=(0, 1)).tolist()
+
+    body, sidebar = sample(1100, 45), sample(4, 3)
+    expected = 255 if theme == 'light' else 10
+    if max(abs(c - expected) for c in body) > 2 or max(abs(c - expected) for c in sidebar) < 4:
+        raise ValueError(f'Unexpected {theme} body {body} or sidebar {sidebar}')
+    return dict(body=body, sidebar=sidebar)
+
+
+def native_views(lines, name='NSGlassEffectView'):
     return sum(int(line.split()[0]) for line in lines
-               if re.search(r'\s(?:NSKVONotifying_)?NSGlassEffectView\s+ObjC\s+AppKit\s*$', line))
+               if re.search(rf'\s(?:NSKVONotifying_)?{re.escape(name)}\s+ObjC\s+AppKit\s*$', line))
 
 
 def count_views(out, pid, stage):
     # Only inspect the isolated shell that the fixture launched.
     log = run('heap', '--noContent', pid)
-    lines = [line for line in log.splitlines() if 'GlassEffectView' in line]
+    lines = [line for line in log.splitlines() if 'GlassEffectView' in line or 'NSVisualEffectView' in line]
     (out / f'heap-{stage}.txt').write_text('\n'.join(lines))
     return native_views(lines)
 

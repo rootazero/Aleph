@@ -6,7 +6,7 @@ test("system sidebar replaces only default macOS navigation glass", () => {
   expect(systemSidebar("macos", "window", "clear")).toBe(false);
   expect(systemSidebar("macos", "window", "solid")).toBe(false);
   expect(systemSidebar("macos", "altitude", "frosted")).toBe(false);
-  expect(systemSidebar("macos", "background", "frosted")).toBe(false);
+  expect(systemSidebar("macos", "background", "frosted")).toBe(true);
   for (const os of ["web", "windows", "linux", "ios", "android"] as const)
     expect(systemSidebar(os, "window", "frosted")).toBe(false);
 });
