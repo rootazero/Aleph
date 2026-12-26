@@ -113,11 +113,11 @@
 
 **接口**　新增默认关闭的 `pr-delegation-qa`。`Bootstrap::start(&self) -> Result<Running>`、`Running::shutdown(self) -> Result<()>` 为异步启动和回收接口。装配任务 4 的 `pr.delegation.manage` 和受限工具 `pr_delegation`、任务 5 的读取者与任务 6 的运行时。仅夹具依赖和测试入口受构建特性控制。
 
-- [ ] 写 `default_build_closed`、`one_scheduler_per_database`、`only_verified_owner_can_manage`。断言 `assert!(!default_tools.contains("pr_delegation"))`、`assert_eq!(live_owners, 1)`。测试无清单、非法清单、锁占用、启动部分失败、未配对与跨连接确认。
-- [ ] 在 `Cargo.toml` 声明默认关闭的空特性，使两套测试目标可编译。用 `cargo test --locked -p alephcore --test pr_delegation_gateway` 检查普通构建真实能力发现，记录原有关闭行为。运行 `"${Q[@]}" --test pr_delegation_gateway`，确认有合法清单时的开放用例先失败。
-- [ ] 解析任务库实际路径并对规范化同库路径持有进程独占文件锁。通过 `StartupResources` 接管启动中断和正常关闭，先停止委托运行时再关闭 MCP。先取锁，再核对清单、安装登记、启动接收管道、挂载能力和重装运行时。缺少任一前提不开放，失败按逆序回收。管理 RPC 仅直接交互可达，禁止工具透传。工具注册和实际派发一致。按到期时间或变更唤醒，停止领取、结算或保留未知后才释放锁。测试时钟及屏障仅允许隔离启动器控制。
-- [ ] 重跑两种构建测试和 `cargo test --locked -p alephcore --test loop_wakeups_gateway`、`python3 scripts/capability_wiring_audit.py`。验证关闭新建、停止派发、清等待项、保留查看撤销和手动读取，重启或重启用不复活。默认构建不能被清单激活。
-- [ ] 提交 `feat: 接入隔离委托的 Gateway 生命周期和入口`。
+- [x] 写 `default_build_closed`、`one_scheduler_per_database`、`only_verified_owner_can_manage`。断言 `assert!(!default_tools.contains("pr_delegation"))`、`assert_eq!(live_owners, 1)`。测试无清单、非法清单、锁占用、启动部分失败、未配对与跨连接确认。
+- [x] 在 `Cargo.toml` 声明默认关闭的空特性，使两套测试目标可编译。用 `cargo test --locked -p alephcore --test pr_delegation_gateway` 检查普通构建真实能力发现，记录原有关闭行为。运行 `"${Q[@]}" --test pr_delegation_gateway`，确认有合法清单时的开放用例先失败。
+- [x] 解析任务库实际路径并对规范化同库路径持有进程独占文件锁。通过 `StartupResources` 接管启动中断和正常关闭，先停止委托运行时再关闭 MCP。先取锁，再核对清单、安装登记、启动接收管道、挂载能力和重装运行时。缺少任一前提不开放，失败按逆序回收。管理 RPC 仅直接交互可达，禁止工具透传。工具注册和实际派发一致。按到期时间或变更唤醒，停止领取、结算或保留未知后才释放锁。测试时钟及屏障仅允许隔离启动器控制。
+- [x] 重跑两种构建测试和 `cargo test --locked -p alephcore --test loop_wakeups_gateway`、`python3 scripts/capability_wiring_audit.py`。验证关闭新建、停止派发、清等待项、保留查看撤销和手动读取，重启或重启用不复活。默认构建不能被清单激活。
+- [x] 提交 `feat: 接入隔离委托的 Gateway 生命周期和入口`。
 
 ### 任务 8　让独立计量器能证明零请求
 
