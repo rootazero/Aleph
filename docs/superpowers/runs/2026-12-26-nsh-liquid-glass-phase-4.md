@@ -122,3 +122,28 @@ Android [录像](../../../.superpowers/verification/phase4/android/final/demo.mp
 - 在 `android/final` 两个材质子目录中将 `lens0.png` 解为 RGB 浮点数组。用 NumPy 取行 `480:680`、列 `160:890`，两图逐通道绝对差均值为 10.170952，`bare0.png` 同区域为 0。上、下、中心相关系数磨砂为 0.8637、0.9276、0.9081，通透为 0.9598、0.9615、0.9745，均超过 0.58、0.58、0.65。详见各自 `measure.json`。Windows 独立测量结果在 `windows/gallery4/measure.json`。
 - 额外单轮用 `linux/initial.json`、`linux/solid2.json`、`windows/initial2.json`。按 `probes[].event` 分组，分别计算 `injection_ms` 和展平后 `grab_ms` 的第 95 百分位。
 - 非 AI 子系统图谱复核包含 22,120 个节点、68,907 条边，46 个文件未提取到符号。已查询 `GlassSurface`、`nativeGlassStyle`、`resolvePanelGround`、`PaneFrame`、`TranscriptList`、Android 前置检查、macOS 侧栏检查和对应测试。首尾日志见 `logs/graph-focus.log` 和 `logs/graph-focus-end.log`。
+
+## 终审补充证据
+
+本节只补充本次整分支终审的证据，不改动生产代码与测试。
+
+### macOS 起点内嵌字节归档
+
+在当前工作树执行 `source target/qa/env.sh` 后运行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle "$Q/start/bundle.js" --shell "$Q/start/aleph-nsh-shell"`，退出码 0，输出摘要 `5362120d159d24e167dba67156c5c6ae5db7040e10e53314f4ed9f4fee8ecbe6`，与本报告引用的起点摘要一致，起点内嵌 Panel 字节匹配的本地归档见 `.superpowers/verification/phase4/macos/verify-bundle-start.log`。macOS 候选内嵌字节在本地仍无归档，候选侧匹配继续只依赖 Linux、Windows 的既有日志。
+
+### Linux 与 Windows 标题栏下缘和空白正文取样
+
+脚本 `.superpowers/verification/phase4/macos/sample_titlebar_body.py` 读取 `rounds4/p4-{start,candidate}-{1,2,3}/frame-0.png` 与同目录 `before.json`，在消息列内按行取中位 RGB，并把最长的低方差正文行段作为空白正文取样矩形。结果写入 `.superpowers/verification/phase4/macos/titlebar-body-sampling.json`，平台副本见 `linux/titlebar-body-sampling.json` 与 `windows/titlebar-body-sampling.json`。坐标为抓图窗口的客户端像素。
+
+| 平台 | 图像 | 消息列 x | 标题栏下缘 y | 起点下缘 RGB | 候选下缘 RGB | 差 | 空白正文矩形 | 中心 | 起点 RGB | 候选 RGB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux | frame-0.png 1200×815 | 251–1197 | 33 | [253, 254, 255] | [254, 254, 255] | ΔR+1 | [271, 641, 471, 651] | [371, 646] | [254, 254, 255] | [254, 254, 255] |
+| Windows | frame-0.png 1200×743 | 252–1200 | 34 | [250, 252, 255] | [255, 255, 255] | Δ[5, 3, 0] | [272, 569, 472, 579] | [372, 574] | [252, 252, 255] | [255, 255, 255] |
+
+三轮 round1–round3 的取样坐标与 RGB 完全一致。两处空白正文取样矩形均为单一颜色，起点与候选在 Linux 相同、在 Windows 不同。
+
+### 结论与未决项
+
+- 正文底色：Windows 候选空白正文为纯白 [255, 255, 255]、起点为 [252, 252, 255]，Linux 两者同为 [254, 254, 255]。Linux 与 Windows 由此获得与 macOS 同类的正文底色像素对照，但只能证明底色取值，不能证明“窗口”底层确为宿主窗口背景。
+- 淡出：Windows 候选在 y=31 出现横跨 x=694–983 的连续差异带，起点同行为分离片段、连续带自 y=32 才开始；Linux 标题栏下缘各行的内容像素计数与起点逐行相同。两端数据都不足以判定 `mask-image` 淡出是否实际生效，该项仍按未验证保留。
+- macOS 候选内嵌字节未本地归档；Android 仍为未验证。本节不改变既有结论。
