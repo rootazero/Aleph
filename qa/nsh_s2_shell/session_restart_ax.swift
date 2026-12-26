@@ -172,15 +172,15 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "type-motion", "list", "press", "choose", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds", "drag":
+case "hover", "confirm-text", "type-motion", "list", "press", "choose", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds", "drag":
     let operation = args[0]
-    let count = operation == "list" ? 2 : ["type-motion", "press", "choose", "focus-text", "bounds"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
+    let count = operation == "list" ? 2 : ["hover", "confirm-text", "type-motion", "press", "choose", "focus-text", "bounds"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else {
         fail("NSH process \(pid) exited before the \(operation) action")
     }
     let app = AXUIElementCreateApplication(pid)
-    if ["type-motion", "replace-text", "submit-text", "arrow-from-text", "drag"].contains(operation) {
+    if ["hover", "confirm-text", "type-motion", "replace-text", "submit-text", "arrow-from-text", "drag"].contains(operation) {
         guard CGPreflightPostEventAccess() else { fail("Grant Accessibility permission to send native input") }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             running.unhide()
@@ -188,6 +188,11 @@ case "type-motion", "list", "press", "choose", "focus-text", "replace-text", "su
                 running.activate(options: [.activateAllWindows])
             } else {
                 running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            }
+            // A directly launched executable can remain behind another app after activate().
+            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            if let window = (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first {
+                AXUIElementPerformAction(window, kAXRaiseAction as CFString)
             }
             waitForForeground(pid)
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
@@ -232,6 +237,20 @@ case "type-motion", "list", "press", "choose", "focus-text", "replace-text", "su
                 print("\(rect.minX) \(rect.minY) \(rect.width) \(rect.height)")
                 return true
             }
+            if operation == "hover" {
+                guard let bounds = frame(element), !bounds.isEmpty else { return false }
+                // Cross the row boundary even when the previous window used the same coordinates.
+                let source = CGEventSource(stateID: .hidSystemState)
+                for y in [bounds.minY - 4, bounds.midY] {
+                    waitForForeground(pid)
+                    guard let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                              mouseCursorPosition: CGPoint(x: bounds.midX, y: y),
+                                              mouseButton: .left) else { return false }
+                    event.post(tap: .cghidEventTap)
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.0 / 30))
+                }
+                return true
+            }
             if operation == "press" {
                 return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
             }
@@ -248,6 +267,11 @@ case "type-motion", "list", "press", "choose", "focus-text", "replace-text", "su
                 }
                 return true
             }
+            if operation == "confirm-text" {
+                focusText(at: point, in: pid)
+                keyStroke(36)
+                return true
+            }
             if operation == "focus-text" {
                 focusText(at: point, in: pid)
                 return true
@@ -259,5 +283,5 @@ case "type-motion", "list", "press", "choose", "focus-text", "replace-text", "su
         }
     }
 default:
-    fail("Expected check, launch, type-motion, list, press, choose, focus-text, replace-text, submit-text, arrow-from-text, size, bounds, or drag")
+    fail("Expected check, launch, hover, confirm-text, type-motion, list, press, choose, focus-text, replace-text, submit-text, arrow-from-text, size, bounds, or drag")
 }

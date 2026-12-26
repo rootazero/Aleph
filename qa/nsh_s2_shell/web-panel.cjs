@@ -2645,6 +2645,11 @@ async function verifyChatApproval(page, chat, approvals, step, shot, root, file,
   if (await newConversation.isVisible()) await newConversation.click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Approve fixture write');
+  if (width === 390) {
+    assert.notEqual(new URL(page.url()).hash, '#/more', 'The phone menu must yield the route to Chat');
+    assert.equal(await page.getByText('More modules', { exact: true }).isVisible(), false,
+      'The phone menu reopened over the composer');
+  }
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const approval = page.getByText('Execution approval', { exact: true });
   const opener = page.getByRole('button', { name: 'Waiting for approval', exact: true });

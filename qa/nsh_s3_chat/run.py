@@ -165,16 +165,17 @@ def native_scrollback(desktop, key, first_tail_marker, reply_marker, evidence):
     return action
 
 
-def native_control(desktop, pid, action, *names, roles=None, value=None):
+def native_control(desktop, pid, action, *names, roles=None, value=None, require_any=()):
     deadline = time.monotonic() + 12
     while True:
         tree = subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=10)
         labels = {label for row in json.loads(tree)
                   if roles is None or row['role'] in roles for label in row['labels']}
         name = next((name for name in names if name in labels), None)
-        if name is not None:
+        if name is not None and (not require_any or labels.intersection(require_any)):
             break
-        s2.require(time.monotonic() < deadline, f'Expected {action} on {names}; available labels: {sorted(labels)}')
+        s2.require(time.monotonic() < deadline,
+                   f'Expected {action} on {names} with {require_any}; available labels: {sorted(labels)}')
         if not labels:
             desktop.bring_to_front(pid)
         time.sleep(0.25)
@@ -182,6 +183,12 @@ def native_control(desktop, pid, action, *names, roles=None, value=None):
     if value is not None:
         command.append(value)
     subprocess.run(command, check=True, timeout=10)
+
+
+def open_completed_workspace(desktop, pid):
+    # TranscriptList exposes retry only on the non-streaming assistant tail.
+    native_control(desktop, pid, 'press', 'Open workspace', '展开工作区',
+                   require_any=('Retry last prompt', '重试上一条提示'))
 
 
 def native_press(desktop, pid, *names):
@@ -518,7 +525,7 @@ def receipt(args):
                     send(pid)
                     if args.rich:
                         native_text(desktop, pid, 'desktop-rich-complete', reply_marker)
-                        native_press(desktop, pid, 'Open workspace', '展开工作区')
+                        open_completed_workspace(desktop, pid)
                         native_press(desktop, pid, 'Context', '上下文')
                         total = native_text(desktop, pid, 'desktop-context-usage', re.compile(
                             rf'^(Last completed turn\s*[·•]\s*{RICH_TURN_TOKENS} tokens|'

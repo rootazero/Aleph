@@ -87,6 +87,8 @@ terminal, and `screencapture` needs Screen Recording permission.
 
 For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and use a fresh `--out`. The runner uses Go and OpenSSL to start a loopback HTTPS proxy in front of its plaintext Gateway, then runs the same Chrome assertions.
 
+窄屏审批使用 `--web-only --approval-only --viewport-width 390`，加 `--phone-alerts` 可另测手机通知入口。用新的输出目录以 `--viewport-width 1100` 复测宽屏。进入聊天后应能直接发送，审批后须核对工作区实际写入。若「更多」层反复出现，检查发布包 `index.html` 中 `nsh-app` 的 `history` 是否为 `false`。Panel Web 宿主管理浏览器历史，NSH 同时写入会把已关闭的菜单重新压入历史。
+
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
 ## Execution, Workspaces, and Network / 执行、工作区与网络
