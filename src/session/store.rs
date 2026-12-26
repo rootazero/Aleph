@@ -2632,6 +2632,23 @@ fn collect_model_receipts(
     Ok(())
 }
 
+fn protected_bash_attempt(rows: &[SessionEventRecord], request_seq: EventSeq) -> bool {
+    let requested = rows.iter().any(|row| {
+        row.seq == request_seq
+            && matches!(&row.event, SessionEvent::ToolCallRequested {name,..} if name=="bash")
+    });
+    requested
+        && rows.iter().any(|row| match &row.event {
+            SessionEvent::ToolExecutionAdmitted { attempt, .. } => {
+                attempt.target.namespace == crate::capability::backend::TOOL_NAMESPACE
+                    && attempt.target.name == "bash"
+                    && attempt.input == tool_execution::ToolExecutionInputEvidence::Withheld
+                    && attempt.replay.is_none()
+            }
+            _ => false,
+        })
+}
+
 // Only a tracked, admitted session_compact call may own a fold. A tool
 // argument, an untracked request or a caller-selected request id is not proof.
 fn compact_attempt(rows: &[SessionEventRecord], request_seq: EventSeq) -> Option<uuid::Uuid> {
@@ -3234,13 +3251,21 @@ impl SessionEventStore for SqliteEventStore {
         event: &SessionEvent,
         at: Timestamp,
     ) -> Result<RepairWrite, SessionError> {
-        let SessionEvent::ToolError {
-            turn_id, call_id, ..
-        } = event
-        else {
-            return Err(tool_execution::refused(
-                "a recovery answer must be a tool error",
-            ));
+        let (turn_id, call_id) = match event {
+            SessionEvent::ToolError {
+                turn_id, call_id, ..
+            } => (turn_id, call_id),
+            SessionEvent::ToolResult {
+                turn_id,
+                call_id,
+                output,
+                ..
+            } if output.value == serde_json::json!({"status":"verified"})
+                && output.metadata == Default::default() =>
+            {
+                (turn_id, call_id)
+            }
+            _ => return Err(tool_execution::refused("invalid recovery answer")),
         };
         let dispatch = ReplayDispatch {
             request_seq,
@@ -3262,6 +3287,13 @@ impl SessionEventStore for SqliteEventStore {
             let evidence = ToolExecutionEvidence::from_rows(&rows);
             if evidence.delivered() {
                 return Ok((RepairWrite::AlreadyAnswered, vec![]));
+            }
+            if matches!(event, SessionEvent::ToolResult { .. })
+                && (retired || !protected_bash_attempt(&rows, request_seq))
+            {
+                return Err(tool_execution::refused(
+                    "native receipt requires a protected Bash admission",
+                ));
             }
             if evidence.request() != Some(request_seq)
                 || evidence.recovery_state(retired) != expected

@@ -47,6 +47,10 @@ overrode it. This is not a claim that all RPC dispatch is scoped. See
 
 ---
 
+## Shell 主动授权
+
+`src/gateway/execution_engine/shell_native.rs` 根据当前入口、操作员绑定和宿主目录筛选 `bash.native_action`。模型只能原样选择已发布目标，不能附带命令或输入。多台设备匹配时由请求人选定。Windows 安装支持发布时固定的 Git for Windows，先查库存，缺失才申请。GitHub 登录和 SSH 连接检查另有[平台前提](WINDOWS_RUNTIME.md#本机-shell-授权--local-shell-consent)。`shell_access` 的静态配置查询不会建立 SSH 连接。`needs_operator` 等待可信设备，`outcome_unknown` 只读核验。取消或失联不构成完成证据。
+
 ## Startup capability restrictions / 启动期 Capability 限制
 
 `policies.capability_constraints` is a typed, startup-applied map keyed by a
@@ -363,6 +367,10 @@ impl<T: AlephTool> AlephToolDyn for T { ... }
 **Location**: `src/builtin_tools/`
 
 ### File Operations
+
+[file_read](../../src/builtin_tools/file_ops/read.rs) 生成重复读取提示时，优先取工具准入记录中的实际会话。委派调用缺少准入记录时不沿用父回合的会话键。仅在没有当前 actor 且没有准入记录时才回退到回合会话键。
+
+[读取缓存](../../src/builtin_tools/file_ops/read_cache.rs)按会话、路径、`offset`、`limit` 分开记录。每次仍读取文件，修改时间和本次读取字节的 SHA-256 都相同时才返回未变提示。无法确定会话或指纹时正常渲染窗口。[研究任务](../../src/research/runtime.rs)记录文件版本时，缓存复用同一次读取的摘要。普通读取只在需要缓存指纹时计算摘要。验证时对照 `delegated_reads_use_the_actual_child_session_or_render_in_full` 和 `equal_metadata_cannot_mask_different_bytes`，另见 [Harness 任务验证](../../qa/harness/README.md)。
 
 | Tool | Description | Args |
 |------|-------------|------|

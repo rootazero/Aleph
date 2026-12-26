@@ -1837,8 +1837,13 @@ fn worktree_preview_ownership() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn worktree_preview_ownership_rejects_host_mismatch() {
+#[test]
+fn worktree_preview_ownership_rejects_host_mismatch() {
+    run_test(reject_mismatched_host());
+}
+
+#[cfg(unix)]
+async fn reject_mismatched_host() {
     use aleph_protocol::worktrees::{CommandPort, PreviewCommand};
     let root = tempfile::tempdir().unwrap();
     let port = preview::free_port().unwrap();
@@ -1868,8 +1873,8 @@ http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
     )
     .await
     .unwrap_err();
-    assert!(root.path().join("rejected-host").exists());
     assert_eq!(failure.reason, "readiness_unconfirmed");
+    assert!(root.path().join("rejected-host").exists());
     assert_eq!(failure.attempts, 1);
 }
 
@@ -3173,6 +3178,8 @@ mod lifecycle_guards {
             let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
                 .arg("worktree_lifecycle_guards_live_process_blocks_recovery_until_crash")
                 .env(CHILD_DB, &f.db)
+                // Keep the killed child's incomplete libtest output out of the parent log.
+                .stdout(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();

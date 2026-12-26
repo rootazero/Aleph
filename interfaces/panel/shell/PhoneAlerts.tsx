@@ -66,7 +66,7 @@ export function PhoneAlerts(props: { t: Translator;
             })} onPress={() => props.openTask?.(item().session)} />
           }</Each>
           <View accessibilityLabel={props.t("approval.panel.phone_execution_approvals")}>
-            <ExecutionApprovalList t={props.t} state={props.approvals} />
+            <ExecutionApprovalList t={props.t} state={props.approvals} showEmpty />
           </View>
           <TelecomApprovals t={props.t} sdk={props.sdk} />
         </Scroll>

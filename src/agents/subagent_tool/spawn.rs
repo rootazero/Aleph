@@ -281,6 +281,33 @@ impl SubagentTool {
     }
 }
 
+fn background_request_id(mut generate: impl FnMut() -> String) -> String {
+    // Hyphens are valid card separators. Resample before registration so a
+    // protected receipt cannot hide the handle needed to wait for a child.
+    loop {
+        let id = generate();
+        if !id
+            .split(|c: char| c.is_ascii_hexdigit() && !c.is_ascii_digit())
+            .any(|part| part.bytes().filter(u8::is_ascii_digit).count() >= 13)
+        {
+            return id;
+        }
+    }
+}
+
+#[test]
+fn background_receipt_keeps_canonical_request_ids_without_card_matches() {
+    let candidate = "41111111-1111-4115-abcd-aaaaaaaaaaaa";
+    let safe = "abcdefab-cdef-4abc-aaaa-abcdefabcdef";
+    let mut ids = [candidate, safe].into_iter();
+    let id = background_request_id(|| ids.next().unwrap().to_owned());
+    assert_eq!(id, safe);
+    let pii = crate::pii::PiiEngine::new(Default::default());
+    assert!(pii.filter(candidate).blocked_count > 0);
+    assert_eq!(pii.filter(&id).blocked_count, 0);
+    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().to_string(), id);
+}
+
 impl SubagentTool {
     pub(crate) async fn acquire_worker(
         &self,
@@ -546,7 +573,10 @@ impl SubagentTool {
         }
         let (request_id, workflow) = match supervised_dispatch {
             Some((id, guard)) => (id.to_owned(), guard),
-            None => (uuid::Uuid::new_v4().to_string(), None),
+            None => (
+                background_request_id(|| uuid::Uuid::new_v4().to_string()),
+                None,
+            ),
         };
         let wake_workflow = workflow.as_ref().map(|guard| guard.completion_signal());
 

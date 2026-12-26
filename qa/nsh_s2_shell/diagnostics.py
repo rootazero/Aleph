@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from contextlib import closing
 import sqlite3
 import subprocess
 import tempfile
@@ -87,7 +88,7 @@ def seed_native(endpoint, data, out):
 
 def read_scoped_audit(database, expected):
     """Select only the expected cross-user read identifiers, without content."""
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         rows = db.execute("SELECT detail FROM security_audit_log WHERE event_type='scoped_content_read' AND actor_user=? AND session_id=?",
                           (expected["actor"], expected["session_id"])).fetchall()
     found = set()
@@ -168,7 +169,7 @@ max_requests = 4096
             try:
                 await asyncio.to_thread(gateway.start, "desktop.sock")
                 data = seed_traces(aleph)
-                with sqlite3.connect(aleph / "data/security.db") as db:
+                with closing(sqlite3.connect(aleph / "data/security.db")) as db, db:
                     db.execute("INSERT INTO users (user_id,display_name,role,status,created_at) VALUES (?,?,'member','active',1700000000)",
                                (MEMBER, "Release reviewer"))
                 if getattr(args, "native_only", False):

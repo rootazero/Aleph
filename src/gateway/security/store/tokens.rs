@@ -12,7 +12,8 @@ use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 pub(crate) struct ShellAccountGuard<'a> {
     connection: std::sync::MutexGuard<'a, Connection>,
     previous_timeout: std::time::Duration,
-    reserved: bool,
+    store: &'a SecurityStore,
+    reserved: std::cell::Cell<bool>,
     expires_at_ms: Option<i64>,
     role: UserRole,
     requester: String,
@@ -47,7 +48,38 @@ impl ShellAccountGuard<'_> {
         Ok(effect())
     }
 
+    /// Final operation on this reservation. Failed work rolls back on drop.
+    pub(super) fn commit_guided(
+        &self,
+        store: &SecurityStore,
+        requester: &str,
+        work: impl FnOnce(&Connection) -> Result<(), crate::approval::guided::coordinator::GrantError>,
+    ) -> Result<(), crate::approval::guided::coordinator::GrantError> {
+        use crate::approval::guided::coordinator::GrantError;
+        if !std::ptr::eq(self.store, store)
+            || self.requester != requester
+            || self.role_at_effect().is_none()
+            || self.connection.is_autocommit()
+            || self.connection.path().is_none_or(str::is_empty)
+        {
+            return Err(GrantError::Unauthorized);
+        }
+        self.reserved.set(false);
+        work(&self.connection)?;
+        if self
+            .expires_at_ms
+            .is_some_and(|end| current_timestamp_ms() >= end)
+        {
+            return Err(GrantError::Stale);
+        }
+        self.connection.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
     pub(crate) fn role_at_effect(&self) -> Option<UserRole> {
+        if !self.reserved.get() {
+            return None;
+        }
         self.expires_at_ms
             .is_none_or(|end| current_timestamp_ms() < end)
             .then_some(self.role)
@@ -62,7 +94,7 @@ impl ShellAccountGuard<'_> {
 
 impl Drop for ShellAccountGuard<'_> {
     fn drop(&mut self) {
-        if self.reserved {
+        if !self.connection.is_autocommit() {
             if let Err(error) = self.connection.execute_batch("ROLLBACK") {
                 tracing::error!(%error, "failed to release Shell account reservation");
             }
@@ -428,17 +460,18 @@ impl SecurityStore {
         }
         let timeout_ms = connection.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
         let previous_timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut guard = ShellAccountGuard {
+        let guard = ShellAccountGuard {
             connection,
             previous_timeout,
-            reserved: false,
+            store: self,
+            reserved: std::cell::Cell::new(false),
             expires_at_ms: None,
             role: expected_role,
             requester: expected_user.to_owned(),
         };
         guard.connection.busy_timeout(std::time::Duration::ZERO)?;
         guard.connection.execute_batch("BEGIN IMMEDIATE")?;
-        guard.reserved = true;
+        guard.reserved.set(true);
         Ok(Some(guard))
     }
 

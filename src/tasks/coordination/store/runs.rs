@@ -452,6 +452,9 @@ pub(super) async fn begin_dispatch(
     claim: &ClaimedTask,
 ) -> crate::error::Result<bool> {
     let conn = store.conn.lock().await;
+    if !super::guided_dispatch_allowed(&conn, &claim.id)? {
+        return Ok(false);
+    }
     conn.execute(
         "UPDATE coord_task_runs SET dispatch_phase='sent' WHERE id=?1 AND task_id=?2
         AND status='running' AND dispatch_phase='intent' AND EXISTS

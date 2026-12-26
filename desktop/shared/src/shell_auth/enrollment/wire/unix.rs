@@ -32,7 +32,9 @@ pub(super) fn watch_signing(
         .name("shell-signing".into())
         .spawn(move || {
             // Never compete with the protocol reader. Late bytes cannot complete a cancelled exchange.
-            let _ = done.recv();
+            if done.recv().is_ok() {
+                return;
+            }
             let _ = peer.set_read_timeout(None);
             let mut discard = [0; 256];
             loop {

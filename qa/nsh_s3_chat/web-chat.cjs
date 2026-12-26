@@ -222,6 +222,7 @@ async function run(fixturePath) {
     assert.match(desktopMarker, /^[a-z]+$/);
     const row = await openSession(page);
     const viewport = page.getByTestId('chat-transcript');
+    const jump = page.getByRole('button', { name: /^Jump to bottom(?:\s|$)/ });
     const desktopRow = viewport.getByText(new RegExp(`${desktopMarker}$`)).first();
     await desktopRow.waitFor({ timeout: 15000 });
     const desktopMessage = await desktopRow.innerText();
@@ -244,7 +245,6 @@ async function run(fixturePath) {
       const tail = await viewport.boundingBox();
       assert.ok(tail && tail.width > 0 && tail.height > 0, 'Chat transcript viewport is not visible');
       await page.mouse.move(tail.x + tail.width / 2, tail.y + tail.height / 2);
-      const jump = page.getByText('Jump to bottom', { exact: true });
       const anchor = page.getByText(fixture.first_tail_marker, { exact: true });
       for (let attempt = 0; attempt < 12 && !(await rowInViewport(anchor, viewport)); attempt++) {
         await page.mouse.wheel(0, -5000);
@@ -321,10 +321,31 @@ async function run(fixturePath) {
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
       await page.getByLabel('Open workspace', { exact: true }).click();
-      await page.getByLabel('Workspace views', { exact: true }).getByText('Context', { exact: true }).click();
+      const contextTab = page.getByRole('tablist', { name: 'Workspace views', exact: true })
+        .getByRole('tab', { name: 'Context', exact: true });
+      // The opening spring changes the tab's row while the workspace grows.
+      const pane = await page.getByTestId('panel-workspace-pane').elementHandle();
+      await page.waitForFunction(element => {
+        const width = element.getBoundingClientRect().width;
+        if (element.lastWidth === undefined || Math.abs(width - element.lastWidth) >= 1) {
+          element.lastWidth = width;
+          element.lastResize = performance.now();
+        }
+        return width > 0 && performance.now() - element.lastResize > 150;
+      }, pane, { timeout: 5000 });
+      await contextTab.click();
       const tokens = fixture.desktop_turn_tokens;
       const lastTurnUsage = new RegExp(`^(Last completed turn · ${tokens} tokens|最近完成的回合累计 · ${tokens} 个 token)$`);
-      await page.getByText(lastTurnUsage).waitFor();
+      try {
+        await page.getByText(lastTurnUsage).waitFor();
+      } catch (error) {
+        step('turn_usage_timeout', {
+          context_requested: sentMethods(frames).includes('context.breakdown'),
+          context_visible: await page.getByText('Close Context', { exact: true }).isVisible(),
+        });
+        await page.screenshot({ path: shot('rich-usage-failure') });
+        throw error;
+      }
       step('desktop_turn_usage_replayed_over_web', { turn_tokens: tokens });
       if (fixture.continuity) {
         await page.getByText('No request measured yet.', { exact: true }).waitFor();
@@ -340,7 +361,6 @@ async function run(fixturePath) {
         assert.ok(transcript && transcript.width > 0 && transcript.height > 0, 'no visible transcript after resize');
         await page.mouse.move(transcript.x + transcript.width / 2, transcript.y + transcript.height / 2);
         await page.mouse.wheel(0, -2000);
-        const jump = page.getByText('Jump to bottom', { exact: true });
         try {
           await jump.waitFor({ timeout: 10000 });
         } catch (error) {

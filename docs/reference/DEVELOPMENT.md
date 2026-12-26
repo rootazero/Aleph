@@ -33,6 +33,10 @@ cargo clippy --workspace --all-targets    # 先 just _stage-shell-placeholders�
 
 - **`cargo check` 不编译 `#[cfg(test)]`**——删 `pub fn` / 字段的同一笔里必须跑 `cargo test --no-run`；改动 `interfaces/tui/` `interfaces/cli/` `shared/ui_logic/` `shared/protocol/` 的同一笔里跑 `just test-shared`（**上面那条 `--workspace` clippy 会 lint 它们，但 lint 不是测试**；CI 的路径过滤不含 `interfaces/tui/**` `interfaces/cli/**`，只改那两处的提交在 CI 上不触发它）。
 - **`interfaces/webchat/` 有任何改动（哪怕不是你改的）就跑一次 `cargo test -p aleph-panel --lib`**——这个 crate 的**语义合并冲突是常态形状**（一侧的类型 + 另一侧的调用点，git 不报冲突、两边单独看都完整）。修完**先看警告再看错误**：`unused variable` 说明那半边根本没有调用者，正解是 CUT。只改 Panel 时用 `just wasm`——它是唯一编译**出厂形态**的命令。
+- **NSH 玻璃组件**　在仓库根目录运行 `python3 scripts/check_nsh_glass.py`，隔离检查组件依赖、测试和示例构建。使用 `nsh run packages/nsh-liquid-glass/example` 查看[独立示例](../../packages/nsh-liquid-glass/README.md)。GTK 宿主使用进程环境 `GDK_DISABLE=vulkan`。在临时副本把 `example/Capture.fixture.tsx` 改名为 `example/Capture.test.tsx` 后按平台执行真实目标测试。用 [glass_platform.py](../../qa/nsh_s3_chat/glass_platform.py) 比较 16 组成对实拍。Windows 与 Linux 的产品复测用 [glass_desktop.py](../../qa/nsh_s3_chat/glass_desktop.py) 核对输入、弹窗、缩放和进程开销。每轮须保留草稿并取得 20 次按键、6 次滚动、3 次弹窗的有效响应。缺样时原始诊断保留，采集和 `--summary` 都会失败。命令、环境与回退检查见[三期验证](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-3.md)。[聊天集成实测](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)另需本机桌面、辅助功能与屏幕录制权限。
+- **跳到底部**　使用 `glass_scenes.py --bottom` 和相同的服务、宿主及输出参数。离开末尾时核对 36 点单箭头按钮，点击后核对控件消失与内容复位。这些计数仅适用于 macOS，磨砂视图应为 11 → 12 → 11，实色保持 0。
+- **语音与发送切换**　给 `qa/nsh_s3_chat/glass_scenes.py` 增加 `--action`，在二期宿主验证空框、输入和清空时只有一个 36 点操作，输入框位置和玻璃数量保持稳定。默认浅色磨砂场景还检查语音球和箭头的像素覆盖率。
+- **选择器与导航回归**　运行 `python3 -B scripts/check_nsh_selectors.py --json` 确认每处调用的用途。新入口要在检查脚本中分类并补交互测试。运行 `python3 -B -m unittest discover -s qa/nsh_s3_chat -p 'test_glass_macos.py'` 验证证据判定。实机用 [glass_scenes.py](../../qa/nsh_s3_chat/glass_scenes.py) 检查开合与高亮，追加 `--stress` 复测大字号和长列表。首版九块玻璃用 `--v1`，早期零玻璃宿主才用 `glass_macos.py --baseline`。详见[二期操作和对照](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)。
 - **桌面宿主检查 / Desktop host check**：`cargo check -p aleph-nsh-shell`。Linux 安装 [NSH 系统依赖](LINUX_DESKTOP.md) 后编译。
 - 验证是怎么骗你的（数字 / 仪器 / 扫描边界 / 闸 / 命令陷阱）→ [FEATURE_LOCATOR 附录 C](FEATURE_LOCATOR.md) · 触发器 → 附录 E.10。
 
@@ -52,8 +56,8 @@ Initialize both pinned submodules before building a new worktree. They supply em
 
 ## 工具链与版本
 
-- **MSRV = 1.99**：工具链与依赖全面升级后，工作区统一采用 Rust 1.99 作为支持基线，在 `Cargo.toml` 的 `[workspace.package]` 与 `[package]` 两处 `rust-version` 声明，Panel 继承工作区声明；根 `rust-toolchain.toml` 钉住已验证的 patch release `1.101.0`，同时安装 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。本地与 CI 自动使用同一工具链，无需 `rustup default` 或 `cargo +<ver>`。抬高 MSRV 时同步更新声明与中英文 README。
-  The workspace supports Rust 1.99 and pins the tested Rust 1.101.0 toolchain, including rustfmt, clippy, and the WASM target. Keep the workspace/core MSRV declarations and both READMEs in sync; the Panel inherits the workspace baseline.
+- 根目录的 `rust-toolchain.toml` 将本地和 CI 的构建工具链固定为 **Rust 1.101.0**，同时安装 `rustfmt`、`clippy` 和 `wasm32-unknown-unknown`。`Cargo.toml` 在 `[workspace.package]` 和 `[package]` 中声明最低支持的 Rust 版本（MSRV）为 `1.99`，Panel 继承工作区声明。变更构建版本时同步更新中英文 README。
+  Local builds and CI use Rust 1.101.0 from `rust-toolchain.toml`, including rustfmt, Clippy, and the WASM target. The workspace and core declare Rust 1.99 as the minimum supported version. The Panel inherits this baseline. Keep both READMEs in sync with the build toolchain.
 - **Protobuf 编译器**：通信库构建需要 `protoc`，应在 `PATH` 中可用或由 `PROTOC` 指定；先用 `protoc --version` 验证。Arch 安装 `protobuf`，Ubuntu/Debian 安装 `protobuf-compiler`，macOS 安装 Homebrew 的 `protobuf`，Windows 安装 `protoc`（与 CI 配置一致）。
   Channel-library builds require protoc on PATH or through the PROTOC environment variable. Use the distribution's protobuf compiler package; CI already installs it on all three platforms.
 - **WASM 工具配套**：`wasm-bindgen-cli` 必须与 `Cargo.lock` 中的 `wasm-bindgen` 库版本一致；升级库时同步更新 CLI，再执行 `just wasm`。

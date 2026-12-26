@@ -59,10 +59,11 @@ export function backdropBlurred(): boolean {
 // Measured in the altitude run (docs/superpowers/runs): 24 px keeps chat
 // scrolling free of hitches on the Mac mini M4.
 const PANE_BLUR = "blur(24px) saturate(1.5)";
-const backdrop = signal<string | null>(null);
+const translucency = signal<Translucency>("solid");
+export const paneMaterial = () => translucency();
 
 /** The backdrop filter of structural panes; `null` when panes are solid or nothing is blurred. */
-export const paneBackdrop = () => backdrop();
+export const paneBackdrop = () => paneMaterial() !== "solid" && backdropBlurred() ? PANE_BLUR : null;
 
 export type FontScale = "compact" | "default" | "cozy" | "large" | "largest";
 export type Roundness = "sharp" | "slight" | "default" | "round" | "extra";
@@ -79,7 +80,6 @@ export type Appearance = {
   fontSize?: number | null;
   roundness: Roundness;
   density: Density;
-  pixelCompanion: "on" | "off";
 };
 
 export type DiffViewMode = "auto" | "unified" | "split";
@@ -178,7 +178,7 @@ export async function applyPrefs(prefs: Prefs): Promise<FontResult> {
     setTheme(theme);
   } else setTheme(prefs.theme);
   setColorScheme(prefs.appearance.scheme);
-  backdrop.set(prefs.appearance.translucency !== "solid" && backdropBlurred() ? PANE_BLUR : null);
+  translucency.set(prefs.appearance.translucency);
   const unsupported: FontResult = { factor: null, size: "unsupported", family: "unsupported" };
   if (!host.available()) return unsupported;
   try {

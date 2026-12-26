@@ -1,51 +1,63 @@
 //! Exercise the real Panel handler and queue before publishing a Shell input schema.
-#![cfg(target_os = "linux")]
 
+#[cfg(target_os = "linux")]
 #[path = "gateway_chat_common/mod.rs"]
 mod common;
+#[cfg(target_os = "linux")]
 #[path = "../src/bin/aleph-server/server_init.rs"]
 mod server_init;
+
+#[path = "gateway_chat_common/guided_ipc.rs"]
+mod guided_ipc;
+use alephcore as core_api;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use alephcore::approval::{with_call_identity, CallIdentity, OperatorApprovalRequester};
-use alephcore::builtin_tools::process_registry::{
-    process_registry, KillOutcome, LiveProcessState, PollOutcome, WaitOutcome,
-};
-use alephcore::capability::ownership::OwnershipTree;
-use alephcore::capability::projection_host::{set_projection_host, ProjectionHost};
-use alephcore::exec::{socket::ApprovalDecisionType, ExecApprovalManager};
-use alephcore::extension::PermissionAction;
-use alephcore::gateway::agent_instance::{AgentInstance, AgentInstanceConfig, AgentRegistry};
-use alephcore::gateway::busy_queue::PanelShellOwners;
-use alephcore::gateway::event_bus::GatewayEventBus;
-use alephcore::gateway::events::GatewayEventFrame;
-use alephcore::gateway::execution_engine::{
-    set_config_approval_requester, set_mcp_tool_registry, ExecutionEngine, ExecutionEngineConfig,
-};
-use alephcore::gateway::handlers::agent::AgentRunManager;
+use alephcore::exec::ExecApprovalManager;
 use alephcore::gateway::handlers::auth::TransportPolicy;
 use alephcore::gateway::handlers::connect::{handle_connect, ConnectContext};
-use alephcore::gateway::hot_reload::{ConfigWatcher, ConfigWatcherConfig};
-use alephcore::gateway::router::{AgentRouter, SessionKey};
-use alephcore::gateway::security::store::{UserRole, UserStatus};
+use alephcore::gateway::security::store::UserRole;
 use alephcore::gateway::security::{DeviceTokenManager, SecurityStore};
-use alephcore::gateway::server::GatewayConfig;
 use alephcore::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
-use alephcore::gateway::session_store::types::SessionPatch;
-use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::state_version::StateVersionTracker;
 use alephcore::gateway::GatewayServer;
-use alephcore::orchestrator::{FlowOutcome, FlowStreamEvent};
-use alephcore::sandbox::exec_approval::gate::ApprovalGate;
-use alephcore::sandbox::provider::SandboxProvider;
-use alephcore::thinker::SingleProviderRegistry;
-use alephcore::tools::descriptor::ToolCapabilityDescriptor;
-use alephcore::tools::handlers::{builtin::BuiltinHandler, ToolHandler};
-use alephcore::tools::registry::ToolHandlerRegistry;
+#[cfg(target_os = "linux")]
+use alephcore::{
+    approval::{with_call_identity, CallIdentity, OperatorApprovalRequester},
+    builtin_tools::process_registry::{
+        process_registry, KillOutcome, LiveProcessState, PollOutcome, WaitOutcome,
+    },
+    capability::ownership::OwnershipTree,
+    capability::projection_host::{set_projection_host, ProjectionHost},
+    exec::socket::ApprovalDecisionType,
+    extension::PermissionAction,
+    gateway::agent_instance::{AgentInstance, AgentInstanceConfig, AgentRegistry},
+    gateway::busy_queue::PanelShellOwners,
+    gateway::event_bus::GatewayEventBus,
+    gateway::events::GatewayEventFrame,
+    gateway::execution_engine::{
+        set_config_approval_requester, set_mcp_tool_registry, ExecutionEngine,
+        ExecutionEngineConfig,
+    },
+    gateway::handlers::agent::AgentRunManager,
+    gateway::hot_reload::{ConfigWatcher, ConfigWatcherConfig},
+    gateway::router::{AgentRouter, SessionKey},
+    gateway::security::store::UserStatus,
+    gateway::server::GatewayConfig,
+    gateway::session_store::types::SessionPatch,
+    gateway::session_store::SessionStore,
+    orchestrator::{FlowOutcome, FlowStreamEvent},
+    sandbox::exec_approval::gate::ApprovalGate,
+    sandbox::provider::SandboxProvider,
+    thinker::SingleProviderRegistry,
+    tools::descriptor::ToolCapabilityDescriptor,
+    tools::handlers::{builtin::BuiltinHandler, ToolHandler},
+    tools::registry::ToolHandlerRegistry,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+#[cfg(target_os = "linux")]
 use tokio::sync::{mpsc, oneshot, Barrier, Mutex, RwLock};
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
@@ -74,6 +86,7 @@ async fn rpc(
     panic!("connection ended before {method} replied");
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 enum Revocation {
     Reactivate,
@@ -94,6 +107,7 @@ enum Revocation {
     Cancelled,
 }
 
+#[cfg(target_os = "linux")]
 async fn next_approval(events: &mut tokio::sync::broadcast::Receiver<GatewayEventFrame>) -> String {
     loop {
         if let GatewayEventFrame::ApprovalRequested {
@@ -111,6 +125,7 @@ async fn next_approval(events: &mut tokio::sync::broadcast::Receiver<GatewayEven
     }
 }
 
+#[cfg(target_os = "linux")]
 fn terminate_fixture_job_group() {
     let membership = std::fs::read_to_string("/proc/self/cgroup").unwrap();
     let supervisor = membership
@@ -134,6 +149,7 @@ fn terminate_fixture_job_group() {
     std::fs::write(job.join("cgroup.kill"), "1").unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a delegated Linux supervisor subgroup and a staged Sandbox Provider"]
 fn paired_panel_queue_reaches_fixed_jq_after_once_approval() {
@@ -149,6 +165,7 @@ fn paired_panel_queue_reaches_fixed_jq_after_once_approval() {
         .block_on(run_paired_shell_fixture());
 }
 
+#[cfg(target_os = "linux")]
 async fn run_paired_shell_fixture() {
     // The server's Capability and approval slots install once per process.
     // Run each irreversible mutation in its own invocation of this test.
@@ -183,6 +200,7 @@ async fn run_paired_shell_fixture() {
     .unwrap_or_else(|_| panic!("real Panel queue and consumer did not finish: {mutation:?}"));
 }
 
+#[cfg(target_os = "linux")]
 async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     let root = tempfile::tempdir().unwrap();
     alephcore::Config::set_effective_path(root.path().join("config.toml")).unwrap();
@@ -320,6 +338,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                         .iter()
                         .find(|definition| definition.name == "bash")
                         .unwrap();
+                    assert!(bash.parameters["properties"].get("native_action").is_none());
                     assert_eq!(
                         bash.parameters["properties"]["stdin_profile"]["enum"][0],
                         "jsonl_inspect"
@@ -632,6 +651,12 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
         .unwrap_or_else(|_| panic!("install fixture orchestrator"));
     let mut router = AgentRouter::new();
     router.set_session_store(store.clone());
+    let tasks = Arc::new(
+        alephcore::tasks::coordination::store::SqliteCoordTaskStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ),
+    );
+    tasks.migrate().await.unwrap();
     let runs = Arc::new(AgentRunManager::new(
         Arc::new(router),
         bus.clone(),
@@ -676,6 +701,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                 store.clone(),
                 None,
                 runs.clone(),
+                (None, tasks.clone()),
             )
         });
     let connections = gateway.connections.clone();
@@ -888,4 +914,201 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     assert!(server.await.unwrap_err().is_cancelled());
     host.close_and_await().await;
     sandbox_provider.close().await.unwrap();
+}
+
+// Guided consent baseline. Each benchmark process owns a fresh account and queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_shell_guided_unbound() {
+    gateway_guided_fixture(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_shell_guided_actor_scope() {
+    gateway_guided_fixture(true).await;
+}
+async fn gateway_guided_fixture(check_scope: bool) {
+    use alephcore::gateway::{event_bus::TopicEvent, handlers::exec_approvals};
+    use std::time::Instant;
+    let root = tempfile::tempdir().unwrap();
+    let sessions = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: root.path().join("sessions"),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let security = Arc::new(if check_scope {
+        SecurityStore::open(root.path().join("scope.db")).unwrap()
+    } else {
+        SecurityStore::in_memory().unwrap()
+    });
+    security
+        .create_user("guided", "Guided", UserRole::Admin)
+        .unwrap();
+    let tokens = Arc::new(DeviceTokenManager::new(security.clone()));
+    let ticket = tokens
+        .create_bootstrap_ticket(None, Some("guided"))
+        .unwrap();
+    let token = tokens
+        .exchange_bootstrap_ticket(&ticket, Some("guided-panel".into()), None, None)
+        .unwrap()
+        .device_token;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut gateway = GatewayServer::new(addr);
+    gateway.set_device_token_manager(tokens);
+    let context = Arc::new(ConnectContext {
+        state_versions: Arc::new(StateVersionTracker::new()),
+        transport_policy: TransportPolicy::defaults(),
+    });
+    gateway
+        .handlers_mut()
+        .register("connect", move |req| handle_connect(req, context.clone()));
+    gateway.set_security_store(security.clone());
+    gateway.set_session_store(sessions.clone());
+    let approvals = Arc::new(ExecApprovalManager::new());
+    exec_approvals::register_handlers(gateway.handlers_mut(), approvals.clone(), sessions.clone());
+    let _waiters = guided_ipc::pending(&approvals);
+    let bus = gateway.event_bus().clone();
+    let router = gateway.build_router();
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    if check_scope {
+        let (mut peer, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        assert_eq!(
+            rpc(&mut peer, 1, "connect", json!({"device_token":token})).await["result"]
+                ["authorized"],
+            true
+        );
+        for (id, method, params, allowed) in [
+            ("exec.approvals.pending", json!({"guided_version":1}), true),
+            (
+                "exec.native.delegations.list",
+                json!({"guided_version":1}),
+                true,
+            ),
+            ("exec.native.delegations.list", json!({}), false),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (m, p, a))| ((i + 2) as u64, m, p, a))
+        {
+            let reply = rpc(&mut peer, id, method, params).await;
+            assert_eq!(reply.get("error").is_none(), allowed, "{reply}");
+            if method == "exec.approvals.pending" {
+                assert_eq!(reply["result"]["guided_version"], 1, "{reply}");
+                assert_eq!(reply["result"]["guided"], json!([]));
+                assert_eq!(reply["result"]["guidance"], "unavailable");
+            } else if allowed {
+                assert_eq!(reply["result"]["delegations"], json!([]));
+            }
+        }
+        let subscribed = rpc(
+            &mut peer,
+            20,
+            "events.subscribe",
+            json!({"topics":["exec.native.changed"]}),
+        )
+        .await;
+        assert!(subscribed.get("error").is_none(), "{subscribed}");
+        let key = alephcore::gateway::router::SessionKey::main("guided").to_key_string();
+        for user in ["foreign", "guided"] {
+            bus.publish_json(&TopicEvent::new(
+                "exec.native.changed",
+                json!({"session_key":key,"user_id":user,"revision":0,"id":uuid::Uuid::nil()}),
+            ))
+            .unwrap();
+        }
+        let event = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Message::Text(text) = peer.next().await.unwrap().unwrap() {
+                    let event: Value = serde_json::from_str(&text).unwrap();
+                    if event["params"]["topic"] == "exec.native.changed" {
+                        break event;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(event["params"]["topic"], "exec.native.changed");
+        assert_eq!(event["params"]["data"]["user_id"], "guided", "{event}");
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            guided_ipc::check_live_card(
+                security,
+                sessions,
+                approvals,
+                bus,
+                "guided",
+                async |id, method, params| rpc(&mut peer, id, method, params).await,
+            ),
+        )
+        .await
+        .expect("live guided card RPCs");
+        task.abort();
+        return;
+    }
+    guided_ipc::measure(|| async {
+        let start = Instant::now();
+        let (mut peer, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let connected = rpc(&mut peer, 1, "connect", json!({"device_token":token})).await;
+        assert_eq!(connected["result"]["authorized"], true);
+        let reconnect = start.elapsed();
+        let sub = rpc(
+            &mut peer,
+            2,
+            "events.subscribe",
+            json!({"topics":["presence.joined"]}),
+        )
+        .await;
+        assert!(sub.get("error").is_none(), "{sub}");
+        let start = Instant::now();
+        let reply = rpc(&mut peer, 3, "exec.approvals.pending", json!({})).await;
+        let pending = start.elapsed();
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(
+            reply["result"]["pending"]
+                .as_array()
+                .expect("pending approvals")
+                .len(),
+            100
+        );
+        assert!(reply["result"].get("native_available").is_none());
+        assert!(reply["result"].get("native").is_none());
+        // The expected refusal is a functional check, never an action latency.
+        let params = json!({"id":uuid::Uuid::nil(), "action":"cancel"});
+        let denied = rpc(&mut peer, 4, "exec.native.control", params).await;
+        assert_eq!(
+            denied["error"]["message"], "Native authorization request unavailable",
+            "{denied}"
+        );
+        let start = Instant::now();
+        bus.publish_json(&TopicEvent::new(
+            "presence.joined",
+            json!({"conn_id":"guided-peer"}),
+        ))
+        .unwrap();
+        loop {
+            if let Message::Text(text) = peer.next().await.unwrap().unwrap() {
+                let event: Value = serde_json::from_str(&text).unwrap();
+                if event["params"]["topic"] == "presence.joined" {
+                    break;
+                }
+            }
+        }
+        let delivery = start.elapsed();
+        (peer, reconnect, pending, delivery)
+    })
+    .await;
+    task.abort();
 }

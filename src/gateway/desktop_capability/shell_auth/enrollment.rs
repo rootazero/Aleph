@@ -337,6 +337,9 @@ impl LocalEnrollmentSession {
         let (operation, requester, purpose) = intent.clone().into_scope();
         let purpose = match purpose {
             EnrollmentPurpose::Install => Purpose::Install,
+            EnrollmentPurpose::SshConnect { host, account } => {
+                Purpose::SshConnect { host, account }
+            }
             EnrollmentPurpose::Unlock { purpose } => Purpose::Unlock(purpose),
             EnrollmentPurpose::Login {
                 host,
@@ -456,6 +459,9 @@ impl PendingEnrollment {
         }
         let purpose = match key.purpose {
             Purpose::Install => EnrollmentPurpose::Install,
+            Purpose::SshConnect { host, account } => {
+                EnrollmentPurpose::SshConnect { host, account }
+            }
             Purpose::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
             Purpose::Login {
                 host,
@@ -522,6 +528,9 @@ impl PendingEnrollment {
         }
         let purpose = match challenge.purpose {
             EnrollmentPurpose::Install => Purpose::Install,
+            EnrollmentPurpose::SshConnect { host, account } => {
+                Purpose::SshConnect { host, account }
+            }
             EnrollmentPurpose::Unlock { purpose } => Purpose::Unlock(purpose),
             EnrollmentPurpose::Login {
                 host,

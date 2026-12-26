@@ -171,11 +171,11 @@ fn window_content(
     selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
 ) -> impl IntoElement {
     #[cfg(all(feature = "embedded-core", feature = "tsx-panel"))]
-    let desktop_ipc = crate::panel_surface::uses_bundled_gateway();
+    let desktop_ipc = crate::panel_surface::uses_bundled_gateway() && !crate::cli::http_gateway();
     #[cfg(all(
         feature = "embedded-core",
         feature = "tsx-panel",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     let (menu_sender, mut menu_receiver) = tokio::sync::mpsc::channel(1);
     let switch = Switch {
@@ -204,9 +204,9 @@ fn window_content(
             #[cfg(all(
                 feature = "embedded-core",
                 feature = "tsx-panel",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))]
-            (desktop_ipc
+            ((desktop_ipc || crate::cli::http_gateway())
                 && launch.qa.is_none()
                 && selections.is_empty()
                 && launch.settings.target == ConnectionTarget::Local)
@@ -216,7 +216,7 @@ fn window_content(
         start_bundled: {
             #[cfg(feature = "tsx-panel")]
             {
-                !crate::panel_surface::registered() || desktop_ipc
+                !crate::panel_surface::registered() || desktop_ipc || crate::cli::http_gateway()
             }
             #[cfg(not(feature = "tsx-panel"))]
             {
@@ -369,13 +369,13 @@ fn window_content(
     #[cfg(all(
         feature = "embedded-core",
         feature = "tsx-panel",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     let (deliver, service) = (publish.clone(), switch.service.clone());
     #[cfg(all(
         feature = "embedded-core",
         feature = "tsx-panel",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     spawn(async move {
         while let Some(group) = menu_receiver.recv().await {
@@ -388,6 +388,21 @@ fn window_content(
         }
     });
     let active_view = switch.view;
+    let enrollment_offers = offers.clone();
+    let enrollment_window = authority_window.clone();
+    crate::shell_operator::listen_enrollment(
+        move || enrollment_offers.borrow().clone(),
+        move || {
+            matches!(
+                active_view.get(),
+                View::Panel {
+                    target: ConnectionTarget::Local
+                }
+            ) && enrollment_window.state().is_some_and(|state| state.visible)
+        },
+        publish.clone(),
+        refresh,
+    );
     let window_owner = nsh_core::element::reactive::Owner::current();
     nsh_core::element::effect(move || {
         revision.get();
@@ -667,10 +682,7 @@ impl Updates {
             Some(Notice::Current) => notify(
                 update::NOTIFICATION,
                 aleph_i18n::native::up_to_date(crate::host_locale()),
-                aleph_i18n::native::version(
-                    crate::host_locale(),
-                    &self.updater.version().to_string(),
-                ),
+                aleph_i18n::native::version(crate::host_locale(), self.updater.version()),
             ),
             Some(Notice::Error(error)) => notify(
                 update::NOTIFICATION,
@@ -903,8 +915,9 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
         any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     if crate::panel_surface::registered() && launch.qa.is_none() {
-        let gateway = matches!(launch.settings.target, ConnectionTarget::Remote(_))
-            .then(|| launch.settings.gateway.clone());
+        let gateway = (crate::cli::http_gateway()
+            || matches!(launch.settings.target, ConnectionTarget::Remote(_)))
+        .then(|| launch.settings.gateway.clone());
         return crate::panel_surface::render(gateway);
     }
     if launch.qa.is_none() {
@@ -984,5 +997,8 @@ fn i18n_host_install_diagnostic_is_stable_across_locales() {
     assert_eq!(diagnostic, "connection switch in progress");
     assert_eq!(error.diagnostic(), diagnostic);
     let external = InstallFailure::Other("unmodified diagnostic".into());
-    assert_eq!(external.notification(aleph_i18n::Locale::ZhHans), external.diagnostic());
+    assert_eq!(
+        external.notification(aleph_i18n::Locale::ZhHans),
+        external.diagnostic()
+    );
 }

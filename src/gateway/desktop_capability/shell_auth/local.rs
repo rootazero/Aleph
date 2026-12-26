@@ -97,10 +97,7 @@ async fn verify(
     if !handoff.try_release() {
         return Err("Local release refused".into());
     }
-    let observed = handoff
-        .observe()
-        .await
-        .ok_or("No independent operation receipt")?;
+    let observed = handoff.observe().await.map_err(|status| status.as_str())?;
     let status = observed.publish();
     if status != NativeStatus::Verified {
         return Err(status.as_str().into());

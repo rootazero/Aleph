@@ -3,7 +3,7 @@ import { defaultKey } from "../../shell/commands";
 import { batch, cleanup, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { readAgentBinding, type AgentBinding, type PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
-import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, composerTrigger, type ComposerToolDisplay } from "./ComposerPopover";
 import type { ChatModelChoice } from "./ModelPicker";
 
 interface ThinkingView {
@@ -238,6 +238,7 @@ export function ReasoningPicker(props: {
     const budget = t.view()?.budgets?.[id];
     return (descriptions[id]?.(props.t)[1] ?? id) + (budget === undefined ? "" : ` · ${budget} tokens`);
   };
+  const trigger = composerTrigger();
   const rows = new Map<string, ViewRef>();
   effect(() => {
     if (!t.open()) return;
@@ -247,11 +248,11 @@ export function ReasoningPicker(props: {
   const marker = (i: number) => t.cursor() === i ? "▸ " : "";
   const follow = () => props.t("chat.panel.reasoning_follow_default");
   return <If when={t.levels().length > 0}>
-    <ComposerPopover open={t.open()} change={(next) => next ? t.show() : t.close()}
+    <ComposerPopover selector returnFocus={trigger.current} open={t.open()} change={(next) => next ? t.show() : t.close()}
       placement={props.compact ? "top" : "bottom"} trigger={
-        <ComposerTool display={props.toolDisplay} icon="settings" label={props.t("chat.panel.reasoning_choose_reasoning_depth")}
+        <ComposerTool buttonRef={trigger.ref} display={props.toolDisplay} icon="settings" label={props.t("chat.panel.reasoning_choose_reasoning_depth")}
           value={`${title()} · ${summary()}`} disabled={props.disabled || t.busy()}>
-          <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
+          <PanelAction ref={trigger.ref} tone={props.compact ? "neutral" : "quiet"} class="self-start"
             accessibilityLabel={props.t("chat.panel.reasoning_choose_reasoning_depth")} accessibilityDescription={summary()}
             disabled={props.disabled || t.busy()}>
             <Text class="text-xs text-foreground">{title()} · {summary()}</Text>

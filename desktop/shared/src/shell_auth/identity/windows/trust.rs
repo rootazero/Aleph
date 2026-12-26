@@ -48,20 +48,27 @@ impl Object {
 }
 
 pub(in crate::shell_auth::identity) fn trusted_image(path: &Path) -> Result<File, IdentityError> {
-    open_install_file(path, authenticode)
+    open_install_file(path, "Aleph", authenticode)
 }
 
 pub(in crate::shell_auth::identity) fn protected_file(path: &Path) -> Result<File, IdentityError> {
-    open_install_file(path, |_, _| Ok(()))
+    open_install_file(path, "Aleph", |_, _| Ok(()))
+}
+
+pub(in crate::shell_auth::identity) fn git_image() -> Result<File, IdentityError> {
+    open_install_file(&program_files()?.join(r"Git\cmd\git.exe"), "Git", |_, _| {
+        Ok(())
+    })
 }
 
 fn open_install_file(
     path: &Path,
+    directory: &str,
     verify: impl FnOnce(&Path, &File) -> Result<(), IdentityError>,
 ) -> Result<File, IdentityError> {
     let base = program_files()?;
     let mut relative = path.strip_prefix(&base).map_err(|_| INVALID)?.components();
-    if relative.next() != Some(Component::Normal("Aleph".as_ref()))
+    if relative.next() != Some(Component::Normal(directory.as_ref()))
         || relative.next().is_none()
         || relative.any(|part| !matches!(part, Component::Normal(_)))
     {
@@ -76,7 +83,7 @@ fn open_install_file(
     for ancestor in ancestors.into_iter().rev() {
         // Standard volume roots can allow creating unrelated child directories.
         // Only paths inside the installation must also deny child creation.
-        let kind = if ancestor.starts_with(base.join("Aleph")) {
+        let kind = if ancestor.starts_with(base.join(directory)) {
             Object::InstallDirectory
         } else {
             Object::AncestorDirectory

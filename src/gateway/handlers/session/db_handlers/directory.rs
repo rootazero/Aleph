@@ -412,6 +412,12 @@ fn register_recent(
     session: &str,
     revision: u64,
 ) {
+    // The caller may already hold TEST_GUARD. Serialize the actual roster
+    // publication on the detached blocking worker, never the async caller.
+    #[cfg(test)]
+    let _guard = crate::projects::roster::TEST_GUARD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Err(error) = crate::projects::ProjectStore::shared().add_for(path, None, owner) {
         tracing::debug!(%error, "project recents update failed");
         if let Some(bus) = bus {

@@ -543,7 +543,7 @@ console.log('E5-observation '+JSON.stringify({before,after:trace(),texts,fields,
         else:
             nsh = Path(shutil.which("nsh") or "nsh").resolve()
             if not (nsh.parents[1] / "components/web.json").exists():
-                raise RuntimeError("unverified: install NSH 0.10.0 with web component")
+                raise RuntimeError("unverified: install NSH 0.11.0 with web component")
     with shot.with_suffix(".log").open("w") as log:
         subprocess.run(
             [nsh, "test", "--target", "web", app],

@@ -9,7 +9,7 @@ import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, p
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
-import { EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
+import { chatGlass, EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
@@ -33,7 +33,6 @@ import { PaneFrame, PanelMeta } from "../ui";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
-import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions, title, type SessionRow } from "./Sessions";
 import { RunActivity } from "./chat/RunActivity";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
@@ -45,7 +44,7 @@ import {
   acceptContextProgress, contextDetail, endContextProgress, interruptContextProgress, pendingContextFrame, restoreContextProgress,
   acceptRequestWindow, windowDetail, type RequestWindow, type ContextState, type PendingContextFrame,
 } from "./chat/contextProgress";
-import { VoiceOrb } from "./chat/VoiceOrb";
+import { SendArrow, VoiceOrb } from "./chat/ComposerIcons";
 import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
@@ -58,7 +57,7 @@ import { createThinking, ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
-import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerTrigger } from "./chat/ComposerPopover";
 import { ComposerProjects, DirectoryStatus } from "./chat/ComposerProjects";
 import { createSessionDirectory, type DirectoryChoice, directoryPath, parseDirectoryCommand } from "./chat/directory";
 import { Voice, type ComposerVoiceHold } from "./Voice";
@@ -183,7 +182,6 @@ export function Chat(props: {
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   projectRoom?: { draft: Signal<string>; back: () => void; unavailable: () => void };
-  showPixelCompanion: () => boolean;
   voiceAvailable: () => boolean;
   desktop?: {
     belowHeader: () => boolean;
@@ -395,7 +393,6 @@ export function Chat(props: {
   };
   const waitingForAdmission = signal(sessionKey() !== null);
   const approvals = createExecutionApprovals(sdk, () => historyReady() && !reservedTask() && !waitingForAdmission() ? sessionKey() : null);
-  const companionComplete = signal(false);
   const historyError = signal<string | null>(null);
   const historyFailed = () => historyError() !== null;
   const recovering = signal(false);
@@ -1194,7 +1191,6 @@ export function Chat(props: {
     }
     if (run && data?.run_id === run) {
       if (terminal) {
-        companionComplete.set(true);
         haltToken.set(halt);
         const total = data.summary?.total_tokens;
         turnTokens.set(typeof total === "number" && (total > 0 || data.summary?.token_breakdown) ? total : null);
@@ -1233,7 +1229,6 @@ export function Chat(props: {
       }
       if (admitted) {
         haltToken.set(null);
-        companionComplete.set(false);
         if (settling()) flushReveal();
         else void load();
       }
@@ -1313,7 +1308,6 @@ export function Chat(props: {
     const sessionDraft = key === null ? undefined : desktopDrafts.get(key);
     const restored = key === null ? retained?.firstTurn : sessionDraft;
     if (key !== null) desktopDrafts.delete(key);
-    companionComplete.set(false);
     composing = false;
     resetWorkspace();
     invalidateHistory();
@@ -2326,8 +2320,8 @@ export function Chat(props: {
           stop: async () => { if (!activeRun()) throw new MessageError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
           quit: async () => {
             if (!sdk.quitClient) throw new MessageError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
+            // The shell checks saved drafts synchronously, before the composer effect runs.
             draft.set("");
-            // The shell checks retained drafts before the composer effect runs.
             rememberComposer(session);
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
@@ -2443,6 +2437,11 @@ export function Chat(props: {
 
   const windowTop = () => !!props.desktop && !props.desktop.belowHeader();
   const fullTranscript = () => !!props.desktop && !touchLayout() && !roomProjectId() && !fullscreen();
+  const glass = () => chatGlass(fullTranscript());
+  const sharedAction = () => platform.os === "macos" ? fullTranscript() : glass();
+  const hasCapture = () => attachments.files().some((file) => "capture" in file);
+  // Whitespace switches the affordance without making an empty message sendable.
+  const voiceSlot = computed(() => sharedAction() && !draft().length && !hasCapture() && !activeRun());
   const transcriptAtWindowTop = () => fullTranscript() && windowTop();
   const paneWidth = signal(0);
   const paneHeight = signal(0);
@@ -2526,6 +2525,7 @@ export function Chat(props: {
   effect(() => {
     // Availability loss unmounts Voice and disposes its turn while leaving the explanation visible.
     if (!props.voiceAvailable() && voiceHold()) releaseVoiceHold();
+    if (voiceOpen() && sharedAction() && (draft().length || hasCapture())) closeVoice();
     if (fullscreen() || workspaceOpen() || thoughtTarget() || team()) {
       closeVoice();
       conversationActionsOpen.set(false);
@@ -2754,17 +2754,27 @@ export function Chat(props: {
     if (phase === "listening") return "recording";
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
-  const voiceIcon = () => <VoiceOrb reducedMotion={reduceMotion()} state={voiceIconState()} />;
-  const voice = () => <ComposerPopover open={voiceOpen()} change={(open) => {
-    if (!open) closeVoice();
+  const sharedButton = floatingToolClass("composer");
+  // On GTK, spinning over the sampled composer invalidates the backdrop
+  // even when nothing is happening. Keep the busy indicator animated.
+  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} state={voiceIconState()}
+    reducedMotion={reduceMotion() || (platform.os === "linux" && glass() && voiceIconState() === "idle")} />;
+  const voiceTrigger = composerTrigger();
+  // Keep the live voice session mounted while its trigger doubles as the run's stop control.
+  const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
+  const triggerLabel = () => voiceRun() ? props.t("chat.panel.stop") : voiceLabel();
+  const voice = () => <ComposerPopover selector returnFocus={voiceTrigger.current} open={voiceOpen()} change={(open, reason) => {
+    if (!open && reason === "triggerPress" && voiceRun()) void stop();
+    else if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
-  }} trigger={platform.os === "macos" ?
-    <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
-      accessibilityLabel={voiceLabel()} tooltip={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
+  }} trigger={platform.os === "macos" || sharedAction() ?
+    <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
+      class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
+      accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
-      {voiceIcon}
+      <If when={voiceRun()} else={voiceIcon}><Text class="text-sm text-foreground">■</Text></If>
     </View> :
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
+    <PanelAction ref={voiceTrigger.ref} tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
       {voiceIcon}
     </PanelAction>
@@ -2887,8 +2897,8 @@ export function Chat(props: {
       conversationActionsOpen.set(open);
       confirmingClear.set(false);
     }} trigger={
-      <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
-        accessibilityLabel={props.t("chat.panel.conversation_actions")}>
+      <PanelAction tone="quiet" icon class={composerToolbarIconClass()} glass={glass}
+        testID={glass() ? "chat-glass-more" : undefined} accessibilityLabel={props.t("chat.panel.conversation_actions")}>
         <WorkbenchIcon name="more" color="muted-foreground" />
       </PanelAction>
     }>
@@ -2921,7 +2931,8 @@ export function Chat(props: {
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} t={props.t} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
-  const attach = () => <PanelAction tone="quiet" icon class={fullTranscript() ? floatingToolClass("attachment") : composerToolbarIconClass()}
+  const attach = () => <PanelAction tone="quiet" icon glass={glass} testID={glass() ? "chat-glass-attach" : undefined}
+    class={fullTranscript() ? floatingToolClass("attachment", glass()) : composerToolbarIconClass()}
     disabled={savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={props.t("chat.panel.attach_files")} onPress={() => void attachments.choose()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
@@ -2943,14 +2954,17 @@ export function Chat(props: {
     </If>
   </>;
   const iconSubmit = () => fullTranscript() || desktop();
-  const submitClass = () => fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
+  const submitClass = () => sharedAction() ? sharedButton : fullTranscript() ? "size-9 rounded-full shrink-0" : desktop() ? "rounded-full" : "px-4";
   const sendButton = () => <If when={activeRun() && !localCommand()} else={
     <If when={localCommand() || !hasQueuedWork()}>
-      <PanelAction tone="primary" icon={iconSubmit()} class={submitClass()}
-        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
+      <PanelAction tone={sharedAction() ? "quiet" : "primary"} icon={iconSubmit()}
+        class={sharedAction() ? `${sharedButton} border-transparent hover:opacity-90 active:opacity-80` : submitClass()}
+        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !hasCapture()))}
         onPress={() => void send()} tooltip={props.t("chat.send")}
         accessibilityLabel={props.t("chat.send")}>
-        <Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>
+        <If when={sharedAction()} else={<Text class="text-sm text-primary-foreground">{iconSubmit() ? "↑" : props.t("chat.send")}</Text>}>
+          <SendArrow />
+        </If>
       </PanelAction>
     </If>
   }>
@@ -2959,15 +2973,14 @@ export function Chat(props: {
       <Text class="text-sm text-foreground">{iconSubmit() ? "■" : props.t("chat.panel.stop")}</Text>
     </PanelAction>
   </If>;
-  const companion = () => <If when={props.showPixelCompanion()}>
-    <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
-  </If>;
   const composerTools = () => <>
-    {attach()}{companion()}{pickWorkingDirectory()}{pickModel()}{pickMode()}{pickTier()}{pickReasoning()}
+    {attach()}{pickWorkingDirectory()}{pickModel()}{pickMode()}{pickTier()}{pickReasoning()}
   </>;
   const composerActions = () => <>
     <If when={fullTranscript()}>{markdownButton("copy")}{markdownButton("download")}</If>
-    {submitFollowUp()}{voice()}{sendButton()}
+    {submitFollowUp()}
+    <If when={!sharedAction() || voiceSlot() || voiceOpen()}>{voice}</If>
+    <If when={!sharedAction() || (!voiceSlot() && !voiceOpen())}>{sendButton}</If>
   </>;
   const openSessions = () => sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
   const showAndFocusSessions = (search: boolean): boolean => {
@@ -3163,7 +3176,7 @@ export function Chat(props: {
       <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
         windowTop={windowTop()}
         band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, buttonRef: workspaceButtonRef,
-          mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
+          floatingChat: fullTranscript, mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
         preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} t={props.t} main={
       <PanelBleed enabled={transcriptAtWindowTop()}>
       <View onLayout={({ bounds }) => { paneWidth.set(bounds.size.width); paneHeight.set(bounds.size.height); }}
@@ -3290,7 +3303,7 @@ export function Chat(props: {
             </If>
           </If>
         </If>
-        <If when={fullTranscript() && historyReady() && !loading() && !showHero()}>
+        <If when={fullTranscript() && !glass() && historyReady() && !loading() && !showHero()}>
           <EdgeFade edge="bottom" height={dockHeight() + 64} color={edgeColor()} />
         </If>
         <If when={transcriptAtWindowTop()}>
@@ -3301,7 +3314,7 @@ export function Chat(props: {
           inlineClass={fullscreen() ? "hidden" : wideComposer()
             ? `${panelCard()} gap-1.5 px-3 py-2` : stackedComposer() ? "gap-1" : "flex-row items-end gap-2"}
           tools={<>{composerTools()}{conversationActions()}</>}
-          leading={<If when={!wideComposer() && !stackedComposer()}>{companion}{attach}</If>}
+          leading={<If when={!wideComposer() && !stackedComposer()}>{attach}</If>}
           input={(style, measure) => (
             <PanelInput
               style={style()} onContentSizeChange={({ size }) => measure(size.height)}
@@ -3336,12 +3349,12 @@ export function Chat(props: {
               accessibilityLabel={props.t("chat.panel.message")}
               autoFocus
               appearance={wideComposer() ? "plain" : undefined}
-              class={fullTranscript() ? "" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
+              class={fullTranscript() ? "placeholder:text-foreground/75" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
             />
           )}
           actions={<If when={fullTranscript()} else={
             <View class={wideComposer() ? "flex-row items-end gap-2" : "flex-row flex-wrap items-center gap-1"}>
-              <If when={wideComposer()} else={<If when={stackedComposer()}>{companion}{attach}</If>}>
+              <If when={wideComposer()} else={<If when={stackedComposer()}>{attach}</If>}>
                 <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">{composerTools()}</View>
               </If>
               {conversationActions()}{composerActions()}
@@ -3456,7 +3469,7 @@ export function Chat(props: {
             <View class="gap-2">
               <Questionnaire t={props.t} state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
-                <ExecutionApprovalList t={props.t} state={approvals} />
+                <ExecutionApprovalList t={props.t} state={approvals} returnFocus={focusComposer} />
               </If>
               <If when={!wideComposer()}>
                 <If when={taskId} else={<>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</>}>

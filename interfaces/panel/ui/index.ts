@@ -4,6 +4,7 @@
 export { createAsyncAction, type AsyncAction, type AsyncState } from "./asyncAction";
 export { controlSize, floatingToolClass, PanelAction, rowActionClass, type ActionProps, type PanelActionTone } from "./Button";
 export { PanelCardChoice, PanelCheck, PanelRadio, PanelRadioGroup, PanelSegmented, PanelSlider, PanelSwitch, type CardChoice, type SegmentChoice } from "./Choice";
+export { chatGlass, GlassGroup, glassOptions } from "./Glass";
 export { EdgeFade } from "./EdgeFade";
 export { PanelDatePicker, PanelField, PanelInput, panelInputClass, PanelSelect } from "./Field";
 export { PANEL_PAGE_BODY, PanelDetailRow, PanelDialog, PanelFloat, PanelHeader, PanelListDetail, PanelPopover, PanelRow, PanelScroll, PanelSection, PanelSheet, PanelStatus, PanelTabs, PanelWorkspace } from "./Layout";

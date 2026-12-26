@@ -414,3 +414,15 @@ fn protected_store_recovery_requires_a_new_explicit_exchange() {
             .expect("a late unlock permits only a new exchange");
     assert!(expired[0].take(true).is_none());
 }
+
+#[test]
+fn shell_guided_actor_scope_retires_private_selection() {
+    let (selection, retired, launches) = fixture(
+        BindingAction::Enroll,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(30),
+    );
+    retired.cancel();
+    assert!(selection.take(true).is_none());
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+}

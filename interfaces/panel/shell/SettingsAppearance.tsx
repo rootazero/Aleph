@@ -6,9 +6,10 @@ import {
   type SegmentChoice,
 } from "../ui";
 import { ALTITUDE_LABELS, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
+import { desktopMaterials, desktopMaterialAvailable } from "../ui/Glass";
 import { SettingsFonts, type FontStatusProps } from "./SettingsFonts";
 
-type AxisKey = "translucency" | "roundness" | "density" | "pixelCompanion";
+type AxisKey = "roundness" | "density";
 
 // The ten altitude gradients, light first; the table lives in Rust.
 const ALTITUDES = PanelModel.altitudes() as Altitude[];
@@ -23,7 +24,6 @@ const DARK_CARDS = (t: Translator) => altitudeCards(t, "dark");
 
 // The remaining axes, each a few named values shown side by side.
 const AXES = (t: Translator): readonly { key: AxisKey; id: string; title: string; choices: readonly SegmentChoice[] }[] => [
-  { key: "translucency", id: "Translucency", title: t("settings.panel.appearance_translucency"), choices: TRANSLUCENCIES(t) },
   { key: "roundness", id: "Corners", title: t("settings.panel.appearance_corners"), choices: [
     { value: "sharp", label: t("settings.panel.appearance_sharp") },
     { value: "slight", label: t("settings.panel.appearance_slight") },
@@ -35,10 +35,6 @@ const AXES = (t: Translator): readonly { key: AxisKey; id: string; title: string
     { value: "compact", label: t("settings.panel.appearance_compact") },
     { value: "cozy", label: t("settings.panel.appearance_cozy") },
     { value: "spacious", label: t("settings.panel.appearance_spacious") },
-  ] },
-  { key: "pixelCompanion", id: "Pixel companion", title: t("settings.panel.appearance_pixel_companion"), choices: [
-    { value: "on", label: t("settings.panel.appearance_show") },
-    { value: "off", label: t("settings.panel.appearance_hide") },
   ] },
 ];
 
@@ -58,6 +54,14 @@ export function SettingsAppearance(props: FontStatusProps & {
   const { t } = props;
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const appearance = () => props.prefs().appearance;
+  const glass = () => appearance().translucency !== "solid";
+  // The page remembers the current finish only while standard is selected.
+  let lastGlass = "frosted";
+  function changeMaterial(value: string) {
+    const current = appearance().translucency;
+    if (current !== "solid") lastGlass = current;
+    props.change("translucency", value === "glass" ? lastGlass : "solid");
+  }
   return (
     <View class={gap()}>
       <PanelSection gap={gap()}>
@@ -69,6 +73,7 @@ export function SettingsAppearance(props: FontStatusProps & {
         <AppearancePreview t={t} />
       </PanelSection>
       <PanelSection title={t("settings.panel.appearance_theme")} gap={gap()}>
+        <Text class="text-xs font-medium text-muted-foreground">{t("settings.panel.appearance_scheme")}</Text>
         <PanelSegmented testIDPrefix="Scheme" label={t("settings.panel.appearance_scheme")} choices={SCHEMES(t)}
           selected={appearance().scheme} change={(value) => props.change("scheme", value)} />
         <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("settings.panel.appearance_light_theme")}</Text>
@@ -78,11 +83,34 @@ export function SettingsAppearance(props: FontStatusProps & {
         <PanelCardChoice testIDPrefix="Dark theme" label={t("settings.panel.appearance_dark_theme")} choices={DARK_CARDS(t)}
           selected={appearance().dark} change={(value) => props.change("dark", value)} />
       </PanelSection>
+      <If when={desktopMaterials()}>
+        <PanelSection title={t("settings.panel.appearance_material")} gap={gap()}>
+          <PanelSegmented testIDPrefix="Material" label={t("settings.panel.appearance_material")}
+            choices={[
+              { value: "solid", label: t("settings.panel.appearance_standard") },
+              { value: "glass", label: t("settings.panel.appearance_glass") },
+            ]} selected={glass() ? "glass" : "solid"} change={changeMaterial} />
+          <If when={glass()}>
+            <PanelField label={t("settings.panel.appearance_finish")}
+              help={desktopMaterialAvailable() ? undefined : t("settings.panel.appearance_material_fallback")}>
+              <PanelSegmented testIDPrefix="Glass effect" label={t("settings.panel.appearance_finish")}
+                choices={TRANSLUCENCIES(t).filter(choice => choice.value !== "solid")}
+                selected={appearance().translucency} change={value => props.change("translucency", value)} />
+            </PanelField>
+          </If>
+        </PanelSection>
+      </If>
       <PanelSection title={t("settings.panel.appearance_typography")} gap={gap()}>
         <SettingsFonts appearance={appearance} t={t} change={props.change}
           fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus} fontSizeStatus={props.fontSizeStatus} />
       </PanelSection>
       <PanelSection title={t("settings.panel.appearance_interface")} gap={gap()}>
+        <If when={!desktopMaterials()}>
+          <PanelField label={t("settings.panel.appearance_translucency")}>
+            <PanelSegmented testIDPrefix="Translucency" label={t("settings.panel.appearance_translucency")}
+              choices={TRANSLUCENCIES(t)} selected={appearance().translucency} change={value => props.change("translucency", value)} />
+          </PanelField>
+        </If>
         <Each of={AXES(t)} key={(axis) => axis.key}>
           {(axis) => (
             <PanelField label={axis().title}>

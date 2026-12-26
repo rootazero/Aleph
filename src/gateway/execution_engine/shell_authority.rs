@@ -1,9 +1,13 @@
 //! Live owners for authenticated Shell effects. No route is reconstructed from tool arguments.
 
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) mod guided_fixture;
+
 use super::{
     is_unattended, slash_skill_scope, RunRequest, CHANNEL_TOOL_PERMISSIONS_KEY,
     RESUME_TIER_CEILING_KEY,
 };
+use crate::approval::CallIdentity;
 use crate::config::types::policies::exec_tier::ShellEffect;
 use crate::config::types::{
     agents_def::agent_admits_user,
@@ -12,15 +16,115 @@ use crate::config::types::{
 use crate::extension::PermissionAction;
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::busy_queue::paired_shell_owners_for_run;
+use crate::gateway::desktop_capability::{NativeHandoffRequest, NativeOrigin};
 use crate::gateway::router::SessionKey;
-use crate::gateway::security::store::Binding;
+use crate::gateway::security::store::{Binding, ShellAccountGuard};
 use crate::gateway::server::connection::dispatch::PanelShellOrigin;
 use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
 use crate::gateway::session_store::SessionStore;
 use crate::sandbox::shell_lifecycle::ShellEffectDenied;
 use crate::sandbox::Sandbox;
 use crate::sync_primitives::Arc;
+use aleph_desktop::shell_auth::NativeTarget;
 use tokio::sync::RwLock;
+
+/// Created only inside the live session, account, policy and binding guards.
+pub(crate) struct VerifiedOrigin {
+    requester: String,
+    session: String,
+    ingress: PanelIngress,
+    device: [u8; 32],
+    operator: String,
+}
+
+impl VerifiedOrigin {
+    pub(crate) fn matches(
+        &self,
+        requester: &str,
+        session: &str,
+        ingress: PanelIngress,
+        device: &[u8; 32],
+        operator: &str,
+    ) -> bool {
+        self.requester == requester
+            && self.session == session
+            && self.ingress == ingress
+            && &self.device == device
+            && self.operator == operator
+    }
+
+    #[cfg(test)]
+    pub(crate) fn same_actor_fixture(ingress: PanelIngress) -> Self {
+        Self {
+            operator: "alice".into(),
+            ..Self::fixture(ingress)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(ingress: PanelIngress) -> Self {
+        Self {
+            requester: "alice".into(),
+            session: "session".into(),
+            ingress,
+            device: [1; 32],
+            operator: "operator".into(),
+        }
+    }
+}
+
+/// Consumed once while constructing the live native handoff.
+pub(crate) struct LiveGrant {
+    action_id: uuid::Uuid,
+    target: NativeTarget,
+    origin: VerifiedOrigin,
+    call: CallIdentity,
+}
+
+impl LiveGrant {
+    pub(crate) fn for_verified_origin(
+        action_id: uuid::Uuid,
+        target: NativeTarget,
+        origin: &VerifiedOrigin,
+        call: CallIdentity,
+    ) -> Self {
+        Self {
+            action_id,
+            target,
+            origin: VerifiedOrigin {
+                requester: origin.requester.clone(),
+                session: origin.session.clone(),
+                ingress: origin.ingress,
+                device: origin.device,
+                operator: origin.operator.clone(),
+            },
+            call,
+        }
+    }
+
+    pub(crate) fn new(target: NativeTarget, origin: VerifiedOrigin, call: CallIdentity) -> Self {
+        Self {
+            action_id: uuid::Uuid::new_v4(),
+            target,
+            origin,
+            call,
+        }
+    }
+
+    pub(crate) fn consume(self, current: &CallIdentity) -> Option<NativeHandoffRequest> {
+        if self.call != *current || current.call_id.is_empty() {
+            return None;
+        }
+        Some(NativeHandoffRequest {
+            action_id: self.action_id.to_string(),
+            session_key: self.origin.session,
+            paired_requester: self.origin.requester,
+            origin: NativeOrigin::from(self.origin.ingress),
+            binding: self.target.binding,
+            operation: self.target.operation,
+        })
+    }
+}
 
 pub(super) struct ChannelShellSnapshot {
     pub(super) policy: ChannelShellPolicy,
@@ -311,6 +415,7 @@ impl ShellIngress {
 /// In particular no role, session tier, or merged tool permission is cached.
 #[derive(Clone)]
 pub(crate) struct PairedShellRoute {
+    pub(super) run_id: String,
     pub(super) native_offer: Arc<std::sync::OnceLock<super::shell_native::NativeOffer>>,
     pub(super) origin: PanelShellOrigin,
     requested_tier: Option<crate::config::types::policies::ExecTier>,
@@ -324,6 +429,15 @@ pub(crate) struct PairedShellRoute {
 }
 
 impl PairedShellRoute {
+    fn native_origin(&self, binding: &Binding) -> VerifiedOrigin {
+        VerifiedOrigin {
+            requester: self.origin.user_id().to_owned(),
+            session: self.session.to_key_string(),
+            ingress: self.origin.ingress(),
+            device: binding.key.installation,
+            operator: binding.operator_id.clone(),
+        }
+    }
     pub(super) fn for_turn(request: &RunRequest, agent: Arc<AgentInstance>) -> Option<Self> {
         let (origin, owners) = paired_shell_owners_for_run(request)?;
         // Overlays and project overrides have additional mutable owners.
@@ -352,6 +466,7 @@ impl PairedShellRoute {
             None => None,
         };
         Some(Self {
+            run_id: request.run_id.clone(),
             native_offer: Arc::default(),
             origin,
             requested_tier,
@@ -476,7 +591,7 @@ impl crate::sandbox::exec_approval::gate::ApprovalPublication for WorkspaceRule<
         };
         let mut send = Some(send);
         let _ = retry_admission(|| {
-            attempt.with_authority(None, |_| {
+            attempt.with_authority(None, |_, _| {
                 send.take().expect("one workspace confirmation")();
                 Ok(Ok(()))
             })
@@ -607,30 +722,115 @@ impl ShellAuthority {
         .await
     }
 
+    pub(super) async fn check_native_origin(
+        &self,
+        service: &crate::tools::ScopedToolService,
+        binding: &Binding,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<VerifiedOrigin, ShellEffectDenied> {
+        let mut admission = self.admission(service, cancellation).await?;
+        admission.effect = ShellEffect::Native;
+        admission.current = service.shell_effect_permission(ShellEffect::Native);
+        admission.with_authority(Some(binding), |_, _| Ok(self.route.native_origin(binding)))
+    }
     pub(super) async fn authorize_native(
         &self,
         service: &crate::tools::ScopedToolService,
         host: &crate::gateway::desktop_capability::ReadyShellHost,
-        target: aleph_desktop::shell_auth::NativeTarget,
+        target: NativeTarget,
         binding: &Binding,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &tokio_util::sync::CancellationToken,
+        wait: Option<&crate::tasks::coordination::store::guided::OnlineWait>,
     ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
+        let call =
+            crate::approval::current_call_identity().ok_or(ShellEffectDenied::UnverifiedPolicy)?;
         let summary = target
             .approval_summary()
             .ok_or(ShellEffectDenied::UnverifiedPolicy)?;
-        self.prepare_effect(
-            service,
-            summary,
-            ShellEffect::Native,
-            Some((binding, host)),
-            approval,
+        let origin = self
+            .check_native_origin(service, binding, cancellation)
+            .await?;
+        let mut progress = super::shell_native::track_native(
+            approval.guided_bus(),
+            &self.route,
+            host,
+            binding,
+            &target,
+            &call,
+            &origin,
+            self.deadline,
             cancellation,
-            || Some(()),
+            wait,
         )
-        .await?
-        .native(host, target, binding)
-        .await
+        .await?;
+        use aleph_desktop::shell_auth::{NativeRequest, NativeStatus};
+        if matches!(target.operation, NativeRequest::Install(_)) {
+            let inventory = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(ShellEffectDenied::Expired),
+                result = tokio::time::timeout_at(self.deadline.into(), host.install_inventory(self.route.origin.user_id(), &target)) =>
+                    result.map_err(|_| ShellEffectDenied::Expired)?,
+            };
+            match inventory {
+                Ok(Some((operator, proof))) => {
+                    {
+                        let _claim = match &progress {
+                            Some(p) => Some(p.pending_submission().await?),
+                            None => None,
+                        };
+                        let mut admission = self.admission(service, cancellation).await?;
+                        admission.effect = ShellEffect::Native;
+                        admission.current = service.shell_effect_permission(ShellEffect::Native);
+                        admission.with_authority(Some(binding), |_, account| {
+                            host.settle_inventory(
+                                self.route.origin.user_id(),
+                                &target,
+                                &operator,
+                                &proof,
+                                || {
+                                    if let Some(p) = &progress {
+                                        p.verified_preflight(account)?;
+                                    }
+                                    Ok(())
+                                },
+                            )
+                            .ok_or(ShellEffectDenied::Stale)?
+                        })?;
+                    }
+                    if let Some(p) = progress {
+                        p.deliver_verified().await?;
+                    }
+                    return Ok(NativeStatus::Verified);
+                }
+                Ok(None) => {}
+                Err(status) => return Ok(status),
+            }
+        }
+        loop {
+            match self
+                .prepare_effect(
+                    service,
+                    summary.clone(),
+                    ShellEffect::Native,
+                    Some((binding, host, progress.as_ref())),
+                    approval,
+                    cancellation,
+                    || Some(()),
+                )
+                .await
+            {
+                Ok(attempt) => return attempt.native(host, target, binding, call, progress).await,
+                Err(ShellEffectDenied::ApprovalRequired) if progress.is_some() => {
+                    progress
+                        .as_mut()
+                        .unwrap()
+                        .reapply(self, service, binding, self.deadline)
+                        .await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// Check hard denials before either a sandbox rule or a tool permission can ask.
@@ -640,7 +840,7 @@ impl ShellAuthority {
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<bool, ShellEffectDenied> {
         let attempt = self.admission(service, cancellation).await?;
-        retry_admission(|| attempt.with_authority(None, |needs| Ok(Ok(needs)))).await
+        retry_admission(|| attempt.with_authority(None, |needs, _| Ok(Ok(needs)))).await
     }
 
     async fn admission<'a>(
@@ -677,6 +877,7 @@ impl ShellAuthority {
         native: Option<(
             &Binding,
             &crate::gateway::desktop_capability::ReadyShellHost,
+            Option<&super::shell_native::NativeProgress>,
         )>,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
@@ -696,24 +897,25 @@ impl ShellAuthority {
         let card = ApprovalAction::for_shell_effect(summary);
         let mut enter = Some(enter);
         let pending = retry_admission(|| {
-            admission.with_authority(native.map(|(binding, _)| binding), |needs| {
+            admission.with_authority(native.map(|(binding, _, _)| binding), |needs, _| {
                 if !needs && native.is_none() {
                     return Ok(Ok(None));
                 }
                 let mut publish = || {
                     approval
-                        .begin_operator_once(
+                        .begin_scoped_operator_once(
                             &card,
                             cancellation.clone(),
                             deadline.into(),
                             enter.take().expect("one approval publication"),
+                            native.and_then(|(_, _, progress)| progress.map(|p| p.id)),
                         )
                         .map(Some)
                         .map_err(|_| ShellEffectDenied::ApprovalRequired)
                 };
                 use crate::gateway::desktop_capability::provider::NativeAdmissionError;
                 match native {
-                    Some((_, host)) => {
+                    Some((_, host, _)) => {
                         host.publish_approval(publish).map_err(|error| match error {
                             NativeAdmissionError::Busy => ShellEffectDenied::Busy,
                             NativeAdmissionError::Stale => ShellEffectDenied::Stale,
@@ -728,8 +930,28 @@ impl ShellAuthority {
             return Ok(admission);
         };
         drop(admission);
-        let decision = pending.wait().await;
+        let (decision, refused) = match native {
+            Some((_, _, Some(progress))) => {
+                let _card = crate::gateway::handlers::exec_approvals::guided::publish(
+                    progress.id,
+                    progress.coordinator.clone(),
+                    pending.guided_registration(),
+                )
+                .map_err(|_| ShellEffectDenied::Stale)?;
+                pending
+                    .wait_guided(|| {
+                        if progress.stop(true, false).is_err() {
+                            tracing::warn!("Could not record queued operator refusal");
+                        }
+                    })
+                    .await
+            }
+            _ => pending.wait_with_refusal().await,
+        };
         if decision.outcome != ApprovalOutcome::Approved {
+            if let Some((_, _, Some(progress))) = native {
+                progress.stop(refused, cancellation.is_cancelled())?;
+            }
             return Err(ShellEffectDenied::ApprovalRequired);
         }
         record_gate_decision(&card, &decision).await;
@@ -782,43 +1004,48 @@ impl GitPublication<'_> {
     }
 }
 
-impl<'a> Attempt<'a> {
-    /// Drop the session lock while the local operator responds. Neither the original
-    /// approval nor this later handoff survives the original deadline.
-    async fn native(
+pub(crate) struct NativeAttempt<'a> {
+    pub(crate) id: uuid::Uuid,
+    authority: &'a ShellAuthority,
+    cancellation: &'a tokio_util::sync::CancellationToken,
+    deadline: std::time::Instant,
+    current: PermissionAction,
+    effect: ShellEffect,
+    approved: bool,
+    host: &'a crate::gateway::desktop_capability::ReadyShellHost,
+    binding: &'a Binding,
+    progress: Option<super::shell_native::NativeProgress>,
+}
+impl NativeAttempt<'_> {
+    pub(crate) async fn execute(
         self,
-        host: &crate::gateway::desktop_capability::ReadyShellHost,
-        target: aleph_desktop::shell_auth::NativeTarget,
-        binding: &Binding,
-    ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
-        use crate::gateway::desktop_capability::{
-            prepare_native, NativeHandoffRequest, NativeOrigin,
-        };
+        request: NativeHandoffRequest,
+    ) -> Result<crate::approval::guided::coordinator::Receipt, ShellEffectDenied> {
+        use crate::approval::guided::coordinator::Receipt;
+        use crate::gateway::desktop_capability::prepare_native;
         let Self {
+            id,
             authority,
             cancellation,
             deadline,
             current,
             effect,
             approved,
-            ..
+            host,
+            binding,
+            progress,
         } = self;
         let route = &authority.route;
-        if !approved || !target.valid() {
-            return Err(ShellEffectDenied::UnverifiedPolicy);
-        }
-        self.commit_native(binding, || Ok(()))?;
-        let request = NativeHandoffRequest {
-            action_id: uuid::Uuid::new_v4().to_string(),
-            session_key: route.session.to_key_string(),
-            paired_requester: route.origin.user_id().to_owned(),
-            origin: NativeOrigin::from(route.origin.ingress()),
-            binding: target.binding,
-            operation: target.operation,
+        let receipt = |decision, submitted| Receipt {
+            attempt_id: id,
+            decision,
+            submitted,
+            evidence: (decision == NativeStatus::Verified)
+                .then(|| format!("native-observation/{id}")),
         };
         use aleph_desktop::shell_auth::NativeStatus;
         let recheck = || async {
-            Ok::<_, ShellEffectDenied>(Self {
+            Ok::<_, ShellEffectDenied>(Attempt {
                 authority,
                 session: route.session_guard(Some(&authority.session)).await?,
                 cancellation,
@@ -828,23 +1055,47 @@ impl<'a> Attempt<'a> {
                 approved,
             })
         };
+        let handoff_cancel = progress
+            .as_ref()
+            .map_or_else(|| cancellation.child_token(), |p| p.handoff_cancel());
+        let stopped = |status| {
+            if let Some(p) = &progress {
+                p.stop(false, handoff_cancel.is_cancelled())?;
+            }
+            Ok(receipt(status, false))
+        };
         let pending =
-            match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
+            match prepare_native(host, request, deadline.into(), handoff_cancel.clone()).await {
                 Ok(ready) => ready,
-                Err(status) => return Ok(status),
+                Err(status) => return stopped(status),
             };
         let waiting = match recheck()
             .await?
             .commit_native(binding, || Ok(pending.begin()))?
         {
             Ok(waiting) => waiting,
-            Err(status) => return Ok(status),
+            Err(status) => return stopped(status),
         };
-        let mut ready = match waiting.wait().await {
+        let mut ready = match waiting.wait_for_decision().await {
             Ok(ready) => ready,
-            Err(status) => return Ok(status),
+            Err((status, refused)) => {
+                if let Some(p) = &progress {
+                    p.stop(
+                        refused,
+                        status == NativeStatus::Denied && std::time::Instant::now() < deadline,
+                    )?;
+                }
+                return Ok(receipt(status, false));
+            }
         };
-        if ready.requires_release() {
+        let submitted = ready.requires_release();
+        if submitted {
+            if let Some(p) = &progress {
+                let _claim = p.pending_submission().await?;
+                recheck()
+                    .await?
+                    .with_native_origin(binding, |_, account| p.submitted(account))?;
+            }
             recheck().await?.commit_native(binding, || {
                 ready
                     .try_release()
@@ -852,14 +1103,115 @@ impl<'a> Attempt<'a> {
                     .ok_or(ShellEffectDenied::Stale)
             })?;
         }
-        let Some(proof) = ready.observe().await else {
-            return Ok(NativeStatus::Unknown);
+        let proof = match ready.observe().await {
+            Ok(proof) => proof,
+            Err(status) => {
+                if let Some(p) = &progress {
+                    let refused = status == NativeStatus::Denied;
+                    p.stop(refused, !refused && cancellation.is_cancelled())?;
+                }
+                return Ok(receipt(status, submitted));
+            }
         };
+        if !submitted {
+            if let Some(p) = progress {
+                let status = {
+                    let _claim = p.pending_submission().await?;
+                    recheck().await?.with_native_origin(binding, |_, account| {
+                        proof.publish_after(|| {
+                            if cancellation.is_cancelled() {
+                                return Ok(false);
+                            }
+                            p.verified_preflight(account)?;
+                            Ok(true)
+                        })
+                    })?
+                };
+                if status == NativeStatus::Verified {
+                    p.deliver_verified().await?;
+                } else {
+                    p.stop(false, cancellation.is_cancelled())?;
+                }
+                return Ok(receipt(status, false));
+            }
+        }
         // Publish under the same authority that allows the requester to resume.
         let result = recheck()
             .await
             .and_then(|current| current.commit_native(binding, || Ok(proof.publish())));
-        Ok(result.unwrap_or(NativeStatus::Unknown))
+        let status = result.unwrap_or(NativeStatus::Unknown);
+        if let Some(p) = progress {
+            p.finish(status, cancellation.is_cancelled()).await?;
+        }
+        Ok(receipt(status, submitted))
+    }
+}
+
+impl<'a> Attempt<'a> {
+    /// Drop the session lock while the local operator responds. Neither the original
+    /// approval nor this later handoff survives the original deadline.
+    async fn native(
+        self,
+        host: &crate::gateway::desktop_capability::ReadyShellHost,
+        target: NativeTarget,
+        binding: &Binding,
+        call: CallIdentity,
+        progress: Option<super::shell_native::NativeProgress>,
+    ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
+        let Self {
+            authority,
+            cancellation,
+            deadline,
+            current,
+            effect,
+            approved,
+            ..
+        } = self;
+        if !approved || !target.valid() {
+            return Err(ShellEffectDenied::UnverifiedPolicy);
+        }
+        let origin = self.with_native_origin(binding, |origin, _| Ok(origin))?;
+        let grant = match &progress {
+            Some(p) => {
+                crate::approval::guided::LiveGrant::for_verified_origin(p.id, target, &origin, call)
+            }
+            None => crate::approval::guided::LiveGrant::new(target, origin, call),
+        };
+        let id = grant.action_id;
+        let attempt = NativeAttempt {
+            id,
+            authority,
+            cancellation,
+            deadline,
+            current,
+            effect,
+            approved,
+            host,
+            binding,
+            progress,
+        };
+        let receipt = crate::approval::guided::coordinator::dispatch(attempt, grant)
+            .await
+            .map_err(|err| match err {
+                crate::approval::guided::coordinator::GrantError::Dispatch(reason) => reason,
+                _ => ShellEffectDenied::Stale,
+            })?;
+        tracing::debug!(attempt=%receipt.attempt_id,submitted=receipt.submitted,evidence=?receipt.evidence,"Native handoff settled");
+        Ok(receipt.decision)
+    }
+
+    fn with_native_origin<T>(
+        self,
+        binding: &Binding,
+        apply: impl FnOnce(VerifiedOrigin, &ShellAccountGuard<'_>) -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let route = &self.authority.route;
+        self.with_authority(Some(binding), |needs, account| {
+            if needs && !self.approved {
+                return Err(ShellEffectDenied::ApprovalRequired);
+            }
+            apply(route.native_origin(binding), account)
+        })
     }
 
     /// Consume the exclusive session reservation before the next host await.
@@ -898,7 +1250,7 @@ impl<'a> Attempt<'a> {
         binding: Option<&Binding>,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
-        self.with_authority(binding, |needs| {
+        self.with_authority(binding, |needs, _| {
             if needs && !self.approved {
                 return Err(ShellEffectDenied::ApprovalRequired);
             }
@@ -909,7 +1261,7 @@ impl<'a> Attempt<'a> {
     fn with_authority<T>(
         &self,
         binding: Option<&Binding>,
-        apply: impl FnOnce(bool) -> Result<T, ShellEffectDenied>,
+        apply: impl FnOnce(bool, &ShellAccountGuard<'_>) -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
         let auth = self.authority;
         let route = &auth.route;
@@ -959,7 +1311,7 @@ impl<'a> Attempt<'a> {
             }
             let needs = require_permission([auth.original, self.current, live])?
                 && self.effect != ShellEffect::Observe;
-            let effect = || apply(needs);
+            let effect = || apply(needs, account.account());
             match binding {
                 None => effect(),
                 Some(binding) => account

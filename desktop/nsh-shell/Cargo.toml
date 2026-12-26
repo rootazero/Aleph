@@ -26,6 +26,9 @@ tsx-panel = [
     "nsh-platform-macos/js",
     "nsh-platform-linux/js",
     "nsh-platform-windows/js",
+    # The embedded host opts out of defaults, including NSH backdrop shaders.
+    "nsh-platform-linux/shader",
+    "nsh-platform-windows/shader",
 ]
 
 [dependencies]
@@ -77,9 +80,10 @@ nsh-platform-linux = { version = "=0.11.0", default-features = false }
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.11.0", default-features = false }
 
-[dev-dependencies]
-# Window compatibility tests inspect the generated TypeScript declarations.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 nsh-core = { version = "=0.11.0", features = ["declarations"] }
+
+[dev-dependencies]
 base64 = { workspace = true }
 futures-util = "0.3"
 tempfile = "3.8"

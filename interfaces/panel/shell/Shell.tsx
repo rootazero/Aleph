@@ -47,7 +47,7 @@ import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./loc
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { SidebarIdentity } from "./SidebarIdentity";
 import { MoreDrawer } from "./MoreDrawer";
-import { bandWorkspace, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
+import { bandWorkspace, chatGlass, GlassGroup, glassOptions, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { projectPanelView, localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 import { WorkbenchIcon } from "./WorkbenchIcon";
@@ -195,6 +195,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
+  const approvalSession = signal<string | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   function createEmbeddingRecovery(): EmbeddingDraftRecovery {
@@ -291,6 +292,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
+    approvalSession.set(null);
     observationPositions.clear();
     researchDrafts.clear();
     teamCommands.clear();
@@ -609,6 +611,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             intents.set(key, intent);
           }
         } else intents.set(key, intent);
+        if (key === CHAT && typeof intent.session_key === "string") approvalSession.set(intent.session_key);
       }
       batch(() => {
         if (key === "aleph:projects" && current.layout.active === key && intent?.worktree_id) {
@@ -651,6 +654,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
+      approvalSession.set(sessionKey);
       if (sessionKey === null) intents.delete("aleph:chat");
       else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
         intents.set("aleph:chat", { session_key: sessionKey });
@@ -1229,7 +1233,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     }
     const activeGeneration = generation();
     const sdk = createSdk("shell:alerts", activeGeneration, access);
-    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk), sdk });
+    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk, () =>
+      view()?.layout.active === CHAT && horizontalSizeClass() === "compact" ? approvalSession() : undefined), sdk });
     return () => sdk.dispose();
   });
 
@@ -1302,6 +1307,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
   watchWindowChrome();
   reportWindowScheme(colorScheme);
+  const titleGlass = () => chatGlass(chatSelected() && !readerMode());
   const sidebarToggleLabel = () => sidebarOpen()
     ? (i18n.t("shell.panel.hide_sidebar")) : (i18n.t("shell.panel.show_sidebar"));
   return (
@@ -1317,13 +1323,18 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           class="flex-1 flex-row text-foreground"
           style={{ backgroundImage: groundGradient() }}
         >
-          <PanelTitleBand rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
+          <PanelTitleBand glass={titleGlass()} rightVisible={(!touchLayout() && !readerMode()) || !!bandWorkspace()}
+            rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
             drag={!bandWorkspace()?.mainHandlesWindowDrag?.()}
             left={<If when={!readerMode()}>
-              <PanelAction tone="quiet" icon accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
-                expanded={sidebarOpen()} onPress={toggleBandSidebar}>
-                <WorkbenchIcon name="sidebar" />
-              </PanelAction>
+              <GlassGroup {...glassOptions} enabled={titleGlass()} fallbackColor={null} class="rounded-full"
+                testID={titleGlass() ? "chat-glass-left" : undefined}>
+                <PanelAction tone="quiet" icon class={titleGlass() ? "rounded-full" : undefined}
+                  accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
+                  expanded={sidebarOpen()} onPress={toggleBandSidebar}>
+                  <WorkbenchIcon name="sidebar" />
+                </PanelAction>
+              </GlassGroup>
             </If>}
             right={<>
               <If when={!touchLayout() && !readerMode()}>
@@ -1606,7 +1617,7 @@ function ModuleSlot(props: {
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
-      }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+      }} />;
     case "aleph:agents":
       return workspace(<Agents sdk={sdk} density={props.density} t={props.t} navigate={props.navigateAgent}
         setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
@@ -1626,7 +1637,7 @@ function ModuleSlot(props: {
             voiceAvailable={room.worktree_id ? () => false : props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
-            fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+            fontFactor={props.fontFactor} />;
         }} />);
     case TERMINAL:
       return workspace(<Terminal sdk={sdk} density={props.density} t={props.t} setSidebarContent={props.setSidebarContent} />);

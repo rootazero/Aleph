@@ -1,4 +1,6 @@
 //! Fixed installation sequence for an authenticated native helper.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod fixed;
 
 use super::identity::{LocalEndpoint, PeerRole, VerifiedLocalPeer, VerifiedRelease};
 use super::{
@@ -89,7 +91,7 @@ impl InstallHelper {
 }
 
 fn signed_installer() -> Result<Box<dyn InstallPlatform>, NativeStatus> {
-    // No platform currently ships a trusted installer with this contract.
+    // The legacy provider endpoint cannot invoke the Core-bound fixed installer.
     Err(NativeStatus::Unavailable)
 }
 

@@ -1020,6 +1020,9 @@ pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
                 )
             }
         };
+        if !super::guided_dispatch_allowed(&tx, &selected.id)? {
+            return Ok(None);
+        }
         if !super::swarm::charge_claim(&tx, &selected.id)? {
             tx.commit().map_err(db_err)?;
             return Ok(None);

@@ -1,0 +1,445 @@
+{
+  "light-v1": {
+    "version": "v1",
+    "theme": "light",
+    "material": "frosted",
+    "views": {
+      "rest": 9,
+      "history": 9,
+      "leave": 9,
+      "moved": 9,
+      "closed": 9,
+      "mode": 9,
+      "options": 9,
+      "restored": 9,
+      "workspace": 9,
+      "jump": 9,
+      "archive": 0,
+      "calendar": 0,
+      "archive-closed": 0,
+      "logs": 0,
+      "level": 0,
+      "logs-closed": 0
+    },
+    "pinned_pixels": 0,
+    "response_ms": {
+      "hover": [
+        45.90079212188721,
+        56.52041721343994,
+        40.58641719818115
+      ],
+      "popup": [
+        76.37758302688599,
+        70.32170915603638,
+        63.25783395767212
+      ]
+    },
+    "hover_pixels": 15505,
+    "mode_ink": [
+      228,
+      215,
+      193
+    ],
+    "calendar_ink": [
+      805,
+      803,
+      1081
+    ],
+    "level_ink": [
+      547,
+      583,
+      503
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+    },
+    "contrast": {
+      "placeholder": 7.660200669895172,
+      "directory": 16.721817618229938,
+      "model": 16.576789315006998,
+      "mode": 16.721817618229938,
+      "permission": 16.618093375764893,
+      "prompt": 17.426975761389247
+    }
+  },
+  "light-v2": {
+    "version": "v2",
+    "theme": "light",
+    "material": "frosted",
+    "views": {
+      "rest": 11,
+      "history": 11,
+      "leave": 11,
+      "moved": 11,
+      "closed": 11,
+      "mode": 12,
+      "options": 12,
+      "restored": 11,
+      "workspace": 11,
+      "jump": 10,
+      "archive": 1,
+      "calendar": 2,
+      "archive-closed": 1,
+      "logs": 1,
+      "level": 2,
+      "logs-closed": 1
+    },
+    "pinned_pixels": 12215,
+    "response_ms": {
+      "hover": [
+        55.88829183578491,
+        54.04199981689453,
+        62.34358358383179
+      ],
+      "popup": [
+        97.6944169998169,
+        67.58758306503296,
+        91.47158336639404
+      ]
+    },
+    "hover_pixels": 15659,
+    "mode_ink": [
+      225,
+      213,
+      182
+    ],
+    "calendar_ink": [
+      805,
+      803,
+      1081
+    ],
+    "level_ink": [
+      536,
+      564,
+      482
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "0fdd7094a8be41b36504ff0dfa9b41b3fc891329531bd38a3943b6d29bc8721a"
+    },
+    "contrast": {
+      "placeholder": 7.660200669895172,
+      "directory": 16.721817618229938,
+      "model": 16.576789315006998,
+      "mode": 16.721817618229938,
+      "permission": 16.618093375764893,
+      "prompt": 16.587260358499694
+    }
+  },
+  "dark-v1": {
+    "version": "v1",
+    "theme": "dark",
+    "material": "clear",
+    "views": {
+      "rest": 9,
+      "history": 9,
+      "leave": 9,
+      "moved": 9,
+      "closed": 9,
+      "mode": 9,
+      "options": 9,
+      "restored": 9,
+      "workspace": 9,
+      "jump": 9,
+      "archive": 0,
+      "calendar": 0,
+      "archive-closed": 0,
+      "logs": 0,
+      "level": 0,
+      "logs-closed": 0
+    },
+    "pinned_pixels": 0,
+    "response_ms": {
+      "hover": [
+        54.27316617965698,
+        53.53250026702881,
+        38.66866683959961
+      ],
+      "popup": [
+        62.89604187011719,
+        66.41975021362305,
+        67.68162536621094
+      ]
+    },
+    "hover_pixels": 15209,
+    "mode_ink": [
+      263,
+      241,
+      220
+    ],
+    "calendar_ink": [
+      928,
+      918,
+      1203
+    ],
+    "level_ink": [
+      580,
+      611,
+      580
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+    },
+    "contrast": {
+      "placeholder": 6.222124777151143,
+      "directory": 9.768089583752129,
+      "model": 9.75589713401365,
+      "mode": 9.768089583752129,
+      "permission": 9.768089583752129,
+      "prompt": 15.257840412151012
+    }
+  },
+  "dark-v2": {
+    "version": "v2",
+    "theme": "dark",
+    "material": "clear",
+    "views": {
+      "rest": 11,
+      "history": 11,
+      "leave": 11,
+      "moved": 11,
+      "closed": 11,
+      "mode": 12,
+      "options": 12,
+      "restored": 11,
+      "workspace": 11,
+      "jump": 10,
+      "archive": 1,
+      "calendar": 2,
+      "archive-closed": 1,
+      "logs": 1,
+      "level": 2,
+      "logs-closed": 1
+    },
+    "contrast": {
+      "placeholder": 6.222124777151143,
+      "directory": 9.768089583752129,
+      "model": 9.75589713401365,
+      "mode": 9.768089583752129,
+      "permission": 9.768089583752129,
+      "prompt": 9.671911194122881
+    },
+    "pinned_pixels": 23048,
+    "response_ms": {
+      "hover": [
+        40.99920892715454,
+        43.33041715621948,
+        61.925416469573975
+      ],
+      "popup": [
+        73.28345823287964,
+        88.36104202270508,
+        95.23366737365723
+      ]
+    },
+    "hover_pixels": 15521,
+    "mode_ink": [
+      260,
+      238,
+      218
+    ],
+    "calendar_ink": [
+      912,
+      905,
+      1177
+    ],
+    "level_ink": [
+      564,
+      585,
+      547
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "0fdd7094a8be41b36504ff0dfa9b41b3fc891329531bd38a3943b6d29bc8721a"
+    }
+  },
+  "solid-v1": {
+    "version": "v1",
+    "theme": "light",
+    "material": "solid",
+    "views": {
+      "rest": 0,
+      "history": 0,
+      "leave": 0,
+      "moved": 0,
+      "closed": 0,
+      "mode": 0,
+      "options": 0,
+      "restored": 0,
+      "workspace": 0,
+      "jump": 0,
+      "archive": 0,
+      "calendar": 0,
+      "archive-closed": 0,
+      "logs": 0,
+      "level": 0,
+      "logs-closed": 0
+    },
+    "contrast": {
+      "placeholder": 3.410021066172236,
+      "directory": 17.758836800979772,
+      "model": 17.758836800979772,
+      "mode": 17.758836800979772,
+      "permission": 17.758836800979772,
+      "prompt": 17.758836800979772
+    },
+    "pinned_pixels": 0,
+    "response_ms": {
+      "hover": [
+        63.86720848083496,
+        53.55470848083496,
+        64.96891689300537
+      ],
+      "popup": [
+        81.67391681671143,
+        73.61904191970825,
+        60.20254135131836
+      ]
+    },
+    "hover_pixels": 15571,
+    "mode_ink": [
+      228,
+      215,
+      193
+    ],
+    "calendar_ink": [
+      805,
+      803,
+      1081
+    ],
+    "level_ink": [
+      547,
+      582,
+      499
+    ],
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+    },
+    "verified": false,
+    "failure": "placeholder contrast < 4.5"
+  },
+  "solid-v2": {
+    "version": "v2",
+    "theme": "light",
+    "material": "solid",
+    "views": {
+      "rest": 0,
+      "history": 0,
+      "leave": 0,
+      "moved": 0,
+      "closed": 0,
+      "mode": 0,
+      "options": 0,
+      "restored": 0,
+      "workspace": 0,
+      "jump": 0,
+      "archive": 0,
+      "calendar": 0,
+      "archive-closed": 0,
+      "logs": 0,
+      "level": 0,
+      "logs-closed": 0
+    },
+    "contrast": {
+      "placeholder": 7.812619655175234,
+      "directory": 17.758836800979772,
+      "model": 17.758836800979772,
+      "mode": 17.758836800979772,
+      "permission": 17.758836800979772,
+      "prompt": 17.758836800979772
+    },
+    "pinned_pixels": 0,
+    "response_ms": {
+      "hover": [
+        56.346917152404785,
+        55.23883295059204,
+        55.73124980926514
+      ],
+      "popup": [
+        66.49249982833862,
+        64.96683311462402,
+        66.91562509536743
+      ]
+    },
+    "hover_pixels": 15571,
+    "mode_ink": [
+      228,
+      215,
+      193
+    ],
+    "calendar_ink": [
+      805,
+      803,
+      1081
+    ],
+    "level_ink": [
+      547,
+      582,
+      499
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "2a2b6402b308a2e5390e24c1c9837d9cfea4802bfa6c2e74e7af1f2794f85fa0"
+    }
+  },
+  "large-v1": {
+    "version": "v1",
+    "theme": "light",
+    "material": "frosted",
+    "stress": true,
+    "views": {
+      "rest": 9,
+      "scrolled": 9,
+      "directory": 9,
+      "directory-closed": 9,
+      "model": 9,
+      "model-closed": 9,
+      "permission": 9,
+      "permission-closed": 9,
+      "theme": 9,
+      "theme-closed": 9,
+      "collapsed": 9,
+      "expanded": 9,
+      "narrow": 9
+    },
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+    }
+  },
+  "large-v2": {
+    "version": "v2",
+    "theme": "light",
+    "material": "frosted",
+    "stress": true,
+    "views": {
+      "rest": 11,
+      "scrolled": 11,
+      "directory": 12,
+      "directory-closed": 11,
+      "model": 12,
+      "model-closed": 11,
+      "permission": 12,
+      "permission-closed": 11,
+      "theme": 12,
+      "theme-closed": 11,
+      "collapsed": 10,
+      "expanded": 11,
+      "narrow": 11
+    },
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "0fdd7094a8be41b36504ff0dfa9b41b3fc891329531bd38a3943b6d29bc8721a"
+    }
+  }
+}

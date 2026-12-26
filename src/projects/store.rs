@@ -1738,7 +1738,7 @@ mod tests {
 
     #[test]
     fn workspace_binding_keeps_verified_literal_replacement_character() {
-        let _guard = ROSTER_TEST_GUARD.lock().unwrap();
+        let _guard = ROSTER_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         let path = dir.path().join("literal-\u{fffd}");
         std::fs::create_dir(&path).unwrap();
@@ -1772,7 +1772,7 @@ mod tests {
 
     #[test]
     fn workspace_binding_rejects_invalid_native_encoding() {
-        let _guard = ROSTER_TEST_GUARD.lock().unwrap();
+        let _guard = ROSTER_TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         #[cfg(unix)]
         let invalid = {

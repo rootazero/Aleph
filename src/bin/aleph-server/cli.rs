@@ -81,8 +81,14 @@ pub struct Args {
     pub desktop_local: bool,
 
     /// Connect the owned native launcher's one-shot enrollment transport.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[arg(long, hide = true, requires = "desktop_local", value_name = "ENDPOINT")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[arg(
+        long,
+        hide = true,
+        requires = "desktop_shutdown_stdin",
+        conflicts_with = "desktop_ipc",
+        value_name = "ENDPOINT"
+    )]
     pub desktop_enrollment: Option<PathBuf>,
 
     /// Force start even if port appears to be in use
@@ -102,7 +108,10 @@ pub struct Args {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Verify one local key use (macOS) or disposable data installation (Debian).
-    #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "local-shell-auth"))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "linux"),
+        feature = "local-shell-auth"
+    ))]
     LocalShellAuth {
         /// Request OS consent from the current graphical operator.
         #[arg(long)]
@@ -712,29 +721,41 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
-    fn private_enrollment_requires_the_owned_native_local_launch() {
+    fn private_enrollment_is_independent_of_listener_mode() {
         let endpoint = "/private/tmp/aleph-shell-fixture/core.sock";
         for flags in [
             &[][..],
-            &["--desktop-shutdown-stdin", "--desktop-ipc-auto"][..],
+            &[
+                "--desktop-shutdown-stdin",
+                "--desktop-ipc",
+                endpoint,
+                "--desktop-ipc-only",
+            ][..],
         ] {
             let argv = std::iter::once("aleph-server")
                 .chain(flags.iter().copied())
                 .chain(["--desktop-enrollment", endpoint, "start"]);
             assert!(Args::try_parse_from(argv).is_err());
         }
-        let bundled = parse(&[
-            "aleph-server",
-            "--desktop-shutdown-stdin",
-            "--desktop-ipc-auto",
-            "--desktop-local",
-            "--desktop-enrollment",
-            endpoint,
-            "start",
-        ]);
-        assert_eq!(bundled.desktop_enrollment, Some(PathBuf::from(endpoint)));
+        for mode in [
+            &[][..],
+            &["--desktop-ipc-auto", "--desktop-ipc-only"],
+            &["--desktop-ipc-auto", "--desktop-local"],
+        ] {
+            let mut argv = vec!["aleph-server", "--desktop-shutdown-stdin"];
+            argv.extend_from_slice(mode);
+            argv.extend(["--desktop-enrollment", endpoint, "start"]);
+            let bundled = parse(&argv);
+            assert_eq!(bundled.desktop_enrollment, Some(PathBuf::from(endpoint)));
+            assert_eq!(bundled.desktop_ipc_auto, !mode.is_empty());
+            assert_eq!(bundled.desktop_local, mode.contains(&"--desktop-local"));
+            assert_eq!(
+                bundled.desktop_ipc_only,
+                mode.contains(&"--desktop-ipc-only")
+            );
+        }
         assert!(parse(&["aleph-server", "start"])
             .desktop_enrollment
             .is_none());

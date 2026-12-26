@@ -1,0 +1,842 @@
+{
+  "columns": [
+    "scroll_p50_ms",
+    "scroll_p95_ms",
+    "typing_p50_ms",
+    "typing_p95_ms",
+    "over_33_4",
+    "dropped",
+    "cpu_percent",
+    "peak_mib"
+  ],
+  "samples": [
+    {
+      "sample": "v1-pair-15-1",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+      },
+      "views": [
+        9,
+        9
+      ],
+      "key_ms": [
+        47.38320827484131,
+        14.645166873931885,
+        18.58470869064331,
+        16.94695806503296,
+        13.056750297546387,
+        33.748250007629395,
+        15.023208618164062,
+        32.58787488937378,
+        33.37474966049194,
+        31.082375049591064,
+        27.513708114624023,
+        29.750833988189697,
+        30.06783390045166,
+        13.544625282287598,
+        17.736583709716797,
+        38.543750286102295,
+        23.151875495910645,
+        28.46066665649414,
+        28.792041778564453,
+        30.10716724395752
+      ],
+      "stats": [
+        17.244,
+        18.277,
+        28.626,
+        38.986,
+        0.0,
+        0.0,
+        24.843,
+        233.734
+      ]
+    },
+    {
+      "sample": "v1-pair-15-2",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+      },
+      "views": [
+        9,
+        9
+      ],
+      "key_ms": [
+        69.30270767211914,
+        14.29579210281372,
+        37.29433345794678,
+        33.044291973114014,
+        13.65091609954834,
+        33.96950054168701,
+        14.33720874786377,
+        12.960500240325928,
+        27.35866689682007,
+        27.754834175109863,
+        27.809082984924316,
+        30.968125343322754,
+        25.905750274658203,
+        22.33895778656006,
+        25.380791664123535,
+        22.653375148773193,
+        24.57312536239624,
+        35.57579231262207,
+        34.729708194732666,
+        30.755917072296143
+      ],
+      "stats": [
+        17.125,
+        18.709,
+        27.557,
+        38.895,
+        0.0,
+        0.0,
+        24.546,
+        231.625
+      ]
+    },
+    {
+      "sample": "v2-pair-15-1",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "210c614a6cc00ee2081cae29bee07ab052eabc58be3d0e5abacbb561a106f0b0"
+      },
+      "views": [
+        11,
+        12
+      ],
+      "key_ms": [
+        57.86495876312256,
+        35.02716684341431,
+        22.26645803451538,
+        15.315958499908447,
+        22.453458786010742,
+        23.071917057037354,
+        27.220041751861572,
+        17.36466693878174,
+        16.553709030151367,
+        19.71537494659424,
+        24.846125602722168,
+        30.917166233062744,
+        30.35908269882202,
+        15.798542022705078,
+        18.379125118255615,
+        28.20287561416626,
+        28.111416339874268,
+        25.305541515350342,
+        29.842291831970215,
+        23.18091630935669
+      ],
+      "stats": [
+        17.2,
+        21.1,
+        24.014,
+        36.169,
+        0.0,
+        0.0,
+        22.968,
+        234.125
+      ]
+    },
+    {
+      "sample": "v2-pair-15-2",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "210c614a6cc00ee2081cae29bee07ab052eabc58be3d0e5abacbb561a106f0b0"
+      },
+      "views": [
+        11,
+        12
+      ],
+      "key_ms": [
+        67.14762496948242,
+        32.478291511535645,
+        33.542916774749756,
+        34.11525011062622,
+        32.91333341598511,
+        31.949417114257812,
+        30.115334033966064,
+        31.082250118255615,
+        29.21399974822998,
+        30.326332569122314,
+        29.564708709716797,
+        29.907458305358887,
+        17.19462490081787,
+        34.175832748413086,
+        37.97550010681152,
+        36.34070920944214,
+        41.61341714859009,
+        29.315249919891357,
+        32.228209018707275,
+        36.17641639709473
+      ],
+      "stats": [
+        17.292,
+        20.731,
+        32.353,
+        42.89,
+        0.0,
+        0.0,
+        22.76,
+        235.672
+      ]
+    },
+    {
+      "sample": "v1-pair-16-1",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+      },
+      "views": [
+        9,
+        9
+      ],
+      "key_ms": [
+        48.566792011260986,
+        28.33466672897339,
+        28.30358362197876,
+        28.584208488464355,
+        28.877041816711426,
+        28.589082717895508,
+        12.747583389282227,
+        25.724833965301514,
+        21.899084091186523,
+        27.118374824523926,
+        30.306833267211914,
+        36.768250465393066,
+        24.278833389282227,
+        29.550583362579346,
+        16.567625522613525,
+        20.177708625793457,
+        20.364458084106445,
+        23.625958919525146,
+        26.461334228515625,
+        27.22624969482422
+      ],
+      "stats": [
+        17.201,
+        18.366,
+        27.172,
+        37.358,
+        0.0,
+        0.0,
+        24.328,
+        235.75
+      ]
+    },
+    {
+      "sample": "v1-pair-16-2",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+      },
+      "views": [
+        9,
+        9
+      ],
+      "key_ms": [
+        62.17683410644531,
+        24.89258337020874,
+        23.0611252784729,
+        21.12529182434082,
+        14.155500411987305,
+        34.445000648498535,
+        29.163291454315186,
+        27.331375122070312,
+        26.178500175476074,
+        30.452250480651855,
+        17.985458850860596,
+        35.94637489318848,
+        36.51887512207031,
+        35.05454111099243,
+        15.735249996185303,
+        19.389708042144775,
+        35.227582931518555,
+        16.131834030151367,
+        29.088416576385498,
+        25.30458402633667
+      ],
+      "stats": [
+        17.077,
+        18.513,
+        26.755,
+        37.802,
+        0.0,
+        0.0,
+        25.57,
+        232.453
+      ]
+    },
+    {
+      "sample": "v2-pair-16-1",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "210c614a6cc00ee2081cae29bee07ab052eabc58be3d0e5abacbb561a106f0b0"
+      },
+      "views": [
+        11,
+        12
+      ],
+      "key_ms": [
+        53.805832862854004,
+        39.43195867538452,
+        21.786499977111816,
+        15.351375579833984,
+        30.53504228591919,
+        29.04800033569336,
+        35.42679166793823,
+        16.359292030334473,
+        32.25500011444092,
+        30.166749954223633,
+        19.16437530517578,
+        29.802124977111816,
+        20.18404197692871,
+        20.97587537765503,
+        27.576666355133057,
+        17.268667221069336,
+        26.429542064666748,
+        25.433500289916992,
+        16.513750553131104,
+        27.267499923706055
+      ],
+      "stats": [
+        17.305,
+        22.218,
+        26.849,
+        40.151,
+        0.0,
+        0.0,
+        23.442,
+        235.328
+      ]
+    },
+    {
+      "sample": "v2-pair-16-2",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "210c614a6cc00ee2081cae29bee07ab052eabc58be3d0e5abacbb561a106f0b0"
+      },
+      "views": [
+        11,
+        12
+      ],
+      "key_ms": [
+        65.008291721344,
+        25.04087495803833,
+        27.232250213623047,
+        12.447583198547363,
+        30.13729190826416,
+        23.573333740234375,
+        26.114125728607178,
+        28.37691640853882,
+        38.3066668510437,
+        28.25991725921631,
+        39.19870853424072,
+        28.62791633605957,
+        21.863999843597412,
+        19.342957973480225,
+        27.88145875930786,
+        11.913041591644287,
+        21.603124618530273,
+        16.444416999816895,
+        24.124792098999023,
+        23.827208042144775
+      ],
+      "stats": [
+        17.316,
+        20.941,
+        25.578,
+        40.489,
+        0.0,
+        0.0,
+        22.863,
+        236.234
+      ]
+    },
+    {
+      "sample": "v1-pair-17-1",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+      },
+      "views": [
+        9,
+        9
+      ],
+      "key_ms": [
+        54.17924976348877,
+        18.30649995803833,
+        12.935583591461182,
+        30.673916816711426,
+        30.487417221069336,
+        28.909958839416504,
+        28.402958869934082,
+        26.601999759674072,
+        14.53058385848999,
+        13.339000701904297,
+        32.176459312438965,
+        30.568750858306885,
+        71.8055419921875,
+        28.58762502670288,
+        25.233624935150146,
+        43.06570816040039,
+        36.773125648498535,
+        69.06704187393188,
+        31.053417205810547,
+        44.983208656311035
+      ],
+      "stats": [
+        17.226,
+        19.212,
+        30.528,
+        69.204,
+        0.0,
+        0.0,
+        23.582,
+        235.094
+      ]
+    },
+    {
+      "sample": "v1-pair-17-2",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "e17d5f7d4cacd46539089652d330403e8268f51daa530eb34be957a5bbded015"
+      },
+      "views": [
+        9,
+        9
+      ],
+      "key_ms": [
+        60.65374994277954,
+        31.540916442871094,
+        28.659667015075684,
+        26.151000022888184,
+        21.802791595458984,
+        14.71608304977417,
+        30.163958072662354,
+        26.974666595458984,
+        29.67483377456665,
+        25.82008409500122,
+        26.40654182434082,
+        26.210875034332275,
+        22.332375049591064,
+        23.51804208755493,
+        24.38295888900757,
+        21.17008399963379,
+        21.532249927520752,
+        21.965041637420654,
+        22.698500156402588,
+        20.473166942596436
+      ],
+      "stats": [
+        17.258,
+        19.271,
+        25.102,
+        32.997,
+        0.0,
+        0.0,
+        24.682,
+        225.906
+      ]
+    },
+    {
+      "sample": "v2-pair-17-1",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "210c614a6cc00ee2081cae29bee07ab052eabc58be3d0e5abacbb561a106f0b0"
+      },
+      "views": [
+        11,
+        12
+      ],
+      "key_ms": [
+        56.034791469573975,
+        41.96208333969116,
+        28.516332626342773,
+        24.153042316436768,
+        27.50675058364868,
+        27.570000648498535,
+        21.06779146194458,
+        33.43908405303955,
+        26.202917098999023,
+        22.358791828155518,
+        40.645625591278076,
+        36.05408334732056,
+        35.756250858306885,
+        25.261541843414307,
+        30.301166534423828,
+        19.982125282287598,
+        23.895999908447266,
+        30.17412519454956,
+        22.60558319091797,
+        29.921375274658203
+      ],
+      "stats": [
+        17.269,
+        20.879,
+        28.043,
+        42.666,
+        0.0,
+        0.0,
+        22.695,
+        236.031
+      ]
+    },
+    {
+      "sample": "v2-pair-17-2",
+      "rechecked": true,
+      "original_verified": false,
+      "scenes": [
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": false
+        },
+        {
+          "solid": false,
+          "tools": 6,
+          "composer": true,
+          "left": true,
+          "right": true,
+          "sidebar": true,
+          "pinned": true,
+          "popup": false,
+          "bottom": true
+        }
+      ],
+      "build": {
+        "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+        "aleph-nsh-shell": "210c614a6cc00ee2081cae29bee07ab052eabc58be3d0e5abacbb561a106f0b0"
+      },
+      "views": [
+        11,
+        12
+      ],
+      "key_ms": [
+        63.0547080039978,
+        43.77358436584473,
+        26.855375289916992,
+        33.524749755859375,
+        31.893625736236572,
+        21.537624835968018,
+        29.494750022888184,
+        22.801249980926514,
+        31.916541576385498,
+        35.86833429336548,
+        23.448208808898926,
+        23.725208282470703,
+        20.66283369064331,
+        27.511291980743408,
+        26.6347918510437,
+        30.855957984924316,
+        28.875791549682617,
+        23.201375484466553,
+        17.352834224700928,
+        30.410249710083008
+      ],
+      "stats": [
+        17.282,
+        20.839,
+        28.194,
+        44.738,
+        0.0,
+        0.0,
+        22.775,
+        235.047
+      ]
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "light": {
+    "version": "v2",
+    "theme": "light",
+    "material": "frosted",
+    "action": true,
+    "views": {
+      "rest": 11,
+      "send": 11,
+      "empty": 11
+    },
+    "events": [],
+    "slot": [
+      1058.5,
+      745,
+      36,
+      36
+    ],
+    "coverage": {
+      "rest": 0.7006172839506173,
+      "send": 0.3424586776859504,
+      "empty": 0.7010030864197531
+    },
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "0b3fa52f1eb8f6b7406a718f77c788d3e37593f8d84c901ed1b452a791cafc7e"
+    }
+  },
+  "dark": {
+    "version": "v2",
+    "theme": "dark",
+    "material": "frosted",
+    "action": true,
+    "views": {
+      "rest": 11,
+      "send": 11,
+      "empty": 11
+    },
+    "events": [],
+    "slot": [
+      1058.5,
+      745,
+      36,
+      36
+    ],
+    "coverage": {
+      "rest": 0.7231867283950617,
+      "send": 0.33987603305785125,
+      "empty": 0.7231867283950617
+    },
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "0b3fa52f1eb8f6b7406a718f77c788d3e37593f8d84c901ed1b452a791cafc7e"
+    }
+  }
+}

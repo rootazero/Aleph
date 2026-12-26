@@ -35,7 +35,7 @@ use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
 
 mod builder;
 mod capability_init;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod shell_enrollment;
 use builder::{
     initialize_channels, initialize_inbound_router, initialize_vault, load_app_config,
@@ -204,11 +204,28 @@ impl<'a> StartedGateway<'a> {
 // whole. The only behavior-preserving mechanical extractions are the two
 // self-contained free fns now in `start/bootstrap_factories.rs`.
 
+fn gateway_launch_mode(args: &Args) -> GatewayLaunchMode {
+    if args.desktop_ipc_only {
+        GatewayLaunchMode::DesktopIpcOnly
+    } else if args.desktop_local {
+        GatewayLaunchMode::NativeLocal
+    } else {
+        GatewayLaunchMode::Server
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn private_enrollment_endpoint(args: &Args) -> Option<&Path> {
+    args.desktop_enrollment.as_deref().filter(|path| {
+        args.desktop_shutdown_stdin && args.desktop_ipc.is_none() && path.is_absolute()
+    })
+}
+
 /// Start the gateway server
 pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     start_server_with_shell_catalog(
         args,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         None,
     )
     .await
@@ -218,7 +235,7 @@ pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>>
 /// guards enrollment, target discovery and release.
 pub async fn start_server_with_shell_catalog(
     args: &Args,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] private_catalog: Option<
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))] private_catalog: Option<
         Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
     >,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -226,7 +243,7 @@ pub async fn start_server_with_shell_catalog(
     let result = start_server_body(
         args,
         &mut startup_resources,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         private_catalog,
     )
     .await;
@@ -236,7 +253,7 @@ pub async fn start_server_with_shell_catalog(
 async fn start_server_body(
     args: &Args,
     startup_resources: &mut builder::StartupResources,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] private_catalog: Option<
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))] private_catalog: Option<
         Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
     >,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -340,13 +357,7 @@ async fn start_server_body(
     #[cfg(not(any(unix, windows)))]
     let private_ipc: Option<PathBuf> = None;
     let desktop_ipc = args.desktop_ipc.as_deref().or(private_ipc.as_deref());
-    let launch = if args.desktop_ipc_only {
-        GatewayLaunchMode::DesktopIpcOnly
-    } else if args.desktop_local {
-        GatewayLaunchMode::NativeLocal
-    } else {
-        GatewayLaunchMode::Server
-    };
+    let launch = gateway_launch_mode(args);
     let listeners = launch.listeners(full_config.gateway.network.network_enabled, desktop_ipc)?;
     let addr = if launch == GatewayLaunchMode::DesktopIpcOnly {
         None
@@ -1594,15 +1605,53 @@ async fn start_server_body(
     use alephcore::gateway::desktop_capability::provider::ComputerUseProvider;
     let server_path = std::env::current_exe()?;
     let intent = (&app_config.read().await.policies.computer_use).into();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let computer_use_provider = if let Some(host) = private_catalog.filter(|_| {
-        args.desktop_enrollment.is_some() && auth_bundle.security_store_fallback.is_none()
-    }) {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let private_catalog = if private_catalog.is_none()
+        && private_enrollment_endpoint(args).is_some()
+        && auth_bundle.security_store_fallback.is_none()
+    {
+        #[cfg(target_os = "linux")]
+        use aleph_desktop_linux::shell_auth::signed_host;
+        #[cfg(target_os = "macos")]
+        use aleph_desktop_macos::shell_auth::signed_host;
+        #[cfg(windows)]
+        use aleph_desktop_windows::shell_auth::signed_host;
+        #[cfg(windows)]
+        let keys = alephcore::builtin_tools::fixed_key_consumers(app_config.clone()).await;
+        tokio::task::spawn_blocking(move || {
+            signed_host(
+                #[cfg(windows)]
+                keys,
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+        .and_then(|host| {
+            alephcore::gateway::desktop_capability::provider::ShellCatalog::register(
+                host.clone(),
+                host.has_install()
+                    .then(|| host.clone() as Arc<dyn aleph_desktop::platform::ShellAuthCapability>),
+                host.has_login()
+                    .then(|| host.clone() as Arc<dyn aleph_desktop::platform::ShellAuthCapability>),
+                host.has_unlock()
+                    .then(|| host.clone() as Arc<dyn aleph_desktop::platform::ShellAuthCapability>),
+                host.has_ssh()
+                    .then(|| host.clone() as Arc<dyn aleph_desktop::platform::ShellAuthCapability>),
+            )
+        })
+    } else {
+        private_catalog
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let computer_use_provider = if let Some(host) =
+        private_catalog.filter(|_| auth_bundle.security_store_fallback.is_none())
+    {
         ComputerUseProvider::bundled_with_shell_auth(server_path, intent, host)
     } else {
         ComputerUseProvider::bundled(server_path, intent)
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let computer_use_provider = ComputerUseProvider::bundled(server_path, intent);
     let computer_use_provider = Arc::new(computer_use_provider);
     alephcore::install_computer_use_provider(computer_use_provider.clone());
@@ -1652,6 +1701,9 @@ async fn start_server_body(
         browser_provider.clone(),
     )
     .await?;
+    auth_bundle
+        .security_store
+        .bind_guided_tasks(&agent_result.coord_runtime);
     if let Some(registry) = agent_result.multi_registry.as_ref() {
         startup_resources.install_llm_registry(registry.clone());
     }
@@ -4334,6 +4386,40 @@ mod tests {
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn guided_enrollment_preserves_gateway_listener_roles() {
+        use super::*;
+        use clap::Parser;
+        let endpoint = std::env::temp_dir().join("aleph-test-enrollment");
+        for (flags, expected) in [
+            (&[][..], GatewayLaunchMode::Server),
+            (
+                &["--desktop-ipc-auto", "--desktop-ipc-only"],
+                GatewayLaunchMode::DesktopIpcOnly,
+            ),
+            (
+                &["--desktop-ipc-auto", "--desktop-local"],
+                GatewayLaunchMode::NativeLocal,
+            ),
+        ] {
+            let mut argv = vec!["aleph-server", "--desktop-shutdown-stdin"];
+            argv.extend_from_slice(flags);
+            argv.extend(["--desktop-enrollment", endpoint.to_str().unwrap(), "start"]);
+            let mut args = Args::try_parse_from(argv).unwrap();
+            let mode = gateway_launch_mode(&args);
+            assert_eq!(mode, expected);
+            let ipc = args.desktop_ipc_auto.then_some(Path::new("test-ipc"));
+            assert_eq!(
+                mode.listeners(None, ipc).unwrap().has_network(),
+                mode == GatewayLaunchMode::Server
+            );
+            assert_eq!(private_enrollment_endpoint(&args), Some(endpoint.as_path()));
+            args.desktop_shutdown_stdin = false;
+            assert_eq!(private_enrollment_endpoint(&args), None);
+        }
+    }
 
     #[tokio::test]
     async fn desktop_shutdown_ingress_wins_between_shutdown_poll_and_readiness() {

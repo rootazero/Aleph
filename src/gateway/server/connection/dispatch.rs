@@ -232,6 +232,24 @@ impl PanelShellOrigin {
         &self.store.shell_queue
     }
 
+    pub(crate) fn guided_actor(&self) -> Option<crate::gateway::security::store::guided::Actor> {
+        use crate::gateway::security::store::guided::Actor;
+        drop(self.try_effect_guard().ok()?);
+        let actor = match &self.proof {
+            PanelProof::Desktop => Actor::desktop(&self.store),
+            PanelProof::Device {
+                token_id,
+                device_id,
+                ..
+            } => Actor::from_connection(&self.store, token_id, device_id),
+        }
+        .ok()?;
+        (actor.user() == self.user.id).then_some(actor)
+    }
+    pub(crate) fn guided_store(&self) -> &crate::gateway::security::SecurityStore {
+        &self.store
+    }
+
     pub(crate) fn connection_id(&self) -> &str {
         &self.conn_id
     }
@@ -463,6 +481,48 @@ pub(crate) async fn device_trade_test_origin(
         .unwrap();
     assert!(origin.try_effect_guard().is_ok());
     (origin, table)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn shell_guided_actor_scope_requires_verified_desktop_without_a_token() {
+    use crate::gateway::caller_identity::{with_caller_identity, with_local_desktop_owner};
+    use crate::gateway::security::{store::OWNER_USER_ID, SecurityStore};
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(SecurityStore::open(root.path().join("security.db")).unwrap());
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_role = active_local_owner(&store).unwrap().into();
+    state.caller_user = Some(OWNER_USER_ID.into());
+    let start = CallerSnapshot::from_state(&state);
+    let table = Arc::new(RwLock::new(HashMap::from([("desktop".to_owned(), state)])));
+    let cancel = CancellationToken::new();
+    let desktop = DispatchPeer::desktop(
+        table.clone(),
+        "desktop".to_owned(),
+        store.clone(),
+        cancel.clone(),
+        true,
+    );
+    let origin = desktop.panel_shell_origin(&start).await.unwrap();
+    let web = DispatchPeer::panel(table, "desktop".to_owned(), true, Some(store));
+    assert!(web.panel_shell_origin(&start).await.is_none());
+    with_caller_identity(
+        Some("operator".into()),
+        Some(OWNER_USER_ID.into()),
+        true,
+        Some("desktop".into()),
+        async {
+            assert!(origin.guided_actor().is_none());
+            with_local_desktop_owner(async {
+                assert_eq!(origin.guided_actor().unwrap().user(), OWNER_USER_ID);
+                cancel.cancel();
+                assert!(origin.guided_actor().is_none());
+            })
+            .await;
+        },
+    )
+    .await;
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -1337,6 +1397,15 @@ pub(super) async fn dispatch_for_peer(
                 ),
                 dispatch,
             )
+            .await;
+    }
+    if matches!(
+        req.method.as_str(),
+        "exec.approvals.pending" | "exec.approval.resolve"
+    ) || req.method.starts_with("exec.native.")
+    {
+        return PANEL_SHELL_ORIGIN
+            .scope(peer.panel_shell_origin(start).await, dispatch)
             .await;
     }
     if req.method == "chat.send" {

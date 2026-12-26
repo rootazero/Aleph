@@ -1,4 +1,7 @@
 //! Select the platform service before issuing a private enrollment offer.
+pub mod install;
+#[cfg(target_os = "macos")]
+pub use install::signed_host;
 use aleph_desktop::shell_auth::{
     enrollment::{EnrollmentPurpose, NativeEnrollmentIntent},
     identity::IdentityError,
@@ -17,6 +20,7 @@ pub fn catalog(
 fn service(purpose: &EnrollmentPurpose) -> NativeService {
     match purpose {
         EnrollmentPurpose::Install => NativeService::SignedMacHelper,
+        EnrollmentPurpose::SshConnect { .. } => NativeService::SshAgent,
         EnrollmentPurpose::Login { .. } | EnrollmentPurpose::Unlock { .. } => {
             NativeService::Keychain
         }

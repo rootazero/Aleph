@@ -26,6 +26,16 @@ pub(crate) use crud::workflow_task_id;
 pub(crate) mod delivery;
 mod deps;
 pub mod dispatch;
+pub(crate) mod guided;
+
+fn guided_dispatch_allowed(conn: &Connection, task: &str) -> crate::error::Result<bool> {
+    use crate::gateway::security::store::slot::{users_authority, UsersAuthority};
+    let store = match users_authority() {
+        UsersAuthority::Durable(store) => Some(store),
+        _ => None,
+    };
+    guided::dispatch_allowed(conn, task, store).map_err(helpers::db_err)
+}
 mod helpers;
 mod journal;
 pub(super) mod launch;

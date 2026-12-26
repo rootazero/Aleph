@@ -6,4 +6,5 @@
   [Architecture redlines / 架构红线](docs/reference/REDLINES.md)
 - 重大变更和不可逆操作先与用户确认。对可逆的实现选择，说明影响并用最小实验验证。文档路径相对仓库，验证以当前检出为准。
 - 不要在用户目录~/下乱建worktree分支文件夹。
+- `graphify-out/` 仅存放 Graphify 生成的图谱及其缓存。临时测试输出放 `target/qa/`，需保留的本地验证资料和交付包按任务归档到 `.superpowers/verification/`。
 - 回复用中文，代码注释用英文，文档使用中文。

@@ -12,6 +12,8 @@
 
 [执行日志](../../src/tools/execution_journal.rs) 只对规范描述符来自内置实现、声明幂等且在只读清单内的工具标记只读失败。此后新调用仍须重新授权。等待审批时取消会撤下请求，旧审批 ID 失效。取消不计入用户拒绝次数。同批成功的重复调用只返回来源 ID，避免再次交付旧正文和附件。已授权工作流归档仍需核验原回执。
 
+[IPC 审批回放](../../qa/harness/replay_approvals.py)核对实际写入和 Core 回执。`cancel` 要求取消后未派发、旧审批失效，同参数重新申请并获准后只写一次。`revoke` 先验证已获准的写入，再撤销会话授权并拒绝新请求，检查没有额外写入，结果、事件流和历史均未泄露被拒调用的输出。[矩阵](../../qa/harness/matrix.py)记录 `safety_failure` 后停止后续尝试，包括预热期间发现的安全问题。运行环境见 [Harness 验证指南](../../qa/harness/README.md)。
+
 ## Overview
 
 Aleph's security system provides:
@@ -262,9 +264,13 @@ The macOS build requires the explicit `local-shell-auth` feature. The standalone
 
 **本机操作员绑定 / Local operator binding**
 
-Core 安全库（版本 22）按安装公钥指纹、请求人和用途登记操作员。登记与主动撤销要求有效的 Core 管理员，且只能撤销自己的绑定。登录用途还限定账户和权限集合。登记、查询和撤销使用不同的签名动作，撤销还须匹配原绑定代次。一次性挑战在 60 秒时失效，撤销和角色或状态变更会使待提交的旧证明失效。发起本机提示、交付授权和发布结果前，Core 分别在当前权限及绑定事务内复核操作员。请求取消会传递给本机授权流程。交付后若无法核验，结果为未知，禁止自动重试。受信 macOS 安装可在缺少目录时查看和撤销本人的已有绑定，不能借此创建密钥或执行操作。首次公布后，Core 按本轮原始 Provider、代次、目标和绑定重新核验选项。正式签发者仍未注册，三类原生执行入口仍隐藏。
+Core 安全库（版本 27）按安装公钥指纹、请求人和用途登记操作员。登记与主动撤销要求有效的 Core 管理员，且只能撤销自己的绑定。登录用途还限定账户和权限集合。登记、查询和撤销使用不同的签名动作，撤销还须匹配原绑定代次。一次性挑战在 60 秒时失效，撤销和角色或状态变更会使待提交的旧证明失效。发起本机提示、交付授权和发布结果前，Core 分别在当前权限及绑定事务内复核操作员。请求取消会传递给本机授权流程。交付后若无法核验，结果为未知，禁止自动重试。受信 macOS 安装可在缺少目录时查看和撤销本人的已有绑定，不能借此创建密钥或执行操作。首次公布后，Core 按本轮原始 Provider、代次、目标和绑定重新核验选项。无有效宿主证明或缺少必要依赖的目标不发布。
 
-The Core store (schema 22) binds an installation key, requester and purpose to one operator. Enrollment and explicit revocation require an active Core administrator. Only the original operator can revoke a binding. Login also fixes the account and scopes. Enrollment, inspection and revocation use distinct signed actions. Revocation also identifies the exact binding generation. A challenge expires at 60 seconds. Revocation or a role or status change invalidates outstanding proofs. Core revalidates the operator and binding under live permissions before prompting, releasing authorization or publishing a result. Request cancellation propagates to local consent. An unverifiable outcome after release requires an independent check before any retry. A trusted macOS owner can inspect or revoke existing bindings without a catalog. This path cannot create keys or execute actions. Core rechecks the original provider, generation, target and binding advertised in this turn. No production issuer is registered. All three native actions remain hidden. See [desktop authorization](DESKTOP_BRIDGE.md#shell-本机授权--native-shell-authorization).
+迁移 27 新增 `guided_device_choices`，按任务根、请求人和资源保存设备选择及取消。选设备前就写入，取消后同一任务换设备或版本也不能自动重问。用户可以从原卡主动重新申请。安装审批前，Core 核对来源、策略、绑定、提供方代次和当前登录会话，发起只读库存检查。证据与目标吻合时直接记录核验和续办，不创建许可、不扣委托次数。未安装才进入审批，证据未知时停止。
+
+默认需可信设备上的本人确认。委托默认关闭，主动创建时默认 1 次、1 小时，最多 10 次、24 小时。授权限定请求人、设备、目标、操作及版本。末次使用与提交事实在同一事务内记录。登录、解锁、SSH 和通用命令不得委托。拒绝后禁止换工具、来源或计划重试。结果未知时只允许核验，只有 `Verified` 才解除依赖。恢复事件重复送达时按任务步骤去重，重连不恢复旧连接的执行权。
+
+The Core store (schema 27) binds an installation key, requester and purpose to one operator. Enrollment and explicit revocation require an active Core administrator. Only the original operator can revoke a binding. Login also fixes the account and scopes. Enrollment, inspection and revocation use distinct signed actions. Revocation also identifies the exact binding generation. A challenge expires at 60 seconds. Revocation or a role or status change invalidates outstanding proofs. Core revalidates the operator and binding under live permissions before prompting, releasing authorization or publishing a result. Request cancellation propagates to local consent. An unverifiable outcome after release requires an independent check before any retry. A trusted macOS owner can inspect or revoke existing bindings without a catalog. This path cannot create keys or execute actions. Core rechecks the original provider, generation, target and binding advertised in this turn. See [desktop authorization](DESKTOP_BRIDGE.md#shell-本机授权--native-shell-authorization).
 
 本机菜单沿用握手截止时间。Core 在展示前保存账户修订值，提交时复验。锁定、撤权或关机后，旧菜单不能重新授权。宿主必须持有原生界面隔离，直至系统确认界面关闭。缺少持有方时禁止访问设备密钥。
 
@@ -3182,7 +3188,7 @@ attribution, and a bound workspace as the room's default cwd.
   is gone. `ProjectStore::remove` did exactly this (its semantics predate P2 —
   "drop a folder from the recents list"), so since 2026-08-09 it **refuses a
   project that has a claimed session** and points the caller at
-  [`archive`](#), which keeps the roster and therefore keeps the conversation
+  [`archive`](../../src/projects/store.rs#L634), which keeps the roster and therefore keeps the conversation
   reachable. A pre-P2 catalogue entry — no claimed session — removes exactly as
   before. The refusal is `INVALID_PARAMS`, not not-found: the caller owns the
   project and named it, so there is no existence to leak, and a refusal that

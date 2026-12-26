@@ -1,5 +1,14 @@
 import type { ScrollEvent } from "nsh";
 
+// Resolve against the current history before interrupting automatic follow.
+export function jumpToPrompt(keys: readonly string[], key: string, topInset: number,
+  interrupt: () => void, scroll: (target: { index: number; animated: false; viewOffset: number }) => void) {
+  const index = keys.indexOf(key);
+  if (index < 0) return;
+  interrupt();
+  scroll({ index, animated: false, viewOffset: topInset + 44 });
+}
+
 const TAIL_DISTANCE = 72;
 const POSITION_EPSILON = 1;
 const FOLLOW_TIME_MS = 65;
@@ -81,7 +90,9 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       if (!following) {
         const gap = end - next;
         closestGap = Math.min(closestGap, gap);
-        if (mayResume && stableEnd && next > offset && gap < target - offset && gap <= TAIL_DISTANCE) following = true;
+        const closedGap = target - offset - gap;
+        if (mayResume && end >= target - POSITION_EPSILON && next > offset &&
+            closedGap > (stableEnd ? 0 : POSITION_EPSILON) && gap <= TAIL_DISTANCE) following = true;
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       // Reflow can report an anchor beyond the pending write before its own scroll event arrives.

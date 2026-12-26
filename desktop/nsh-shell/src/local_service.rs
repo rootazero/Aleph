@@ -4,7 +4,10 @@
 use std::sync::{Arc, Condvar, Mutex};
 use tokio::sync::watch;
 
-#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", windows),
+    feature = "tsx-panel"
+))]
 mod shell_enrollment;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,19 +58,22 @@ impl LocalService {
         #[cfg(all(
             feature = "embedded-core",
             feature = "tsx-panel",
-            any(target_os = "linux", target_os = "macos")
+            any(target_os = "linux", target_os = "macos", windows)
         ))]
         menu: Option<
             tokio::sync::mpsc::Sender<Vec<crate::shell_operator::NativeEnrollmentSelection>>,
         >,
     ) -> Self {
-        use aleph_desktop_host::local_server::{ensure_compatible_ready, BundledServer};
+        use aleph_desktop_host::local_server::BundledServer;
 
         #[derive(Default)]
         struct Bundled {
             child: Option<BundledServer>,
             owns_listener: bool,
-            #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
+            #[cfg(all(
+                any(target_os = "linux", target_os = "macos", windows),
+                feature = "tsx-panel"
+            ))]
             enrollment: Option<tokio_util::sync::DropGuard>,
         }
 
@@ -84,31 +90,37 @@ impl LocalService {
                 let mut bundled = std::mem::take(&mut *child.lock().unwrap());
                 let outcome = runtime.block_on(async {
                         // A failed Hello does not replace a previously confirmed child.
-                        #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
+                        #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "tsx-panel"))]
                         let mut prepared = None;
+                        #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "tsx-panel"))]
+                        let Bundled { child, enrollment, owns_listener } = &mut bundled;
+                        #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "tsx-panel"))]
+                        let prepare = || {
+                            enrollment.take();
+                            *owns_listener = false;
+                            prepared = menu.as_ref().and_then(|_| shell_enrollment::EnrollmentLaunch::prepare());
+                            prepared.as_ref().map(|launch| launch.endpoint())
+                        };
                         let listener_pid: Option<u32> = match &mode {
                             BundledMode::Http => {
-                                ensure_compatible_ready(&mut bundled.child).await?;
+                                #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "tsx-panel"))]
+                                aleph_desktop_host::local_server::ensure_compatible_ready_with_enrollment(child, prepare).await?;
+                                #[cfg(not(all(any(target_os = "linux", target_os = "macos", windows), feature = "tsx-panel")))]
+                                aleph_desktop_host::local_server::ensure_compatible_ready(&mut bundled.child).await?;
                                 None
                             }
                             #[cfg(all(any(unix, windows), feature = "tsx-panel"))]
                             BundledMode::DesktopIpc(hello) => {
-                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                                 {
-                                    let Bundled { child, enrollment, owns_listener } = &mut bundled;
                                     Some(
                                         aleph_desktop_host::local_server::ensure_desktop_ready_with_enrollment(
-                                            child, hello, || {
-                                                enrollment.take();
-                                                *owns_listener = false;
-                                                prepared = menu.as_ref().and_then(|_| shell_enrollment::EnrollmentLaunch::prepare());
-                                                prepared.as_ref().map(|launch| launch.endpoint())
-                                            },
+                                            child, hello, prepare,
                                         )
                                         .await?,
                                     )
                                 }
-                                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                                 {
                                     Some(
                                         aleph_desktop_host::local_server::ensure_desktop_ready(
@@ -126,8 +138,8 @@ impl LocalService {
                         };
                         bundled.owns_listener = child_pid
                             .is_some_and(|pid| listener_pid.is_none_or(|listener| listener == pid));
-                        #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
-                        if let (Some(launch), Some(pid)) = (prepared, listener_pid) {
+                        #[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "tsx-panel"))]
+                        if let (Some(launch), Some(pid)) = (prepared, listener_pid.or(child_pid)) {
                             if let Some(menu) = menu.as_ref().filter(|_| Some(pid) == child_pid) {
                                 bundled.enrollment = launch.start(pid, menu.clone());
                             }
@@ -139,7 +151,10 @@ impl LocalService {
             }),
             Box::new(move || {
                 let mut bundled = owned.lock().unwrap();
-                #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
+                #[cfg(all(
+                    any(target_os = "linux", target_os = "macos", windows),
+                    feature = "tsx-panel"
+                ))]
                 bundled.enrollment.take();
                 let Some(server) = bundled.child.as_mut() else {
                     return Ok(false);
@@ -183,7 +198,7 @@ impl LocalService {
 
     #[cfg(all(
         any(test, feature = "tsx-panel"),
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     pub(crate) async fn watch_launch(&self, owner: tokio_util::sync::CancellationToken) {
         while self.running.0.try_lock().map_or(true, |starting| {
@@ -199,13 +214,13 @@ impl LocalService {
 
     #[cfg(all(
         any(test, feature = "tsx-panel"),
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     pub(crate) fn owns_child(&self) -> bool {
         self.check_child(false)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn check_child(&self, wait: bool) -> bool {
         !matches!(self.phase(), ServerPhase::Failed(_)) && (self.ownership)(wait) == Some(true)
     }

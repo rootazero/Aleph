@@ -149,8 +149,8 @@ async fn identical_same_path_replacement_has_no_effect_or_archive() {
         severity: Severity::High,
         sources: &["correction-1".into()],
     }
-    .render("skill");
-    // write_note_raw uses the exact seeded bytes; the rendered dates have day granularity.
+    // A later replay must not turn timestamp drift into an archive.
+    .render_at("skill", 1_700_000_000, 1_700_000_001);
     indexer
         .write_note_raw(CORPUS, "skill", "original", &bytes)
         .await
