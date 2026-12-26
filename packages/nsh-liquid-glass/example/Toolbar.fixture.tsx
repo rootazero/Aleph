@@ -8,7 +8,7 @@ function Fixture() {
   return <View>
     <Button testID="switch" onPress={() => disabled.set(!disabled())}><Text>Switch</Text></Button>
     <Toolbar disabled={disabled()} accessibilityLabel="Actions">
-      <GlassButton testID="item" disabledStyle={{ opacity: 0.5 }} onPress={() => pressed.set(true)}>
+      <GlassButton enabled testID="item" disabledStyle={{ opacity: 0.5 }} onPress={() => pressed.set(true)}>
         <Text>{pressed() ? "Pressed" : "Press"}</Text>
       </GlassButton>
     </Toolbar>

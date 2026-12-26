@@ -2429,7 +2429,7 @@ export function Chat(props: {
   const windowTop = () => !!props.desktop && !props.desktop.belowHeader();
   const fullTranscript = () => !!props.desktop && !touchLayout() && !roomProjectId() && !fullscreen();
   const glass = () => chatGlass(fullTranscript());
-  const sharedAction = () => platform.os === "macos" && fullTranscript();
+  const sharedAction = () => platform.os === "macos" ? fullTranscript() : glass();
   const hasCapture = () => attachments.files().some((file) => "capture" in file);
   // Whitespace switches the affordance without making an empty message sendable.
   const voiceSlot = computed(() => sharedAction() && !draft().length && !hasCapture() && !activeRun());
@@ -2746,7 +2746,10 @@ export function Chat(props: {
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
   const sharedButton = floatingToolClass("composer");
-  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} reducedMotion={reduceMotion()} state={voiceIconState()} />;
+  // On GTK, spinning over the sampled composer invalidates the backdrop
+  // even when nothing is happening. Keep the busy indicator animated.
+  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} state={voiceIconState()}
+    reducedMotion={reduceMotion() || (platform.os === "linux" && glass() && voiceIconState() === "idle")} />;
   const voiceTrigger = composerTrigger();
   // Keep the live voice session mounted while its trigger doubles as the run's stop control.
   const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
@@ -2755,7 +2758,7 @@ export function Chat(props: {
     if (!open && reason === "triggerPress" && voiceRun()) void stop();
     else if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
-  }} trigger={platform.os === "macos" ?
+  }} trigger={platform.os === "macos" || sharedAction() ?
     <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
       class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
       accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}
@@ -3337,7 +3340,7 @@ export function Chat(props: {
               accessibilityLabel={props.t("chat.panel.message")}
               autoFocus
               appearance={wideComposer() ? "plain" : undefined}
-              class={sharedAction() ? "placeholder:text-foreground/75" : fullTranscript() ? "" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
+              class={fullTranscript() ? "placeholder:text-foreground/75" : wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
             />
           )}
           actions={<If when={fullTranscript()} else={

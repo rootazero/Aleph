@@ -25,10 +25,12 @@ def check():
                     continue
                 if not source.startswith(".") or not (file.parent / source).resolve().is_relative_to(package):
                     raise SystemExit(f"{file.relative_to(package)} depends on {source}")
-        for cmd in (["check"], ["test"], ["build", "-o", "out"]):
-            subprocess.run(["nsh", *cmd, "example"], cwd=package, check=True)
-        if not (package / "out/bundle.js").stat().st_size:
-            raise SystemExit("Empty example bundle")
+        for command in ("check", "test"):
+            subprocess.run(["nsh", command, "example"], cwd=package, check=True)
+        for entry, output in (("example", "out"), ("example/Mobile.tsx", "mobile")):
+            subprocess.run(["nsh", "build", "-o", output, entry], cwd=package, check=True)
+            if not (package / output / "bundle.js").stat().st_size:
+                raise SystemExit(f"Empty bundle for {entry}")
         print("Isolated NSH glass example passed")
 
 

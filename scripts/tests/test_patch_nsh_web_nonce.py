@@ -51,7 +51,8 @@ case "$1" in
     check)
         mkdir -p "$workspace/src"
         touch "$workspace/src/lib.rs"
-        printf '[package]\\nname = "panel-web"\\nversion = "0.1.0"\\n' > "$workspace/Cargo.toml" ;;
+        # Keep the clean fixture independent when TMPDIR is inside a Cargo workspace.
+        printf '[workspace]\\n[package]\\nname = "panel-web"\\nversion = "0.1.0"\\n' > "$workspace/Cargo.toml" ;;
     --version) echo 'nsh 0.11.0' ;;
     package)
         grep -q 'name = "panel-web"' "$workspace/Cargo.lock"

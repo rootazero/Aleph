@@ -3215,7 +3215,7 @@ test("desktop light floating composer keeps both edges aligned with the assistan
   const app = await openChat(chatGateway().handlers, { platform: "linux", width: 1198, height: 813, clock: {}, reducedMotion: false });
   const expectAligned = () => {
     const body = app.layout("id:chat-assistant-body")!;
-    const capsule = app.layout("id:chat-capsule")!;
+    const capsule = app.layout("id:chat-glass-input")!;
     expect(capsule.x).toBe(Math.round(body.x));
     expect(capsule.width).toBe(body.width);
   };
@@ -3232,11 +3232,11 @@ test("desktop light floating composer keeps both edges aligned with the assistan
   expectAligned();
 });
 
-test("navigation glass keeps selection while hovering another row", async () => {
+for (const platform of ["macos", "linux", "windows"] as const) test(`navigation glass keeps selection while hovering another row on ${platform}`, async () => {
   const { handlers } = chatGateway({
     "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Alpha" }, { key: "s-2", label: "Beta" }] }),
   });
-  const app = await openPanel({ storage: {}, host: { handlers }, platform: "macos", width: 1200, height: 815, reducedMotion: true });
+  const app = await openPanel({ storage: {}, host: { handlers }, platform, width: 1200, height: 815, reducedMotion: true });
   await app.waitFor("label:Open chat Alpha");
   await app.press("label:Open chat Alpha");
   await app.waitFor("Earlier answer");
@@ -3270,11 +3270,11 @@ test("navigation glass keeps selection while hovering another row", async () => 
   expect(app.viewStyle(appearance)?.borderColors).toEqual(idle);
 });
 
-test("selector glass restores focus only for the current close", async () => {
+for (const platform of ["macos", "linux", "windows"] as const) test(`selector glass restores focus only for the current close on ${platform}`, async () => {
   const { handlers } = chatGateway({
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }] }),
   });
-  const app = await openPanel({ storage: {}, host: { handlers }, platform: "macos", width: 1200, height: 815, reducedMotion: true });
+  const app = await openPanel({ storage: {}, host: { handlers }, platform, width: 1200, height: 815, reducedMotion: true });
   await app.waitFor("Where shall we start?");
   const trigger = "id:chat-glass-galaxy";
   const option = "label:Mode Work";
@@ -3304,15 +3304,24 @@ test("selector glass restores focus only for the current close", async () => {
   expect(app.value("label:Message")).toBe("f");
 });
 
-test("floating chat uses independent glass tools", async () => {
-  const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
+test("GTK blocks unsafe backdrop readback before mounting a glass surface", async () => {
+  const app = await openChat(chatGateway().handlers, {
+    platform: "linux", width: 1200, height: 815,
+    modules: { "aleph/panel": { "PanelModel.backdropBlocked": true } },
+  });
+  expect(app.count("id:chat-glass-input")).toBe(0);
+  expect(app.count("label:Attach files")).toBe(1);
+});
+
+for (const platform of ["macos", "linux", "windows"] as const) test(`floating chat uses independent glass tools on ${platform}`, async () => {
+  const app = await openChat(chatGateway().handlers, { platform, width: 1200, height: 815 });
   expect(app.count("id:chat-glass-input")).toBe(1);
   expect(app.count("id:chat-glass-left")).toBe(1);
   expect(app.count("id:chat-glass-right")).toBe(1);
   expect(app.count("id:chat-glass-left >> label:Hide sidebar")).toBe(1);
   expect(app.count("id:chat-glass-right >> id:panel-workspace-toggle")).toBe(1);
   expect(app.count("id:chat-glass-right >> label:Alerts")).toBe(1);
-  for (const name of ["attach", "projects", "capabilities", "more"]) {
+  for (const name of ["attach", "projects", "capabilities", "galaxy", "check", "more"]) {
     expect(app.count(`id:chat-composer-tools >> id:chat-glass-${name}`)).toBe(1);
   }
   expect(app.count("label:Attach files")).toBe(1);
@@ -3323,8 +3332,8 @@ test("floating chat uses independent glass tools", async () => {
   expect(app.count("id:chat-glass-input")).toBe(0);
 });
 
-test("macOS composer action uses one fixed slot for voice and send", async () => {
-  const app = await openChat(chatGateway().handlers, { platform: "macos", width: 1200, height: 815 });
+for (const platform of ["macos", "linux", "windows"] as const) test(`glass desktop composer action uses one fixed slot for voice and send on ${platform}`, async () => {
+  const app = await openChat(chatGateway().handlers, { platform, width: 1200, height: 815 });
   const voice = "label:Voice conversation";
   const send = "label:Send";
   await app.waitFor(voice);
@@ -3337,6 +3346,7 @@ test("macOS composer action uses one fixed slot for voice and send", async () =>
     await app.type("label:Message", text);
     await app.waitFor(send);
     expect(app.count(voice)).toBe(0);
+    if (!text.trim()) expect(app.enabled(send)).toBe(false);
     expect(app.layout("id:chat-send-arrow")?.width).toBe(36);
     const next = app.layout(send)!;
     expect([next.x, next.y, next.width, next.height]).toEqual([box.x, box.y, 36, 36]);
@@ -3358,13 +3368,13 @@ test("macOS composer action uses one fixed slot for voice and send", async () =>
   expect(app.value("label:Message")).toBe("");
 });
 
-test("chat glass material follows appearance without replacing input", async () => {
+for (const platform of ["macos", "linux", "windows"] as const) test(`chat glass material follows appearance without replacing input on ${platform}`, async () => {
   let revision = 1;
   let translucency = "frosted";
   const host = { ...chatGateway().handlers, "aleph.appearance": () => ({
     target: "desktop", revision, canEditTui: true, watching: true, appearance: { translucency },
   }) };
-  const app = await openChat(host, { platform: "macos", width: 1200 });
+  const app = await openChat(host, { platform, width: 1200 });
   await app.waitFor("id:chat-glass-input");
   await app.type("label:Message", "保留");
   await app.compose("label:Message", "zhongwen");
@@ -3377,6 +3387,7 @@ test("chat glass material follows appearance without replacing input", async () 
     expect(app.count("id:chat-glass-left")).toBe(active);
     expect(app.count("id:chat-glass-right")).toBe(active);
     expect(app.count("label:Message")).toBe(1);
+    expect(app.count("id:chat-send-arrow")).toBe(platform === "macos" ? 1 : active);
   }
   await app.keyboard.press("enter");
   expect(app.value("label:Message")).toBe("保留zhongwen");
@@ -3386,8 +3397,11 @@ test("chat glass material follows appearance without replacing input", async () 
   expect(rpcParams(app, "chat.send")[0].message).toBe("保留zhongwen");
 });
 
+const solidDesktop = () => ({ [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+  [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { translucency: "solid" } }) });
+
 test("desktop light floating composer aligns with the transcript and reflows selected Chinese text", async () => {
-  const app = await openChat(chatGateway().handlers, { platform: "windows", width: 1200, height: 815, reducedMotion: true });
+  const app = await openChat(chatGateway().handlers, { platform: "windows", storage: solidDesktop(), width: 1200, height: 815, reducedMotion: true });
   const capsule = () => app.layout("id:chat-capsule")!;
   const tools = app.layout("id:chat-composer-tools")!;
   expect(app.count("id:chat-capsule")).toBe(1);
@@ -3428,7 +3442,7 @@ test("desktop light floating composer aligns with the transcript and reflows sel
 
 test("desktop light floating composer caps pasted lines and resets after clear", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "linux", width: 1200, height: 815, colorScheme: "dark" });
-  const height = () => app.layout("id:chat-capsule")!.height;
+  const height = () => app.layout("id:chat-glass-input")!.height;
   await app.paste("label:Message", { text: "一\n二\n三\n四\n五\n六" });
   const six = height();
   expect(app.layout("label:Message")!.height).toBe(132);
@@ -3546,7 +3560,7 @@ test("desktop light floating composer composition survives resizing and streamed
 });
 
 test("desktop light floating composer keeps the draft when voice is unavailable during composition", async () => {
-  const app = await openChat(chatGateway().handlers, { platform: "linux", width: 1200, height: 815 });
+  const app = await openChat(chatGateway().handlers, { platform: "linux", storage: solidDesktop(), width: 1200, height: 815 });
   await app.type("label:Message", "原文");
   await app.compose("label:Message", "nihao".repeat(20));
   const marked = app.layout("label:Message")!.height;
@@ -8663,6 +8677,45 @@ test("Settings changes and restores the typing speed while disconnected", async 
   await restarted.waitFor("400 characters/s");
 });
 
+test("appearance material is independent of scheme and remembers glass only on this page", async () => {
+  const original = { scheme: "system", light: "sunrise", dark: "edgeOfLight", fontScale: "large" };
+  const settings = async (platform: "macos" | "linux" | "windows", stored: string) => {
+    const app = await openPanel({ platform, width: 880, height: 620, host: { handlers: gateway() },
+      storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Appearance");
+    await app.waitFor("id:Scheme system");
+    return app;
+  };
+  for (const platform of ["macos", "linux", "windows"] as const) {
+    const app = await settings(platform, JSON.stringify({ version: 1, appearance: { ...original, translucency: "solid" } }));
+    const appearance = async () => JSON.parse((await app.storage())[PREFS_KEY]).appearance;
+    expect(app.shows("Standard ✓")).toBe(true);
+    expect(app.count("id:Translucency solid")).toBe(0);
+    expect(app.count("id:Glass effect clear")).toBe(0);
+    await app.press("id:Material glass");
+    await app.waitFor("Frosted ✓");
+    await app.press("id:Glass effect clear");
+    await app.setColorScheme("dark");
+    await app.waitFor("Clear ✓");
+    await app.press("id:Material solid");
+    expect(app.count("id:Glass effect clear")).toBe(0);
+    await app.press("id:Material glass");
+    await app.waitFor("Clear ✓");
+    expect(await appearance()).toMatchObject({ ...original, translucency: "clear" });
+    await app.press("id:Scheme light");
+    await app.press("id:Light theme cruising");
+    await app.press("id:Dark theme orionNebula");
+    expect(await appearance()).toMatchObject({ ...original, scheme: "light", light: "cruising", dark: "orionNebula", translucency: "clear" });
+    await app.press("id:Material solid");
+    await app.waitFor("Standard ✓");
+    const reopened = await settings(platform, (await app.storage())[PREFS_KEY]);
+    expect(reopened.count("id:Glass effect frosted")).toBe(0);
+    await reopened.press("id:Material glass");
+    await reopened.waitFor("Frosted ✓");
+  }
+}, 20000);
+
 test("appearance survives a restart", async () => {
   const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark", dark: "lowOrbit", translucency: "clear" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
@@ -8671,6 +8724,7 @@ test("appearance survives a restart", async () => {
   await app.press("label:Settings page: Appearance");
   await app.waitFor("Low Orbit ✓");
   await app.waitFor("Dark ✓");
+  await app.waitFor("Liquid Glass ✓");
   await app.waitFor("Clear ✓");
   expect(app.shows("Andromeda ✓")).toBe(false);
 });
@@ -23866,7 +23920,7 @@ test("desktop composer retries only the locally submitted settled run and keeps 
   expect(app.shows("draft.txt")).toBe(true);
 });
 
-test("desktop composer opens existing voice controls without taking the chat draft", async () => {
+test("standard desktop composer opens existing voice controls without taking the chat draft", async () => {
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([]), voice_available: true }),
     "voice.status": () => ({ enabled: true, state: "Ready" }),
@@ -23877,7 +23931,7 @@ test("desktop composer opens existing voice controls without taking the chat dra
     "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
     "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
   };
-  const app = await openChat(voiceHandlers, { platform: "linux" });
+  const app = await openChat(voiceHandlers, { platform: "linux", storage: solidDesktop() });
   await app.type("label:Message", "Keep this draft");
   await app.press("label:Voice conversation");
   await app.waitFor("label:Start voice conversation");

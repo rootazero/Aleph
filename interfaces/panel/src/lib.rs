@@ -606,6 +606,13 @@ use aleph_protocol::artifact::ArtifactSource;
 
 type ArtifactSaver = fn(String, String, ArtifactSource) -> FileSaveFuture;
 type PanelExportSaver = fn(PanelExport, Vec<u8>) -> FileSaveFuture;
+static BACKDROP_BLOCKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Veto unsafe backdrop readback before mounting the native Panel.
+pub fn block_backdrop_sampling() {
+    let _ = BACKDROP_BLOCKED.set(());
+}
+
 static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
 static PANEL_EXPORT_SAVER: std::sync::OnceLock<PanelExportSaver> = std::sync::OnceLock::new();
 const MAX_PANEL_EXPORT_BYTES: usize = 8 * 1024 * 1024;
@@ -842,6 +849,11 @@ impl PanelModel {
             description,
             icon
         })
+    }
+
+    /// Whether the desktop host vetoed sampling on this display.
+    pub fn backdrop_blocked() -> bool {
+        BACKDROP_BLOCKED.get().is_some()
     }
 
     pub fn native_artifact_save_available() -> bool {

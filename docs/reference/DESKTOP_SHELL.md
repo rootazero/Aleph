@@ -84,11 +84,13 @@ NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust`
 
 原生 `tsx-panel` 需要先运行 `just panel-tsx-bundle`，再运行 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。[宿主](../../desktop/nsh-shell/src/panel_surface.rs)通过 `include_str!` 嵌入 `interfaces/panel/out-bundle` 下的 `bundle.js` 和 `capabilities.json`。验收时记录这两个文件及实际启动的宿主和网关哈希。[桌面截图](../../qa/nsh_s3_chat/desktop_light.py)只覆盖稳定布局。Linux 的[移动按钮测试](../../qa/nsh_s3_chat/sidebar_reverse_linux.py)在独立 Xvfb 和 D-Bus 会话使用 XTest，分别记录中途折返、到达收起端附近才返回、未返回和未捕获触发区间。仅凭 AT-SPI 位置无法确定事件接收者。
 
-[macOS 材质判断](../../interfaces/panel/ui/Glass.tsx)分两层。桌面磨砂和通透分别沿用用户偏好，左栏和选择器调用 `desktopGlass()`。聊天输入区、标题工具与悬浮提问还须满足 `chatGlass()` 的浮动聊天条件。两档都对文字控件使用苹果常规玻璃。macOS 26 起 NSH 优先使用 `NSGlassEffectView`，27 起可加入原生按压反馈。开启减少动态效果时组件只请求静态材质。旧版系统走 NSH 模糊回退。实色关闭原生材质与模糊，其他平台沿用原背景。
+[桌面材质判断](../../interfaces/panel/ui/Glass.tsx)分两层。`desktopGlass()` 检查桌面平台、设备能力、宿主限制与用户偏好。设置里先选「标准」或「液态玻璃」，后者再选「磨砂」或「通透」。标准对应 `solid`，玻璃两档分别对应 `frosted` 和 `clear`。旧偏好直接读取。页面内暂存最近的玻璃档，重开页面时以保存值为准。聊天输入区、标题工具与悬浮提问还须满足 `chatGlass()` 的浮动聊天条件。macOS 两档都对文字控件使用苹果常规玻璃。macOS 26 起 NSH 优先使用 `NSGlassEffectView`，27 起可加入原生按压反馈。开启减少动态效果时组件只请求静态材质。旧版系统走 NSH 模糊回退。标准关闭组件玻璃与背景模糊。
 
-左栏由 `PaneFrame` 的导航列统一承载。选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。回到原文或重启提醒出现时提问消隐。离开消息末尾时，`chat-bottom` 显示一枚向下箭头。macOS 浮动聊天使用独立的 36 点原生玻璃圆钮，实色使用浮层底色。快捷键与新增消息数显示在悬停提示中，按钮名称和消息计数通过辅助功能提供。回到底部后按钮消失。
+Windows、Linux 的 `tsx-panel` 启用 NSH 的 `shader` 功能。组件通过 `sample_backdrop` 读取下层画面，设备拒绝管线时整套组件回退。GTK 滚动按整点偏移更新背景。空闲语音球在 Linux 玻璃模式下静止，忙碌时保留反馈。Debian 13 上 GTK 4.18 配合软件 Vulkan 下载纹理会卡住。[Linux 可执行入口](../../desktop/nsh-shell/src/main.rs)在未显式指定 GDK_DISABLE 和 GSK_RENDERER 时仅为进程设置 `GDK_DISABLE=vulkan`。[GTK 适配层](../../desktop/nsh-shell/src/panel_surface/linux.rs)对未确认禁用 Vulkan 的启动方式（包括直接使用 NSH 打包运行器）停用背景采样。设置仍保留用户选择并提示当前回退。详见[三期设备记录](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-3.md)。
 
-选择器通过 `popupSurface` 在弹出层应用玻璃。自定义选择器给 `PanelPopover` 传入 `selector`，并提供触发器引用。外点和焦点转移由新目标接管，关闭后立即重开会取消上次的焦点恢复。普通卡片、动作菜单和内嵌补全保持原状。[二期实拍与例外清单](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)
+左栏由 `PaneFrame` 的导航列统一承载。选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。回到原文或重启提醒出现时提问消隐。离开消息末尾时，`chat-bottom` 显示一枚向下箭头。开启玻璃的桌面浮动聊天使用独立的 36 点玻璃圆钮，实色使用浮层底色。快捷键与新增消息数显示在悬停提示中，按钮名称和消息计数通过辅助功能提供。回到底部后按钮消失。
+
+macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linux 的独立弹出层保留可读底色。自定义选择器给 `PanelPopover` 传入 `selector`，并提供触发器引用。外点和焦点转移由新目标接管，关闭后立即重开会取消上次的焦点恢复。普通卡片、动作菜单和内嵌补全保持原状。[二期实拍与例外清单](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)
 
 左侧收起按钮单独占一块静态玻璃，右侧工作区与通知共用另一块。两侧折叠按钮沿用相同的按压反馈，操作和键盘焦点仍然分开。输入框保留细边线，macOS 浮动输入框的提示在实色与玻璃上都使用当前前景色的 75% 不透明度。不要在原生材质下重新叠加原浮层底色和底部渐隐，否则滚动内容会被挡住。[组件说明](../../packages/nsh-liquid-glass/README.md) · [实测与复验](../superpowers/runs/2026-12-25-nsh-liquid-glass.md)
 

@@ -94,9 +94,10 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
         : { error: { code: -32601, message: "Fixture method unavailable" } };
     },
   };
-  const openPanel = (width = 1024, platform: "macos" | "linux" = "macos") => open("../App.tsx", {
+  const openPanel = (width = 1024, platform: "macos" | "linux" | "windows" = "macos", solid = false) => open("../App.tsx", {
     platform, width, height: 768, host: { handlers },
     storage: {
+      ...(solid ? { "aleph.panel.prefs.v1": JSON.stringify({ version: 1, appearance: { translucency: "solid" } }) } : {}),
       [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
         version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "chat" },
       }),
@@ -142,8 +143,9 @@ function accessibilityOrder(node: AccessibilityNode): string[] {
 }
 
 for (const [layout, width] of [["wide", 1024], ["compact", 390]] as const) {
-  test(`macOS exposes just the current action in the ${layout} composer`, async () => {
-    const app = await fixture().openPanel(width);
+  for (const platform of ["macos", "linux", "windows"] as const)
+  test(`${platform} exposes just the current action in the ${layout} glass composer`, async () => {
+    const app = await fixture().openPanel(width, platform);
     const actions = () => accessibilityOrder(app.accessibility()!).filter(name => name === "Voice conversation" || name === "Send");
     expect(actions()).toEqual(["Voice conversation"]);
     await app.type("label:Message", "Keyboard draft");
@@ -152,8 +154,8 @@ for (const [layout, width] of [["wide", 1024], ["compact", 390]] as const) {
     expect(actions()).toEqual(["Voice conversation"]);
   });
 
-  test(`Linux keeps Voice immediately before Send in the ${layout} composer`, async () => {
-    const app = await fixture().openPanel(width, "linux");
+  test(`standard Linux keeps Voice immediately before Send in the ${layout} composer`, async () => {
+    const app = await fixture().openPanel(width, "linux", true);
     await app.type("label:Message", "Keyboard draft");
     const names = accessibilityOrder(app.accessibility()!);
     const voiceIndex = names.indexOf("Voice conversation");

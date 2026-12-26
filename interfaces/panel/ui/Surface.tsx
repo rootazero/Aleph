@@ -2,7 +2,7 @@ import { context, horizontalSizeClass, platform, Text, token, View, type JSX, ty
 import { Button } from "nsh/base";
 import { DENSITY_CLASSES, paneBackdrop, type Density } from "../shell/prefs";
 import { springTransition } from "./motion";
-import { desktopGlass, glassStyle } from "./Glass";
+import { desktopGlass, glassOptions, glassStyle, GlassSurface } from "./Glass";
 import { bandInset } from "./titleBandModel";
 
 // Columns nested inside a pane are flat: only structural columns carry the
@@ -19,7 +19,8 @@ const FLOAT_SHAPE = "rounded-(--radius) border border-(--edge) shadow-lg";
 export const PANEL_POPOVER = `${FLOAT_SHAPE} bg-(--float)`;
 
 export function popupSurface(selector = true) {
-  return selector && desktopGlass()
+  // A separate popup layer cannot capture the window below it on GTK or Win32.
+  return selector && platform.os === "macos" && desktopGlass()
     ? { class: FLOAT_SHAPE, style: glassStyle(true, false, false) }
     : { class: PANEL_POPOVER, style: undefined };
 }
@@ -97,14 +98,16 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
     if (!props.column) return props.style;
     const backdrop = navigation ? null : paneBackdrop();
     const inset = bandInset();
-    const glass = navigation && desktopGlass() ? glassStyle(true, false, false) : undefined;
-    return { ...(backdrop && { backdropFilter: backdrop }), ...glass, ...props.style, ...(inset > 0 && { paddingTop: inset }) };
+    return { ...(backdrop && { backdropFilter: backdrop }), ...props.style, ...(inset > 0 && { paddingTop: inset }) };
   };
-  return <View role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
+  const Frame = navigation && props.column ? (frameProps: ViewProps) =>
+    <GlassSurface {...frameProps} enabled={desktopGlass()} glassVariant={glassOptions.glassVariant}
+      glassRadius={0} fallbackColor={null} /> : View;
+  return <Frame role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
     accessibilityLabel={props.label} class={`${frame()} ${edge()} ${surface()} ${props.class ?? ""}`} style={style()}
     onLayout={props.onLayout} testID={props.testID} captureKeys={props.captureKeys} onKeyDown={props.onKeyDown}>
     {navigation && props.column ? <NavigationColumn.Provider value={true}>{props.children}</NavigationColumn.Provider> : props.children}
-  </View>;
+  </Frame>;
 }
 
 // Adjacent navigation rows share one pitch. Let large fonts and summaries grow.
