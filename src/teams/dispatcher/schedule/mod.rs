@@ -29,12 +29,12 @@ pub(crate) struct PreparedMember {
     teams: Arc<dyn TeamStore>,
 }
 
-pub(crate) async fn member_envelope(
+pub(crate) async fn member_run(
     store: &dyn crate::session::SessionEventStore,
     owner: &str,
     task: &str,
     prior: &str,
-) -> Option<crate::session::events::RunEnvelopeSnapshot> {
+) -> Option<crate::session::reduction::RunReduction> {
     use crate::session::{events::SessionEvent, reduction::reduce_recovery_run};
 
     let session = crate::routing::session_key::SessionKey::task(
@@ -43,6 +43,9 @@ pub(crate) async fn member_envelope(
         task,
     );
     let mut history = store.load_recovery_events(&session).await.ok()?;
+    if history.history_gap {
+        return None;
+    }
     // The scheduler may already have closed the interrupted marker. Read the
     // original attempt only, including its last confirmed transport change.
     let start = history.events.iter().rposition(
@@ -63,11 +66,10 @@ pub(crate) async fn member_envelope(
         .unwrap_or(history.events.len());
     history.events.truncate(end);
     let run = reduce_recovery_run(&history).ok()?;
-    if !run.contradictions.is_empty() || !run.dangling.is_empty() || run.unverified_tool_error {
+    if !run.contradictions.is_empty() || run.open_run.as_ref()?.run_id != prior {
         return None;
     }
-    let facts = run.open_run.filter(|facts| facts.run_id == prior)?;
-    facts.envelope
+    Some(run)
 }
 
 async fn interrupted_member(
@@ -82,7 +84,11 @@ async fn interrupted_member(
         pinnable_providers, validate_persisted_model, SessionModelPref,
     };
     let store = crate::session::store::global_session_event_store()?;
-    let env = member_envelope(store.as_ref(), owner, task, prior).await?;
+    let run = member_run(store.as_ref(), owner, task, prior).await?;
+    if !run.dangling.is_empty() || run.unverified_tool_error {
+        return None;
+    }
+    let env = run.open_run?.envelope?;
     if !env.valid_settings() {
         return None;
     }

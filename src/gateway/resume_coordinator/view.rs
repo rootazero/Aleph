@@ -195,6 +195,19 @@ pub(crate) async fn visible_snapshot(meta: &SessionMetadata) -> Option<Snapshot>
     Some(result)
 }
 
+fn public_run(run: &crate::session::reduction::RunStartFacts) -> RecoveryRun {
+    let env = run.envelope.clone().unwrap_or_default();
+    RecoveryRun {
+        run_id: run.run_id.clone(),
+        model: env.model,
+        model_provider: env.model_provider,
+        session_mode: env.session_mode,
+        think_level: env.think_level,
+        exec_tier: env.exec_tier,
+        memory_mode: env.memory_mode,
+    }
+}
+
 async fn snapshot(
     coordinator: Option<&ResumeCoordinator>,
     meta: &SessionMetadata,
@@ -218,7 +231,7 @@ async fn snapshot(
     }
     let read = head.clone();
     let instance = db.subagents_instance.get().copied();
-    let facts = tokio::task::spawn_blocking(move || read.facts(instance))
+    let mut facts = tokio::task::spawn_blocking(move || read.facts(instance))
         .await
         .ok()??;
     let events = store.load_recovery_events(&id).await.ok();
@@ -237,18 +250,26 @@ async fn snapshot(
         .or(seed.as_ref());
     #[cfg(unix)]
     let workspace = active.and_then(|run| run.workspace_evidence.clone());
-    let run = active.map(|run| {
-        let env = run.envelope.clone().unwrap_or_default();
-        RecoveryRun {
-            run_id: run.run_id.clone(),
-            model: env.model,
-            model_provider: env.model_provider,
-            session_mode: env.session_mode,
-            think_level: env.think_level,
-            exec_tier: env.exec_tier,
-            memory_mode: env.memory_mode,
+    let run = active.map(public_run);
+    for attempt in facts.attempts {
+        let task = &mut facts.tasks[attempt.index];
+        if let Some(member) = crate::teams::dispatcher::schedule::member_run(
+            store.as_ref(),
+            &attempt.agent,
+            &task.task_id,
+            &attempt.run,
+        )
+        .await
+        {
+            if let Some(cut) = member.recovery_cut {
+                facts.revision = facts
+                    .revision
+                    .checked_add(u64::try_from(cut.head).ok()?)?
+                    .checked_add(cut.retirement_generation)?;
+            }
+            task.run = member.open_run.as_ref().map(public_run);
         }
-    });
+    }
     let agent_allowed = match coordinator {
         Some(c) => match c.agent_registry.get_allowed_users(&meta.agent_id).await {
             Some(allowed) if !caller_identity::caller_may_act_as_agent(allowed.as_deref()) => {

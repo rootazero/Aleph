@@ -102,6 +102,10 @@ pub struct RecoveryChild {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RecoveryRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_status: Option<String>,
     pub task_id: String,
     pub status: String,
     pub dependencies: Vec<String>,

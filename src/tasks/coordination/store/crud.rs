@@ -87,6 +87,22 @@ fn validate_dependencies(conn: &Connection, input: &NewCoordTask) -> Result<()> 
     Ok(())
 }
 
+// Team scope has no root column. The server-stamped origin must agree with
+// the active durable run and its actor. Metadata alone is never a binding.
+fn recovery_root(scope: &TaskScope, input: &NewCoordTask) -> Option<String> {
+    if let TaskScope::Team { .. } = scope {
+        let root = crate::gateway::goal_budget::origin_session_from_metadata(&input.metadata)?;
+        let bound = crate::session::continuity::export::bound_scope(&root)?;
+        let actor = crate::scope::current_scope()?;
+        if actor.owner_user_id != bound.scope.owner || actor.scope.render() != bound.scope.workspace
+        {
+            return None;
+        }
+        return Some(root);
+    }
+    scope.columns().0.map(str::to_owned)
+}
+
 pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
     scope: &TaskScope,
@@ -97,9 +113,8 @@ pub(super) async fn create_task(
     // authority for. Stamped before the lock — it reads task-locals only.
     crate::tasks::coordination::stamp_task_author(&mut input.metadata);
     // Generate the id before cycle-check so we can pass it as the new node.
-    if let Some(root) = scope
-        .columns()
-        .0
+    if let Some(root) = recovery_root(scope, &input)
+        .as_deref()
         .filter(|root| crate::session::continuity::export::bound_scope(root).is_some())
     {
         // Deterministic refusals must not leave evidence of a source that never
@@ -367,7 +382,7 @@ pub(super) fn insert_task(
             metadata_json,
             now,
             root, run, step,
-            root.and_then(crate::session::continuity::export::bound_scope)
+            recovery_root(scope,input).as_deref().and_then(crate::session::continuity::export::bound_scope)
                 .map(|scope|serde_json::to_string(&scope)).transpose().map_err(db_err)?,
         ],
     )

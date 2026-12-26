@@ -42,6 +42,7 @@ pub(crate) fn head(db: &Connection, id: &SessionId) -> Option<Head> {
 
 #[derive(Default)]
 pub(crate) struct Facts {
+    pub attempts: Vec<MemberAttempt>,
     pub revision: u64,
     pub tasks: Vec<RecoveryTask>,
     pub children: Vec<RecoveryChild>,
@@ -71,7 +72,17 @@ fn covered(_: &Path, _: &ScopeKey) -> Option<Vec<Position>> {
 
 type Read<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn tasks(path: &Path, scope: &str) -> Read<(u64, Vec<RecoveryTask>)> {
+pub(crate) struct MemberAttempt {
+    pub index: usize,
+    pub agent: String,
+    pub run: String,
+}
+
+fn tasks(
+    path: &Path,
+    scope: &str,
+    actor: &str,
+) -> Read<(u64, Vec<RecoveryTask>, Vec<MemberAttempt>)> {
     if !path.try_exists()? {
         return Ok(Default::default());
     }
@@ -86,20 +97,59 @@ fn tasks(path: &Path, scope: &str) -> Read<(u64, Vec<RecoveryTask>)> {
         |r| r.get(0),
     )?;
     let mut stmt = tx.prepare(
-        "SELECT t.id, t.status, p.id FROM coord_tasks t
+        "SELECT t.id, t.status, p.id, t.team_id,
+            COALESCE(r.id, CASE WHEN t.team_id IS NOT NULL AND t.owner IS NOT NULL
+              AND json_type(t.metadata, '$.direct_member_run_id')='text'
+              AND NOT EXISTS(SELECT 1 FROM coord_task_runs x WHERE x.task_id=t.id)
+              THEN json_extract(t.metadata, '$.direct_member_run_id') END),
+            COALESCE(r.agent_id,t.owner), r.status FROM coord_tasks t
+        LEFT JOIN coord_task_runs r ON r.rowid=(SELECT r2.rowid FROM coord_task_runs r2
+            WHERE r2.task_id=t.id AND r2.dispatch_phase='sent' ORDER BY r2.rowid DESC LIMIT 1)
         LEFT JOIN coord_task_dependencies d ON d.task_id=t.id
         LEFT JOIN coord_tasks p ON p.id=d.depends_on AND p.recovery_scope=t.recovery_scope
         WHERE t.recovery_scope=?1 ORDER BY t.id,p.id",
     )?;
     let mut rows = stmt.query([scope])?;
     let mut tasks: Vec<RecoveryTask> = vec![];
+    let mut attempts = Vec::new();
+    let mut teams = None;
     while let Some(row) = rows.next()? {
         let task_id = row.get::<_, String>(0)?;
         if tasks.last().is_none_or(|t| t.task_id != task_id) {
+            if let Some(team) = row.get::<_, Option<String>>(3)? {
+                if teams.is_none() {
+                    teams = Some(open_sqlite_readonly(&path.with_file_name("teams.db"))?);
+                }
+                let allowed = teams.as_ref().unwrap().query_row(
+                    "SELECT owner_user_id,scope_id FROM teams WHERE id=?1",
+                    [team],
+                    |r| {
+                        let owner = r.get::<_, Option<String>>(0)?;
+                        let workspace = r.get::<_, Option<String>>(1)?;
+                        Ok(crate::gateway::visibility::owner_and_scope_visible_to(
+                            owner.as_deref(),
+                            workspace.as_deref(),
+                            actor,
+                        ))
+                    },
+                );
+                if !allowed.unwrap_or(false) {
+                    continue;
+                }
+            }
+            if let Some(run) = row.get(4)? {
+                attempts.push(MemberAttempt {
+                    index: tasks.len(),
+                    agent: row.get(5)?,
+                    run,
+                });
+            }
             let status = row.get::<_, String>(1)?;
             crate::tasks::coordination::CoordTaskStatus::from_stored(&status)
                 .ok_or("invalid status")?;
             tasks.push(RecoveryTask {
+                run: None,
+                run_status: row.get(6)?,
                 task_id,
                 status,
                 dependencies: vec![],
@@ -109,7 +159,14 @@ fn tasks(path: &Path, scope: &str) -> Read<(u64, Vec<RecoveryTask>)> {
             tasks.last_mut().unwrap().dependencies.push(parent);
         }
     }
-    Ok((commit, tasks))
+    let visible = tasks
+        .iter()
+        .map(|task| task.task_id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    for task in &mut tasks {
+        task.dependencies.retain(|id| visible.contains(id));
+    }
+    Ok((commit, tasks, attempts))
 }
 
 fn files(
@@ -247,10 +304,13 @@ impl Head {
                     .ok()?;
             } else {
                 let result = if source == Source::Task {
-                    tasks(&data.join(dir), &key).map(|(commit, tasks)| {
-                        facts.tasks = tasks;
-                        commit
-                    })
+                    tasks(&data.join(dir), &key, &self.scope.owner).map(
+                        |(commit, tasks, attempts)| {
+                            facts.attempts = attempts;
+                            facts.tasks = tasks;
+                            commit
+                        },
+                    )
                 } else {
                     files(&data.join(dir), source, &key, &session, instance).map(
                         |(commit, children)| {

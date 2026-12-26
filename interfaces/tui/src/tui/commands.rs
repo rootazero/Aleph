@@ -1720,9 +1720,15 @@ fn recovery_notice(view: &aleph_protocol::sessions::RecoveryView) -> String {
         view.incarnation, view.revision
     )];
     if let Some(reason) = &view.reason {
-        lines.push(format!("Needs verification · {reason}"));
+        if reason == "seed_confirmation_required" {
+            lines.push(
+                "Confirm the original model and settings before resubmitting this input".into(),
+            );
+        } else {
+            lines.push(format!("Needs verification · {reason}"));
+        }
     }
-    if let Some(run) = &view.run {
+    fn append_run(lines: &mut Vec<String>, run: &aleph_protocol::sessions::RecoveryRun) {
         let model = binding(run.model_provider.as_deref(), run.model.as_deref(), false);
         lines.push(format!("{} · {model}", run.run_id));
         for (setting, value) in [
@@ -1735,6 +1741,9 @@ fn recovery_notice(view: &aleph_protocol::sessions::RecoveryView) -> String {
                 lines.push(format!("{setting} · {value}"));
             }
         }
+    }
+    if let Some(run) = &view.run {
+        append_run(&mut lines, run);
     }
     for child in &view.children {
         let model = binding(
@@ -1762,7 +1771,15 @@ fn recovery_notice(view: &aleph_protocol::sessions::RecoveryView) -> String {
         if !task.dependencies.is_empty() {
             line.push_str(&format!(" · Depends on {}", task.dependencies.join(", ")));
         }
+        if let Some(status) = &task.run_status {
+            line.push_str(&format!(" · {status}"));
+        }
         lines.push(line);
+        if let Some(run) = &task.run {
+            append_run(&mut lines, run);
+        } else {
+            lines.push("No verified run binding".into());
+        }
     }
     for lag in &view.lag {
         let mut line = format!(
@@ -4048,7 +4065,8 @@ mod tests {
                 "children":[{"request_id":"child","parent_run_id":"r1","phase":"waiting","model_provider":"other","model":"small"},
                     {"request_id":"pending","phase":"queued","binding_pending":true,"model":"requested"},
                     {"request_id":"unbound","phase":"interrupted"}],
-                "tasks":[{"task_id":"27","status":"blocked","dependencies":["26"]}]
+                "tasks":[{"task_id":"27","status":"blocked","dependencies":["26"],"run":{"run_id":"member-1","model_provider":"first","model":"one","exec_tier":"plan","memory_mode":"off"}},
+                    {"task_id":"26","status":"completed","dependencies":[],"run":{"run_id":"member-2","model_provider":"second","model":"two","think_level":"max"}}]
             }}});
             let mut reply = history.clone();
             let h = scripted_gateway(move |method, _| match method {
@@ -4068,6 +4086,10 @@ mod tests {
             };
             for needle in [
                 "actual / parent",
+                "first / one",
+                "second / two",
+                "tier · plan",
+                "memory · off",
                 "other / small",
                 "binding pending",
                 "binding unavailable",
