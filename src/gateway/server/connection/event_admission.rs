@@ -159,8 +159,11 @@ async fn admit_with_presentation(
                     _ => true,
                 }
         };
+        let delegation = topic == "pr.delegation.changed";
         let receipt = topic == "stream.session_receipt_changed";
-        if receipt != receipt_user.is_some() || (receipt && ctx.session_store.is_none()) {
+        if receipt != receipt_user.is_some()
+            || ((receipt || delegation) && ctx.session_store.is_none())
+        {
             return EventVerdict::Skip;
         }
         if deleted_team {
@@ -321,6 +324,7 @@ async fn admit_with_presentation(
             };
         if admits
             && (receipt
+                || delegation
                 || deleted_ownership.is_some()
                 || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
                 || topic == crate::gateway::event_emitter::workbench::TOPIC
@@ -344,7 +348,7 @@ async fn admit_with_presentation(
                 .is_some_and(|state| {
                     !state.first_message
                         && (!workspace || admits_workspace(state))
-                        && (!receipt || {
+                        && (!(receipt || delegation) || {
                             let verified = if desktop_ipc {
                                 Some(crate::gateway::security::store::OWNER_USER_ID)
                             } else {
@@ -356,8 +360,9 @@ async fn admit_with_presentation(
                                 verified,
                             )
                             .is_some_and(|principal| {
-                                receipt_user.as_ref().and_then(Value::as_str)
-                                    == Some(principal.as_str())
+                                delegation
+                                    || receipt_user.as_ref().and_then(Value::as_str)
+                                        == Some(principal.as_str())
                             })
                         })
                         && state.caller_user == event_caller_user
@@ -378,6 +383,20 @@ async fn admit_with_presentation(
                     || crate::gateway::capability_ui::display_mount_admits(event_data, conn_id));
         }
 
+        if delegation {
+            // The routing identity stays on the bus, never on the wire.
+            return if admits {
+                EventVerdict::Send(
+                    serde_json::to_string(&aleph_protocol::JsonRpcRequest::notification(
+                        aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+                        Some(serde_json::json!({"topic":topic,"data":{}})),
+                    ))
+                    .expect("static delegation refresh"),
+                )
+            } else {
+                EventVerdict::Skip
+            };
+        }
         // 5th term, and the only one that is not pass/fail:
         // one frame (`stream.running_set_changed`) carries a
         // set spanning every user, so it is admitted whole and
@@ -873,6 +892,77 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn pr_delegation_changed_only_refreshes_the_verified_owner() {
+        let mut f = fixture(false);
+        let frame = json!({"topic":"pr.delegation.changed","data":{"owner_user_id":"alice"}});
+        let EventVerdict::Send(wire) = admit(&f, "alice", &frame).await else {
+            panic!("owner missed refresh")
+        };
+        assert!(v1_event_admitted(&wire, true));
+        assert_eq!(
+            serde_json::from_str::<Value>(&wire).unwrap()["params"],
+            json!({"topic":"pr.delegation.changed","data":{}})
+        );
+        f.ctx
+            .connections
+            .write()
+            .await
+            .get_mut("bob")
+            .unwrap()
+            .caller_role = "operator".into();
+        assert_eq!(admit(&f, "bob", &frame).await, EventVerdict::Skip);
+        assert_eq!(
+            admit(
+                &f,
+                "alice",
+                &json!({"topic":"pr.delegation.changed","data":{}})
+            )
+            .await,
+            EventVerdict::Skip
+        );
+        f.ctx
+            .connections
+            .write()
+            .await
+            .get_mut("alice")
+            .unwrap()
+            .verified_user = None;
+        assert_eq!(admit(&f, "alice", &frame).await, EventVerdict::Skip);
+        f.ctx.session_store = None;
+        assert_eq!(admit(&f, "bob", &frame).await, EventVerdict::Skip);
+    }
+
+    #[tokio::test]
+    async fn pr_delegation_changed_desktop_ipc_uses_local_owner_only() {
+        use super::{Feature, V1Event, V1EventFeed};
+        use crate::gateway::security::store::OWNER_USER_ID;
+        let f = fixture(true);
+        let mut local = member(OWNER_USER_ID);
+        local.verified_user = None;
+        f.ctx
+            .connections
+            .write()
+            .await
+            .insert("desktop".into(), local);
+        let mut feed =
+            V1EventFeed::subscribe(&f.ctx, "desktop".into(), None, 4096, &[Feature::LiveEvents]);
+        feed.desktop_ipc = true;
+        let frame = |owner: &str| {
+            Ok(json!({"topic":"pr.delegation.changed","data":{"owner_user_id":owner}}).to_string())
+        };
+        assert!(feed.admit(&f.ctx, frame("bob")).await.is_none());
+        let Some(V1Event::Send(wire)) = feed.admit(&f.ctx, frame(OWNER_USER_ID)).await else {
+            panic!("desktop missed refresh")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&wire).unwrap()["params"],
+            json!({"topic":"pr.delegation.changed","data":{}})
+        );
+        feed.desktop_ipc = false;
+        assert!(feed.admit(&f.ctx, frame(OWNER_USER_ID)).await.is_none());
     }
 
     #[tokio::test]

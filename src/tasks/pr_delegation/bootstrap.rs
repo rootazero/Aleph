@@ -111,6 +111,7 @@ impl Bootstrap {
             rollback,
         } = self.prepared.lock().await.take().ok_or(Error::Conflict)?;
         let handoff = self.runs.handoff().ok_or(Error::Unavailable)?;
+        owner.store.bind_change_events(self.runs.event_bus())?;
         let owner = Arc::new(owner);
         // When replay is blocked, mount only owner controls, with no trusted agent stamps.
         let replay = owner.replay_retirements();

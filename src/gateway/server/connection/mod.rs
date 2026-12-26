@@ -1007,6 +1007,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "heartbeat.task.changed",
     "projects.changed",
     "loop.wakeup.changed",
+    "pr.delegation.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     aleph_protocol::pty::PTY_SCREEN_TOPIC,

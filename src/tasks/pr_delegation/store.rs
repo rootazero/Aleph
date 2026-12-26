@@ -1,5 +1,6 @@
 use super::domain::{Binding, DelegationError, Grant, Result};
 use super::transition::{Attempt, Change, Due, Outcome, Row};
+use crate::gateway::event_bus::{GatewayEventBus, TopicEvent};
 use crate::sync_primitives::Mutex;
 use crate::tasks::cron::config::CronConfig;
 use crate::utils::sqlite_open::open_sqlite_safe;
@@ -8,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::{Arc, OnceLock, Weak};
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS pr_delegation_clock (
@@ -77,11 +79,12 @@ impl From<serde_json::Error> for DelegationError {
 
 #[derive(Clone)]
 pub struct Store {
-    connection: std::sync::Arc<Mutex<Connection>>,
+    connection: Arc<Mutex<Connection>>,
     retention_days: u32,
-    pub(super) wake: std::sync::Arc<tokio::sync::Notify>,
+    changes: Arc<OnceLock<Weak<GatewayEventBus>>>,
+    pub(super) wake: Arc<tokio::sync::Notify>,
     #[cfg(test)]
-    pub(super) write_busy: std::sync::Arc<tokio::sync::Notify>,
+    pub(super) write_busy: Arc<tokio::sync::Notify>,
 }
 
 impl Store {
@@ -110,16 +113,23 @@ impl Store {
         tx.execute_batch(SCHEMA)?;
         tx.commit()?;
         Ok(Self {
-            connection: std::sync::Arc::new(Mutex::new(connection)),
+            connection: Arc::new(Mutex::new(connection)),
             retention_days: CronConfig::default().history_retention_days,
+            changes: Default::default(),
             wake: Default::default(),
             #[cfg(test)]
             write_busy: Default::default(),
         })
     }
 
+    pub(super) fn bind_change_events(&self, bus: &Arc<GatewayEventBus>) -> Result<()> {
+        self.changes
+            .set(Arc::downgrade(bus))
+            .map_err(|_| DelegationError::Conflict)
+    }
+
     pub(super) fn shares_connection(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.connection, &other.connection)
+        Arc::ptr_eq(&self.connection, &other.connection)
     }
 
     pub(super) fn connect(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -279,7 +289,12 @@ impl Store {
             stop.check()?;
         }
         let now = clock();
-        let notify = matches!(change, Change::Confirm { .. } | Change::Control { .. });
+        let control = matches!(change, Change::Confirm { .. } | Change::Control { .. });
+        // Replayed operations also return a projection. Only a fresh mutation inside
+        // `once` may publish it. Dispatch bookkeeping does not change the visible phase.
+        let mut visible =
+            !control && !matches!(change, Change::Dispatched(_) | Change::PipeDispatch(..));
+        let mut recipients = Vec::new();
         if matches!(
             change,
             Change::ClaimRead(_)
@@ -294,8 +309,13 @@ impl Store {
         let outcome = match change {
             Change::Cleanup => {
                 if let Some(cutoff) = now.checked_sub(i64::from(self.retention_days) * 86_400_000) {
-                    tx.execute("DELETE FROM pr_delegations WHERE terminal_at <= ? AND NOT EXISTS (
-                        SELECT 1 FROM pr_delegation_attempts WHERE delegation=pr_delegations.id AND pending=1)", [cutoff])?;
+                    let mut deleted = tx.prepare("DELETE FROM pr_delegations WHERE terminal_at <= ? AND NOT EXISTS (
+                        SELECT 1 FROM pr_delegation_attempts WHERE delegation=pr_delegations.id AND pending=1) RETURNING principal")?;
+                    for user in deleted.query_map([cutoff], |row| row.get::<_, String>(0))? {
+                        recipients.push(user?);
+                    }
+                    recipients.sort_unstable();
+                    recipients.dedup();
                 }
                 Outcome::Noop
             }
@@ -304,6 +324,7 @@ impl Store {
                 let digest = digest(&("confirm", grant.draft(), &binding))?;
                 once(&tx, &principal, &op, &digest, || {
                     let row = Row::create(grant, binding, now)?;
+                    visible = true;
                     tx.execute("INSERT INTO pr_delegations(id, principal, draft, binding, confirmed_at,
                         control_version, observation_seq, progress, due_at) VALUES(?,?,?,?,?,?,?,?,?)",
                         params![row.id.0, principal, serde_json::to_string(row.grant.draft())?,
@@ -324,13 +345,14 @@ impl Store {
                     let mut row = load(&tx, &id)?.ok_or(DelegationError::NotFound)?;
                     let previous = row.due();
                     row.control(&principal, version, command, now)?;
+                    visible = row.control_version != version;
                     row.finish(now, false)?;
                     save(&tx, &row, &previous)?;
                     Ok(row)
                 })?
             }
-            Change::ClaimRead(due) => claim(&tx, due, AttemptKind::Read, now)?,
-            Change::ClaimSend(due) => claim(&tx, due, AttemptKind::Send, now)?,
+            Change::ClaimRead(due) => claim(&tx, due, AttemptKind::Read, now, &mut recipients)?,
+            Change::ClaimSend(due) => claim(&tx, due, AttemptKind::Send, now, &mut recipients)?,
             Change::Suspend(due, reason) => update(&tx, &due.id, now, |row| {
                 if row.due() != due {
                     return Ok(false);
@@ -375,8 +397,21 @@ impl Store {
             stop.check()?;
         }
         tx.commit()?;
-        if notify {
+        if control && visible {
             self.wake.notify_one();
+        }
+        if let Some(bus) = self.changes.get().and_then(Weak::upgrade) {
+            if visible {
+                if let Outcome::Projection(row) = &outcome {
+                    recipients.push(row.binding.record().principal.clone());
+                }
+            }
+            for user in recipients {
+                let _ = bus.publish_json(&TopicEvent::new(
+                    "pr.delegation.changed",
+                    serde_json::json!({"owner_user_id":user}),
+                ));
+            }
         }
         Ok(outcome)
     }
@@ -516,7 +551,13 @@ fn save(conn: &Connection, row: &Row, previous: &Due) -> Result<()> {
     Ok(())
 }
 
-fn claim(conn: &Connection, due: Due, kind: AttemptKind, now: i64) -> Result<Outcome> {
+fn claim(
+    conn: &Connection,
+    due: Due,
+    kind: AttemptKind,
+    now: i64,
+    recipients: &mut Vec<String>,
+) -> Result<Outcome> {
     let Some(mut row) = load(conn, &due.id)?.filter(|row| row.due() == due) else {
         return Ok(Outcome::Noop);
     };
@@ -546,6 +587,7 @@ fn claim(conn: &Connection, due: Due, kind: AttemptKind, now: i64) -> Result<Out
             serde_json::to_string(&attempt)?
         ],
     )?;
+    recipients.push(row.binding.record().principal.clone());
     Ok(Outcome::Attempt(attempt))
 }
 

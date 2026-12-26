@@ -881,7 +881,16 @@ async fn malformed_rows_cannot_block_recovery_pagination_delivery_or_control() {
         corrupt.push(row.id);
     }
     let rt = rig.start().await;
-    let Reply::List { views, .. } = rig.manage(&rt, Operation::List { version: V1 }).await else {
+    let Reply::List { views, .. } = rig
+        .manage(
+            &rt,
+            Operation::List {
+                version: V1,
+                include_presets: false,
+            },
+        )
+        .await
+    else {
         panic!()
     };
     assert_eq!(views.len(), 1);
@@ -968,9 +977,19 @@ async fn permanent_storage_error_stops_scheduling_but_keeps_view_and_revoke() {
             .unwrap(),
         Err(Error::Storage(_))
     ));
-    let Reply::List { views, .. } = rig.manage(&rt, Operation::List { version: V1 }).await else {
+    let Reply::List { views, presets, .. } = rig
+        .manage(
+            &rt,
+            Operation::List {
+                version: V1,
+                include_presets: true,
+            },
+        )
+        .await
+    else {
         panic!()
     };
+    assert_eq!(presets, Some(vec![]));
     assert_eq!(views.len(), 1);
     assert!(rt.tick(1).await.is_err());
     assert!(Exclusive::acquire(&rig.f.store).is_err());
@@ -1186,7 +1205,16 @@ async fn permanent_receipt_commit_failure_is_visible_and_does_not_replay() {
     .await
     .unwrap();
     assert!(matches!(result, Err(Error::Storage(_))), "{result:?}");
-    let Reply::List { views, .. } = rig.manage(&rt, Operation::List { version: V1 }).await else {
+    let Reply::List { views, .. } = rig
+        .manage(
+            &rt,
+            Operation::List {
+                version: V1,
+                include_presets: false,
+            },
+        )
+        .await
+    else {
         panic!()
     };
     assert_eq!(views.len(), 1);

@@ -1,5 +1,5 @@
 use super::{
-    domain::{Binding, BindingRecord, DelegationError, Grant, Result},
+    domain::{valid_identifier, Binding, BindingRecord, DelegationError, Grant, Result},
     registration::{input_schema, Registration, TOOL},
     store::{load, Store},
     transition::{Attempt, Change, Due, Outcome, Row},
@@ -17,7 +17,7 @@ use crate::{
     sync_primitives::Arc,
 };
 use aleph_mcp_provider_ipc::CatalogSnapshot;
-use aleph_protocol::pr_delegation::AttemptKind;
+use aleph_protocol::pr_delegation::{AttemptKind, Preset};
 use rusqlite::Connection;
 
 #[derive(Clone, Copy)]
@@ -221,6 +221,27 @@ impl Authority {
                 _ => return Err(DelegationError::Unavailable),
             }
         }
+    }
+
+    pub(super) fn presets(&self, user: &str) -> Result<Vec<Preset>> {
+        owner(user)?;
+        let m = &self.registration().manifest;
+        if m.recipient != user
+            || !valid_identifier(&m.definition.id)
+            || !valid_identifier(&m.account)
+        {
+            return Err(DelegationError::ScopeMismatch);
+        }
+        self.source.with_catalog(|_, _, _| Ok(()))?;
+        Ok(m.locations
+            .iter()
+            .filter(|location| valid_identifier(location))
+            .map(|destination| Preset {
+                source: m.definition.id.clone(),
+                account: m.account.clone(),
+                destination: destination.clone(),
+            })
+            .collect())
     }
 
     pub(super) fn registration(&self) -> &Registration {

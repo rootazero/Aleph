@@ -827,3 +827,75 @@ async fn cron_and_loop_survive() {
     let loops = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
     assert_eq!(loops.read("S").unwrap(), Some(original));
 }
+
+#[test]
+fn pr_delegation_changed_tracks_only_committed_visible_transitions() {
+    use crate::gateway::event_bus::{GatewayEventBus, TopicEvent};
+    let (_dir, store) = database();
+    let bus = std::sync::Arc::new(GatewayEventBus::new());
+    let mut frames = bus.subscribe();
+    store.bind_change_events(&bus).unwrap();
+    let mut refresh = || {
+        let event: TopicEvent = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        assert_eq!(event.topic, "pr.delegation.changed");
+        assert_eq!(event.data, json!({"owner_user_id":"alice"}));
+        assert!(frames.is_empty());
+    };
+    let row = create(&store, 3);
+    refresh();
+    create(&store, 3);
+    assert!(store.apply(confirm("create", "alice", "A", 2), 0).is_err());
+    let paused = project(
+        &store,
+        control(&row, "p", Command::Pause(Reason::Paused)),
+        0,
+    );
+    refresh();
+    project(
+        &store,
+        control(&row, "p", Command::Pause(Reason::Paused)),
+        0,
+    );
+    let active = project(
+        &store,
+        control(&paused, "r", Command::Resume(binding("alice", 2))),
+        0,
+    );
+    refresh();
+    let read = claim(&store, Change::ClaimRead(active.due()), 0);
+    refresh();
+    noop(&store, Change::ClaimRead(active.due()), 0);
+    project(&store, Change::Dispatched(read.clone()), 0);
+    let hit = project(&store, settle(&read, observed(&active, "unit-test")), 1);
+    refresh();
+    let send = dispatch(&store, Change::ClaimSend(hit.due()), 2);
+    refresh();
+    let sending = store.get(&row.id).unwrap();
+    let recovered = project(&store, Change::Recover(sending.due()), 3);
+    assert_eq!(recovered.delivery(), Delivery::Unknown);
+    refresh();
+    noop(&store, Change::Recover(sending.due()), 3);
+    project(
+        &store,
+        settle(&send, Settlement::Send(SendResult::Delivered)),
+        3,
+    );
+    refresh();
+    noop(
+        &store,
+        settle(&send, Settlement::Send(SendResult::Delivered)),
+        3,
+    );
+    let another = project(&store, confirm("next", "alice", "A", 1), 4);
+    refresh();
+    project(&store, control(&another, "stop", Command::Revoke), 4);
+    refresh();
+    store.connect().unwrap().execute_batch("CREATE TRIGGER fail_commit BEFORE INSERT ON pr_delegation_operations BEGIN SELECT RAISE(ABORT, 'rollback'); END;").unwrap();
+    assert!(store.apply(confirm("bad", "alice", "A", 1), 5).is_err());
+    assert!(frames.is_empty());
+    noop(&store, Change::Cleanup, MONTH * 12);
+    let event: TopicEvent = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+    assert_eq!(event.data, json!({"owner_user_id":"alice"}));
+    assert!(frames.is_empty());
+    assert!(store.list("alice").unwrap().is_empty());
+}

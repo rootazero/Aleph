@@ -614,7 +614,8 @@ async fn independent_sources_share_only_the_service_store_and_expiry_is_rechecke
     .unwrap();
     let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
     assert!(host.wait_until_ready().await);
-    control::mount(&host, Arc::new(control)).unwrap();
+    let control = Arc::new(control);
+    control::mount(&host, control.clone()).unwrap();
     let (tx, rx) = watch::channel(());
     let call = |request: Value| {
         control::invoke_on(
@@ -623,6 +624,12 @@ async fn independent_sources_share_only_the_service_store_and_expiry_is_rechecke
         )
     };
     owner(MANAGEMENT_CONNECTION.scope(rx,async {
+        let list = json!({"version":1,"action":"list","include_presets":true});
+        let presets = |reply| serde_json::to_value(reply).unwrap()["presets"].clone();
+        assert_eq!(presets(call(list.clone()).await.unwrap()),json!([
+            {"source":"checks","account":"A","destination":"inbox"},
+            {"source":"other","account":"B","destination":"inbox"}
+        ]));
         for (source,account) in [("checks","A"),("other","B")] {
             let mut draft=f.grant.draft().clone();
             draft.source=source.into();
@@ -638,6 +645,10 @@ async fn independent_sources_share_only_the_service_store_and_expiry_is_rechecke
                 assert_eq!(reply["result"],"detail");
             }
         }
+        publish(&first_live,2,"replaced");
+        assert_eq!(presets(call(list.clone()).await.unwrap()),json!([{"source":"other","account":"B","destination":"inbox"}]));
+        control.restrict();
+        assert_eq!(presets(call(list).await.unwrap()),json!([]));
     })).await;
     drop(tx);
     assert_eq!(f.store.list("alice").unwrap().len(), 1);
@@ -646,4 +657,63 @@ async fn independent_sources_share_only_the_service_store_and_expiry_is_rechecke
         (0, 0)
     );
     host.close_and_await().await;
+}
+
+#[tokio::test]
+async fn pr_delegation_list_presets_are_opt_in_and_owner_only() {
+    let r = Rig::new().await;
+    let list = json!({"version":1,"action":"list","include_presets":true});
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../../shared/protocol/tests/fixtures/pr_delegation.json"
+    ))
+    .unwrap();
+    let replies: Vec<aleph_protocol::pr_delegation::Reply> =
+        serde_json::from_value(samples.clone()).unwrap();
+    assert_eq!(serde_json::to_value(replies).unwrap(), samples);
+    let legacy = json!({"version":1,"action":"list"});
+    let legacy_op: aleph_protocol::pr_delegation::Operation =
+        serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(legacy_op).unwrap(), legacy);
+    assert_eq!(r.call(legacy).await, samples[0]);
+    assert!(samples[0].get("presets").is_none());
+    assert_eq!(r.call(list.clone()).await, samples[1]);
+    assert_eq!(
+        samples[1]["presets"],
+        json!([{"source":"checks","account":"A","destination":"inbox"}])
+    );
+    assert_eq!(
+        r.as_user("bob", "panel", list.clone()).await["presets"],
+        json!([])
+    );
+    assert!(serde_json::from_value::<ToolOperation>(list).is_err());
+    assert_eq!(r.live.outgoing.len(), 0);
+    assert!(r.fixture.store.list("alice").unwrap().is_empty());
+    r.host.close_and_await().await;
+}
+
+#[tokio::test]
+async fn pr_delegation_list_keeps_stop_controls_after_preset_loss() {
+    let r = Rig::new().await;
+    let id = r.create().await;
+    let list = json!({"version":1,"action":"list","include_presets":true});
+    super::identity_tests::publish(&r.live, 2, "replaced");
+    assert_eq!(r.call(list.clone()).await["presets"], json!([]));
+    super::identity_tests::publish(&r.live, 3, "pr_checks");
+    assert_eq!(
+        r.call(list.clone()).await["presets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    std::fs::write(&r.fixture.manifest.receiver, b"replaced").unwrap();
+    let degraded = r.call(list).await;
+    assert_eq!(degraded["presets"], json!([]));
+    let view = &degraded["views"][0];
+    assert_eq!(view["delegation_id"], id);
+    assert!(view["details"].is_null());
+    assert_eq!(view["available_actions"], json!(["pause", "revoke"]));
+    assert_eq!(r.call(json!({"version":1,"action":"revoke","delegation_id":id,"control_version":1,"operation_id":"stop"})).await["view"]["phase"],"revoked");
+    assert_eq!(r.live.outgoing.len(), 0);
+    r.host.close_and_await().await;
 }

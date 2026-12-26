@@ -50,6 +50,14 @@ pub struct Draft {
     pub destination: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub source: String,
+    pub account: String,
+    pub destination: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
@@ -65,6 +73,8 @@ pub enum Operation {
     },
     List {
         version: Version,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_presets: bool,
     },
     Get {
         version: Version,
@@ -121,6 +131,9 @@ pub enum Reply {
         version: Version,
         as_of: i64,
         views: Vec<View>,
+        // V1 peers reject unknown fields, so only opted-in clients get this projection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        presets: Option<Vec<Preset>>,
     },
     Detail {
         version: Version,

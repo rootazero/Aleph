@@ -29,7 +29,7 @@ use crate::{
 };
 use aleph_protocol::pr_delegation::{
     AgentBinding, Attempt, Control as Button, DelegationId, Details, Draft, Operation, OperationId,
-    Phase, Reason, Reply, Terms, Version::V1, View,
+    Phase, Preset, Reason, Reply, Terms, Version::V1, View,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -165,6 +165,28 @@ impl Control {
             )
     }
 
+    fn creation_enabled(&self) -> bool {
+        self.restricted.get().is_none()
+            && self
+                .owner
+                .as_ref()
+                .is_none_or(|weak| weak.upgrade().is_some_and(|owner| owner.enabled()))
+    }
+
+    fn presets(&self, user: &str) -> Vec<Preset> {
+        let mut presets = Vec::new();
+        if self.creation_enabled() {
+            for source in self.sources.values() {
+                // A retired or offline source must not hide other choices or owner controls.
+                if let Ok(choices) = source.presets(user) {
+                    presets.extend(choices);
+                }
+            }
+            presets.sort_unstable();
+        }
+        presets
+    }
+
     pub(super) fn source(&self, grant: &Grant) -> Result<&Authority> {
         self.sources
             .get(&grant.draft().source)
@@ -188,7 +210,9 @@ impl Control {
         use Operation::*;
         let user = &caller.user;
         let id = match &op {
-            List { .. } => {
+            List {
+                include_presets, ..
+            } => {
                 let as_of = (self.clock)();
                 let mut views = Vec::new();
                 for row in self.store.list(user)? {
@@ -198,6 +222,7 @@ impl Control {
                     version: V1,
                     as_of,
                     views,
+                    presets: include_presets.then(|| self.presets(user)),
                 });
             }
             Get { delegation_id, .. } => {
@@ -415,11 +440,7 @@ impl Control {
         let Ok(source) = self.source(&row.grant) else {
             return Ok(view);
         };
-        if self.restricted.get().is_none()
-            && self
-                .owner
-                .as_ref()
-                .is_none_or(|weak| weak.upgrade().is_some_and(|owner| owner.enabled()))
+        if self.creation_enabled()
             && row.can_resume(now).is_ok()
             && source.authorize(&row, Action::Resume(user)).await.is_ok()
         {
