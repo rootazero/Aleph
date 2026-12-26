@@ -45,6 +45,11 @@ impl Source {
 
 pub(super) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     // The enclosing event migration owns the savepoint, including the initial cut.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_continuity_errors (
+        incarnation TEXT NOT NULL, source TEXT NOT NULL, visibility INTEGER NOT NULL,
+        error_code TEXT NOT NULL, PRIMARY KEY(incarnation,source))",
+    )?;
     let installed: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_continuity_instance')",
         [], |row| row.get(0),

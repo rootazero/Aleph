@@ -15,6 +15,7 @@ pub(crate) struct Head {
     pub(super) root: Option<PathBuf>,
     cursor: u64,
     source_mask: Option<u8>,
+    errors: Vec<(Source, String)>,
 }
 
 pub(crate) fn head(db: &Connection, id: &SessionId) -> Option<Head> {
@@ -31,7 +32,23 @@ pub(crate) fn head(db: &Connection, id: &SessionId) -> Option<Head> {
     let root = super::revocation::root_for(db).ok();
     #[cfg(not(unix))]
     let root = db.path().map(|p| Path::new(p).with_file_name("recovery"));
+    let mut errors = Vec::new();
+    let mut query = db.prepare("SELECT source,error_code FROM session_continuity_errors WHERE incarnation=?1 AND visibility=?2 ORDER BY source").ok()?;
+    let mut rows = query
+        .query(params![scope.incarnation.to_string(), at.visibility])
+        .ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let source = serde_json::from_str(&row.get::<_, String>(0).ok()?).ok()?;
+        let code = row.get::<_, String>(1).ok()?;
+        if matches!(
+            code.as_str(),
+            "replica_limit_exceeded" | "replica_publication_failed"
+        ) {
+            errors.push((source, code));
+        }
+    }
     (found == cursor && &scope.session == id).then_some(Head {
+        errors,
         scope,
         at,
         root,
@@ -280,7 +297,12 @@ impl Head {
                 covered,
                 pending: 0,
                 oldest_at_ms: None,
-                error_code: manifest.is_none().then(|| "replica_unavailable".into()),
+                error_code: self
+                    .errors
+                    .iter()
+                    .find(|(kind, _)| *kind == source)
+                    .map(|(_, code)| code.clone())
+                    .or_else(|| manifest.is_none().then(|| "replica_unavailable".into())),
             };
             if source == Source::Session {
                 // Session commit IDs are shared across all conversations.

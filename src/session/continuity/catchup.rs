@@ -278,50 +278,97 @@ async fn publish_scope(
     scope: &ScopeKey,
     db: &Connection,
 ) -> Result<bool> {
-    let local = Local::open(root, false)?;
-    let protection = Protection::Encrypted(&local.key);
-    let mut state = Generation::reader(root, scope, protection)?.manifest(scope)?;
-    let before = state.clone();
-    follow(
-        store,
-        Source::Session,
-        root,
-        scope,
-        db,
-        protection,
-        &mut state,
-    )
-    .await?;
-    let data = root.parent().ok_or_else(invalid)?;
-    for (kind, dir) in [
-        (Source::Queue, "busy_queue"),
-        (Source::Child, "background_subagents"),
-        (Source::Process, "background_processes"),
-    ] {
-        let source = FileRecoverySource::new(data.join(dir), kind)?;
-        follow(&source, kind, root, scope, db, protection, &mut state).await?;
+    let (head, closed) = revocation::head(db, scope)?;
+    if closed {
+        return Err(invalid());
     }
-    let path = data.join("coord.db");
-    if path.try_exists().map_err(storage)? {
-        let conn = open_sqlite_readonly(&path).map_err(storage)?;
-        if conn
-            .table_exists(None, "coord_recovery_batches")
+    let incarnation = scope.incarnation.to_string();
+    let mut errors = std::collections::HashSet::new();
+    {
+        let mut query = db
+            .prepare("SELECT source FROM session_continuity_errors WHERE incarnation=?1")
+            .map_err(storage)?;
+        for source in query
+            .query_map([&incarnation], |r| r.get::<_, String>(0))
             .map_err(storage)?
         {
-            let tasks = crate::tasks::coordination::store::SqliteCoordTaskStore::new(conn);
-            follow(
-                &tasks,
-                Source::Task,
-                root,
-                scope,
-                db,
-                protection,
-                &mut state,
-            )
-            .await?;
+            errors.insert(source.map_err(storage)?);
         }
     }
-    Ok(before != state)
+    let mut current = Source::Session;
+    let mut completed = Vec::new();
+    let result = async {
+        let local = Local::open(root, false)?;
+        let protection = Protection::Encrypted(&local.key);
+        let mut state = Generation::reader(root, scope, protection)?.manifest(scope)?;
+        let before = state.clone();
+        follow(
+            store,
+            Source::Session,
+            root,
+            scope,
+            db,
+            protection,
+            &mut state,
+        )
+        .await?;
+        completed.push(current);
+        let data = root.parent().ok_or_else(invalid)?;
+        for (kind, dir) in [
+            (Source::Queue, "busy_queue"),
+            (Source::Child, "background_subagents"),
+            (Source::Process, "background_processes"),
+        ] {
+            current = kind;
+            let source = FileRecoverySource::new(data.join(dir), kind)?;
+            follow(&source, kind, root, scope, db, protection, &mut state).await?;
+            completed.push(kind);
+        }
+        current = Source::Task;
+        let path = data.join("coord.db");
+        if path.try_exists().map_err(storage)? {
+            let conn = open_sqlite_readonly(&path).map_err(storage)?;
+            if conn
+                .table_exists(None, "coord_recovery_batches")
+                .map_err(storage)?
+            {
+                let tasks = crate::tasks::coordination::store::SqliteCoordTaskStore::new(conn);
+                follow(
+                    &tasks,
+                    Source::Task,
+                    root,
+                    scope,
+                    db,
+                    protection,
+                    &mut state,
+                )
+                .await?;
+            }
+        }
+        completed.push(current);
+        Ok(before != state)
+    }
+    .await;
+    // Keep the last good manifest readable. An error belongs only to the
+    // source that failed, and only a successful retry of that source clears it.
+    for kind in completed {
+        let source = serde_json::to_string(&kind)?;
+        if errors.contains(&source) {
+            db.execute("DELETE FROM session_continuity_errors WHERE incarnation=?1 AND source=?2 AND visibility<=?3",rusqlite::params![incarnation,source,head.visibility]).map_err(storage)?;
+        }
+    }
+    if let Err(error) = &result {
+        let code = if replica::is_limit(error) {
+            replica::LIMIT_EXCEEDED
+        } else {
+            "replica_publication_failed"
+        };
+        db.execute("INSERT INTO session_continuity_errors VALUES (?1,?2,?3,?4)
+           ON CONFLICT(incarnation,source) DO UPDATE SET error_code=excluded.error_code,visibility=excluded.visibility
+           WHERE excluded.visibility>visibility OR (excluded.visibility=visibility AND excluded.error_code<>error_code)",
+           rusqlite::params![incarnation,serde_json::to_string(&current)?,head.visibility,code]).map_err(storage)?;
+    }
+    result
 }
 
 // Bound memory even when the most recently used file session has an old cursor.
