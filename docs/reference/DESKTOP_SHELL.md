@@ -84,6 +84,8 @@ NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust`
 
 原生 `tsx-panel` 需要先运行 `just panel-tsx-bundle`，再运行 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。[宿主](../../desktop/nsh-shell/src/panel_surface.rs)通过 `include_str!` 嵌入 `interfaces/panel/out-bundle` 下的 `bundle.js` 和 `capabilities.json`。验收时记录这两个文件及实际启动的宿主和网关哈希。[桌面截图](../../qa/nsh_s3_chat/desktop_light.py)只覆盖稳定布局。Linux 的[移动按钮测试](../../qa/nsh_s3_chat/sidebar_reverse_linux.py)在独立 Xvfb 和 D-Bus 会话使用 XTest，分别记录中途折返、到达收起端附近才返回、未返回和未捕获触发区间。仅凭 AT-SPI 位置无法确定事件接收者。
 
+默认的云线和仙女座在桌面宿主确认明暗外观后露出窗口底色。等待回执或外观不一致时用当前主题的不透明背景。macOS 默认磨砂档的左栏使用系统侧栏，随窗口激活状态变化。正文没有附加渐变或毛玻璃。通透档或自定义主题沿用玻璃侧栏，标准档不启用玻璃。自定义主题继续绘制海拔渐变。详见[窗口背景判断](../../interfaces/panel/shell/windowBackground.ts)。
+
 [桌面材质判断](../../interfaces/panel/ui/Glass.tsx)分两层。`desktopGlass()` 检查桌面平台、设备能力、宿主限制与用户偏好。设置里先选「标准」或「液态玻璃」，后者再选「磨砂」或「通透」。标准对应 `solid`，玻璃两档分别对应 `frosted` 和 `clear`。旧偏好直接读取。页面内暂存最近的玻璃档，重开页面时以保存值为准。聊天输入区、标题工具与悬浮提问还须满足 `chatGlass()` 的浮动聊天条件。macOS 两档都对文字控件使用苹果常规玻璃。macOS 26 起 NSH 优先使用 `NSGlassEffectView`，27 起可加入原生按压反馈。开启减少动态效果时组件只请求静态材质。旧版系统走 NSH 模糊回退。标准关闭组件玻璃与背景模糊。
 
 Windows、Linux 的 `tsx-panel` 启用 NSH 的 `shader` 功能。组件通过 `sample_backdrop` 读取下层画面，设备拒绝管线时整套组件回退。GTK 滚动按整点偏移更新背景。空闲语音球在 Linux 玻璃模式下静止，忙碌时保留反馈。Debian 13 上 GTK 4.18 配合软件 Vulkan 下载纹理会卡住。[Linux 可执行入口](../../desktop/nsh-shell/src/main.rs)在未显式指定 GDK_DISABLE 和 GSK_RENDERER 时仅为进程设置 `GDK_DISABLE=vulkan`。[GTK 适配层](../../desktop/nsh-shell/src/panel_surface/linux.rs)对未确认禁用 Vulkan 的启动方式（包括直接使用 NSH 打包运行器）停用背景采样。设置仍保留用户选择并提示当前回退。详见[三期设备记录](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-3.md)。
