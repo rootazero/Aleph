@@ -144,6 +144,104 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn startup_catalog_waits_for_the_initial_refresh_and_checks_its_result() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+
+    for (revision, name, expected) in [
+        (2, "pr_checks", Ok(())),
+        (3, "other", Err(DelegationError::ScopeMismatch)),
+    ] {
+        let refresh = live.hold_dispatch().await;
+        let mut startup = std::pin::pin!(async { authority.check_catalog() });
+        let first = futures::poll!(&mut startup);
+        assert!(first.is_pending(), "startup during refresh: {first:?}");
+        publish(&live, revision, name);
+        drop(refresh);
+        assert_eq!(startup.await, expected);
+    }
+}
+
+#[tokio::test]
+async fn startup_catalog_waits_for_an_announced_revision_before_the_writer_starts() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+    live.announce(2);
+    let mut startup = std::pin::pin!(async { authority.check_catalog() });
+    assert!(futures::poll!(&mut startup).is_pending());
+    publish(&live, 2, "pr_checks");
+    assert_eq!(startup.await, Ok(()));
+}
+
+#[tokio::test]
+async fn startup_catalog_rechecks_registration_after_refresh() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+    let refresh = live.hold_dispatch().await;
+    let mut startup = std::pin::pin!(async { authority.check_catalog() });
+    assert!(futures::poll!(&mut startup).is_pending());
+    std::fs::write(&f.manifest.receiver, b"replacement").unwrap();
+    drop(refresh);
+    assert_eq!(startup.await, Err(DelegationError::ScopeMismatch));
+}
+
+#[tokio::test]
+async fn startup_catalog_rejects_a_replacement_connection_during_refresh() {
+    use aleph_mcp_provider_ipc::{CoreFrame, Request, Response};
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let mut live = connect(&mcp);
+    let authority = f.authority(&mcp).await.unwrap();
+    live.announce(2);
+    let mut startup = std::pin::pin!(async { authority.check_catalog() });
+    assert!(futures::poll!(&mut startup).is_pending());
+    let (stop, ()) = tokio::join!(mcp.handle.stop_server("checks"), async {
+        let Some(CoreFrame::Request {
+            id,
+            request: Request::Disconnect { .. },
+        }) = live.outgoing.recv().await
+        else {
+            panic!()
+        };
+        live.session().reply_for_test(id, Ok(Response::Disconnect));
+    });
+    stop.unwrap();
+    let _replacement = connect(&mcp);
+    assert_eq!(startup.await, Err(DelegationError::Unavailable));
+}
+
+#[tokio::test]
+async fn startup_catalog_bounds_refresh_and_rejects_failed_or_missing_connections() {
+    let f = Fixture::new().await;
+    let mcp = ManagerFixture::from_config(f.config.clone());
+    let authority = f.authority(&mcp).await.unwrap();
+    assert_eq!(authority.check_catalog(), Err(DelegationError::Unavailable));
+    let live = connect(&mcp);
+    tokio::time::pause();
+    let mut refresh = live.hold_dispatch().await;
+    let mut startup = std::pin::pin!(async { authority.check_catalog() });
+    assert!(futures::poll!(&mut startup).is_pending());
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert_eq!(
+        futures::poll!(&mut startup),
+        std::task::Poll::Ready(Err(DelegationError::Unavailable))
+    );
+    *refresh = false;
+    drop(refresh);
+    let mut failed = std::pin::pin!(async { authority.check_catalog() });
+    assert_eq!(
+        futures::poll!(&mut failed),
+        std::task::Poll::Ready(Err(DelegationError::Unavailable))
+    );
+}
+
+#[tokio::test]
 async fn same_name_new_instance() {
     let f = Fixture::new().await;
     let mcp = ManagerFixture::from_config(f.config.clone());

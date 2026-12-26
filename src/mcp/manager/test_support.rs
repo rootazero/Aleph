@@ -223,6 +223,10 @@ impl BindingFixture {
         self.binding.catalog.dispatch_allowed.write().await
     }
 
+    pub(crate) fn announce(&self, revision: u64) {
+        assert!(self.binding.catalog.announce(self.binding.key(), revision));
+    }
+
     pub(crate) fn empty_snapshot(&self, revision: u64) -> CatalogSnapshot {
         CatalogSnapshot {
             key: self.binding.key().clone(),
