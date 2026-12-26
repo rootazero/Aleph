@@ -135,6 +135,29 @@ impl BindingCatalog {
         .then(|| Arc::clone(snapshot))
     }
 
+    // A notification can invalidate the snapshot before the refresh writer starts.
+    pub(super) async fn wait_for_refresh(&self) -> bool {
+        let mut updates = self.state.subscribe();
+        loop {
+            {
+                let allowed = self.dispatch_allowed.read().await;
+                let state = updates.borrow_and_update();
+                let Some(snapshot) = &state.snapshot else {
+                    return false;
+                };
+                if !*allowed || state.retired {
+                    return false;
+                }
+                if state.announced_revision == Some(snapshot.revision) {
+                    return snapshot.status == ConnectionStatus::Ready;
+                }
+            }
+            if updates.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
+
     pub(super) fn with_ready<T>(
         &self,
         enqueue: impl FnOnce(&Arc<CatalogSnapshot>) -> T,

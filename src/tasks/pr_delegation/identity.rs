@@ -144,6 +144,23 @@ impl Source {
             .ok_or(DelegationError::ScopeMismatch)?
     }
 
+    fn check_tool(&self, catalog: &CatalogSnapshot) -> Result<()> {
+        let expected = format!("{}:{TOOL}", self.registration.manifest.definition.id);
+        let mut tools = catalog
+            .tools
+            .iter()
+            .filter(|tool| tool.name == expected || tool.name == TOOL);
+        let tool = tools.next().ok_or(DelegationError::ScopeMismatch)?;
+        if tool.name != expected
+            || tool.input_schema != input_schema()
+            || tool.requires_confirmation
+            || tools.next().is_some()
+        {
+            return Err(DelegationError::ScopeMismatch);
+        }
+        Ok(())
+    }
+
     fn with_catalog<T>(
         &self,
         check: impl FnOnce(
@@ -156,19 +173,7 @@ impl Source {
             let binding = binding.ok_or(DelegationError::Unavailable)?;
             binding
                 .with_ready_catalog(|catalog| {
-                    let expected = format!("{}:{TOOL}", self.registration.manifest.definition.id);
-                    let mut tools = catalog
-                        .tools
-                        .iter()
-                        .filter(|tool| tool.name == expected || tool.name == TOOL);
-                    let tool = tools.next().ok_or(DelegationError::ScopeMismatch)?;
-                    if tool.name != expected
-                        || tool.input_schema != input_schema()
-                        || tool.requires_confirmation
-                        || tools.next().is_some()
-                    {
-                        return Err(DelegationError::ScopeMismatch);
-                    }
+                    self.check_tool(catalog)?;
                     check(binding, catalog, provider)
                 })
                 .ok_or(DelegationError::Unavailable)?
@@ -192,8 +197,30 @@ impl Authority {
         })
     }
 
-    pub(super) fn check_catalog(&self) -> Result<()> {
-        self.source.with_catalog(|_, _, _| Ok(()))
+    pub(super) async fn check_catalog(&self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut waiting_for = None;
+        loop {
+            // Revalidate the registration and exact connection after each refresh.
+            let pending = self.source.with_definition(|binding, _| {
+                let binding = binding.ok_or(DelegationError::Unavailable)?;
+                if waiting_for.as_ref().is_some_and(|key| key != binding.key()) {
+                    return Err(DelegationError::Unavailable);
+                }
+                match binding.with_ready_catalog(|catalog| self.source.check_tool(catalog)) {
+                    Some(result) => result.map(|()| None),
+                    None => Ok(Some(binding.clone())),
+                }
+            })?;
+            let Some(binding) = pending else {
+                return Ok(());
+            };
+            waiting_for = Some(binding.key().clone());
+            match tokio::time::timeout_at(deadline, binding.wait_for_catalog_refresh()).await {
+                Ok(true) if tokio::time::Instant::now() < deadline => {}
+                _ => return Err(DelegationError::Unavailable),
+            }
+        }
     }
 
     pub(super) fn registration(&self) -> &Registration {

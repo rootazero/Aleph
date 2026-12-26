@@ -128,7 +128,7 @@ impl Bootstrap {
                 .start_server(&source.definition.id)
                 .await
                 .map_err(|_| Error::Unavailable)?;
-            authority.check_catalog()?;
+            authority.check_catalog().await?;
             authorities.push(authority);
         }
         manager

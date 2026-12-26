@@ -172,6 +172,14 @@ impl McpBinding {
         self.timeout.as_secs()
     }
 
+    pub(crate) async fn wait_for_catalog_refresh(&self) -> bool {
+        tokio::select! {
+            () = self.session.wait_closed() => false,
+            () = self.catalog.retired() => false,
+            ready = self.catalog.wait_for_refresh() => ready,
+        }
+    }
+
     /// Pin this exact publication until synchronous admission has finished.
     pub(crate) fn with_ready_catalog<T>(
         &self,
