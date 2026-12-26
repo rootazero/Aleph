@@ -137,12 +137,12 @@
 
 **接口**　`async def run_scenario(case, runtime, root: Path) -> dict`。`python -B qa/mcp_provider/delegation.py --gateway "$G" --default-gateway "$G0" --provider "$P" --work-dir "$W" --keep` 为实服入口。逐例返回证据目录，未运行或失败必须非零退出。
 
-- [ ] 写 `test_live_matrix_requires_all_phases`，断言 `self.assertEqual(wait_http, 0)`、`self.assertEqual(hit_http, 0)`、`self.assertEqual((reads, sends), (12, 0))`，最后一项仅用于一小时稳定未命中场景。删除行、错误关联或缺一整个场景必须拒绝。
-- [ ] 运行任务 8 单测，用缺少一个阶段的证据确认矩阵完整性测试先失败。
-- [ ] 在 `M/delegation.py` 中复用 `drive.gateway_sandbox` 与 `drive.gateway`，在 `M/delegation_scenarios.py` 实现下列场景。每个场景传入独立清单、时钟和屏障，在同一目录重启时保留任务库和原登记。输出逐阶段 JSON 供任务 8 校验。分别用普通构建加清单、测试构建不带清单作关闭对照。
-- [ ] 依一期 README 串行构建 `cargo build --locked -p alephcore --bin aleph-server`，另存为 `$G0`，再构建 `cargo build --locked -p alephcore --bin aleph-server --features pr-delegation-qa` 得 `$G`。执行 `cargo build --locked -p aleph-mcp-provider` 与 `bash scripts/stage_development_provider.sh debug mcp`，按摘要取得 `$P`。核对三份二进制、清单、提交和隔离环境。每个场景隔离进程与时钟，使用直接读取核对 A、`example/app`、412、`h2/r2`、`failed`、`unit-test`。
-- [ ] 执行实服入口。分别覆盖任务 1 至 7 的拒绝与恢复边界。用进程终止及两次重启验证读在途、候选、发送前后和收后失联。覆盖 429、服务离线、无变化、暂停中换提交、交接、同名替换、两账户、原循环和无关目标并存、并行手动读取、双 Gateway 及运行时回退。独立验证 IPC 和 Gateway。每段等待及命中模型入口总数为零。主动查询另计。记录固定时钟延迟、真实耗时分布、业务与协议请求、库增长和直接读取结果。发生未授权效果、重复投递、停止后新准入或未知报成功，停止放行并保留脱敏复现。
-- [ ] 重放完整证据通过，分别污染一条服务事实、模型记录和回执后必须失败。核对原件未变和子进程回收。提交 `test: 验证单个 PR 委托跨进程恢复和授权边界`。
+- [x] 写 `test_live_matrix_requires_all_phases`，断言 `self.assertEqual(wait_http, 0)`、`self.assertEqual(hit_http, 0)`、`self.assertEqual((reads, sends), (12, 0))`，最后一项仅用于一小时稳定未命中场景。删除行、错误关联或缺一整个场景必须拒绝。
+- [x] 运行任务 8 单测，用缺少一个阶段的证据确认矩阵完整性测试先失败。
+- [x] 在 `M/delegation.py` 中复用 `drive.gateway_sandbox` 与 `drive.gateway`，在 `M/delegation_scenarios.py` 实现下列场景。每个场景传入独立清单、时钟和屏障，在同一目录重启时保留任务库和原登记。输出逐阶段 JSON 供任务 8 校验。分别用普通构建加清单、测试构建不带清单作关闭对照。
+- [x] 依一期 README 串行构建 `cargo build --locked -p alephcore --bin aleph-server`，另存为 `$G0`，再构建 `cargo build --locked -p alephcore --bin aleph-server --features pr-delegation-qa` 得 `$G`。执行 `cargo build --locked -p aleph-mcp-provider` 与 `bash scripts/stage_development_provider.sh debug mcp`，按摘要取得 `$P`。核对三份二进制、清单、提交和隔离环境。每个场景隔离进程与时钟，使用直接读取核对 A、`example/app`、412、`h2/r2`、`failed`、`unit-test`。
+- [x] 执行实服入口。分别覆盖任务 1 至 7 的拒绝与恢复边界。用进程终止及两次重启验证读在途、候选、发送前后和收后失联。覆盖 429、服务离线、无变化、暂停中换提交、交接、同名替换、两账户、原循环和无关目标并存、并行手动读取、双 Gateway 及运行时回退。独立验证 IPC 和 Gateway。每段等待及命中模型入口总数为零。主动查询另计。记录固定时钟延迟、真实耗时分布、业务与协议请求、库增长和直接读取结果。发生未授权效果、重复投递、停止后新准入或未知报成功，停止放行并保留脱敏复现。
+- [x] 重放完整证据通过，分别污染一条服务事实、模型记录和回执后必须失败。核对原件未变和子进程回收。提交 `test: 验证单个 PR 委托跨进程恢复和授权边界`。
 
 ### 任务 10　让用户在共享 Panel 管理委托
 
