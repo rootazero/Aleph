@@ -24941,6 +24941,22 @@ test("an ended composition does not block sending", async () => {
   expect(rpcParams(app, "chat.send")[0].message).toBe("你");
 });
 
+test("Send tracks composition changes without another draft edit", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.type("label:Message", "你");
+  expect(app.enabled("Send")).toBe(true);
+  await app.compose("label:Message", "hao");
+  expect(app.enabled("Send")).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(0);
+  await app.compose("label:Message", "");
+  expect(app.enabled("Send")).toBe(true);
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("你");
+});
+
 test("GTK can submit committed text after a missing composition-end event", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers, { platform: "linux" });

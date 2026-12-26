@@ -266,7 +266,7 @@ export function Chat(props: {
     fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
-    hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing, dirty: () => !!draft() || attachments.files().length > 0,
+    hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing(), dirty: () => !!draft() || attachments.files().length > 0,
     focusComposer: () => focusComposer(), openerVisible: view => view === "design" ? showDesignOpener() : view === "approvals" ? awaitingApproval() :
       view === "activity" || view === "files" ? showHistoryTools() : true,
     onShow: () => unreadFiles.set(0),
@@ -645,7 +645,7 @@ export function Chat(props: {
   };
   const savingSessionOption = signal(false);
   const sending = () => sdk.chatSendPending(sessionKey());
-  let composing = false;
+  const composing = signal(false);
   const scrolling = signal(NO_SCROLLBACK);
   const loadingOlder = signal(false);
   const olderFailed = signal(false);
@@ -1277,7 +1277,7 @@ export function Chat(props: {
     if (key && previous?.key === key && !previous.unknown && unknown) untracked(() => void load());
   });
 
-  const canChangeConversation = () => !composing && !savingSessionOption() && !attachments.picking();
+  const canChangeConversation = () => !composing() && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
     { name = null, preparedHistory, restoreDraft, fresh }: { name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean } = {},
   ) => {
@@ -1308,7 +1308,7 @@ export function Chat(props: {
     const sessionDraft = key === null ? undefined : desktopDrafts.get(key);
     const restored = key === null ? retained?.firstTurn : sessionDraft;
     if (key !== null) desktopDrafts.delete(key);
-    composing = false;
+    composing.set(false);
     resetWorkspace();
     invalidateHistory();
     ++titleRequest;
@@ -1600,7 +1600,7 @@ export function Chat(props: {
     if (await selectSessionOption("session_mode", resolved.value) && isCurrent()) draft.set("");
   };
 
-  const canSubmit = () => !targetBlocked() && sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
+  const canSubmit = () => !targetBlocked() && sdk.active() && !composing() && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
     !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown(sessionKey()) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
@@ -1613,7 +1613,7 @@ export function Chat(props: {
   effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(""); appearanceMenu.set(""); });
   let recoveryDraftRevision = 0;
   effect(() => { draft(); attachments.files(); team(); ++recoveryDraftRevision; });
-  const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing &&
+  const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing() &&
     !sending() && !attachments.picking() && !draft() && !attachments.files().length;
 
   async function acknowledgeDraft(key: string, epoch: number, item: RecoverableDraft) {
@@ -2064,7 +2064,7 @@ export function Chat(props: {
       draft.set("");
     }
   };
-  const localCommand = () => sdk.active() && !composing && isAppearanceCommand(draft());
+  const localCommand = () => sdk.active() && !composing() && isAppearanceCommand(draft());
   const chooseDirectory = (choice: DirectoryChoice, command?: string) => {
     if (!sdk.active() || workingDirectoryDisabled() || projectConversation()) return;
     notice.set(null);
@@ -2190,7 +2190,7 @@ export function Chat(props: {
   };
 
   const send = async (insert?: "force_insert") => {
-    if (targetBlocked() || actionPending || !sdk.active() || composing || thinking.open() || thinking.busy()) return;
+    if (targetBlocked() || actionPending || !sdk.active() || composing() || thinking.open() || thinking.busy()) return;
     const input = draft();
     providers.set(null);
     const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
@@ -2280,7 +2280,7 @@ export function Chat(props: {
     const action = entry?.action;
     if (action) {
       const name = action.names[0];
-      if (attachments.files().length || composing || thinking.open() || actionPending) {
+      if (attachments.files().length || composing() || thinking.open() || actionPending) {
         notice.set({ key: "chat.panel.command_separate", args: undefined });
         return;
       }
@@ -2386,7 +2386,7 @@ export function Chat(props: {
       if (current()) report(failure);
     }
   };
-  const canShortcut = () => sdk.chatForeground() && !composing && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
+  const canShortcut = () => sdk.chatForeground() && !composing() && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
   sdk.commands.register({ id: "stop", label: props.t("chat.panel.stop_reply"), run: () => { if (canShortcut()) void stop(); } });
   for (const action of deviceActions) {
     const name = action.names[0];
@@ -2535,7 +2535,7 @@ export function Chat(props: {
   const composersBlocked = () => targetBlocked() || sdk.chatSendUnknown(sessionKey()) ||
     sending() || directory.busy() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
-  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: currentAgent, ready: () => historyReady() && !reservedTask(), t: props.t,
+  const thinking = createThinking({ sdk, composing, session: sessionKey, model: selectedModel, agent: currentAgent, ready: () => historyReady() && !reservedTask(), t: props.t,
     independent: () => desktopHost && !projectConversation(),
     focus: focusComposer, notice: text => notice.set(text), disabled: () => composersBlocked() || savingSessionOption(),
     shortcut: () => canSend() && !showCommands() && !voiceOpen() && !workspaceOpen() && !team() && !thoughtTarget() && !appearanceMenu(),
@@ -2559,7 +2559,7 @@ export function Chat(props: {
       };
     },
   });
-  const mention = createDirectMention(sdk, draft, () => desktopHost, thinking.composing, sessionKey, draftSelection);
+  const mention = createDirectMention(sdk, draft, () => desktopHost, composing, sessionKey, draftSelection);
   function resetAgentOptions() {
     firstMode = null;
     selectedCommand = null;
@@ -2608,13 +2608,13 @@ export function Chat(props: {
     });
   }
   function finishDirectMention() {
-    if (composing || agentChange()?.state === "switching") return;
+    if (composing() || agentChange()?.state === "switching") return;
     const edited = mention.consume();
     if (!edited || team() || !sdk.chatForeground()) return;
     composer?.focus();
     const epoch = conversationEpoch;
     requestAnimationFrame(() => {
-      if (sdk.active() && epoch === conversationEpoch && sdk.chatForeground() && !team() && !composing && draft() === edited.text) {
+      if (sdk.active() && epoch === conversationEpoch && sdk.chatForeground() && !team() && !composing() && draft() === edited.text) {
         composer?.setSelection(edited.selection.start, edited.selection.end);
       }
     });
@@ -2984,7 +2984,7 @@ export function Chat(props: {
   </>;
   const openSessions = () => sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
   const showAndFocusSessions = (search: boolean): boolean => {
-    if (!desktop() || composing || !props.desktop || fullscreen() || thoughtTarget() || team()) return false;
+    if (!desktop() || composing() || !props.desktop || fullscreen() || thoughtTarget() || team()) return false;
     if (!props.desktop.showSidebar()) props.desktop.toggleSidebar();
     focusSessions.set({ search });
     return true;
@@ -3325,12 +3325,11 @@ export function Chat(props: {
               onFocus={() => thinking.focused.set(true)} onBlur={() => thinking.focused.set(false)}
               onCompositionChange={({ composing: active }) => {
                 if (active) desktopControls?.cancelSidebarAutoFocus?.();
-                composing = active;
-                thinking.composing.set(active);
+                composing.set(active);
                 if (!active) finishDirectMention();
               }}
               onKeyPress={({ key }) => {
-                if (key !== "Escape" || composing || thinking.open()) return;
+                if (key !== "Escape" || composing() || thinking.open()) return;
                 if (mention.match()) mention.dismiss();
                 else if (showCommands()) dismissedCommandDraft.set(draft());
                 else if (canForceInsert()) void forceInsert();
@@ -3339,7 +3338,7 @@ export function Chat(props: {
               onSubmit={() => {
                 // GTK submits only after its input method declines Enter. IBus
                 // can commit the text without reporting the end of preedit to JS.
-                if (platform.os === "linux") { composing = false; thinking.composing.set(false); finishDirectMention(); }
+                if (platform.os === "linux") { composing.set(false); finishDirectMention(); }
                 void send();
               }}
               multiline

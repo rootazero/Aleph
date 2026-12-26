@@ -113,6 +113,12 @@ python3 -B qa/harness/e2e.py --rows "$V/self_summary/rows.jsonl" \
 
 `python3 -B qa/harness/admission.py` 提取 [准入事务的实际查询](../../src/session/store.rs)，使用内存数据库和合成事件，单独测量查询延迟。追加 `--without-indexes` 可在内存中去掉结算、交付两个索引及对应查询提示，其他条件保持一致。每组测量前先验证未结算、成功但未交付、错误、不同回合或调用 ID 均无法解除保护。结果不含授权、落盘、索引建表或真实工具耗时。
 
+## 长历史和输入法回归
+
+[本轮结果与未测范围](RESULTS-2026-12-26-long-history.md)记录了组合输入回归和预算对照。按[长历史实验设计](../../docs/superpowers/specs/2026-12-26-harness-long-history-design.md)分开报告实际请求预检与合成估算。预算纯函数测试只能判定字符数、比例和取整是否一致。跨事务复用历史前，需逐项核对重置范围、退役行、损坏记录、来源验证和当前授权。保留未完成的编译日志，只有完整测试日志才能交给对应平台的回归检查器。
+
+在双通道验收前运行 `nsh test interfaces/panel --filter composition`。输入法开始组词后检查按钮禁用，结束后不再修改草稿，点击发送并核对仅有一次 `chat.send`。浏览器的普通填充与真实组合事件分开记录。
+
 ## macOS 双通道
 
 按 [Panel 聊天验证](../nsh_s3_chat/README.md) 准备服务器、带 TSX Panel 的 shell、Web 包、窗口探针和浏览器。原生审批和聊天共用 `qa/nsh_s2_shell/run.py` 的 `Desktop.run`，直接启动指定的 shell，通过窗口探针确认前台窗口。原生操作需辅助功能权限。每个决定的 `approvals/desktop/<决定>/` 保留 shell 日志、控件快照和文件结果。启动或交互超时会使本次命令失败。以下命令要求输出目录不存在。只传 `--server` 和 `--out` 可单独复跑两种 RPC。
