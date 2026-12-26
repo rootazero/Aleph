@@ -864,6 +864,7 @@ pub(super) async fn try_inject_steering(
             return Ok(false);
         }
         Some(SessionEvent::SeedProvenance {
+            execution: None,
             local_only: request.turn_envelope().local_only,
             turn_id,
             source_run_id: Some(sibling.run_id.clone()),
@@ -1468,6 +1469,7 @@ pub(super) mod tests {
         let request = run_request("s1", &input);
         let turn = TurnId::new_v4();
         let marker = SessionEvent::SeedProvenance {
+            execution: None,
             local_only: false,
             turn_id: turn,
             source_run_id: Some("parent".into()),
@@ -1930,6 +1932,7 @@ pub(super) mod tests {
             seq: 0,
             created_at_ms: now_ms(),
             event: SessionEvent::SeedProvenance {
+                execution: None,
                 local_only: false,
                 turn_id: proof.seed_turn_id.unwrap(),
                 source_run_id: Some(parent.run_id.clone()),

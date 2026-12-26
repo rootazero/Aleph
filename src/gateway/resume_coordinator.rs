@@ -823,6 +823,42 @@ pub(crate) fn plan_resume(
     plan
 }
 
+fn unanswered_run(
+    events: &[SessionEventRecord],
+    user_seq: EventSeq,
+) -> Option<crate::session::reduction::RunStartFacts> {
+    let SessionEvent::SeedProvenance {
+        execution: Some(execution),
+        turn_id,
+        loop_wakeup: None,
+        local_only,
+        handoff,
+        telecom_provenance,
+        source_run_id,
+        ..
+    } = crate::session::reduction::unanswered_seed_marker(events, user_seq)?
+    else {
+        return None;
+    };
+    if execution.run_id.trim().is_empty() || source_run_id.as_ref().is_some_and(|id| id != &execution.run_id)
+        || handoff.as_ref().is_some_and(|proof| proof.input == HandoffInput::FastCommand)
+        || !execution.envelope.valid_settings() || execution.envelope.local_only != *local_only
+        || events.iter().filter(|row| row.seq < user_seq && matches!(&row.event, SessionEvent::SeedProvenance {turn_id:id,..} if id == turn_id)).count()!=1 {
+        return None;
+    }
+    let mut env = execution.envelope.clone();
+    env.handoff = handoff.clone();
+    env.human_turn_id = Some(*turn_id);
+    Some(crate::session::reduction::RunStartFacts {
+        seq: user_seq,
+        run_id: execution.run_id.clone(),
+        project_root: None,
+        workspace_evidence: Some(execution.workspace.clone()),
+        envelope: Some(env),
+        telecom_provenance: telecom_provenance.clone(),
+    })
+}
+
 fn recovery_budget_available(request: &RunRequest) -> bool {
     crate::spend::recovery_allowed(&request.metadata, request.telecom_public.as_ref())
 }
@@ -842,11 +878,11 @@ impl ResumePlan {
         use crate::providers::session_model_handle::{validate_persisted_model, SessionModelPref};
         match &self.model_override {
             Some(ModelOverride::Qualified { provider, model }) => {
-                validate_persisted_model(&SessionModelPref {
+                let pref = SessionModelPref {
                     provider: Some(provider.clone()),
                     model: model.clone(),
-                })
-                .is_ok()
+                };
+                validate_persisted_model(&pref).is_ok_and(|resolved| resolved == pref)
             }
             _ => false,
         }
@@ -1816,8 +1852,8 @@ impl ResumeCoordinator {
                 }
                 report.delegated += 1;
             }
-            Ok(RunDisposition::Interrupted { attempts }) => {
-                self.handle_interrupted(session_id, attempts, manual, None, report)
+            Ok(RunDisposition::Interrupted { .. }) => {
+                self.handle_interrupted(session_id, manual, None, report)
                     .await;
             }
             Err(c) => self.refuse_log(session_id, c, report),
@@ -1925,15 +1961,10 @@ impl ResumeCoordinator {
     /// with an append in between. Two derivations of one fact is the shape
     /// this round exists to remove.
     ///
-    /// `attempts` is the number of `ResumeAttempted` stamps this coordinator
-    /// (or a previous boot's) already wrote for the open run — the §5.1
-    /// ratchet. It is compared against `max_attempts` BEFORE this boot writes
-    /// its own stamp, so the cap is "this many tries have been made", not
-    /// "this many tries plus the one about to happen".
+    /// Read the current attempt count under the same cut as the run facts.
     async fn handle_interrupted(
         &self,
         session_id: &SessionId,
-        attempts: u32,
         manual: bool,
         expected: Option<crate::session::replay::RecoveryCut>,
         report: &mut ResumeReport,
@@ -3003,20 +3034,7 @@ impl ResumeCoordinator {
             report.delegated += 1;
             return;
         }
-        let (local_only, handoff) = match marker {
-            Some(SessionEvent::SeedProvenance {
-                local_only,
-                handoff,
-                ..
-            }) => (*local_only, handoff.clone()),
-            _ => (false, None),
-        };
-        let plan = ResumePlan {
-            local_only,
-            handoff,
-            telecom_restore: Some(unanswered_seed_provenance(bearing, user_seq).restore()),
-            ..Default::default()
-        };
+        let provenance = unanswered_seed_provenance(bearing, user_seq).restore();
         if self.defer_if_running(session_id, report) {
             return;
         }
@@ -3038,7 +3056,7 @@ impl ResumeCoordinator {
             return;
         };
         let age_ms = now_ms().saturating_sub(user_at);
-        if let Err(refusal) = gate_provenance(plan.telecom_restore.as_ref()) {
+        if let Err(refusal) = gate_provenance(Some(&provenance)) {
             tracing::warn!(
                 session = ?session_id,
                 user_seq,
@@ -3046,6 +3064,51 @@ impl ResumeCoordinator {
                 "resume: unanswered message has no provable telecom provenance; leaving it untouched"
             );
             report.refused.push((session_id.clone(), refusal));
+            return;
+        }
+        let Some(facts) = unanswered_run(bearing, user_seq) else {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::SeedConfirmationRequired),
+            ));
+            return;
+        };
+        let plan = plan_resume(
+            Some(&facts),
+            crate::providers::session_model_handle::pinnable_providers().as_ref(),
+            &|path| path.is_dir(),
+        );
+        if !plan.model_available() {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::ModelUnavailable),
+            ));
+            return;
+        }
+        if plan.degraded || verify_workspace_history(bearing, &facts).is_err() {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::WorkspaceUnverified(
+                    "Verify the original submission directory.".into(),
+                ),
+            ));
+            return;
+        }
+        let Ok(events) = self.event_store.load_recovery_events(session_id).await else {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Incomplete),
+            ));
+            return;
+        };
+        if !reduce_recovery_run(&events).is_ok_and(|r| {
+            matches!(r.disposition,RunDisposition::Unanswered {user_seq:seq,attempts:n} if seq==user_seq && n==attempts)
+            && unanswered_run(&events.events,user_seq).as_ref()==Some(&facts)
+            && verify_workspace_history(&events.events,&facts).is_ok()
+            && view::readiness(&events,&r).protocol_ready && r.contradictions.is_empty()
+            && !r.unverified_tool_error && r.dangling.is_empty()
+        }) || !self.sources_available(session_id).await {
+            report.refused.push((session_id.clone(),ResumeRefusal::Policy(HoldReason::Incomplete)));
             return;
         }
         let Some((authority, budget_available)) = self
@@ -4962,6 +5025,7 @@ mod tests {
             author_user_id: None,
         };
         let carrier = |turn_id, m| SessionEvent::SeedProvenance {
+            execution: None,
             local_only: false,
             handoff: None,
             turn_id,

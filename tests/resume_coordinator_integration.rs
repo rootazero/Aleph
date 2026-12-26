@@ -2297,6 +2297,11 @@ async fn seed_unanswered_with_carrier(
     }];
     if let Some((bound, telecom_provenance)) = carrier {
         events.push(SessionEvent::SeedProvenance {
+            execution: Some(Box::new(alephcore::session::events::SeedExecution {
+                run_id: "pending".into(),
+                workspace: alephcore::session::events::WorkspaceEvidence::NoWorkspace,
+                envelope: served(),
+            })),
             local_only: false,
             handoff: None,
             turn_id: bound.unwrap_or(tid),
@@ -2348,11 +2353,7 @@ async fn interrupted_run_restores_local_only_from_run_started() {
     for restricted in [false, true] {
         let store = store();
         let sid = SessionKey::main("local-only-interrupted");
-        let wire = if restricted {
-            serde_json::json!({ "local_only": true })
-        } else {
-            serde_json::json!({})
-        };
+        let wire = serde_json::json!({"model":"aleph-test-model", "model_provider":"openai", "local_only": restricted});
         seed_interrupted_run_with_envelope(
             &store,
             &sid,
@@ -2380,6 +2381,7 @@ async fn unanswered_seed_restores_local_only_from_seed_provenance() {
         let at = now_ms();
         let mut wire = serde_json::json!({
             "type": "seed_provenance",
+            "execution":{"run_id":"pending", "workspace": {"kind":"no_workspace"}, "envelope":{"model_provider":"openai","model":"aleph-test-model", "local_only":restricted}},
             "turn_id": tid,
             "telecom_provenance": PersistedTelecomMarker::Ordinary,
             "at": at,
@@ -2509,6 +2511,7 @@ async fn a_carrier_is_not_inherited_by_a_later_carrierless_message() {
             at,
         },
         SessionEvent::SeedProvenance {
+            execution: None,
             local_only: false,
             handoff: None,
             turn_id: tid,

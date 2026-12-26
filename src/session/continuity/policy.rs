@@ -55,6 +55,7 @@ pub enum HoldReason {
     AttemptLimit,
     Unverified,
     ModelUnavailable,
+    SeedConfirmationRequired,
 }
 impl HoldReason {
     pub const fn as_str(self) -> &'static str {
@@ -72,6 +73,7 @@ impl HoldReason {
             Self::TooOld => "too_old",
             Self::AttemptLimit => "attempt_limit",
             Self::Unverified => "unverified",
+            Self::SeedConfirmationRequired => "seed_confirmation_required",
             Self::ModelUnavailable => "model_unavailable",
         }
     }

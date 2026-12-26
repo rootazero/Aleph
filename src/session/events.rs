@@ -494,6 +494,15 @@ pub struct RunEnvelopeSnapshot {
     pub btw: Option<String>,
 }
 
+/// Effective request binding after attachment preparation and before seeding.
+/// Once RunStarted exists its route and subsequent transport receipts win.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedExecution {
+    pub run_id: String,
+    pub workspace: WorkspaceEvidence,
+    pub envelope: RunEnvelopeSnapshot,
+}
+
 impl RunEnvelopeSnapshot {
     pub(crate) fn valid_settings(&self) -> bool {
         use crate::config::types::policies::{ExecTier, SessionMode};
@@ -660,6 +669,8 @@ pub enum SessionEvent {
     /// secret. `telecom_provenance` defaults to `Legacy` (= unproven, refuse)
     /// so a record that lost the field can never restore as ordinary.
     SeedProvenance {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Box<SeedExecution>>,
         /// Same restriction as the run snapshot if the process dies before RunStarted.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         local_only: bool,
@@ -1239,6 +1250,7 @@ pub(crate) mod fixtures {
             (
                 "SeedProvenance",
                 SessionEvent::SeedProvenance {
+                    execution: None,
                     local_only: false,
                     handoff: None,
                     turn_id: t,
@@ -1605,6 +1617,7 @@ mod tests {
         use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker as M;
         let t = uuid::Uuid::new_v4();
         let ev = SessionEvent::SeedProvenance {
+            execution: None,
             local_only: true,
             handoff: None,
             turn_id: t,
@@ -1644,6 +1657,7 @@ mod tests {
             other => panic!("expected SeedProvenance, got {other:?}"),
         }
         let legacy = SessionEvent::SeedProvenance {
+            execution: None,
             local_only: false,
             handoff: None,
             turn_id: t,

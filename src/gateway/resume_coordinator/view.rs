@@ -163,7 +163,7 @@ pub(crate) struct Snapshot {
     pub(crate) head: crate::session::continuity::view::Head,
     #[cfg(unix)]
     pub(crate) workspace: Option<crate::session::events::WorkspaceEvidence>,
-    attempt: Option<(u32, RecoveryCut)>,
+    attempt: Option<RecoveryCut>,
 }
 
 pub(crate) async fn recovery_view(meta: &SessionMetadata) -> Option<RecoveryView> {
@@ -225,7 +225,16 @@ async fn snapshot(
     let reduction = events
         .as_ref()
         .and_then(|snapshot| reduce_recovery_run(snapshot).ok());
-    let active = reduction.as_ref().and_then(|r| r.open_run.as_ref());
+    let seed = reduction.as_ref().and_then(|r| match r.disposition {
+        RunDisposition::Unanswered { user_seq, .. } if unanswered_eligible(&id) => {
+            unanswered_run(&events.as_ref()?.events, user_seq)
+        }
+        _ => None,
+    });
+    let active = reduction
+        .as_ref()
+        .and_then(|r| r.open_run.as_ref())
+        .or(seed.as_ref());
     #[cfg(unix)]
     let workspace = active.and_then(|run| run.workspace_evidence.clone());
     let run = active.map(|run| {
@@ -296,11 +305,11 @@ async fn snapshot(
             // A list read must not walk project directories. The coordinator
             // verifies workspace evidence and current access before execution.
             let plan = plan_resume(
-                r.open_run.as_ref(),
+                active,
                 crate::providers::session_model_handle::pinnable_providers().as_ref(),
                 &|_| true,
             );
-            if r.open_run.as_ref().is_some_and(|facts| {
+            if active.is_some_and(|facts| {
                 verify_workspace_history(
                     &events.as_ref().expect("reduction requires events").events,
                     facts,
@@ -331,7 +340,8 @@ async fn snapshot(
                 Disposition::Safe
             };
             let attempts = match r.disposition {
-                RunDisposition::Interrupted { attempts } => attempts,
+                RunDisposition::Interrupted { attempts }
+                | RunDisposition::Unanswered { attempts, .. } => attempts,
                 _ => 0,
             };
             let decision = decide(
@@ -354,9 +364,11 @@ async fn snapshot(
             );
             if kind != RecoveryKind::Chat {
                 Some(HoldReason::Stopped)
+            } else if matches!(r.disposition, RunDisposition::Unanswered { .. }) && seed.is_none() {
+                Some(HoldReason::SeedConfirmationRequired)
             } else if !plan.model_available() {
                 Some(HoldReason::ModelUnavailable)
-            } else if !matches!(r.disposition, RunDisposition::Interrupted { .. })
+            } else if (seed.is_some() && !r.dangling.is_empty())
                 || gate_provenance(plan.telecom_restore.as_ref()).is_err()
                 || r.unverified_tool_error
                 || r.dangling.iter().any(|d| d.denied || d.parked.is_some())
@@ -367,7 +379,7 @@ async fn snapshot(
                     Decision::Hold(reason) => Some(reason),
                     Decision::Observe => Some(HoldReason::Stopped),
                     Decision::Continue | Decision::Verify => {
-                        attempt = Some((attempts, r.recovery_cut?));
+                        attempt = Some(r.recovery_cut?);
                         view.actions.push("continue".into());
                         None
                     }
@@ -423,12 +435,12 @@ impl ResumeCoordinator {
         if (current.view.incarnation, current.view.revision) != (incarnation, revision) {
             return None;
         }
-        let (attempts, cut) = current.attempt?;
+        let cut = current.attempt?;
         let mut report = ResumeReport {
             scanned: 1,
             ..Default::default()
         };
-        self.handle_interrupted(id, attempts, true, Some(cut), &mut report)
+        self.handle_interrupted(id, true, Some(cut), &mut report)
             .await;
         if report.effects_confirmed > 0 || report.resumed > 0 || report.abandoned > 0 {
             let event = crate::gateway::event_bus::TopicEvent::new(

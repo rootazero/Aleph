@@ -266,12 +266,50 @@ impl HarnessRunner for AgentHarnessRunner {
             return Err(FlowError::Cancelled);
         }
         envelope.local_only = local_only;
+        // `project_root` rides on RunStarted so `ResumeCoordinator` can
+        // re-trigger a crashed run in the same user-picked folder. The
+        // field is omitted from the wire form when None (skip_serializing_if)
+        // so legacy event logs stay byte-identical.
+        let bound_workspace =
+            crate::sandbox::context::current_exec_workspace_for(workspace_override.as_deref());
+        let owned_checkout = bound_workspace
+            .as_ref()
+            .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
+        let workspace_evidence = bound_workspace
+            .as_ref()
+            .map_or_else(
+                || {
+                    crate::session::events::WorkspaceEvidence::capture(
+                        workspace_override.as_deref(),
+                    )
+                },
+                crate::sandbox::context::ExecWorkspace::workspace_evidence,
+            )
+            .with_session_directory(crate::projects::current_binding().as_ref());
+        let project_root_str = workspace_override
+            .as_ref()
+            .filter(|_| !owned_checkout)
+            .and_then(|p| p.to_str())
+            .map(str::to_owned);
+        // Capture the actual prepared binding before the first durable input.
+        // RunStarted samples it again after the seed awaits.
+        let (provider, model) = binding.context_route(&spec.brain);
+        let execution = crate::session::events::SeedExecution {
+            run_id: run_id.clone(),
+            workspace: workspace_evidence.clone(),
+            envelope: run_envelope_snapshot(
+                &envelope,
+                think_level,
+                snapshot_model_pair(&provider, model.as_deref()).as_ref(),
+                None,
+            ),
+        };
         let seeded_turn = session_seed::seed_session(
             self.session_service.as_ref(),
             &session_id,
             input,
             telecom_provenance.clone(),
-            Some((&run_id, &envelope)),
+            Some((&execution, &envelope)),
         )
         .await?;
         if let (Some(media), Some(turn)) = (&pending_media, seeded_turn.framed_turn_id) {
@@ -748,31 +786,6 @@ impl HarnessRunner for AgentHarnessRunner {
         // fallback retry loop re-dispatches under the same run — so a by-id
         // reader pairs each closer with the LAST opener before it.
         let run_marker_id = run_id;
-        // `project_root` rides on RunStarted so `ResumeCoordinator` can
-        // re-trigger a crashed run in the same user-picked folder. The
-        // field is omitted from the wire form when None (skip_serializing_if)
-        // so legacy event logs stay byte-identical.
-        let bound_workspace =
-            crate::sandbox::context::current_exec_workspace_for(workspace_override.as_deref());
-        let owned_checkout = bound_workspace
-            .as_ref()
-            .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
-        let workspace_evidence = bound_workspace
-            .as_ref()
-            .map_or_else(
-                || {
-                    crate::session::events::WorkspaceEvidence::capture(
-                        workspace_override.as_deref(),
-                    )
-                },
-                crate::sandbox::context::ExecWorkspace::workspace_evidence,
-            )
-            .with_session_directory(crate::projects::current_binding().as_ref());
-        let project_root_str = workspace_override
-            .as_ref()
-            .filter(|_| !owned_checkout)
-            .and_then(|p| p.to_str())
-            .map(str::to_owned);
         let start = self
             .session_service
             .emit_event(

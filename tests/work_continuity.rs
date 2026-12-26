@@ -5923,6 +5923,7 @@ async fn restore_native_case(case: &str, allowed: bool) {
     if matches!(case, "wake" | "seed") {
         events.push((
             SessionEvent::SeedProvenance {
+                execution: None,
                 local_only: false,
                 handoff: None,
                 turn_id,
