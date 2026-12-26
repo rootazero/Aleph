@@ -2,12 +2,13 @@ import { platform, signal } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { glassBackend, glassShadersAvailable } from "../../../packages/nsh-liquid-glass/index";
 import { paneMaterial } from "../shell/prefs";
+import { isNativeDesktop } from "../shell/windowBackground";
 import { bandWorkspace } from "./titleBandModel";
 
 export { glassStyle, GlassButton, GlassGroup, GlassSurface } from "../../../packages/nsh-liquid-glass/index";
 
 export function desktopMaterials(): boolean {
-  return platform.desktop && (platform.os === "macos" || platform.os === "windows" || platform.os === "linux");
+  return platform.desktop && isNativeDesktop(platform.os);
 }
 
 export function desktopMaterialAvailable(): boolean {

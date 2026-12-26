@@ -9,7 +9,7 @@ import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, p
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
-import { chatGlass, EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
+import { chatGlass, EdgeFade, floatingToolClass, NavigationRow, PanelAction, PanelBleed, panelCard, panelGround, PanelEmpty, PanelFloat, PanelInput, PanelStatus, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
@@ -2442,6 +2442,7 @@ export function Chat(props: {
   const titleInsets = signal({ left: 0, right: 0 });
   const onMainInsets = (left: number, right: number) => titleInsets.set({ left, right });
   const showHero = () => desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen();
+  const bottomFade = () => fullTranscript() && !glass() && historyReady() && !loading() && !showHero() ? dockHeight() + 64 : 0;
   const edgeColor = () => paneBackdrop() ? token("pane") : token("pane").slice(0, 7);
   const narrowTask = () => !!taskId && paneWidth() < 500 * props.fontFactor();
   const wideComposer = () => fullTranscript() || (!narrowTask() && horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web"));
@@ -3259,6 +3260,7 @@ export function Chat(props: {
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
+            bottomFade={panelGround() === "altitude" ? 0 : bottomFade()}
             dockHeight={fullTranscript() ? dockHeight() + 24 : 0} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
@@ -3294,8 +3296,8 @@ export function Chat(props: {
             </If>
           </If>
         </If>
-        <If when={fullTranscript() && !glass() && historyReady() && !loading() && !showHero()}>
-          <EdgeFade edge="bottom" height={dockHeight() + 64} color={edgeColor()} />
+        <If when={panelGround() === "altitude" && bottomFade() > 0}>
+          <EdgeFade edge="bottom" height={bottomFade()} color={edgeColor()} />
         </If>
         <If when={transcriptAtWindowTop()}>
           <PanelTitleDragMargins width={columnInset()} />

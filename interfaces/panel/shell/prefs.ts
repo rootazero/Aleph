@@ -4,6 +4,7 @@ import type { Translator } from "../i18n";
 // (`PanelModel.prefs`, `shared_ui_logic::prefs`); this file only wires them.
 import { host, platform, setColorScheme, setTheme, signal, Storage, type Theme } from "nsh";
 import { PanelModel } from "aleph/panel";
+import { isNativeDesktop } from "./windowBackground";
 
 // One per device, not per Gateway: same as `shared_ui_logic::prefs::PREFS_STORAGE_KEY`.
 export const PREFS_KEY = "aleph.panel.prefs.v1";
@@ -59,8 +60,9 @@ export function backdropBlurred(): boolean {
 // Measured in the altitude run (docs/superpowers/runs): 24 px keeps chat
 // scrolling free of hitches on the Mac mini M4.
 const PANE_BLUR = "blur(24px) saturate(1.5)";
-const translucency = signal<Translucency>("solid");
-export const paneMaterial = () => translucency();
+const appliedAppearance = signal<Appearance | null>(null);
+export const paneAppearance = () => appliedAppearance();
+export const paneMaterial = () => paneAppearance()?.translucency ?? "solid";
 
 /** The backdrop filter of structural panes; `null` when panes are solid or nothing is blurred. */
 export const paneBackdrop = () => paneMaterial() !== "solid" && backdropBlurred() ? PANE_BLUR : null;
@@ -138,7 +140,7 @@ export function readPrefs(stored: string | null): Prefs {
     theme: Theme & { desktop: Pick<Theme["cssVars"], "light" | "dark"> };
   };
   const { cssVars, desktop } = prefs.theme;
-  const native = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
+  const native = isNativeDesktop(platform.os);
   return { ...prefs, theme: { cssVars: native ? { ...cssVars, ...desktop } : cssVars } };
 }
 
@@ -178,7 +180,7 @@ export async function applyPrefs(prefs: Prefs): Promise<FontResult> {
     setTheme(theme);
   } else setTheme(prefs.theme);
   setColorScheme(prefs.appearance.scheme);
-  translucency.set(prefs.appearance.translucency);
+  appliedAppearance.set(prefs.appearance);
   const unsupported: FontResult = { factor: null, size: "unsupported", family: "unsupported" };
   if (!host.available()) return unsupported;
   try {
