@@ -89,7 +89,7 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
             wrong += 1
             continue
         if row.get('scenario') == 'drag':
-            if not all(k in row for k in ('source', 'target', 'position')):
+            if not row.get('frames') or not all(k in row for k in ('source', 'target', 'position')):
                 missing += 1
                 continue
             if 'clock_pairs' in row:
@@ -102,9 +102,12 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
                     wrong += 1
                     continue
             events.append({'start': start * 1e6, 'source': row['source'], 'target': row['target'],
-                               'frames': row.get('frames', [(end * 1e6, row['position'])])})
+                               'frames': row['frames']})
             frame_ms = metrics.measure(events[-1])['ms']
-            if frame_ms is None or abs(frame_ms - (end - start)) > .000001:
+            if frame_ms is None:
+                missing += 1
+                continue
+            if abs(frame_ms - (end - start)) > .000001:
                 wrong += 1
                 continue
         times.append(end - start)
@@ -115,7 +118,8 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
         drag = metrics.summarize(events, expected)
         passed = passed and drag['pass']
         wrong += drag['wrong']
-        missing += drag['incomplete'] + drag['dropped']
+        # Sequence gaps are already counted above. Only add dropped screen observations.
+        missing += drag['dropped']
     return {'p50_ms': times[ceil(len(times) / 2) - 1] if times else None,
                 'p95_ms': metrics.p95(times), 'wrong': wrong, 'missing': missing, 'passed': passed}
 
@@ -571,12 +575,35 @@ class Panel:
                 x, y, w, h = rect
             time.sleep(.01)
 
+    def activate(self, rect, names):
+        x, y, w, h = rect
+        point = x + w // 2, y + h // 2
+        self.hit(*point)
+        for node in self.window.descendants(control_type='Button'):
+            info = node.element_info
+            if info.name not in names or info.control_type != 'Button':
+                continue
+            box = node.rectangle()
+            if [box.left - self.origin[0], box.top - self.origin[1], box.width(), box.height()] != rect:
+                continue
+            if info.process_id != self.child.pid or not node.is_visible() or not node.is_enabled():
+                raise RuntimeError('UIA 控件不属于测试进程或不可用')
+            action = node.iface_invoke
+            self.hit(*point)
+            start = now()
+            action.Invoke()
+            self.hit(*point)
+            return start
+        raise RuntimeError('找不到同位置的测试按钮')
+
     def expand(self, scenario, seq):
         if scenario in ('cold', 'prepare'):
-            self.click(self.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本'))
+            chat = ('打开聊天 工作空间样本', 'Open chat 工作空间样本')
+            self.activate(self.locate(*chat), chat)
             self.locate('固定工作空间内容')
-        opener = self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
-        start = self.click(opener)
+        names = ('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
+        opener = self.locate(*names)
+        start = self.activate(opener, names)
         if scenario == 'cold':
             save(self.folder / f'cold-{seq}-input.json', {'start_ms': start, 'bounds': opener,
                  'pid': self.pid, 'run': self.run['run'], 'revision': self.run['revision']})
@@ -593,7 +620,8 @@ class Panel:
         self.visible(scenario, seq, start, self.title, self.title_text, input_bounds=opener)
 
     def collapse(self):
-        self.click(self.locate('关闭会话文件', 'Close conversation files'))
+        names = ('关闭会话文件', 'Close conversation files')
+        self.activate(self.locate(*names), names)
         self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
         deadline = now() + 3000
         while any(r['id'] == 'panel-workspace-pane' for r in self.tree()):
@@ -606,10 +634,12 @@ class Panel:
         x, y, width, height = self.locate('调整工作区宽度', 'Resize workspace')
         source, middle = x + width // 2, y + height // 2
         step = round(48 * self.run['conditions']['window']['dpi'] / 96)
+        origin = source
         for seq in range(1, LOAD['drag'] + 1):
-            target = source + (-step if seq % 2 else step)
-            self.drag(seq, source, target, middle, x + width // 2)
-            source = target
+            target = origin - step if source == origin else origin
+            source = self.drag(seq, source, target, middle, origin)
+            if source not in (origin, origin - step):
+                return
 
     def drag(self, seq, source, target, middle, origin):
         from PIL import ImageChops
@@ -624,9 +654,11 @@ class Panel:
         if template.convert('L').getextrema()[1] - template.convert('L').getextrema()[0] < 50:
             raise RuntimeError('标题没有可追踪标记')
         hit = []
+        last = None
 
         def screen():
-            image = self.strip(x, top, width, h)
+            nonlocal last
+            image = last = self.strip(x, top, width, h)
             for pos in (source, target):
                 delta = pos - source
                 region = image.crop((delta - offset, 0, 220 + delta - offset, h))
@@ -640,18 +672,25 @@ class Panel:
 
         def release():
             deadline = now() + 1500
+            timings['deadline_ms'] = deadline
             while not self.has_capture():
                 self.hit(source, middle)
                 if now() >= deadline:
-                    raise RuntimeError('按下后没有捕获鼠标')
+                    timings['failure'] = 'capture_timeout'
+                    self.mouse(0x202, source, middle)
+                    return time.monotonic_ns()
                 time.sleep(.002)
             timings['captured_ns'] = time.monotonic_ns()
             self.mouse(0x200, target, middle, True)
             timings['move_ns'] = time.monotonic_ns()
             while not hit:
                 self.hit(target, middle)
-                if now() >= deadline or not self.has_capture():
-                    raise RuntimeError('捕获结束前未观测到目标帧')
+                if now() >= deadline:
+                    timings['failure'] = 'target_timeout'
+                    break
+                if not self.has_capture():
+                    timings['failure'] = 'capture_lost'
+                    break
                 time.sleep(.004)
             self.mouse(0x202, target, middle)
             return time.monotonic_ns()
@@ -664,15 +703,23 @@ class Panel:
             raise RuntimeError('按下前分隔条位置改变')
         event = capture_drag(screen, lambda: self.mouse(0x201, source, middle, True), release, source, target)
         stamp = next((t for t, pos in event['frames'] if t > event['start'] and pos == target), None)
-        rect = self.locate('调整工作区宽度', 'Resize workspace')
+        boxes = [r['bounds'] for r in self.tree() if r['name'] in ('调整工作区宽度', 'Resize workspace')]
+        rect = boxes[0] if len(boxes) == 1 else None
+        position = rect[0] + rect[2] // 2 if rect and rect[1] + rect[3] // 2 == middle else None
         event.update(final_bounds=rect, **timings)
-        if not stamp or not hit or rect[0] + rect[2] // 2 != target:
-            save(self.folder / 'drag-failed.json', event)
-            self.screen().save(self.folder / 'drag-failed.png')
-            raise RuntimeError('拖拽未到目标位置')
+        if 'failure' in timings or not stamp or not hit or position != target:
+            event.setdefault('failure', 'geometry_mismatch' if position != target else 'missing_frame')
+            event.update(seq=seq, run=self.run['run'], revision=self.run['revision'], pid=self.pid,
+                         capture_bounds=[x, top, width, h])
+            self.run['errors'].append(f"drag {seq}: {event['failure']}")
+            save(self.folder / f'drag-failed-{seq}.json', event)
+            if last is not None:
+                last.save(self.folder / f'drag-failed-{seq}.png')
+            return position
         self.record('drag', seq, event.pop('start') / 1e6, stamp / 1e6,
                     [target - source - offset, 0, 220, h], hit[0], position=target,
                     capture_bounds=[x, top, width, h], **event)
+        return position
 
     def has_capture(self):
         import ctypes
@@ -1023,6 +1070,9 @@ class WebPanel(Panel):
             (switcher if switcher.is_visible() else more).click()
             self.page.get_by_role('button', name='More: Sessions', exact=True).click()
 
+    def activate(self, rect, names):
+        return self.click(rect)
+
     def click(self, rect):
         x, y, w, h = rect
         start = now()
@@ -1268,6 +1318,7 @@ def windows(source, out, run, fresh):
         import pywinauto
         run['conditions'].update(connection='desktop-ipc-only', automation=pywinauto.__version__,
                                  groups=['cold+warm', 'drag', 'sheet'], drag_capture='desktop-title-strip',
+                                 workspace_input='uia-invoke',
                                  screen=[ctypes.windll.user32.GetSystemMetrics(i) for i in (0, 1)])
     run['core_build'] = read((sibling if web else out) / 'core-build.json')
     run['conditions']['core_options'] = core_options(run['core_build'], run['revision'])

@@ -32,8 +32,8 @@ class AdaptiveTests(unittest.TestCase):
         row = {'seq': 1, 'start_ms': 1, 'visible_ms': 101, 'correct': True}
         self.assertTrue(summarize_run([row], 1)['passed'])
         drag = row | {'scenario': 'drag', 'source': 12, 'position': 22, 'target': 22}
-        self.assertFalse(summarize_run([drag], 1)['passed'])
-        self.assertTrue(summarize_run([drag | {'visible_ms': 100}], 1)['passed'])
+        self.assertFalse(summarize_run([drag | {'frames': [[101_000_000, 22]]}], 1)['passed'])
+        self.assertTrue(summarize_run([drag | {'visible_ms': 100, 'frames': [[100_000_000, 22]]}], 1)['passed'])
 
     def test_scope_excludes_tests_and_counts_overlapping_moves_once(self):
         with temporary() as tmp:
@@ -373,7 +373,8 @@ class AdaptiveTests(unittest.TestCase):
         panel = Panel.__new__(Panel)
         panel.title = [100, 0, 220, 20]
         panel.hit = Mock()
-        panel.locate = Mock(side_effect=[[99, 10, 2, 10], [51, 10, 2, 10]])
+        panel.locate = Mock(return_value=[99, 10, 2, 10])
+        panel.tree = Mock(return_value=[{'name': 'Resize workspace', 'bounds': [51, 10, 2, 10]}])
         image = Image.new('RGB', (400, 20), 'white')
         image.putpixel((125, 5), (0, 0, 0))
         panel.screen = Mock(return_value=image)
@@ -395,3 +396,88 @@ class AdaptiveTests(unittest.TestCase):
         self.assertEqual(fields['frames'][0][1], 100)
         self.assertEqual(fields['frames'][-1][1], 52)
         self.assertNotIn('start', fields)
+
+    def test_drag_35_of_100_counts_65_missing_once(self):
+        rows = [{'seq': i, 'scenario': 'drag', 'source': 12, 'target': 22, 'position': 22, 'start_ms': 1,
+                     'visible_ms': 80, 'correct': True, 'frames': [[80_000_000, 22]]} for i in range(1, 36)]
+        summary = summarize_run(rows, 100)
+        self.assertEqual(summary['missing'], 65)
+        self.assertEqual(summary['wrong'], 0)
+        self.assertFalse(summary['passed'])
+
+    def test_drag_without_observed_frames_cannot_infer_target_from_end(self):
+        row = {'seq': 1, 'scenario': 'drag', 'source': 12, 'target': 22, 'position': 22, 'start_ms': 1,
+                   'visible_ms': 80, 'correct': True}
+        for fields in ({}, {'frames': []}, {'frames': None}):
+            summary = summarize_run([row | fields], 1)
+            self.assertFalse(summary['passed'])
+            self.assertEqual(summary['missing'], 1)
+            self.assertIsNone(summary['p95_ms'])
+
+    def test_workspace_invoke_is_single_guarded_action_without_mouse_fallback(self):
+        from unittest.mock import Mock
+
+        from adaptive import Panel
+        panel = Panel.__new__(Panel)
+        panel.origin = (100, 200)
+        panel.child = Mock(pid=81)
+        panel.hit = Mock()
+        panel.click = Mock()
+        panel.window = Mock()
+        node = Mock()
+        node.element_info.name = '展开工作区'
+        node.element_info.control_type = 'Button'
+        node.element_info.process_id = 81
+        node.rectangle.return_value = Mock(left=110, top=220, width=lambda: 30, height=lambda: 40)
+        panel.window.descendants.return_value = [node]
+        panel.activate([10, 20, 30, 40], ('展开工作区',))
+        node.iface_invoke.Invoke.assert_called_once()
+        node.element_info.process_id = 101
+        with self.assertRaises(RuntimeError):
+            panel.activate([10, 20, 30, 40], ('展开工作区',))
+        node.iface_invoke.Invoke.assert_called_once()
+        panel.click.assert_not_called()
+
+    def test_drag_failure_keeps_sequence_and_requires_known_handle(self):
+        from unittest.mock import Mock, patch
+
+        from adaptive import LOAD, Panel
+        panel = Panel.__new__(Panel)
+        panel.run = {'conditions': {'window': {'dpi': 96}}, 'errors': []}
+        panel.locate = Mock(return_value=[99, 10, 2, 10])
+        panel.drag = Mock(side_effect=[100, 52, None])
+        with patch.dict(LOAD, drag=5):
+            panel.drags()
+        self.assertEqual([c.args[:3] for c in panel.drag.call_args_list],
+                         [(1, 100, 52), (2, 100, 52), (3, 52, 100)])
+
+    def test_native_drag_failure_preserves_frames_and_releases_once(self):
+        from unittest.mock import Mock, call, patch
+
+        from adaptive import Panel
+        from PIL import Image
+        image = Image.new('RGB', (400, 20), 'white')
+        image.putpixel((125, 5), (0, 0, 0))
+        for reason, states, clock in [('capture_timeout', [False], [1, 1600]),
+                                      ('target_timeout', [True], [1, 1600]),
+                                      ('capture_lost', [True, False], [1, 10])]:
+            with self.subTest(reason=reason), temporary() as tmp:
+                panel = Panel.__new__(Panel)
+                panel.folder = Path(tmp)
+                panel.pid, panel.title = 5, [100, 0, 220, 20]
+                panel.run = {'run': 'x', 'revision': 'y', 'errors': []}
+                panel.hit, panel.mouse = Mock(), Mock()
+                panel.locate = Mock(return_value=[99, 10, 2, 10])
+                panel.tree = Mock(return_value=[{'name': 'Resize workspace', 'bounds': [99, 10, 2, 10]}])
+                panel.has_capture = Mock(side_effect=states)
+                panel.screen = Mock(return_value=image)
+                panel.strip = Mock(return_value=image.crop((60, 0, 328, 20)))
+                with patch('adaptive.now', side_effect=clock):
+                    self.assertEqual(panel.drag(4, 100, 52, 15, 100), 100)
+                receipt = json.loads((panel.folder / 'drag-failed-4.json').read_text(encoding='utf-8'))
+                self.assertEqual(receipt['failure'], reason)
+                self.assertTrue(receipt['frames'])
+                self.assertTrue((panel.folder / 'drag-failed-4.png').exists())
+                self.assertEqual(panel.run['errors'], [f'drag 4: {reason}'])
+                released = [c for c in panel.mouse.call_args_list if c.args[0] == 0x202]
+                self.assertEqual(released, [call(0x202, 100 if reason == 'capture_timeout' else 52, 15)])
