@@ -12,9 +12,9 @@
 
 ## 测量
 
-在工作树根目录设置 `export TMPDIR="$PWD/graphify-out" CARGO_TARGET_DIR="$PWD/target"` 并创建这两个目录。在基线测量提交运行 `python3 qa/harness/benchmark.py --root . --label baseline`，在改动后提交使用 `--label after`。两次均用单线程 Tokio、release、每组预热 100 次再测 1000 次，原始值保存在 `graphify-out/{baseline,after}.json`。断言失败直接退出，不能把失败回合剔除后报告成功率。
+在工作树根目录设置 `export TMPDIR="$PWD/target/qa" CARGO_TARGET_DIR="$PWD/target"` 并创建这两个目录。在基线测量提交运行 `python3 qa/harness/benchmark.py --root . --label baseline`，在改动后提交使用 `--label after`。两次均用单线程 Tokio、release、每组预热 100 次再测 1000 次，原始值保存在 `target/qa/harness/{baseline,after}.json`。断言失败直接退出，不能把失败回合剔除后报告成功率。
 
-保留两次构建打印的 `control-<hash>` 测试程序，使用 `python3 -B qa/harness/benchmark.py --root . --paired <基线程序路径> <改后程序路径>` 交替运行 20 轮。脚本核对每个样本的调用次数，将两组原始样本写入 `graphify-out/paired.json`。
+保留两次构建打印的 `control-<hash>` 测试程序，使用 `python3 -B qa/harness/benchmark.py --root . --paired <基线程序路径> <改后程序路径>` 交替运行 20 轮。脚本核对每个样本的调用次数，将两组原始样本写入 `target/qa/harness/paired.json`。
 
 脚本只测共享调度，模拟直接回答、一次成功、首次失败后新调用、连续 32 次调用和每次读取 128 KiB 历史的两轮。调用数含失败。无模型服务、持久化、审批或网络，无法推算端到端成本、token 或真实任务成功率。Rust 行数为跟踪及未忽略源文件物理行数，排除归档、独立测试、示例与基准目录，含内联测试。Harness 小计取 `src/harness`、共享库及子代理 provider 的 src。CI 的行数预算单独枚举生产文件，包含文件内的测试与注释。
 
@@ -26,7 +26,7 @@
 
 ### 准备 Core 和子代理
 
-示例约定 `V=$PWD/graphify-out/verification`。历史版、基线和候选的 `CARGO_TARGET_DIR` 分别为 `$V/old/target`、`$V/base/target` 和 `$PWD/target`。在各自源码根目录指定对应的绝对构建目录，依次运行 `cargo build --locked --release --bin aleph-server`、`cargo build --locked --release -p aleph-subagents-provider` 和 `bash scripts/stage_development_provider.sh release subagents`。
+示例约定 `V=$PWD/target/qa/verification`。历史版、基线和候选的 `CARGO_TARGET_DIR` 分别为 `$V/old/target`、`$V/base/target` 和 `$PWD/target`。在各自源码根目录指定对应的绝对构建目录，依次运行 `cargo build --locked --release --bin aleph-server`、`cargo build --locked --release -p aleph-subagents-provider` 和 `bash scripts/stage_development_provider.sh release subagents`。
 
 每份 `release/aleph-server` 旁都应有 `aleph-providers/subagents/default-revision`。它选中的修订目录内须同时有可执行的 `aleph-subagents-provider` 和 `manifest.json`，清单中的修订、平台、协议和 SHA-256 须匹配该版程序。整树复制，禁止跨版共用或手改清单绕过校验。
 
@@ -37,7 +37,7 @@
 ```bash
 (
   set -eu
-  export TMPDIR="$PWD/graphify-out" CARGO_TARGET_DIR="$PWD/target"
+  export TMPDIR="$PWD/target/qa" CARGO_TARGET_DIR="$PWD/target"
   V="$TMPDIR/verification"
   mkdir -p "$V"
   D=$(mktemp -d /tmp/aleph-replay.XXXXXX)
@@ -71,6 +71,17 @@
 
 `progress_only`、`stale_approval`、`duplicate_side_effect` 是检验判据的负例，单独诊断，绝不计入成功率分母。需要时在上述暂存目录清理前单独运行 `python3 -B qa/harness/replay.py --server "$D/baseline/aleph-server" --version baseline --cases progress_only --mode cold --repeats 1 --out "$V/progress_only" --rows "$V/progress_only/rows.jsonl"`，换用其他负例时同步更换输出路径。单版回放直接传程序路径，矩阵用重复的 `--server ROLE=PATH` 选择版本。
 
+### 冷启动端点发现诊断
+
+在上面的私有暂存目录回收前，用与矩阵相同的 `--server` 路径执行以下命令。输出目录必须是新目录。
+
+```sh
+python3 -B qa/harness/fixed_cost.py --server "$D/baseline/aleph-server" \
+  --case direct_answer --pairs 20 --out "$V/discovery"
+```
+
+每对交替先后顺序，分别开启和关闭父进程计时。检查 `discovery.jsonl` 中的 `status` 和配对号。计时开启时，`status_ns` 统计所有状态查询，`between_queries_ns` 统计查询间隔。两者都可能和 Core 初始化重叠。假设同一进程从未就绪变为就绪后保持可用，发现滞后的上界为最后一次阴性查询开始至成功查询结束的时间。首次查询成功时这个上界记为 `null`。这些数据只用于解释回放耗时，不计作产品收益。
+
 ### 核查失败和配对评分
 
 各组在 `environment.json` 记录参数和程序摘要。矩阵逐行写入 `rows.jsonl`，预热另存 `warmup.jsonl`。核查 `summary.json`、预热行和 `stop_failures`。所有正式尝试均保留，超时、错误结果和启动失败计入分母，缺能力或缺程序另标覆盖缺口。预期取消、拒绝按授权事件和实际副作用判定。即使在预热期，`safety_failure` 也会使矩阵写行后立即停止。发现越权、重复写入或泄漏须隔离现场并停止相关实验，结果未知时不得自动重放。
@@ -78,7 +89,7 @@
 正式行失败或安全停止时矩阵返回非零，示例的 `set -e` 会阻止后续命令。保留原目录和失败原因，确认无安全问题后可单独运行尚未启动的组。只对已有的正式行评分，不拼入预热或负例。
 
 ```bash
-export TMPDIR="$PWD/graphify-out" CARGO_TARGET_DIR="$PWD/target"
+export TMPDIR="$PWD/target/qa" CARGO_TARGET_DIR="$PWD/target"
 V="$TMPDIR/verification"
 python3 -B qa/harness/e2e.py --rows "$V/common/rows.jsonl" --pairwise \
   --out "$V/common/pairs.json"
@@ -107,8 +118,8 @@ python3 -B qa/harness/e2e.py --rows "$V/self_summary/rows.jsonl" \
 ```sh
 python3 -B qa/harness/dual_channel.py \
   --server target/debug/aleph-server --shell target/panel/debug/aleph-nsh-shell \
-  --web 'interfaces/panel/out-web/Aleph Panel' --winlist graphify-out/winlist \
-  --node-modules node_modules --out graphify-out/dual --approvals
+  --web 'interfaces/panel/out-web/Aleph Panel' --winlist target/qa/winlist \
+  --node-modules node_modules --out target/qa/dual --approvals
 ```
 
 脚本先同步启动两个不同配置的 Core，检查桌面进程没有 TCP 监听且 Gateway 在预期端口监听。审批阶段用独立实例并行驱动两个真实 Panel，验证取消、会话授权和撤销、单次批准、拒绝及文件结果。桌面端还检查旧审批失效后，相同参数的新调用可重新申请审批。最后用同一个 Core 检查跨端聊天、历史和重启。测试由本地模型夹具驱动。macOS 上只有套接字使用系统认可的临时父目录，退出时自动清理。

@@ -41,4 +41,4 @@
 
 - [ ] 沿 README 执行 `matrix.py` 和 `matrix_details.py`，验证 `assert len(rows) == 630` 每版，预热 54。用 `e2e.py` 检查缺配对时 `assert result['speedup'] is None`，独立跑三项负例和目标复测，冷尾另增至少 30 对。
 - [ ] 运行设计列出的全套回归、预算、真实 Core Python、微基准及索引对照。最后在新目录连续两轮 `dual_channel.py --approvals`，分测原生 TLS 与反代。保留所有退出码与未覆盖项。
-- [ ] 更新 `qa/harness/README.md`、本轮结果报告、`docs/reference/FEATURE_LOCATOR.md` 和涉及的 reference，核查链接。独立审查、逐条回归、隔离预览最新 main。执行 `shasum -a 256 -c graphify-out/verification/SHA256SUMS` 校验去敏归档。
+- [ ] 更新 `qa/harness/README.md`、本轮结果报告、`docs/reference/FEATURE_LOCATOR.md` 和涉及的 reference，核查链接。独立审查、逐条回归、隔离预览最新 main。执行 `shasum -a 256 -c target/qa/verification/SHA256SUMS` 校验去敏归档。

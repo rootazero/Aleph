@@ -1186,6 +1186,8 @@ The dictionary below preserves round-specific implementation evidence and earlie
 
 #### 任务结果验证
 
+[端点发现诊断](../../qa/harness/fixed_cost.py)记录回放器各次状态查询与间隔。[操作步骤](../../qa/harness/README.md#冷启动端点发现诊断)说明如何区分端点发现滞后与服务初始化。
+
 [本轮验收与会话写入实测](../../qa/harness/RESULTS-2026-12-26.md)覆盖规范路径、双通道及冷热配对。[审批回放](../../qa/harness/replay_approvals.py)要求写入回执匹配仍然存在的规范路径，拒绝叶子链接。[文件会话后端](../../src/gateway/session_store/file_backend/mod.rs)在持锁时仅对本秒已经活跃的会话省去重复写入。用 [分组统计](../../qa/harness/matrix_details.py)复核不同版本和批次。
 
 环境准备见 [Harness 验证指南](../../qa/harness/README.md)。[三版实测报告](../../qa/harness/RESULTS-2026-12-25-e2e.md)给出跨会话读取缺失的复现、单因素对照及验证限制。[版本矩阵](../../qa/harness/matrix.py) 调用 [Desktop IPC 回放](../../qa/harness/replay.py)，用本地脚本模型驱动真实 `aleph-server`。默认八项为直接回答、读写、失败后恢复、长历史、多轮、子代理、取消和撤权。按场景核对答案、文件、历史和执行回执。共享循环微基准无法证明任务完成。回放使用合成模型响应和用量，无法据此推断真实模型成功率或账单成本。
