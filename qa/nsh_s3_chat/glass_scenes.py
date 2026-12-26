@@ -163,7 +163,7 @@ def exercise(out, report, desktop, gateway, pid, before, window):
     first = snap('rest')
     if version == 'v3' and not solid:
         lines = (out / 'heap-rest.txt').read_text().splitlines()
-        report['visual_effect_views'] = glass.native_views(lines, 'NSVisualEffectView')
+        report['visual_effect_views'] = glass.native_views(lines, 'NshMaterialBackdrop')
         if not report['visual_effect_views']:
             raise ValueError('No AppKit visual effect view')
         with Image.open(out / 'rest.png') as image:

@@ -12,7 +12,7 @@ import {
   EdgeFade, NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
 } from "../ui";
 import { desktopGlass } from "../ui/Glass";
-import { NavigationColumn, navigationHighlight } from "../ui/Surface";
+import { NavigationColumn, navigationHighlight, panelGround } from "../ui/Surface";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { SessionActivityBadge, type SessionActivity } from "./chat/SessionActivity";
 import { TeamDetails } from "./TeamDetails";
@@ -743,7 +743,7 @@ export function Sessions(props: {
                 </View>;
               }}
             </List>
-            <If when={desktop}><EdgeFade edge="bottom" height={24} color={token("ground-4")} /></If>
+            <If when={desktop && panelGround() === "altitude"}><EdgeFade edge="bottom" height={24} color={token("ground-4")} /></If>
           </View>
         )}
       </If>

@@ -108,14 +108,16 @@ def sidebar_pixels(rgb, theme):
 
 
 def native_views(lines, name='NSGlassEffectView'):
+    # NSH registers its NSVisualEffectView subclass in the shell executable.
+    image = 'aleph-nsh-shell' if name == 'NshMaterialBackdrop' else 'AppKit'
     return sum(int(line.split()[0]) for line in lines
-               if re.search(rf'\s(?:NSKVONotifying_)?{re.escape(name)}\s+ObjC\s+AppKit\s*$', line))
+               if re.search(rf'\s(?:NSKVONotifying_)?{re.escape(name)}\s+ObjC\s+{image}\s*$', line))
 
 
 def count_views(out, pid, stage):
     # Only inspect the isolated shell that the fixture launched.
     log = run('heap', '--noContent', pid)
-    lines = [line for line in log.splitlines() if 'GlassEffectView' in line or 'NSVisualEffectView' in line]
+    lines = [line for line in log.splitlines() if 'GlassEffectView' in line or 'NshMaterialBackdrop' in line]
     (out / f'heap-{stage}.txt').write_text('\n'.join(lines))
     return native_views(lines)
 

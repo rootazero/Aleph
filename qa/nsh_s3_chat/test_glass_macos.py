@@ -243,7 +243,11 @@ class GlassEvidence(unittest.TestCase):
         self.assertEqual(glass_macos.sidebar_pixels(image, 'light')['sidebar'], [230]*3)
         with self.assertRaises(ValueError):
             glass_macos.sidebar_pixels(image, 'dark')
-        self.assertEqual(native_views(['  1 123 123 NSVisualEffectView ObjC AppKit'], 'NSVisualEffectView'), 1)
+        self.assertEqual(native_views([
+            '  1 640 640.0 NshMaterialBackdrop ObjC aleph-nsh-shell',
+            '  8 5120 640.0 NshGlassBackdrop ObjC aleph-nsh-shell',
+            '  2 1280 640.0 NSVisualEffectView ObjC AppKit',
+        ], 'NshMaterialBackdrop'), 1)
 
     def test_count_only_appkit_views(self):
         self.assertEqual(native_views([
