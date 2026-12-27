@@ -288,7 +288,7 @@ mod handoff_admission {
 
     pub(crate) struct Fixture {
         runs: Arc<AgentRunManager>,
-        sessions: Arc<dyn SessionStore>,
+        pub(crate) sessions: Arc<dyn SessionStore>,
         pub(crate) agents: Arc<AgentRegistry>,
         approvals: Arc<crate::exec::ExecApprovalManager>,
         pub(crate) key: SessionKey,

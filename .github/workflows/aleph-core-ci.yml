@@ -167,7 +167,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: v0.10.0
+  NSH_VERSION: v0.11.0
 
 jobs:
   test:

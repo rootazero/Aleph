@@ -25,6 +25,13 @@ impl ExtensionManager {
         self.hook_executor.read().await.clone()
     }
 
+    pub(crate) async fn loaded_hook_registry(
+        &self,
+    ) -> super::ExtensionResult<std::sync::Arc<super::hooks::HookRegistry>> {
+        self.ensure_loaded().await?;
+        Ok(self.hook_executor.clone())
+    }
+
     /// Get the Skill System v2 instance.
     pub const fn skill_system(&self) -> &crate::skill::SkillSystem {
         &self.skill_system

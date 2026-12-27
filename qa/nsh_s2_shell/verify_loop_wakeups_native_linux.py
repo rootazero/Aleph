@@ -60,13 +60,17 @@ class NativePanel:
         return {"pid": self.pid, "title": window.name, "role": window.getRoleName()}
 
     def press(self, label):
+        labels = label if isinstance(label, tuple) else (label,)
+
         def actionable(node):
-            return (node.name == label and "Action" in node.get_interfaces()
+            return (node.name in labels and "Action" in node.get_interfaces()
                     and node.getState().contains(pyatspi.STATE_SENSITIVE))
 
         node = self.find(actionable, repr(label))
+        node_name = node.name
         action = node.queryAction()
         assert action.nActions and action.doAction(0), f"Native action failed: {label}"
+        return node_name
 
     def replace(self, label, text):
         field = self.find(lambda item: item.name == label and any(
@@ -93,12 +97,10 @@ class NativePanel:
 
 
 async def open_scheduled_tasks(panel):
-    await asyncio.to_thread(panel.press, "Chat tools and pages")
+    await asyncio.to_thread(panel.press, ("More", "Chat tools and pages"))
     await asyncio.to_thread(panel.press, "More: Dashboard")
-    try:
-        await asyncio.to_thread(panel.press, "Open scheduled jobs")
-    except AssertionError:
-        await asyncio.to_thread(panel.press, "Dashboard menu")
+    choice = await asyncio.to_thread(panel.press, ("Open scheduled jobs", "Dashboard menu"))
+    if choice == "Dashboard menu":
         await asyncio.to_thread(panel.press, "Open scheduled jobs")
 
 

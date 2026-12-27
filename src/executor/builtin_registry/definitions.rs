@@ -1358,6 +1358,10 @@ use crate::tools::AlephTool as _;
 /// the exact failure this table exists to prevent, one layer up.
 pub(crate) const REGISTRY_ONLY_DESCRIPTIONS: &[(&str, &str)] = &[
     ("pim", crate::builtin_tools::PimTool::DESCRIPTION),
+    (
+        "pr_delegation",
+        crate::builtin_tools::pr_delegation::PrDelegationTool::DESCRIPTION,
+    ),
     ("system", crate::builtin_tools::SystemTool::DESCRIPTION),
     (
         "automation",
@@ -4140,6 +4144,16 @@ mod tests {
             })
         );
         assert!(map.insert("swarm".into(), swarm).is_none());
+        let delegation = crate::tasks::pr_delegation::bootstrap::registered_tool_for_test();
+        let schema = delegation.parameters_schema.as_ref().unwrap();
+        let actions: Vec<_> = schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|op| op["properties"]["action"]["const"].as_str().unwrap())
+            .collect();
+        assert_eq!(actions, ["draft", "get"]);
+        assert!(map.insert("pr_delegation".into(), delegation).is_none());
         let mut missing: Vec<&str> = BUILTIN_TOOL_DEFINITIONS
             .iter()
             .map(|def| def.name)

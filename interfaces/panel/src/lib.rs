@@ -1011,8 +1011,15 @@ impl PanelModel {
             && !descriptor.label.trim().is_empty()
     }
 
+    /// Validate the complete wire shape, including explicit null fields in v1 replies.
+    pub fn valid_delegation_reply(value: JsonValue) -> bool {
+        serde_json::from_value::<aleph_protocol::pr_delegation::Reply>(value.clone())
+            .and_then(serde_json::to_value)
+            .is_ok_and(|reply| reply == value)
+    }
+
     /// The shell's whole view model for one snapshot and one stored layout:
-    /// `{ revision, projectGeneration, voiceAvailable, workspace, tabs, slots, layout, stored, repair, projectionError }`.
+    /// `{ revision, projectGeneration, voiceAvailable, prDelegationAvailable, workspace, tabs, slots, layout, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
     pub fn view(
         snapshot: JsonValue,
@@ -1024,6 +1031,7 @@ impl PanelModel {
             .and_then(JsonValue::as_u64)
             .unwrap_or_default();
         let voice_available = snapshot["voice_available"].as_bool().unwrap_or_default();
+        let pr_delegation_available = snapshot["pr_delegation_available"] == true;
         let (projection, projection_error) = project(snapshot, &connection);
         let registry = projection.registry();
         // `restore` forgets retired shell tabs; temporarily unavailable plugin
@@ -1093,6 +1101,7 @@ impl PanelModel {
             "projectGeneration": project_generation,
             "workspace": workspace,
             "voiceAvailable": projection_error.is_none() && voice_available,
+            "prDelegationAvailable": projection_error.is_none() && pr_delegation_available,
             "tabs": tabs,
             "slots": slots,
             "layout": layout_json(&restored.layout),
@@ -1435,6 +1444,21 @@ impl NebulaModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_delegation_requires_explicit_published_capability_on_valid_snapshot() {
+        let published = |snapshot| {
+            PanelModel::view(snapshot, None, JsonValue::Null)["prDelegationAvailable"] == true
+        };
+        let mut snapshot = json!({"revision":1, "declarations":[]});
+        assert!(!published(snapshot.clone()));
+        snapshot["pr_delegation_available"] = json!("true");
+        assert!(!published(snapshot.clone()));
+        snapshot["pr_delegation_available"] = json!(true);
+        assert!(published(snapshot.clone()));
+        snapshot["declarations"] = JsonValue::Null;
+        assert!(!published(snapshot));
+    }
 
     /// `theme.json` declares the Panel's own tokens so classes and `token()`
     /// type-check and show before prefs load; its values must be what the

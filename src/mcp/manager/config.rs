@@ -51,6 +51,10 @@ pub struct McpPersistentConfig {
     /// Map of server ID to server configuration
     #[serde(default)]
     pub servers: HashMap<String, McpManagerConfig>,
+
+    /// Only an explicit write creates continuity evidence. Legacy rows stay usable manually.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub definition_instances: HashMap<String, uuid::Uuid>,
 }
 
 const fn default_version() -> u32 {
@@ -62,6 +66,7 @@ impl Default for McpPersistentConfig {
         Self {
             version: 1,
             servers: HashMap::new(),
+            definition_instances: HashMap::new(),
         }
     }
 }
@@ -193,6 +198,8 @@ impl McpPersistentConfig {
     ///
     /// If a server with the same ID exists, it will be replaced.
     pub fn upsert_server(&mut self, config: McpManagerConfig) {
+        self.definition_instances
+            .insert(config.id.clone(), uuid::Uuid::new_v4());
         self.servers.insert(config.id.clone(), config);
     }
 
@@ -200,6 +207,7 @@ impl McpPersistentConfig {
     ///
     /// Returns the removed configuration if it existed.
     pub fn remove_server(&mut self, id: &str) -> Option<McpManagerConfig> {
+        self.definition_instances.remove(id);
         self.servers.remove(id)
     }
 

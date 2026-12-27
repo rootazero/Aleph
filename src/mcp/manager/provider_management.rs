@@ -41,6 +41,7 @@ impl PersistedDefinitions<'_> {
                 None => false,
             }
         };
+        manager.retire_definition(id)?;
         let mut stored = manager.config.lock().await;
         let mut candidate = stored.clone();
         candidate.upsert_server(config.clone());
@@ -74,6 +75,20 @@ impl PersistedDefinitions<'_> {
 }
 
 impl ProviderManager {
+    // The mutation lock orders installation, retirement and persistence. Failed writes
+    // keep the ordinary connection, but cannot restore its previous delegation.
+    fn retire_definition(&self, id: &str) -> Result<(), String> {
+        let mut guard = self
+            .definition_guards
+            .lock()
+            .map_err(|_| "MCP definition guard poisoned")?;
+        if let Some(retire) = guard.get(id) {
+            retire()?;
+            guard.remove(id);
+        }
+        Ok(())
+    }
+
     pub(super) async fn lock_persisted_definitions(&self) -> PersistedDefinitions<'_> {
         PersistedDefinitions {
             manager: self,
@@ -94,6 +109,7 @@ impl ProviderManager {
         if candidate.remove_server(id).is_none() {
             return Err("MCP persisted server not found".into());
         }
+        self.retire_definition(id)?;
         candidate
             .save(&self.config_path)
             .await

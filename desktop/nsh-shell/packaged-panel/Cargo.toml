@@ -6,6 +6,6 @@ publish = false
 
 [dependencies]
 aleph-nsh-shell = { path = "..", features = ["packaged-tsx-panel"] }
-nsh-core = "=0.10.0"
+nsh-core = "=0.11.0"
 
 [workspace]

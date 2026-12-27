@@ -46,6 +46,14 @@ impl From<McpBinding> for McpToolCatalog {
 }
 
 impl McpToolCatalog {
+    pub(crate) fn matches_connection(&self, binding: &McpBinding) -> bool {
+        Arc::ptr_eq(&self.binding.catalog, &binding.catalog)
+    }
+
+    pub(crate) fn revision(&self) -> Option<u64> {
+        self.snapshot.as_ref().map(|snapshot| snapshot.revision)
+    }
+
     pub(crate) fn tools(&self) -> &[McpTool] {
         self.snapshot
             .as_ref()
@@ -92,7 +100,66 @@ impl McpToolCatalog {
     }
 }
 
+pub(crate) struct ToolSubmission<'a> {
+    binding: &'a McpBinding,
+    deadline: Instant,
+}
+
+impl<'a> ToolSubmission<'a> {
+    pub(crate) fn enqueue(
+        self,
+        current: &McpBinding,
+        name: String,
+        arguments: Value,
+    ) -> Result<impl std::future::Future<Output = Result<Value, WireFailure>> + 'a, WireFailure>
+    {
+        let binding = self.binding;
+        if !Arc::ptr_eq(&binding.catalog, &current.catalog) {
+            return Err(unavailable());
+        }
+        let reply = binding.session.enqueue(
+            Request::CallTool {
+                key: binding.key().clone(),
+                name,
+                arguments,
+            },
+            self.deadline,
+        )?;
+        Ok(async move {
+            match binding.await_reply(reply).await? {
+                Response::CallTool { content } => Ok(content),
+                _ => Err(unexpected_response()),
+            }
+        })
+    }
+}
+
 impl McpBinding {
+    pub(crate) async fn reserve_tool(
+        &self,
+        revision: u64,
+    ) -> Result<ToolSubmission<'_>, WireFailure> {
+        let deadline = Instant::now() + self.timeout;
+        let allowed = tokio::time::timeout_at(deadline, self.catalog.dispatch_allowed.read())
+            .await
+            .map_err(|_| unavailable())?;
+        if !*allowed
+            || !self
+                .catalog
+                .ready()
+                .is_some_and(|snapshot| snapshot.revision == revision)
+        {
+            return Err(unavailable());
+        }
+        // Permit::dispatch pins the live catalog via with_ready. Release this
+        // waiter's guard first so a pending publisher cannot block a nested read.
+        drop(allowed);
+        Ok(ToolSubmission {
+            binding: self,
+            deadline,
+        })
+    }
+
     pub fn key(&self) -> &ConnectionKey {
         self.catalog.key()
     }
@@ -103,6 +170,22 @@ impl McpBinding {
 
     pub(crate) fn timeout_seconds(&self) -> u64 {
         self.timeout.as_secs()
+    }
+
+    pub(crate) async fn wait_for_catalog_refresh(&self) -> bool {
+        tokio::select! {
+            () = self.session.wait_closed() => false,
+            () = self.catalog.retired() => false,
+            ready = self.catalog.wait_for_refresh() => ready,
+        }
+    }
+
+    /// Pin this exact publication until synchronous admission has finished.
+    pub(crate) fn with_ready_catalog<T>(
+        &self,
+        enqueue: impl FnOnce(&Arc<CatalogSnapshot>) -> T,
+    ) -> Option<T> {
+        self.catalog.with_ready(enqueue)
     }
 
     pub(crate) fn is_ready(&self) -> bool {
@@ -281,6 +364,13 @@ impl McpBinding {
         }
         let reply = self.session.enqueue(request, deadline)?;
         drop(allowed);
+        self.await_reply(reply).await
+    }
+
+    async fn await_reply(
+        &self,
+        reply: impl std::future::Future<Output = Result<Response, WireFailure>>,
+    ) -> Result<Response, WireFailure> {
         tokio::select! {
             biased;
             () = self.catalog.retired() => Err(WireFailure::OutcomeUnknown {

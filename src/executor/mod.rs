@@ -63,6 +63,7 @@ pub const REGISTRY_ONLY_TOOL_NAMES: &[&str] = &[
     "media",
     "permission",
     "pim",
+    "pr_delegation",
     "scratchpad",
     "speech_generate",
     "strategy",

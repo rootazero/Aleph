@@ -1,6 +1,7 @@
 pub mod coordination;
 pub mod cron;
 pub mod heartbeat;
+pub mod pr_delegation;
 pub mod shared;
 
 // `presence` and `mic_level` — two background reporters that published

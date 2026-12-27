@@ -148,6 +148,18 @@ Add `--scheduled-tasks` and choose a fresh output directory to exercise Cron and
 
 [macOS native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-macos.md) · [Windows native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-windows.md)
 
+## PR 委托实服验收
+
+`verify_pr_delegations.py` 复用[隔离的 MCP Provider 夹具](../mcp_provider/README.md)。先检查 `plugins`、`skills` 和构建摘要。准备带 `pr-delegation-qa` 的 Gateway `$G`、普通 Gateway `$G0`、同版已暂存的 MCP Provider `$P`，以及本次构建的 Web 包或 Linux NSH 宿主 `$S`。以下命令都只在仅有回环网卡、临时 HOME 和私有 `/tmp` 的 Bubblewrap 环境内执行。`$W` 指向工作树内的私有证据目录，每次换新子目录。保留截图、无障碍树、选定的 RPC 字段和业务账本供本机核验，勿提交原始目录。
+
+```bash
+args=(--gateway "$G" --default-gateway "$G0" --provider "$P")
+python -B qa/nsh_s2_shell/verify_pr_delegations.py "${args[@]}" --work-dir "$W/web"
+python -B qa/nsh_s2_shell/verify_pr_delegations.py "${args[@]}" --work-dir "$W/linux" --shell "$S"
+```
+
+Web 使用项目 Playwright 与本地 Chrome，默认加载 `interfaces/panel/out-web/Aleph Panel`，`--size 390x844 --case main` 可单跑窄屏及键盘焦点。Linux 另需私有 PID 命名空间、D-Bus、AT-SPI、`pyatspi`、`grim` 和无头 sway，设置 `WLR_BACKENDS=headless`，让 `SWAYSOCK` 位于私有 `/tmp` 下，按输出模式设置尺寸。禁止在真实桌面运行。两端均覆盖能力隐藏、授权与切换智能体、通知、过期、回包丢失、撤销和未知送达。Web 另测会员隔离、中文短期限和另一条委托结算时保留预览。可重复指定 `--case` 选择场景。
+
 ## Gateway Logs bookmark / Gateway 日志书签
 
 Add `--web-only --gateway-logs` to open `/v1/panel/#/dashboard/logs` in a fresh 390 px viewport. The driver checks zero log requests before pairing, the administrator's `daemon.logs` responses and rendered lines, level and line-count filters, reload, and fallback for an unknown fragment. It then pairs the same browser profile as an isolated Gateway member, checks the changed subject and Core error `-32000`, and confirms that the old log lines are absent. Repeat with `--reverse-proxy` in a fresh output directory.

@@ -13,7 +13,7 @@ use crate::session::events::TurnId;
 use aleph_protocol::chat_handoff::{AgentBinding, SwitchAgent, SwitchBlock};
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{watch, OwnedMutexGuard};
 
 #[derive(Debug, Clone)]
 pub struct AdmittedTurn {
@@ -48,6 +48,10 @@ tokio::task_local! {
 }
 
 impl AdmittedTurn {
+    pub(crate) fn is_active() -> bool {
+        TURN.try_with(|_| ()).is_ok()
+    }
+
     pub(crate) fn from_verified(
         key: &SessionKey,
         binding: AgentBinding,
@@ -219,13 +223,15 @@ impl From<SessionStoreError> for HandoffError {
     }
 }
 
+#[derive(Clone)]
 pub struct HandoffService {
     sessions: Arc<dyn SessionStore>,
     agents: Arc<AgentRegistry>,
     runs: Weak<AgentRunManager>,
     // Serializes RPC submissions through registration, including busy lanes.
     // The engine's idle guard additionally excludes non-RPC claims at switch.
-    submissions: crate::sync_primitives::KeyedAsyncLocks,
+    submissions: Arc<crate::sync_primitives::KeyedAsyncLocks>,
+    switches: Arc<crate::sync_primitives::KeyedAsyncLocks<watch::Sender<()>>>,
 }
 
 pub struct ChatAdmission {
@@ -319,7 +325,172 @@ fn caller() -> Result<String, HandoffError> {
     Ok(user)
 }
 
+/// Watch switches separately so ordinary chat admission never invalidates a proof.
+pub(crate) struct DelegationAccess {
+    // Keep the weakly keyed slot alive through the last outstanding proof.
+    _slot: Arc<tokio::sync::Mutex<watch::Sender<()>>>,
+    switched: watch::Receiver<()>,
+    agents: watch::Receiver<()>,
+}
+
+impl DelegationAccess {
+    pub(crate) fn valid(&self) -> bool {
+        matches!(self.switched.has_changed(), Ok(false))
+            && matches!(self.agents.has_changed(), Ok(false))
+    }
+}
+
+pub(crate) struct DelegationTurn {
+    pub(crate) turn: AdmittedTurn,
+    slot: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) access: DelegationAccess,
+    pub(crate) stamp: uuid::Uuid,
+    pub(crate) tool_permissions: crate::config::types::policies::ToolPermissionsConfig,
+}
+
+impl DelegationTurn {
+    pub(crate) async fn deliver<T>(&self, enqueue: impl FnOnce() -> T) -> Result<T, HandoffError> {
+        let _submission = self.slot.lock().await;
+        if !self.access.valid() {
+            return Err(HandoffError::Conflict);
+        }
+        let agent = self.turn.current_agent().await?;
+        let _agents = self.turn.revalidate(Some(&agent)).await?;
+        // AgentRegistry publishes revocations before replacing its live entry.
+        let access = self.access.agents.borrow();
+        if access.has_changed() {
+            return Err(HandoffError::Conflict);
+        }
+        Ok(enqueue())
+    }
+}
+
 impl HandoffService {
+    pub(crate) async fn bind_delegation_agents(
+        &self,
+        owner: &Arc<crate::tasks::pr_delegation::runtime::Exclusive>,
+        witnesses: Option<&std::collections::BTreeMap<String, uuid::Uuid>>,
+    ) -> crate::tasks::pr_delegation::domain::Result<()> {
+        self.agents.bind_delegation_agents(owner, witnesses).await
+    }
+
+    async fn delegation_access(&self, key: &SessionKey) -> DelegationAccess {
+        let slot = self.switches.slot(&key.to_key_string());
+        let switched = slot.lock().await.subscribe();
+        DelegationAccess {
+            _slot: slot,
+            switched,
+            agents: self.agents.watch_access(),
+        }
+    }
+
+    /// History is for the verified owner, never a model executing in the chat.
+    pub(crate) async fn delegation_history(
+        &self,
+        key: &SessionKey,
+        proof: &crate::session::events::RunHandoff,
+        history_agents: &std::collections::BTreeSet<String>,
+        stamp: uuid::Uuid,
+    ) -> Result<DelegationAccess, HandoffError> {
+        let user = caller()?;
+        if !desktop_key(key)
+            || AdmittedTurn::is_active()
+            || user != proof.owner_user_id
+            || !history_agents.contains(&proof.agent_id)
+        {
+            return Err(HandoffError::Forbidden);
+        }
+        self.verify_delegation_agents(key, proof, history_agents, stamp)
+            .await
+            .map(|(access, _, _)| access)
+    }
+
+    pub(crate) async fn delegation_binding_changed(
+        &self,
+        key: &SessionKey,
+        proof: &crate::session::events::RunHandoff,
+        stamp: uuid::Uuid,
+    ) -> bool {
+        let agents = [proof.agent_id.clone()].into();
+        self.verify_delegation_agents(key, proof, &agents, stamp)
+            .await
+            .is_ok_and(|(access, meta, current)| {
+                current.revision > proof.revision && Self::writable(&meta).is_ok() && access.valid()
+            })
+    }
+
+    async fn verify_delegation_agents(
+        &self,
+        key: &SessionKey,
+        proof: &crate::session::events::RunHandoff,
+        history_agents: &std::collections::BTreeSet<String>,
+        stamp: uuid::Uuid,
+    ) -> Result<(DelegationAccess, SessionMetadata, AgentBinding), HandoffError> {
+        let user = &proof.owner_user_id;
+        let access = self.delegation_access(key).await;
+        if stamp != self.agents.delegation_stamp(&proof.agent_id).await {
+            return Err(HandoffError::Forbidden);
+        }
+        let (meta, current) = Self::owned_by(self.sessions.as_ref(), key, user).await?;
+        if current.revision < proof.revision
+            || (current.revision == proof.revision && current.agent_id != proof.agent_id)
+        {
+            return Err(HandoffError::Conflict);
+        }
+        super::restore::check_owner_account(&meta)?;
+        for id in history_agents {
+            self.require_registered_agent(id).await?;
+            Self::target_for(&self.agents, id, Some(user)).await?;
+        }
+        if !history_agents.contains(&current.agent_id) {
+            self.require_registered_agent(&current.agent_id).await?;
+            Self::target_for(&self.agents, &current.agent_id, Some(user)).await?;
+        }
+        Ok((access, meta, current))
+    }
+
+    pub(crate) async fn delegation_turn(
+        &self,
+        key: &SessionKey,
+        proof: Option<&crate::session::events::RunHandoff>,
+    ) -> Result<DelegationTurn, HandoffError> {
+        if !desktop_key(key) {
+            return Err(HandoffError::Forbidden);
+        }
+        let slot = self.submissions.slot(&key.to_key_string());
+        let access = self.delegation_access(key).await;
+        let (turn, agent) = match proof {
+            Some(saved) => {
+                self.require_registered_agent(&saved.agent_id).await?;
+                let (turn, agent) =
+                    super::restore_turn(&self.sessions, &self.agents, key, Some(saved)).await?;
+                (turn.ok_or(HandoffError::Forbidden)?, agent)
+            }
+            None => {
+                let current = self.try_snapshot(key).await?;
+                self.require_registered_agent(&current.agent_id).await?;
+                let turn = self.admit_turn(key, Some(current.revision)).await?;
+                let agent = turn.current_agent().await?;
+                (turn, agent)
+            }
+        };
+        turn.revalidate(Some(&agent)).await?;
+        Ok(DelegationTurn {
+            stamp: self.agents.delegation_stamp(agent.id()).await,
+            turn,
+            slot,
+            access,
+            tool_permissions: agent.config().tool_permissions(),
+        })
+    }
+
+    async fn require_registered_agent(&self, id: &str) -> Result<(), HandoffError> {
+        if !self.agents.contains(id).await {
+            return Err(HandoffError::Forbidden);
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(
         sessions: Arc<dyn SessionStore>,
         agents: Arc<AgentRegistry>,
@@ -330,6 +501,7 @@ impl HandoffService {
             agents,
             runs,
             submissions: Default::default(),
+            switches: Default::default(),
         }
     }
 
@@ -536,11 +708,15 @@ impl HandoffService {
     }
 
     pub(crate) async fn snapshot(&self, key: &SessionKey) -> Option<AgentBinding> {
+        self.try_snapshot(key).await.ok()
+    }
+
+    async fn try_snapshot(&self, key: &SessionKey) -> Result<AgentBinding, HandoffError> {
         if !desktop_key(key) {
-            return None;
+            return Err(HandoffError::Forbidden);
         }
-        let (meta, mut binding) = self.owned(key).await.ok()?;
-        let runs = self.runs.upgrade()?;
+        let (meta, mut binding) = self.owned(key).await?;
+        let runs = self.runs.upgrade().ok_or(HandoffError::Unavailable)?;
         binding.blocked = if Self::writable(&meta).is_err() {
             Some(SwitchBlock::ReadOnly)
         } else {
@@ -548,7 +724,7 @@ impl HandoffService {
                 .await
                 .unwrap_or(Some(SwitchBlock::Uncertain))
         };
-        Some(binding)
+        Ok(binding)
     }
 
     pub(crate) async fn switch_agent(
@@ -590,7 +766,12 @@ impl HandoffService {
         let _idle = idle.map_err(|_| HandoffError::Blocked(SwitchBlock::Running))?;
         #[cfg(feature = "handoff-bench")]
         let storage = super::bench::storage();
+        // Invalidate even on cancellation after the store has committed the switch.
+        let switches = self.switches.slot(&change.session_key);
+        let fence = switches.lock().await;
+        fence.send_replace(());
         let binding = self.sessions.switch_chat_agent(&change).await?;
+        drop(fence);
         #[cfg(feature = "handoff-bench")]
         {
             drop(storage);
