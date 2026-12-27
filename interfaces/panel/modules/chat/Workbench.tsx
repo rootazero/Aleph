@@ -309,17 +309,19 @@ export function createWorkbench(ctx: Context) {
     error.set("");
     ctx.onShow();
   }
-  const remembered = new Map<ViewId, ResourceKey>();
+  // Resuming a view respects its directory, while reopening the workspace rechecks the last object.
+  const remembered = new Map<ViewId, { key: ResourceKey; directory: boolean }>();
   function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }, discard = false) {
     const view = tab === "context" ? "files" : tab;
     if (!scope || !available(view) || (tab === "context" && !ctx.fullTranscript())) return;
     if (!save(next => directory(tab, browser, next), discard)) return;
     const result = dispatch({ type: "directory", scope, view });
     if (result.effect !== "show_directory") return;
+    const previous = remembered.get(result.view);
+    if (previous) previous.directory = true;
     forget();
     batch(() => {
       clear();
-      remembered.delete(result.view);
       if (browser) loaded.set(browser);
       focusOnOpen.set(!ctx.composing());
       show(result.view, tab === "context" && result.view === "files");
@@ -402,10 +404,10 @@ export function createWorkbench(ctx: Context) {
     }
     if (restore) restoring = undefined;
     if (result.effect === "close" || result.effect === "explain") {
-      const reopening = manual && !current() && remembered.get(view)?.id === key.id;
+      const reopening = manual && !current() && remembered.get(view)?.key.id === key.id;
       if (result.effect === "close") closeUnavailable();
       if (status === "denied") {
-        if (remembered.get(view)?.id === key.id) remembered.delete(view);
+        if (remembered.get(view)?.key.id === key.id) remembered.delete(view);
         if (continuity?.workspace?.view === view && continuity.workspace.key.id === key.id) forget();
       }
       if (reopening) pick();
@@ -440,7 +442,7 @@ export function createWorkbench(ctx: Context) {
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
       remembered.delete(result.resource.view);
-      remembered.set(result.resource.view, result.resource.key);
+      remembered.set(result.resource.view, { key: result.resource.key, directory: false });
       loaded.set(data);
       resource.set(result.resource);
       focusOnOpen.set(run === undefined && !restore && !ctx.composing());
@@ -451,7 +453,7 @@ export function createWorkbench(ctx: Context) {
   function rememberBrowser(id: string | null) {
     if (!scope?.session || current() !== "browser") return;
     remembered.delete("browser");
-    if (id) remembered.set("browser", { kind: "webpage", session: scope.session, id });
+    if (id) remembered.set("browser", { key: { kind: "webpage", session: scope.session, id }, directory: false });
   }
   function openBrowser(origin: Scope | null, id: string, tabs: BrowserWorkspaceTab[]) {
     if (!origin || origin !== scope) return;
@@ -464,8 +466,8 @@ export function createWorkbench(ctx: Context) {
   function offerResource(key: ResourceKey, runId: string, seq?: number): void { void resolve(key, undefined, runId, undefined, undefined, seq); }
   function select(view: WorkspaceTab) {
     if (view === "context") return directory(view);
-    const key = remembered.get(view);
-    if (key) openResource(key, view);
+    const previous = remembered.get(view);
+    if (previous && !previous.directory) openResource(previous.key, view);
     else directory(view);
   }
   const open = () => current() !== null || picking();
@@ -483,9 +485,10 @@ export function createWorkbench(ctx: Context) {
   function toggle() {
     if (open()) return close();
     opener = null;
-    const recent = [...remembered.keys()].reverse().find(available);
-    if (recent) select(recent);
-    else pick();
+    for (const [view, { key }] of [...remembered].reverse()) {
+      if (available(view)) return openResource(key, view);
+    }
+    pick();
   }
   function recent(): PickerItem[] {
     const result: PickerItem[] = [];
@@ -495,7 +498,7 @@ export function createWorkbench(ctx: Context) {
       }
     }
     for (const proposal of [...proposals()].reverse()) add(proposal.view, proposal.key);
-    for (const [view, key] of [...remembered].reverse()) add(view, key);
+    for (const [view, { key }] of [...remembered].reverse()) add(view, key);
     return result;
   }
   function activate() {
@@ -550,7 +553,7 @@ export function createWorkbench(ctx: Context) {
           continuity = sdk.sheetMemory?.(session, JSON.stringify(["workspace", next.endpoint, next.subject, next.project])) ?? undefined;
           const recent = continuity?.workspace;
           if (recent && available(recent.view)) {
-            remembered.set(recent.view, recent.key);
+            remembered.set(recent.view, { key: recent.key, directory: false });
             if (recent.open && !current() && !suspended) restoring = recent;
           } else if (recent) forget();
         }

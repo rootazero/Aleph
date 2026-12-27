@@ -26523,7 +26523,7 @@ const workspacePaths = [
   ["document", "Documents", "document", "session project"], ["trade", "Simulated trading", "simulation", "session project"],
   ["catalog", "Forms", "surface", "session project subject"],
 ];
-function projectedChat(paths = workspacePaths) {
+function projectedChat(paths = workspacePaths, answers: Answers = {}) {
   const declarations = () => paths.map(([id, , kind, context], order) => {
     const desktop = id === "browser" || id === "design";
     return { descriptor: { key: { plugin_id: "aleph", tab_id: id }, icon: id, label: id, order, entry: `./workspace/${id}`,
@@ -26532,7 +26532,7 @@ function projectedChat(paths = workspacePaths) {
       availability: desktop ? "desktop_ipc" : id === "tray" ? "tray_feature" : "session", context: context.split(" ") },
       origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 4 };
   });
-  return { ...chatGateway({ "panel.capabilities.snapshot": () => ({ revision: 4, declarations: declarations(), project_context: { project_id: null, generation: 0 } }) }).handlers,
+  return { ...chatGateway({ ...answers, "panel.capabilities.snapshot": () => ({ revision: 4, declarations: declarations(), project_context: { project_id: null, generation: 0 } }) }).handlers,
     "aleph.connection": () => ({ ...CONNECTED, workspace_v1: true, native_browser_workspace: true, workspace_tray: true }) };
 }
 
@@ -26633,7 +26633,8 @@ test("workspace focus and announcements keep a manual search ahead of an automat
   await app.waitFor("Back to canvases");
 });
 
-for (const deleted of [false, true]) test(`workspace rechecks the last opened object across directories · ${deleted ? "deleted" : "available"}`, async () => {
+for (const directory of ["Canvas", "Files"])
+for (const deleted of [false, true]) test(`workspace rechecks the last opened object across directories · ${directory} · ${deleted ? "deleted" : "available"}`, async () => {
   const run = workspaceRun();
   const canvas = { id: "confirmed", title: "Confirmed drawing", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
   let removed = false;
@@ -26646,8 +26647,13 @@ for (const deleted of [false, true]) test(`workspace rechecks the last opened ob
   }).handlers, { platform: "web", width: 1300, reducedMotion: true });
   await app.host.send("aleph.route.changed", { canvas: canvas.id });
   await app.waitFor("Back to canvases");
-  await openChatView(app, "Files");
-  await app.waitFor("role:header[Conversation files]");
+  await openChatView(app, directory);
+  const heading = directory === "Canvas" ? "role:header[Canvas library]" : "role:header[Conversation files]";
+  await app.waitFor(heading);
+  await app.host.send("aleph.chat.foreground", false);
+  await app.host.send("aleph.chat.foreground", true);
+  await app.waitFor(heading);
+  expect(rpcParams(app, "canvas.get").map(row => row.canvas_id)).toEqual(["confirmed"]);
   await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", seq: 1,
     event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
       result: { Success: { output: JSON.stringify({ action: "create", canvas_id: "unopened" }) } } } } });
@@ -26664,6 +26670,27 @@ for (const deleted of [false, true]) test(`workspace rechecks the last opened ob
     await app.waitFor("role:header[Confirmed drawing]");
     expect(app.shows("label:Search workspace")).toBe(false);
   }
+});
+
+test("workspace rechecks the last opened object after returning to the Sheets directory", async () => {
+  const key = { session: "s-1", kind: "sheet", id: "sample-sheet" };
+  const document = { key, revision: "1", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } };
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": () => ({ session_instance: "one", document, can_edit: true }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const reads = () => rpcParams(app, "workbench.get").map(row => row.key);
+  await openChatView(app, "Sheets");
+  await app.press("sample-sheet");
+  await app.waitFor("label:A 1");
+  await openChatView(app, "Sheets");
+  await app.waitFor("New sheet");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(reads()).toEqual([key]);
+  await app.press("id:workspace-close");
+  await app.press("label:Open workspace");
+  expect(reads()).toEqual([key, key]);
+  await app.waitFor("label:A 1");
 });
 
 test("workspace Context shows unknown occupancy once in English and Chinese", async () => {
