@@ -336,6 +336,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   effect(() => {
     const current = view();
     if (!current || workspacePending()) return;
+    if (!current.prDelegationAvailable) delegations.asOf = null;
     const office = current.workspace.some(row => (row.id === "sheet" || row.id === "document") && row.status === "enabled");
     const catalog = current.workspace.some(row => row.id === "catalog" && row.status === "enabled");
     const design = current.workspace.some(row => row.id === "design_draft" && row.status === "enabled" && row.permissions?.includes("workbench.create"));

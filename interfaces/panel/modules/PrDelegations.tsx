@@ -16,7 +16,7 @@ function label(t: Translate, pair: readonly [string, string]) {
   return t(pair[0], pair[1]);
 }
 
-type Review = { preview: Preview; target: { delegation_id: string; control_version: number } | null };
+type Review = { preview: Preview; expiresAtTick: number; target: { delegation_id: string; control_version: number } | null };
 class Refusal extends Error {
   constructor(readonly reason: Reason) { super(reason); }
 }
@@ -98,11 +98,22 @@ export function PrDelegations(props: {
   }
   // Serialize reads and mutations. A burst during either schedules just one more snapshot.
   const flush = watchScheduledChanges(sdk, "pr.delegation.changed", busy, () => void run(async () => {
-    if (review()) {
+    const hadDetails = !!detail()?.details;
+    await refresh();
+    const current = review();
+    if (!current || !active()) return;
+    if (memory.asOf === null || memory.asOf >= current.preview.expires_at || performance.now() >= current.expiresAtTick) return expire();
+    // Events carry no record ID. Compare the refreshed target, not unrelated activity.
+    const row = detail();
+    const target = current.target;
+    const unchanged = target
+      ? row?.delegation_id === target.delegation_id && row.control_version === target.control_version &&
+        row.available_actions.includes("resume") && (!hadDetails || !!row.details)
+      : presets().some(option => samePreset(option, current.preview.terms.draft));
+    if (!unchanged) {
       clearReview();
       error.set(t("Data changed. Preview again.", "数据已变化，请重新预览。"));
     }
-    await refresh();
   }));
   async function run(work: () => Promise<void>) {
     if (busy() || !active()) return;
@@ -155,6 +166,10 @@ export function PrDelegations(props: {
         error.set(label(t, reasons.conflict));
         return;
       }
+      // Core owns wall time. Measure only elapsed time locally, including the preview round trip.
+      const asOf = memory.asOf;
+      if (asOf === null) throw new Error("Missing server timestamp");
+      const started = performance.now();
       const operation_id = newIdempotencyKey();
       const reply = draft ? await request("preview_create", { operation_id, draft })
         : await request("preview_resume", { operation_id, ...target });
@@ -164,10 +179,11 @@ export function PrDelegations(props: {
         throw new Error("Invalid preview");
       }
       if (draft && editor()) editor.set({ ...editor()!, draft });
-      const remaining = reply.expires_at - Date.now();
+      const expiresAtTick = started + Math.min(300000, reply.expires_at - asOf);
+      const remaining = expiresAtTick - performance.now();
       if (remaining <= 0) return expire();
-      review.set({ preview: reply, target });
-      expiry = setTimeout(expire, Math.min(remaining, 300000));
+      review.set({ preview: reply, target, expiresAtTick });
+      expiry = setTimeout(expire, remaining);
     });
   }
   function settle(id: string) {
@@ -219,7 +235,7 @@ export function PrDelegations(props: {
   }
   function confirm() {
     const current = review();
-    if (!current || current.preview.expires_at <= Date.now()) return expire();
+    if (!current || current.expiresAtTick <= performance.now()) return expire();
     mutate(current.target ? "confirm_resume" : "confirm_create", { ...current.target, handle: current.preview.handle }, current.preview.operation_id);
   }
   function control(row: DelegationView, action: Control) {
@@ -279,7 +295,8 @@ export function PrDelegations(props: {
         <If when={item().preview.previous_agent}>{old =>
           <Text class="text-foreground">{t("Previous agent", "原智能体")} · {old().agent_id} · v{old().revision}</Text>
         }</If>
-        <TermsView terms={item().preview.terms} t={t} preview resume={!!item().target} />
+        <TermsView terms={item().preview.terms} t={t} preview resume={!!item().target}
+          session={editor()?.sessions.find(session => session.key === item().preview.terms.draft.session)} />
         <Text class="text-foreground">{t("Preview expires", "预览到期")} · {utc(item().preview.expires_at)}</Text>
         <View class="flex-row flex-wrap gap-2">
           <PanelAction label={t("Cancel preview", "取消预览")} onPress={clearReview} disabled={busy()} />
@@ -301,13 +318,18 @@ function title(row: DelegationView) {
   const draft = row.details?.terms.draft;
   return draft ? `${draft.repository} #${draft.pr} · ${draft.step}` : row.delegation_id;
 }
-function TermsView(props: { terms: Terms; t: Translate; preview?: boolean; resume?: boolean }) {
+function TermsView(props: { terms: Terms; t: Translate; preview?: boolean; resume?: boolean; session?: WakeupSession }) {
   const { t } = props;
   const terms = () => props.terms;
   const draft = () => terms().draft;
+  const sessionName = () => {
+    const title = props.session?.label || props.session?.topic;
+    const key = draft().session;
+    return title && title !== key ? `${title} · ${key}` : key;
+  };
   return <View class="gap-1">
     <Text class="text-foreground">{props.resume ? t("New agent", "新智能体") : t("Agent", "智能体")} · {terms().agent.agent_id} · v{terms().agent.revision}</Text>
-    <Text class="text-foreground">{t("Session", "会话")} · {draft().session}</Text>
+    <Text class="text-foreground">{t("Session", "会话")} · {sessionName()}</Text>
     <Text class="text-foreground">{draft().repository} #{draft().pr} · {t("First observed failure of", "首次观察到失败步骤")} {draft().step}</Text>
     <Text class="text-foreground">{t("Owner · Scope", "所有者 · 授权范围")} · {terms().owner} · {terms().scope}</Text>
     <Text class="text-foreground">{t("Source · Account · Destination", "来源 · 账户 · 通知位置")} · {presetLabel(draft())}</Text>

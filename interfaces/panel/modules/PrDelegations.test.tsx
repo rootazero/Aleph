@@ -6,8 +6,16 @@ const endpoint = "https://aleph.test";
 const subject = "0123456789abcdef0123456789abcdef";
 const connected = { state: "connected", endpoint, subject, pairing: false };
 const list = fixtures[1];
-const waiting = fixtures[4].view!;
-const paused = fixtures[9].view!;
+const START = 1_000_000;
+// Keep the sample grants live at the QA clock without modifying shared wire fixtures.
+function activeRow(index: number) {
+  const row = fixtures[index].view!;
+  const details = row.details!;
+  const terms = details.terms;
+  return { ...row, as_of: START, details: { ...details, terms: { ...terms, draft: { ...terms.draft, deadline: START + 720000 } } } };
+}
+const waiting = activeRow(4);
+const paused = activeRow(9);
 const complete = fixtures[10].view!;
 const deadline = Date.parse("2099-06-02T01:30:00Z");
 const draft = { ...fixtures[2].draft!, deadline };
@@ -16,21 +24,23 @@ const tab = "label:PR delegations tab";
 const openRow = "label:Open PR delegation d";
 type Call = { action: string; operation_id?: string; draft?: unknown };
 
-async function panel(options: { row?: typeof waiting; zh?: boolean; answer?: (call: Call) => unknown } = {}) {
+async function panel(options: { row?: typeof waiting | typeof complete; zh?: boolean; answer?: (call: Call) => unknown } = {}) {
   const calls: Call[] = [];
   const sessions: unknown[] = [];
-  const state: { row?: unknown; presets?: typeof list.presets } = { row: options.row, presets: list.presets };
+  const state: { row?: object; presets?: typeof list.presets; other?: object; asOf: number; published: boolean } = {
+    row: options.row, presets: list.presets, asOf: START, published: true,
+  };
   function manage(call: Call) {
     calls.push(call);
     const result = options.answer?.(call);
     if (result !== undefined) return result;
     switch (call.action) {
-      case "list": return { ...list, views: state.row ? [state.row] : [], presets: state.presets };
-      case "get": case "lookup": return { ...fixtures[4], view: state.row };
+      case "list": return { ...list, as_of: state.asOf, views: [state.row, state.other].filter(Boolean), presets: state.presets };
+      case "get": case "lookup": return { ...fixtures[4], view: { ...state.row, as_of: state.asOf } };
       case "preview_resume": case "preview_create": {
         const preview = fixtures[call.action === "preview_resume" ? 8 : 3];
-        return { ...preview, operation_id: call.operation_id, expires_at: Date.now() + 300000,
-          terms: { ...preview.terms, draft: call.draft ?? preview.terms!.draft } };
+        return { ...preview, operation_id: call.operation_id, expires_at: state.asOf + 300000,
+          terms: { ...preview.terms, draft: call.draft ?? paused.details.terms.draft } };
       }
       case "pause": state.row = paused; break;
       case "revoke": state.row = fixtures[5].view!; break;
@@ -46,7 +56,7 @@ async function panel(options: { row?: typeof waiting; zh?: boolean; answer?: (ca
       "aleph.connection": () => connected,
       "aleph.rpc": async ({ method, params }: { method: string; params: Call }) => {
         switch (method) {
-          case "panel.capabilities.snapshot": return { result: { revision: 4, declarations: [], pr_delegation_available: true,
+          case "panel.capabilities.snapshot": return { result: { revision: 4, declarations: [], pr_delegation_available: state.published,
             project_context: { project_id: null, generation: 0 } } };
           case "health": return { result: { status: "healthy" } };
           case "general_config.get": return { result: { language: options.zh ? "zh-CN" : null } };
@@ -72,12 +82,12 @@ async function panel(options: { row?: typeof waiting; zh?: boolean; answer?: (ca
 }
 
 type App = Awaited<ReturnType<typeof panel>>["app"];
-async function fill(app: App) {
+async function fill(app: App, due = "2099-06-02 01:30") {
   await app.press("New PR delegation");
   await app.press("label:Delegation session Build · S");
   await app.press(`label:Preset ${preset}`);
   for (const [field, value] of [["Repository", "example/app"], ["PR number", "412"], ["Failed step", "unit-test"],
-    ["Deadline (UTC)", "2099-06-02 01:30"], ["Read limit", "3"]]) await app.type(`label:${field}`, value);
+    ["Deadline (UTC)", due], ["Read limit", "3"]]) await app.type(`label:${field}`, value);
 }
 
 test("pr_delegation preview_before_confirm", async () => {
@@ -139,7 +149,7 @@ test("pr_delegation lost_reply_looks_up_operation", async () => {
   await app.press(tab);
   await app.waitFor("Check operation");
   await app.host.send("aleph.connection", { state: "disconnected", endpoint, subject: null, pairing: false });
-  await app.waitFor("PR delegations may be stale · 1970-01-01 00:00:00.000 UTC");
+  await app.waitFor("PR delegations may be stale · 1970-01-01 00:16:40.000 UTC");
   found = true;
   await app.host.send("aleph.connection", connected);
   await enter();
@@ -263,8 +273,9 @@ test("pr_delegation handles conflict, invalid version and permission loss withou
 
 test("pr_delegation expired, changed and abandoned previews cannot be confirmed", async () => {
   let expired = true;
-  const { app, count, events, enter } = await panel({ row: paused, answer: call => {
-    if (call.action === "preview_resume" && expired) return { ...fixtures[8], operation_id: call.operation_id };
+  const { app, count, events, enter, state } = await panel({ row: paused, answer: call => {
+    if (call.action === "preview_resume" && expired) return { ...fixtures[8], operation_id: call.operation_id,
+      terms: { ...fixtures[8].terms, draft: paused.details.terms.draft }, expires_at: START };
   } });
   await app.press(openRow);
   await app.press("Preview resume");
@@ -272,6 +283,7 @@ test("pr_delegation expired, changed and abandoned previews cannot be confirmed"
   expired = false;
   await app.press("Preview resume");
   await app.waitFor("Confirm resume");
+  state.row = { ...paused, control_version: paused.control_version + 1 };
   await events();
   await app.waitFor("Data changed. Preview again.");
   expect(app.shows("Confirm resume")).toBe(false);
@@ -310,23 +322,26 @@ test("pr_delegation events during control refresh the selected detail after the 
   expect(count("pause")).toBe(1);
 });
 
-test("pr_delegation pending operation never follows a different subject", async () => {
-  const { app, count } = await panel({ row: waiting, answer: call => {
-    if (call.action === "revoke" || call.action === "lookup") return "timeout";
-  } });
-  await app.press(openRow);
-  await app.press("Revoke delegation");
-  await app.waitFor("Check operation");
-  await app.host.send("aleph.connection", { ...connected, subject: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
-  await app.waitFor("label:More");
-  await app.press("label:More");
-  await app.press("label:More: Dashboard");
-  await app.press("label:Open scheduled jobs");
-  await app.press(tab);
-  await app.waitFor(openRow);
-  expect(count("lookup")).toBe(1);
-  expect(app.shows("Check operation")).toBe(false);
-});
+for (const next of ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null]) {
+  test(`pr_delegation pending operation never follows a ${next ? "different" : "missing"} subject`, async () => {
+    const { app, count } = await panel({ row: waiting, answer: call => {
+      if (call.action === "revoke" || call.action === "lookup") return "timeout";
+    } });
+    await app.press(openRow);
+    await app.press("Revoke delegation");
+    await app.waitFor("Check operation");
+    if (!next) await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+    await app.host.send("aleph.connection", { ...connected, subject: next });
+    await app.waitFor("label:More");
+    await app.press("label:More");
+    await app.press("label:More: Dashboard");
+    await app.press("label:Open scheduled jobs");
+    await app.press(tab);
+    await app.waitFor(openRow);
+    expect(count("lookup")).toBe(1);
+    expect(app.shows("Check operation")).toBe(false);
+  });
+}
 
 test("pr_delegation invisible receipt still allows owner revoke and later lookup", async () => {
   let visible = false;
@@ -381,7 +396,7 @@ test("pr_delegation switching tabs discards late replies and one-time handles", 
   const { app, state, count } = await panel({ row: paused, answer: call => {
     if (call.action === "preview_resume") {
       start();
-      return held.then(() => ({ ...fixtures[8], operation_id: call.operation_id, expires_at: Date.now() + 300000 }));
+      return held.then(() => ({ ...fixtures[8], operation_id: call.operation_id, expires_at: START + 300000 }));
     }
   } });
   await app.press(openRow);
@@ -402,11 +417,128 @@ test("pr_delegation switching tabs discards late replies and one-time handles", 
 
 test("pr_delegation mismatched preview content never enables confirmation", async () => {
   const { app, count } = await panel({ answer: call => {
-    if (call.action === "preview_create") return { ...fixtures[3], operation_id: call.operation_id, expires_at: Date.now() + 60000,
+    if (call.action === "preview_create") return { ...fixtures[3], operation_id: call.operation_id, expires_at: START + 60000,
       terms: { ...fixtures[3].terms, draft: { ...draft, destination: "another-inbox" } } };
   } });
   await fill(app);
   await app.press("Preview delegation");
   expect(app.shows("Confirm creation")).toBe(false);
   expect(count("confirm_create")).toBe(0);
+});
+
+test("pr_delegation unrelated changes retain the original create preview", async () => {
+  const { app, state, calls, count, events } = await panel();
+  await fill(app);
+  await app.press("Preview delegation");
+  await app.waitFor("Confirm creation");
+  const before = count("list");
+  state.other = { ...waiting, delegation_id: "other" };
+  state.presets = [{ source: "other", account: "B", destination: "team" }, ...list.presets!];
+  await events();
+  expect(count("list")).toBe(before + 1);
+  expect(app.enabled("Confirm creation")).toBe(true);
+  await app.press("Confirm creation");
+  expect(count("preview_create")).toBe(1);
+  expect(calls.find(c => c.action === "confirm_create")).toEqual({ version: 1, action: "confirm_create",
+    operation_id: calls.find(c => c.action === "preview_create")!.operation_id, handle: "fixture-only" });
+});
+
+test("pr_delegation unrelated changes retain resume until the target loses permission", async () => {
+  const { app, state, count, events } = await panel({ row: paused });
+  await app.press(openRow);
+  await app.press("Preview resume");
+  await app.waitFor("Confirm resume");
+  const before = count("get");
+  state.other = { ...complete, delegation_id: "other" };
+  state.asOf += 100;
+  await events();
+  expect(count("get")).toBe(before + 1);
+  expect(app.enabled("Confirm resume")).toBe(true);
+  expect(count("preview_resume")).toBe(1);
+  state.row = { ...paused, available_actions: ["revoke"] };
+  await events();
+  expect(app.shows("Confirm resume")).toBe(false);
+  expect(app.enabled("Preview resume")).toBe(false);
+  expect(app.enabled("Revoke delegation")).toBe(true);
+  expect(count("confirm_resume")).toBe(0);
+});
+
+test("pr_delegation removed preset and failed refresh invalidate creation previews", async () => {
+  let unavailable = false;
+  const { app, state, count, events } = await panel({ answer: call => {
+    if (unavailable && call.action === "list") return "timeout";
+  } });
+  await fill(app);
+  await app.press("Preview delegation");
+  await app.waitFor("Confirm creation");
+  state.presets = [{ ...list.presets![0], destination: "other" }];
+  await events();
+  expect(app.shows("Confirm creation")).toBe(false);
+  await app.press("label:Preset checks · A · other");
+  await app.press("Preview delegation");
+  await app.waitFor("Confirm creation");
+  unavailable = true;
+  await events("connection.warning");
+  expect(app.shows("Confirm creation")).toBe(false);
+  expect(app.enabled("New PR delegation")).toBe(false);
+  expect(count("confirm_create")).toBe(0);
+});
+
+test("pr_delegation advancing Core time invalidates a review without a local clock change", async () => {
+  const { app, state, events, count } = await panel({ row: paused });
+  await app.press(openRow);
+  await app.press("Preview resume");
+  await app.waitFor("Confirm resume");
+  state.asOf += 300000;
+  await events();
+  expect(app.shows("Preview expired. Preview again.")).toBe(true);
+  expect(app.shows("Confirm resume")).toBe(false);
+  expect(count("confirm_resume")).toBe(0);
+});
+
+test("pr_delegation preview displays the selected owned session label", async () => {
+  const { app } = await panel();
+  await fill(app, "1970-01-01 00:28:40");
+  await app.press("Preview delegation");
+  expect(app.shows("Session · Build · S")).toBe(true);
+  expect(app.shows("Preview expires · 1970-01-01 00:21:40.000 UTC")).toBe(true);
+  await app.press("Confirm creation");
+  await app.waitFor("Pause delegation");
+});
+
+test("pr_delegation capability withdrawal suppresses stale offline notices", async () => {
+  const { app, state, events } = await panel();
+  await app.waitFor("No PR delegations.");
+  state.published = false;
+  await events("capabilities.changed");
+  await app.waitUntil(() => !app.shows(tab));
+  await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+  expect(app.texts().join("\n")).not.toContain("PR delegations may be stale");
+});
+
+test("pr_delegation Core may reject a confirmation before the local elapsed limit", async () => {
+  const { app, state, count } = await panel({ answer: call => {
+    if (call.action === "confirm_create") return { ...fixtures[6], reason: "invalid_confirmation" };
+  } });
+  state.asOf = deadline - 400000;
+  await fill(app);
+  await app.press("Preview delegation");
+  await app.press("Confirm creation");
+  await app.waitFor("Confirmation invalid. Preview again.");
+  expect(app.shows("Confirm creation")).toBe(false);
+  expect(count("confirm_create")).toBe(1);
+  expect(count("lookup")).toBe(0);
+});
+
+test("pr_delegation losing evidence access clears the resume preview even if resume is still allowed", async () => {
+  const { app, state, events, count } = await panel({ row: paused });
+  await app.press(openRow);
+  await app.press("Preview resume");
+  await app.waitFor("Confirm resume");
+  state.row = { ...paused, details: null };
+  await events();
+  await app.waitFor("Details unavailable");
+  expect(app.shows("Confirm resume")).toBe(false);
+  expect(app.enabled("Preview resume")).toBe(true);
+  expect(count("confirm_resume")).toBe(0);
 });
