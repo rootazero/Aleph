@@ -5,6 +5,7 @@ import sys
 import tempfile
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 
 import adaptive
 
@@ -49,8 +50,19 @@ def check(panel, width):
     message = page.get_by_role('textbox', name='Message', exact=True)
     hint = page.get_by_text("Finish typing before opening the workspace.", exact=True)
     cdp = page.context.new_cdp_session(page)
+    pane = page.get_by_test_id("panel-workspace-pane")
+    close = page.get_by_role("button", name="Back to Chat" if width == 390 else "Close workspace", exact=True)
+    search = page.get_by_role("textbox", name="Search workspace", exact=True)
+
+    def closed():
+        assert not pane.is_visible()
+        assert not close.is_visible()
+        assert not search.is_visible()
+
     try:
         for commit in (True, False):
+            pane.wait_for(state="hidden")
+            closed()
             field = message.element_handle()
             field.fill('草稿内容')
             field.press('Home')
@@ -66,7 +78,7 @@ def check(panel, width):
             page.wait_for_timeout(450)
             state = field.evaluate('n=>[n.value,n===document.activeElement,n.selectionStart,n.selectionEnd,n.trace]')
             assert state == ['草zhong容', True, 6, 6, []], state
-            assert not page.get_by_test_id('panel-workspace-pane').is_visible()
+            closed()
             hint.wait_for(state="visible")
             if commit:
                 cdp.send('Input.insertText', {'text': '中'})
@@ -76,7 +88,11 @@ def check(panel, width):
             hint.wait_for(state="hidden")
             assert field.input_value() == expected
             panel.click(panel.locate('panel-workspace-toggle'))
-            panel.click(panel.locate('Back to Chat' if width == 390 else 'Close workspace'))
+            # The close button moves during the opening spring. Click only once stable.
+            search.wait_for(state="visible")
+            close.click()
+            pane.wait_for(state="hidden")
+            closed()
             panel.locate('固定工作空间内容')
             assert message.input_value() == expected
     finally:
