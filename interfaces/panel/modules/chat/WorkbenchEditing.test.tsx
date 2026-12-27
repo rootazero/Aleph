@@ -181,6 +181,7 @@ for (const { width, resume, replace } of [
   const subject = "0123456789abcdef0123456789abcdef";
   let revision = 1;
   let doc: ReturnType<typeof presentation>["document"] | undefined;
+  const sends: { session_key: string; message: string }[] = [];
   const writes: string[] = [];
   const bases: string[] = [];
   let instance = "one";
@@ -203,6 +204,7 @@ for (const { width, resume, replace } of [
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
           case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: racing ? "run" : null });
+          case "chat.send": sends.push(params); return ok({ session_key: "s", run_id: "follow-up" });
           case "workbench.list": return ok({ session_instance: instance, keys: doc ? [doc.key] : [] });
           case "workbench.create":
             if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
@@ -548,7 +550,18 @@ for (const { width, resume, replace } of [
   }
   await app.press("Return selection to chat");
   await app.waitFor("label:Message");
-  expect(JSON.parse(app.value("label:Message")!)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" }, note: "Review" });
+  expect(app.value("label:Message")).toBe("Review");
+  await app.waitFor(`Sheet · ${doc!.key.id} · A 1 · v${revision}`);
+  expect(sends).toHaveLength(0);
+  if (width === 540) {
+    await app.type("label:Message", " more");
+    await app.press("Send");
+    await app.waitUntil(() => sends.length === 1);
+    expect(sends[0].session_key).toBe("s");
+    const [comment, payload] = sends[0].message.split("\n");
+    expect(comment).toBe("Review more");
+    expect(JSON.parse(payload)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" } });
+  }
   expect(writes).toEqual(width === 1300 ? ["中国", "", "中国"] : ["中国"]);
   if (width === 1300) {
     await app.press("label:Open workspace");
@@ -1081,6 +1094,7 @@ async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string)
 
 async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
   let unavailableExport = false;
+  const source = { instance: "one", duplicate: false };
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
   const exports: any[] = [];
   let sheetRevision = 0;
@@ -1106,7 +1120,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "artifacts.summary": return ok({ session_key: "s", items: [
             { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
           ] });
-          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? [{ artifact_id: "published", key: doc.key, revision: "1" }] : [] });
+          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? Array.from({ length: source.duplicate ? 2 : 1 }, () => ({ artifact_id: "published", key: doc.key, revision: "1" })) : [] });
           case "workbench.receipt":
             checks.push(params);
             return ok(imports.find(r => r.request_id === params.request_id && r.key.id === params.key.id) ? { ...params, revision: "1" } : null);
@@ -1125,7 +1139,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(String(++sheetRevision))
-            : { session_instance: "one", document: doc, can_edit: true });
+            : { session_instance: source.instance, document: doc, can_edit: true });
           case "workbench.apply": {
             writes.push(params.edit);
             if (writes.length === 1) await delay;
@@ -1161,7 +1175,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   }
   if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
   else await app.waitFor("label:Paragraph");
-  return { app, writes, exports, imports, checks, advance: ({ evictExport = false } = {}) => {
+  return { app, writes, exports, imports, checks, source, advance: ({ evictExport = false } = {}) => {
     unavailableExport = evictExport;
     doc.revision = "2";
   } };
@@ -1177,6 +1191,23 @@ test("conversation files import a reference and reopen the exported source", asy
   await app.press("Open source · v1");
   await app.waitFor("label:Paragraph");
   expect(imports.length).toBe(1);
+});
+
+for (const mode of ["changed", "recreated", "duplicate"]) test(`workspace exported source keeps original identity · ${mode}`, async () => {
+  const { app, source, advance } = await openReport(undefined, false, true);
+  source.duplicate = mode === "duplicate";
+  advance();
+  await openChatView(app, "Files");
+  await app.waitFor("report.html");
+  if (source.duplicate) {
+    expect(app.shows("Open source · v1")).toBe(false);
+    return;
+  }
+  await app.waitFor("Open source · v1");
+  if (mode === "recreated") source.instance = "other";
+  await app.press("Open source · v1");
+  await app.waitFor(mode === "changed" ? "Referenced v1 · Current v2" : "Cannot open this resource");
+  expect(app.shows("label:Paragraph")).toBe(mode === "changed");
 });
 
 test("office recovery separates principals, instances, resources and formats", () => {

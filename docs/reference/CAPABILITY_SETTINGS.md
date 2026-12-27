@@ -12,6 +12,8 @@ Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resour
 
 ## NSH extension settings / NSH 扩展设置
 
+[对话中的成果引用](FEATURE_LOCATOR.md#对话右栏工作台)复用已投影的视图和 Core 的读取权限。会话附件用 `artifact_id` 查找唯一的导出来源。打开模拟记录时用 `workbench.list` 核对实例和原键，再用 `workbench.get` 核对文档。只读视图不得发起交易。历史工具记录只按原会话、运行和调用读取 `trace.tool_output`。过期、截断或键被遮蔽时，保留原记录并报告无法打开。
+
 [会话工作台](../../src/capability/workbench.rs)的稳定标识是 `aleph/chat/workbench`。右栏只接受内置声明。已有社区页面继续走页面导航。`workspace_v1` 和各视图协商标志用于判断客户端能否解释内容。Core 每次按会话、代次和具体操作检查权限。只读时仍可打开获准的内容。表单按钮由 `workbench.review` 核对，不能代替审批或交易确认。见[投影](../../src/gateway/handlers/panel_capabilities.rs)和[目录校验](../../src/workbench/catalog.rs)。
 
 只协商 `workspace_v1` 的旧面板可继续使用原八个视图。表格写入请升级到支持 `workspace_sheet_v1` 的客户端，先用编辑器目录读取 `session_instance`，再随写请求传回。缺少实例返回 `-32602`。同键会话重建后须重读实例并另行确认修改。工具调用继续使用 Core 的受信授权入口。

@@ -1,3 +1,5 @@
+import { PanelAction } from "../../ui";
+import type { ResultActions } from "./workspaceReferences";
 import type { Translator } from "../../i18n";
 import { Canvas, cleanup, effect, lifecycle, openUrl, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { createLiveTextReveal, type RevealPhase } from "./liveTextReveal";
@@ -52,7 +54,16 @@ function Flowchart(props: { t: Translator; scene: Scene }) {
   );
 }
 
+export function ResultLinks(props: { t: Translator; results: ResultActions; run: string; call?: string }) {
+  return <Each of={props.results.links(props.run, props.call)} key={item => JSON.stringify(item)}>{item =>
+    <PanelAction tone="quiet" class="self-start" onPress={() => props.results.open(item())}
+      label={props.t("workbench.panel.open_result", { id: item().ref.key.id })} />}
+  </Each>;
+}
+
 export function MessageBody(props: { t: Translator;
+  results: ResultActions;
+  run?: string;
   text: string;
   streaming: boolean;
   reveal: RevealPhase;
@@ -119,6 +130,13 @@ export function MessageBody(props: { t: Translator;
         onLinkPress={({ url }) => {
           if (/^https?:\/\/[^\s\\/]/i.test(url)) void openUrl(url).catch(() => undefined);
         }} />
+      <If when={streaming() ? undefined : props.run}>{run => <View>
+        <ResultLinks t={props.t} results={props.results} run={run()} />
+        <Each of={props.results.history(run())} key={call => call}>{call =>
+          <PanelAction tone="quiet" class="self-start" label={props.t("workbench.panel.history_result", { call: call() })}
+            onPress={() => props.results.restore(run(), call())} />}
+        </Each>
+      </View>}</If>
       <If when={visible().pending}>
         <View testID="chat-reveal-edge" class="absolute inset-x-0 bottom-0 h-4" accessibilityElementsHidden
           style={{ pointerEvents: "none", backgroundImage: `linear-gradient(transparent, ${token("background")})` }} />

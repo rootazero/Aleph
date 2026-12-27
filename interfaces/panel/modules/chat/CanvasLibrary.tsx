@@ -3,6 +3,7 @@ import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelStatus } from "../../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import type { SelectionFeedback } from "./workspaceReferences";
 import type { Viewport } from "./Workbench";
 import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
 
@@ -26,6 +27,8 @@ export function CanvasLibrary(props: {
   viewport?: Viewport | null;
   interact?(): void;
   capture?(fn: () => Viewport): void;
+  feedbackSession?: string;
+  feedback?(value: SelectionFeedback): void;
   designSession?: string;
   designInstance?: string;
   requestedCanvas?: string | null;
@@ -175,6 +178,35 @@ export function CanvasLibrary(props: {
   }
 
   const visibleRows = () => session ? rows().filter(row => linked().has(row.id) !== importing()) : rows();
+  const viewport = signal<(() => Viewport) | null>(null);
+  const note = signal("");
+  function selectedShape() {
+    const state = viewport()?.();
+    if (!state?.selection || state.draft || state.base_revision === undefined) return null;
+    const shape = JSON.parse(state.selection).selection;
+    return typeof shape === "string" && shape ? { shape, revision: String(state.base_revision) } : null;
+  }
+  async function returnSelection() {
+    const selected = selectedShape(), id = opened(), origin = props.feedbackSession, description = note().trim();
+    if (!selected || !id || !origin || !description || busy()) return;
+    busy.set(true);
+    try {
+      const { canvas } = await props.sdk.invoke("canvas.get", { canvas_id: id }) as {
+        canvas: { id: string; revision: number; shapes: { id: string }[] } };
+      if (!active() || origin !== props.feedbackSession || id !== opened()) return;
+      const current = selectedShape();
+      const { revision, shape } = selected;
+      if (current?.shape !== shape || current.revision !== revision || description !== note().trim() || canvas.id !== id ||
+          String(canvas.revision) !== revision || !canvas.shapes.some(item => item.id === shape)) {
+        notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+        return;
+      }
+      props.feedback?.({ ref: { key: { kind: "canvas", session: origin, id }, revision, selection: { shape_id: shape } },
+        summary: props.t("workbench.panel.canvas_reference", { id, shape, revision }), note: description });
+    } catch {
+      if (active()) notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+    } finally { if (active()) busy.set(false); }
+  }
   if (!opened()) void reload();
 
   return (
@@ -226,8 +258,13 @@ export function CanvasLibrary(props: {
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <CanvasEditor t={props.t} setTitle={props.setTitle} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
-              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={props.capture}
+              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={read => { viewport.set(read); props.capture?.(read); }}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
+            <If when={props.feedbackSession && selectedShape()}>
+              <If when={notice()}>{text => <PanelStatus message={text()} />}</If>
+              <PanelInput accessibilityLabel={props.t("chat.panel.sheet_editor_selection_note")} value={note()} onChange={({value}) => note.set(value)} />
+              <PanelAction label={props.t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={busy() || !note().trim()} onPress={() => void returnSelection()} />
+            </If>
           </View>
         )}
       </Each>

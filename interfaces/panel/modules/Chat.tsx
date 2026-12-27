@@ -1,6 +1,6 @@
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
-import type { CatalogSend } from "./chat/workbenchDraft";
+import { readSheet, type CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
@@ -69,7 +69,8 @@ import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTr
 import { Questionnaire } from "./chat/Questionnaire";
 import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
-import type { Change, DiffSource } from "./chat/Diff";
+import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
+import { Diff, type Change, type DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -101,10 +102,10 @@ type History = {
   session_key: string;
   plan?: unknown;
   plan_stamp?: unknown;
-  messages: {
+  messages: (HistoryResult & {
     role: string; run_id?: string; message_id?: string; timestamp?: string; author_agent_id?: string;
     content?: string; context_tokens?: number; context_window?: number; total_tokens?: number;
-  }[];
+  })[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
@@ -670,7 +671,10 @@ export function Chat(props: {
   let childRequest: { refresh: boolean } | null = null;
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
+  const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
+    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }));
   const resetWindowRequests = () => {
+    historyResults.clear();
     ++historyEpoch;
     ++olderRequest;
     detailOwners.clear();
@@ -1019,6 +1023,7 @@ export function Chat(props: {
       });
       if (deferred && deferred === deferredSessionOptionRefresh && history.session) deferredSessionOptionRefresh = null;
       flushSessionOptionRefresh();
+      historyResults.add(messages);
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
       if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
@@ -1058,7 +1063,10 @@ export function Chat(props: {
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
       replace(snapshot);
-      if (!snapshot.needsLatest) void loadDetails(key, history.messages, false);
+      if (!snapshot.needsLatest) {
+        historyResults.add(history.messages);
+        void loadDetails(key, history.messages, false);
+      }
     } catch (failure) {
       if (!current() || before !== scrolling().nextBefore) return;
       olderFailed.set(true);
@@ -1116,6 +1124,40 @@ export function Chat(props: {
     }
   };
 
+  const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink }[]>([]);
+  const evidence = signal<EvidenceRef | null>(null);
+  function resultOwner() {
+    const scope = workbench.scope();
+    return scope && JSON.stringify([scope.endpoint, scope.subject, scope.connection, scope.project, scope.project_generation, scope.session]);
+  }
+  async function rememberResults(run: string, call: unknown, tool: string, output: unknown) {
+    const owner = resultOwner(), session = sessionKey();
+    if (!owner || !session || recovering() || !historyReady()) return;
+    const callId = typeof call === "string" ? call : undefined;
+    const objects = toolObjects(session, tool, output);
+    if (!objects.length) return;
+    const links: ResultLink[] = [];
+    if (tool === "canvas") links.push(...objects.map(ref => ({ ref })));
+    else {
+      // Core tool replies omit the session instance. Bind only while the original directory is authorized.
+      try {
+        const directory = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as {
+          session_instance: string; keys: ResultLink["ref"]["key"][] };
+        if (!directory.session_instance) return;
+        for (const ref of objects) if (directory.keys.some(key => sameResource(key, ref.key))) {
+          links.push({ ref, instance: directory.session_instance });
+        }
+      } catch { return; }
+    }
+    if (owner !== resultOwner() || !sdk.active()) return;
+    resultLinks.update(previous => {
+      const retained = previous.filter(item => item.owner === owner);
+      const fresh = links.filter(link => !retained.some(item => item.run === run && item.call === callId &&
+        sameResource(item.link.ref.key, link.ref.key)));
+      return [...retained, ...fresh.map(link => ({ owner, run, call: callId, link }))].slice(-HISTORY_LIMIT);
+    });
+  }
+
   function revealCanvas(event: CanvasReveal) {
     if (!sdk.active() || !sessionKey() || (event.session && event.session !== sessionKey()) || !historyReady() ||
         recovering() || waitingForAdmission()) return;
@@ -1149,6 +1191,11 @@ export function Chat(props: {
       if (failed && data?.error_code !== "CANCELLED" && data?.run_id !== run && queued.owned) {
         notice.set(receiptMessage(data ?? {}) ?? data?.error ?? ({ key: "chat.panel.queued_failed", args: undefined }));
       }
+    }
+    if (event.topic === "stream.agent_trace" && data?.run_id && data.run_id === run &&
+        (!data.session_key || data.session_key === sessionKey()) && data.event?.kind === "tool_call_completed" &&
+        data.event.call?.tool_name && data.event.result?.Success && Number.isSafeInteger(data.seq) && data.seq! >= 0) {
+      void rememberResults(run, data.event.call.tool_id, data.event.call.tool_name, data.event.result.Success.output);
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
@@ -1709,6 +1756,40 @@ export function Chat(props: {
     }
   }
 
+  function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
+    const owner = resultOwner();
+    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== ref.key.kind || composing || sending() ||
+        !sameResource(workbench.resource()?.key, ref.key) || (instance && workbench.loaded()?.sheet?.instance() !== instance) ||
+        !attachments.addSelection({ ref, instance, summary }, owner)) {
+      notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
+      return;
+    }
+    draft.set(appendFeedback(draft(), note));
+    workbench.close();
+  }
+
+  async function currentSelection(entry: DraftFile) {
+    if (!("selection" in entry)) return true;
+    const { ref, instance } = entry.selection;
+    const { key, revision, selection } = ref;
+    if (entry.owner !== resultOwner() || key.session !== sessionKey()) return false;
+    try {
+      if (key.kind === "sheet" && "row_id" in selection && instance && workbench.available("sheet")) {
+        const result = await readSheet(sdk, { ...key, kind: "sheet" }, "editor");
+        const grid = result.document.body;
+        return entry.owner === resultOwner() && workbench.available("sheet") && result.session_instance === instance &&
+          result.document.revision === revision && grid.kind === "sheet" && grid.rows.includes(selection.row_id) && grid.columns.includes(selection.column_id);
+      }
+      if (key.kind === "canvas" && "shape_id" in selection && workbench.available("canvas")) {
+        const { canvas } = await sdk.invoke("canvas.get", { canvas_id: key.id }) as {
+          canvas: { id: string; revision: number; shapes: { id: string }[] } };
+        return entry.owner === resultOwner() && workbench.available("canvas") && canvas.id === key.id &&
+          String(canvas.revision) === revision && canvas.shapes.some(shape => shape.id === selection.shape_id);
+      }
+    } catch { return false; }
+    return false;
+  }
+
   function beginDesignCapture(view: "design" | "browser" = "design") {
     if (!canSend() || !attachments.available() || !designAvailable()) return null;
     const routeRevision = designRouteRevision;
@@ -1774,6 +1855,7 @@ export function Chat(props: {
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
+    const originalFiles = attachments.files();
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
     const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
@@ -1812,8 +1894,18 @@ export function Chat(props: {
     } else if (submittedFiles.length) {
       try {
         const directoryUnchanged = directory.guardSubmission();
+        for (const file of submittedFiles) {
+          if ("selection" in file && !await currentSelection(file)) {
+            if (!sendIsStale() && originalFiles === attachments.files()) {
+              attachments.remove(file.id);
+              notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+            }
+            lease.finish("refused");
+            return "refused";
+          }
+        }
         const payload = await attachments.payload(submittedFiles);
-        if (!attachments.active() || sendIsStale() || submittedRevision !== draftRevision || !directoryUnchanged()) {
+        if (!attachments.active() || sendIsStale() || originalFiles !== attachments.files() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
         }
@@ -3161,6 +3253,36 @@ export function Chat(props: {
       void discoverResearch();
     }
   }));
+  const selectedEvidence = () => {
+    const ref = evidence();
+    if (!ref || !keys().includes(ref.message)) return null;
+    const row = rows.get(ref.message)?.();
+    return row?.kind === "tool" ? evidenceRow(ref, sessionKey(), [row]) : null;
+  };
+  const results: ResultActions = {
+    history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
+    restore: historyResults.restore,
+    links(run, call) {
+      const owner = resultOwner();
+      const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call));
+      return links.flatMap(({ link }, index) => {
+        const kind = link.ref.key.kind;
+        const view = kind === "simulation" ? "trade" : kind === "surface" ? "catalog" : kind === "webpage" ? "browser" : kind;
+        return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key)) === index ? [link] : [];
+      });
+    },
+    open(link) {
+      if (resultLinks().some(item => item.link === link && item.owner === resultOwner())) workbench.openResult(link);
+    },
+    available: () => workbench.available("activity"),
+    evidence(row) {
+      const session = sessionKey();
+      if (!session || !row.run_id || !results.available()) return;
+      evidence.set({ type: "evidence", session, run: row.run_id, message: row.key, call: row.tool_call_id });
+      if (!selectedEvidence()) { inspectTool.set({ key: row.key }); return; }
+      workbench.directory("activity");
+    },
+  };
   const recentTools = () => keys().slice(-100).reverse().flatMap((key) => {
     const row = rows.get(key)?.();
     return row?.kind === "tool" ? [row] : [];
@@ -3280,7 +3402,7 @@ export function Chat(props: {
             liveTimeline={() => !!activeRun() || !!settling() || sending()}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} t={props.t}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
-            onThoughts={(run) => {
+            results={results} onThoughts={(run) => {
               const session = sessionKey();
               if (session && sdk.active()) hideWorkspace(() => thoughtTarget.set({ session, run }));
             }}
@@ -3501,7 +3623,7 @@ export function Chat(props: {
                       accessibilityLabel={props.t("chat.panel.element_screenshot")} />
                   )}</If>
                   <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
-                  <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                  <If when={trayAvailable() && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
                     <PanelAction disabled={pinningDraft()}
                       accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                       label={props.t("chat.panel.pin")} />
@@ -3617,17 +3739,15 @@ export function Chat(props: {
             return recovery ? recoverCatalogSend(request)
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
-        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
+        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
-          feedback={text => {
-            if (workbench.loaded()?.sheet?.key.session !== sessionKey() || visibleWorkspace() !== "sheet") return;
-            draft.set(draft() ? `${draft()}\n${text}` : text);
-            workbench.close();
-          }} />,
-        files: () => <ConversationFiles t={props.t} openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
+          feedback={returnSelection} />,
+        files: () => <ConversationFiles t={props.t} openOffice={(key, source) => source
+          ? workbench.openResult({ ref: { type: "object", key, revision: source.revision }, instance: source.instance })
+          : workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
           selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
@@ -3646,7 +3766,7 @@ export function Chat(props: {
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
           setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
-        canvas: () => <CanvasLibrary t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
+        canvas: () => <CanvasLibrary feedbackSession={sessionKey() ?? undefined} feedback={returnSelection} t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
           setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
@@ -3657,6 +3777,12 @@ export function Chat(props: {
         activity: () =>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
+              <If when={selectedEvidence()}>{row => <View class="gap-2">
+                <Text>{`${row().display_name} · ${toolStatus(row().status)}`}</Text>
+                <If when={row().has_diff}><Diff t={props.t} source={diff} callKey={() => row().key} /></If>
+                <PanelAction label={props.t("transcript.panel.expand_title", { title: row().display_name })}
+                  onPress={() => inspectTool.set({ key: row().key })} />
+              </View>}</If>
               <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation}
                 fontFactor={props.fontFactor} expanded openChild={openChild} t={props.t} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={

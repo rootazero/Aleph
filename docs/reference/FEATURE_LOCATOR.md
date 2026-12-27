@@ -4607,6 +4607,10 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 ### 对话右栏工作台
 
+在对话中选择“打开成果”可继续编辑原对象。“查看证据”打开原工具调用，活动视图用那次调用保存的差异。历史消息的“查看成果”按会话、运行和调用读取获准输出。只有完整且唯一的来源才能打开，缺失时可查看原工具记录。对象按原键读取最新获准版本，引用版本已知且变化时同时显示两版编号。文件中的“打开来源”沿用导出记录，导出文件仍是当时的快照。
+
+[引用解析](../../interfaces/panel/modules/chat/workspaceReferences.ts) · [对话集成](../../interfaces/panel/modules/Chat.tsx) · [会话附件](../../interfaces/panel/modules/chat/ConversationFiles.tsx) · [选区草稿](../../interfaces/panel/modules/chat/draftAttachments.ts)。表格、画布、网页和原型选区都须由用户主动发送。
+
 “上下文”是 [Workbench](../../interfaces/panel/modules/chat/Workbench.tsx) 的本地标签。完整对话可读且 `files` 可用时才显示，打开时沿用 `files` 的授权。核对 [Panel 渲染分支](../../qa/test_workbench_docs.py)时，单独检查 `context` 恰好出现一次。
 
 在已打开的会话中，选择“展开工作区”或“打开会话文件”。宽屏可边看对话边编辑，窄屏可返回对话。恢复时按原资源重新检查权限。用户正在操作其他视图时，新资源显示提示。同一轮手动关闭后不自动重开。

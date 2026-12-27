@@ -177,8 +177,10 @@ export function SheetEditor(props: Editor) {
   </View>;
 }
 
+import type { SelectionFeedback } from "./workspaceReferences";
+
 type Props = { interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
-  open(key: ResourceKey): void; directory(): void; feedback?(text: string): void };
+  open(key: ResourceKey): void; directory(): void; feedback?(feedback: SelectionFeedback): void };
 export function SheetPane(props: Props) {
   const { sdk, session } = props;
   const kind = props.kind ?? "sheet";
@@ -306,12 +308,13 @@ export function SheetPane(props: Props) {
     const token = update;
     const revision = draft.document()?.revision;
     const selection = draft.selected();
+    const description = note();
     if (!ready() || !revision || !draft.current()) return;
     busy.set(true);
     try {
       const result = await readSheet(sdk, draft.key, mode === "preview" ? mode : "editor");
       if (!active() || !draft.current()) return;
-      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
+      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && (draft.selectionRevision() !== revision || selection !== draft.selected() || description !== note())) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
         message.set({ key: "chat.panel.sheet_editor_sheet_changed_refresh_selection", args: undefined });
         await draft.recover(false); return;
       }
@@ -320,7 +323,15 @@ export function SheetPane(props: Props) {
       if (mode === "preview" && result.preview_html) preview.set({ html: result.preview_html, revision });
       if (mode === "feedback" && selection && note().trim()) {
         const [row_id, column_id] = selection;
-        props.feedback?.(JSON.stringify({ key: draft.key, revision, selection: { row_id, column_id }, note: note().trim() }));
+        const grid = result.document.body as Grid;
+        const row = grid.rows.indexOf(row_id), column = grid.columns.indexOf(column_id);
+        if (row < 0 || column < 0) {
+          message.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+          return;
+        }
+        props.feedback?.({ ref: { key: draft.key, revision, selection: { row_id, column_id } },
+          instance: result.session_instance, note: description.trim(),
+          summary: t("workbench.panel.sheet_reference", { id: draft.key.id, revision, cell: `${columnLabel(column)} ${row + 1}` }) });
       }
     } catch { if (active()) { message.set({ key: "chat.panel.sheet_editor_read_failed", args: undefined }); await draft.recover(false); } }
     finally { busy.set(false); }

@@ -18126,7 +18126,7 @@ test("Chat Design captures stay in the originating draft and send through image 
 });
 
 for (const [initialMode, hasScreenshot] of [["design", true], ["design", false], ["auto", false]] as const) {
-  test(`Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment (${initialMode})`, async () => {
+  test(`workspace selection keeps composer · Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment (${initialMode})`, async () => {
     const { encoded, capture, screenshot } = designSelectionFixture();
     let mode: string = initialMode;
     const { handlers } = chatGateway({
@@ -18189,6 +18189,8 @@ for (const [initialMode, hasScreenshot] of [["design", true], ["design", false],
     const [sent] = rpcParams(app, "chat.send");
     expect(sent.session_key).toBe("s-1");
     expect(sent.message).toContain(capture.locator);
+    expect(sent.message).toContain('"resource_id": "prototype"');
+    expect(sent.message).toContain('"revision": 1');
     if (hasScreenshot) {
       const files = sent.attachments as { name: string; mime_type: string; data: string }[];
       expect(files).toHaveLength(1);
@@ -19603,7 +19605,7 @@ test("workspace restores composer focus when the opener loses authorization", as
 });
 
 for (const change of ["none", "switch", "tab", "document", "generation", "url", "denied", "missing epoch"] as const) {
-  test(`Website feedback checks the displayed browser frame · ${change}`, async () => {
+  test(`workspace selection keeps composer · Website feedback checks the displayed browser frame · ${change}`, async () => {
     const tabs = ["alpha", "beta"].map(id => ({ id, generation: 3, engine: "chromium", url: `https://${id}.test/` }));
     const { screenshot } = designSelectionFixture();
     let checking = false;
@@ -19638,6 +19640,11 @@ for (const change of ["none", "switch", "tab", "document", "generation", "url", 
       expect(sent.message).toContain("Website feedback");
       expect(sent.message).toContain("https://alpha.test/");
       expect(sent.message).toContain('"width": 320');
+      expect(sent.message).toContain('"tab_id": "alpha"');
+      expect(sent.message).toContain('"generation": 3');
+      expect(sent.message).toContain('"document_epoch": 7');
+      expect(sent.session_key).toBe("s-1");
+      expect(rpcParams(app, "chat.send")).toHaveLength(1);
       expect(sent.attachments).toMatchObject([{ mime_type: "image/jpeg", data: screenshot }]);
     } else {
       expect(sent.message).toBe("Check the page");
@@ -26738,4 +26745,149 @@ test("workspace Context keeps the measured summary and cache through refresh", a
   expect(app.count("text:2,000 / 8,000 tokens (25%)")).toBe(1);
   expect(app.count("text:Cache 40%")).toBe(1);
   expect(app.shows("text:Context occupancy unknown")).toBe(false);
+});
+
+test("workspace evidence shows only the recorded diff from the original call", async () => {
+  const app = await openChat(projectedChat(workspacePaths, { "chat.history": workspaceRun().history }), { width: 1300 });
+  await app.host.send("aleph.event", toolEvent(toolStart, 1));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, change: { ...toolFinish.change,
+    presentation: { kind: "file_changes", changes: [{ path: "src/main.rs", kind: "modified", added: 1, removed: 1,
+      hunks: [{ old_start: 3, new_start: 3, lines: [{ tag: "del", text: "old line" }, { tag: "add", text: "new line" }] }] }] },
+  } }, 2));
+  await app.waitFor("View evidence");
+  await app.press("View evidence");
+  await app.waitFor("src/main.rs · +1 -1");
+  await app.host.send("aleph.event", toolEvent({ ...toolStart, tool_call_id: "other" }, 3));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: "other" }, 4));
+  expect(app.shows("src/main.rs · +1 -1")).toBe(true);
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+});
+
+for (const action of ["remove", "send", "changed"]) test(`workspace selection keeps composer for canvas · ${action}`, async () => {
+  const canvas = { id: "art", title: "Drawing", revision: 2, shapes: [] as { id: string }[], created_at_ms: 1, updated_at_ms: 1 };
+  const app = await openChat(chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": params => {
+      canvas.shapes = [(params as { ops: { shape: { id: string } }[] }).ops[0].shape];
+      return { revision: ++canvas.revision };
+    },
+  }).handlers, { width: 1300 });
+  await app.type("label:Message", "Unsent");
+  await openCanvasWorkspace(app);
+  await app.press("label:Open canvas Drawing");
+  await app.press("Add rectangle");
+  await app.waitFor("label:Selection note");
+  await app.type("label:Selection note", "Review");
+  await app.press("Return selection to chat");
+  const shape = canvas.shapes[0].id;
+  const summary = `Canvas · art · ${shape} · v3`;
+  await app.waitFor(summary);
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  if (action === "remove") await app.press(`label:Remove ${summary}`);
+  if (action === "changed") ++canvas.revision;
+  await app.press("Send");
+  if (action === "changed") {
+    await app.waitFor("This selection is no longer available. Select it again.");
+    expect(rpcParams(app, "chat.send")).toHaveLength(0);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    return;
+  }
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  const [sent] = rpcParams(app, "chat.send");
+  expect(sent.session_key).toBe("s-1");
+  if (action === "remove") expect(sent.message).toBe("Unsent\nReview");
+  else expect(JSON.parse(String(sent.message).split("\n")[2])).toEqual({ key: { session: "s-1", kind: "canvas", id: "art" }, revision: "3", selection: { shape_id: shape } });
+});
+
+for (const mode of ["changed", "unversioned", "deleted", "expired", "partial", "masked", "ambiguous"]) {
+  test(`workspace historical result keeps provenance after reload · ${mode}`, async () => {
+    const call = { run_id: "r-1", call_id: "make", name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 9 };
+    const output = JSON.stringify({ action: "create", canvas_id: mode === "masked" ? "[REDACTED]" : "drawing", revision: mode === "unversioned" ? undefined : 3 });
+    const canvas = { id: mode === "deleted" ? "replacement" : "drawing", title: "Same title", revision: 5, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+    const app = await openChat(projectedChat(workspacePaths, {
+      "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+        { role: "tool", message_id: "tool-1", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+        ...(mode === "ambiguous" ? [{ role: "tool", message_id: "other", run_id: "r-1", tool_call: { ...call, name: "workspace_document" }, timestamp: "t2", content: "{}" }] : []),
+        { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t3" },
+      ] }),
+      "trace.tool_output": () => ({ tool_call_id: "make", source: mode === "expired" ? "expired" : "inline", offset: 0,
+        text: output, total_bytes: output.length + Number(mode === "partial"), truncated: mode === "partial" }),
+      "canvas.get": () => ({ canvas, selection: [] }),
+      "canvas.list": () => ({ canvases: [canvas] }),
+    }), { width: 1300 });
+    expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+    await app.waitFor("View result · make");
+    await app.press("View result · make");
+    if (mode === "changed" || mode === "unversioned") {
+      await app.waitFor("label:Canvas drawing");
+      expect(app.shows("Referenced v3 · Current v5")).toBe(mode === "changed");
+    } else await app.waitFor("Cannot open this resource");
+    if (mode === "ambiguous") expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+    else expect(rpcParams(app, "trace.tool_output")).toEqual([{ session_key: "s-1", run_id: "r-1", tool_call_id: "make", offset: 0, limit: 20480 }]);
+    const reads = rpcParams(app, "canvas.get");
+    if (["changed", "deleted", "unversioned"].includes(mode)) expect(reads).toEqual([{ canvas_id: "drawing" }]);
+    else expect(reads).toHaveLength(0);
+  });
+}
+
+test("workspace historical result merges the request and delivery of a single sheet write", async () => {
+  const key = { session: "s-1", kind: "sheet", id: "sample-sheet" };
+  const call = { run_id: "r-1", call_id: "apply", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const output = JSON.stringify({ key, request_id: "request", revision: "2" });
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "tool", message_id: "request", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+      { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t2", content: "{}" },
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t3" },
+    ] }),
+    "trace.tool_output": () => ({ tool_call_id: "apply", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: {
+      key, revision: "3", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} },
+    } }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("View result · apply");
+  expect(app.texts().filter(text => text === "View result · apply")).toHaveLength(1);
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+  await app.press("View result · apply");
+  await app.waitFor("Referenced v2 · Current v3");
+  await app.waitFor("label:A 1");
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(1);
+  expect(rpcParams(app, "workbench.get").map(read => read.key)).toEqual([key]);
+});
+
+test("workspace delayed historical output cannot open or move focus in another conversation", async () => {
+  const held = deferredReply<void>();
+  const call = { run_id: "old", call_id: "draw", name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 2 };
+  const output = JSON.stringify({ action: "create", canvas_id: "private" });
+  const app = await openChat(projectedChat(workspacePaths, {
+    "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", message_count: 1 }, { key: "s-2", label: "Other draft", message_count: 1 }] }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, active_run: null, messages: session_key === "s-1" ? [
+        { role: "tool", message_id: "req", run_id: "old", tool_call: call, timestamp: "t1", content: "{}" },
+        { role: "assistant", message_id: "reply", content: "Earlier answer", run_id: "old", timestamp: "t2" },
+      ] : [{ role: "assistant", content: "Other answer", timestamp: "t3" }] };
+    },
+    "trace.tool_output": async () => {
+      await held.wait();
+      return { tool_call_id: "draw", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
+    },
+  }), { width: 1320, reducedMotion: true });
+  await app.waitFor("View result · draw");
+  const click = app.press("View result · draw");
+  try {
+    await held.started;
+    if (!app.shows("label:Open chat Other draft")) await openModuleTab(app, "Sessions");
+    await app.press("label:Open chat Other draft");
+    await app.waitFor("Other answer");
+    await app.type("label:Message", "Keep");
+  } finally { held.resolve(); await click; }
+  await app.keyboard.press("x");
+  expect(app.value("label:Message")).toBe("Keepx");
+  expect(rpcParams(app, "canvas.get")).toHaveLength(0);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(app.shows("id:workspace-close")).toBe(false);
 });

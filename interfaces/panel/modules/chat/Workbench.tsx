@@ -1,5 +1,6 @@
 import { type Translator, messageSignal } from "../../i18n";
 import { catalogMemory, readCatalog, type CatalogRead } from "./CatalogView";
+import { referenceState, sameResource, type ResultLink } from "./workspaceReferences";
 import { covers, isRevision } from "./workspaceReads";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, Text, View, type JSX, type ViewRef } from "nsh";
@@ -39,7 +40,7 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
   else composer();
 }
 
-export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document" | "surface"; id: string };
+export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document" | "surface" | "simulation"; id: string };
 export type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
@@ -48,7 +49,7 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type ViewData = { catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+type ViewData = { recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 type Context = {
   sdk: PanelSdk;
@@ -73,6 +74,14 @@ type Context = {
 
 async function read(sdk: PanelSdk, key: ResourceKey, project: string, run?: string, passive = false): Promise<Read | null> {
   switch (key.kind) {
+    case "simulation": {
+      const directory = await sdk.invokeOnConnection("workbench.list", { session: key.session, presentation: "editor" }) as { keys: ResourceKey[]; session_instance: string };
+      if (!directory.session_instance || !directory.keys.some(item => sameResource(item, key))) return null;
+      const result = await sdk.invokeOnConnection("workbench.get", { key, presentation: "editor" }) as {
+        session_instance: string; document: { key: ResourceKey; revision: string } };
+      if (result.session_instance !== directory.session_instance || !sameResource(result.document?.key, key) || !isRevision(result.document.revision)) return null;
+      return { recordInstance: result.session_instance, revision: result.document.revision };
+    }
     case "surface": {
       const catalog = await readCatalog(sdk, { ...key, kind: "surface" });
       return { catalog, revision: catalog.document.revision };
@@ -335,13 +344,13 @@ export function createWorkbench(ctx: Context) {
   const opening = new Map<string, Opening>();
   const openingId = (key: ResourceKey) => JSON.stringify([key.kind, key.id]);
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
-    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string) {
+    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string, link?: ResultLink) {
     const origin = scope;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
-    const view = key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
+    const view = key.kind === "simulation" ? "trade" : key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
     const manual = run === undefined && !restore;
-    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next, minimum);
+    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next, minimum, link);
     if (manual && !save(resume, discard)) return;
     const leavingAt = interaction;
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
@@ -369,14 +378,15 @@ export function createWorkbench(ctx: Context) {
         data = { sheet: data.sheet, revision: actual };
       }
       if (slot.minimum && data?.sheet && !covers(data.sheet.document()?.revision, slot.minimum)) throw new Error("Sheet revision not confirmed");
-      if (data && (typeof data.revision === "string" ? key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
+      if (data && (typeof data.revision === "string" ? key.kind === "simulation" || key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
     if (opening.get(id) === slot) opening.delete(id);
     if (!sdk.active() || scope !== origin || !available(view)) return;
     if (restore && restoring !== restore) return;
-    const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance;
+    const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
+    if (link && status === "granted" && identity !== link.instance) status = "denied";
     if (restore && status === "granted" && identity !== restore.instance) status = "denied";
     // Discard belongs to this navigation only. A later edit must pass capture again.
     const saved = (discard && leavingAt === interaction) || save();
@@ -416,7 +426,7 @@ export function createWorkbench(ctx: Context) {
         retry.set(status === "failed" ? () => {
           if (scope !== origin) return;
           if (restore) restoring = restore;
-          void resolve(key, preferred, undefined, undefined, restore, undefined, false, slot.minimum);
+          void resolve(key, preferred, undefined, undefined, restore, undefined, false, slot.minimum, link);
         } : null);
       }
     }
@@ -443,6 +453,7 @@ export function createWorkbench(ctx: Context) {
       viewport = cache ? design?.viewport ?? null : result.viewport;
       remembered.delete(result.resource.view);
       remembered.set(result.resource.view, { key: result.resource.key, directory: false });
+      if (link && referenceState(link.ref, String(data.revision)) === "changed") data.originalRevision = link.ref.revision;
       loaded.set(data);
       resource.set(result.resource);
       focusOnOpen.set(run === undefined && !restore && !ctx.composing());
@@ -461,6 +472,9 @@ export function createWorkbench(ctx: Context) {
     if (!tab || !Number.isSafeInteger(tab.generation) || tab.generation < 0) return;
     if (!origin.session) return directory("browser", { tabs, selectedTab: id });
     return resolve({ session: origin.session, kind: "webpage", id }, "browser", undefined, { revision: tab.generation, tabs, selectedTab: id });
+  }
+  function openResult(link: ResultLink) {
+    void resolve(link.ref.key, undefined, undefined, undefined, undefined, undefined, false, undefined, link);
   }
   function openResource(key: ResourceKey, preferred?: ViewId): void { void resolve(key, preferred); }
   function offerResource(key: ResourceKey, runId: string, seq?: number): void { void resolve(key, undefined, runId, undefined, undefined, seq); }
@@ -585,7 +599,7 @@ export function createWorkbench(ctx: Context) {
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, handleChange, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+  return { focusOnOpen, catalog, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
@@ -635,6 +649,8 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     return view ? [{ view, instance: controller.instance() }] : [];
   };
   const notices = () => <View class="shrink-0">
+    <If when={controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
+      original: original(), current: String(controller.resource()?.revision) })}</Text>}</If>
     <If when={controller.pendingLeave()}>
       <Text>{props.t("workbench.panel.save_failed")}</Text>
       <View class="flex-row gap-2">

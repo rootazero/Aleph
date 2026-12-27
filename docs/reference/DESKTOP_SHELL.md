@@ -100,6 +100,8 @@ macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linu
 
 ## NSH Panel migration / Panel 迁移
 
+[对话成果与证据](FEATURE_LOCATOR.md#对话右栏工作台)由共享 Panel 处理。手动打开沿用工作区切换和未保存编辑检查。输入法组合期间、新结果到达时保留原输入和焦点。网页与受管原型的选区仍要求本机 Desktop IPC。断线后重新核对资源权限和会话实例，模拟交易的下单确认必须重新发起。
+
 发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS、可信 TLS 反代及符合本机准入检查的独享明文回环上，将 `/` 和 Core 表内的精确书签分别重定向到 `/v1/panel/`。TLS 浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。原生 Local 面板通过 Unix socket 或 Windows 同账户命名管道连接 Core。`panel_web_dir` 可显式覆盖内嵌 NSH 资产。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the root and exact bookmarks to `/v1/panel/` over native TLS, trusted proxy TLS, or a dedicated plaintext listener that passes the local admission checks. TLS browsers pair and connect on the same origin. Native Local connects to Core over a Unix socket or a same-account Windows named pipe. An external asset directory can override the embedded NSH assets.
 
 `panel_web_root` 控制 `/`，`panel_web_preview_bookmarks` 控制精确书签。显式 `false` 返回对应入口的 `404`。可直接打开 `/v1/panel/`，或将对应项设为 `true` 重新启用入口。`/?panel=legacy` 在根入口启用时进入 NSH，保留支持的 fragment 和同源旧票据接续。 / The root and bookmark flags control separate sets of entry points. An explicit `false` returns `404` for the corresponding entries. Use `/v1/panel/` directly or enable the appropriate flag. When the root is enabled, `/?panel=legacy` opens NSH and preserves supported fragments and same-origin ticket handoff. [本地入口回执 / Local entry receipt](../superpowers/runs/2026-12-02-nsh-leptos-retirement-local-entry.md)

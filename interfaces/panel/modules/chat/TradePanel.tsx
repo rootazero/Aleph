@@ -150,7 +150,7 @@ function recovery(t: Translator, invoke: Invoke, active: () => boolean, reload: 
   return { pending, checking, sync, check, Notice };
 }
 
-export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; readOnly: boolean }) {
+export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; recordId?: string; recordInstance?: string; readOnly: boolean }) {
   const sdk = props.sdk, session = props.key;
   const invoke: Invoke = (method, params) => sdk.invokeOnConnection(method, params);
   const keys = signal<Key[]>([]), selected = signal<Key | null>(null), error = messageSignal(props.t);
@@ -160,7 +160,7 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
   let memory: TradeMemory | undefined;
   const createRecovery = recovery(props.t, invoke, () => !disposed && !props.readOnly, directory);
   const disabled = () => props.readOnly || busy() || !instance() || disposed || createRecovery.checking() || !!createRecovery.pending();
-  async function directory() {
+  async function directory(recordId?: string) {
     const token = ++generation;
     try {
       const result = await invoke("workbench.list", { session, presentation: "editor" }) as { session_instance: string; keys: Key[] };
@@ -175,7 +175,13 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
         }
       }
       instance.set(result.session_instance);
-      keys.set(result.keys.filter(k => k.kind === "simulation" && k.session === session));
+      const records = result.keys.filter(k => k.kind === "simulation" && k.session === session);
+      keys.set(records);
+      if (recordId !== undefined) {
+        const match = records.find(record => record.id === recordId);
+        if (match && result.session_instance && props.recordInstance === result.session_instance) selected.set(match);
+        else error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
+      }
     } catch (e) { if (!disposed) error.set(e instanceof TradeFailure ? e.ref : String(e)); }
   }
   async function create(example: boolean) {
@@ -193,7 +199,7 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
     } catch (e) { if (!disposed) { createRecovery.sync(memory); if (!memory.pending) error.set(e instanceof TradeFailure ? e.ref : String(e)); } }
     finally { if (!disposed) busy.set(false); }
   }
-  void directory();
+  void directory(props.recordId);
   cleanup(() => {
     disposed = true;
     if (memory && !props.readOnly) { memory.initial = initial(); memory.source = source(); }

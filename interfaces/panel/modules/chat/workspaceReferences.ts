@@ -1,0 +1,132 @@
+import { signal } from "nsh";
+import type { PanelSdk } from "../../shell/sdk";
+import { outputReader } from "./output";
+import type { ResourceKey } from "./Workbench";
+import { isRevision } from "./workspaceReads";
+
+export type ResultRef = { type: "object"; key: ResourceKey; revision?: string } |
+  { type: "evidence"; session: string; run: string; message: string; call?: string };
+export type ObjectRef = Extract<ResultRef, { type: "object" }>;
+export type EvidenceRef = Extract<ResultRef, { type: "evidence" }>;
+export type Source = { key: string; run_id: string; tool_call_id: string };
+export type ResultLink = { ref: ObjectRef; instance?: string };
+export type ResultActions = {
+  history(run: string): string[];
+  restore(run: string, call: string): void;
+  links(run: string, call?: string): ResultLink[];
+  open(link: ResultLink): void;
+  evidence(row: Source): void;
+  available(): boolean;
+};
+
+export function referenceState(ref: ResultRef, current: string | null): "missing" | "evidence" | "current" | "changed" {
+  if (ref.type === "evidence") return "evidence";
+  if (current === null) return "missing";
+  return ref.revision !== undefined && ref.revision !== current ? "changed" : "current";
+}
+
+export function appendFeedback(draft: string, note: string): string {
+  return draft && note ? `${draft}\n${note}` : draft || note;
+}
+
+export function evidenceRow<T extends Source>(ref: EvidenceRef, session: string | null, rows: T[]): T | null {
+  if (!session || session !== ref.session || !ref.run || !ref.message) return null;
+  const candidates = rows.filter(row => row.run_id === ref.run && row.key === ref.message &&
+    (ref.call === undefined || row.tool_call_id === ref.call));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+// Only successful Core trace payloads reach this decoder. Message text and display names are never inputs.
+function validId(id: unknown): id is string {
+  return typeof id === "string" && !!id.trim() && !/\*\*\*REDACTED\*\*\*|\[REDACTED\]/i.test(id);
+}
+
+export function toolObjects(session: string, tool: string, output: unknown): ObjectRef[] {
+  if (!session || (tool !== "canvas" && tool !== "workspace_document")) return [];
+  if (typeof output === "string") {
+    try { output = JSON.parse(output); } catch { return []; }
+  }
+  if (!output || typeof output !== "object") return [];
+  if (tool === "canvas") {
+    const { action, canvas_id, revision } = output as { action?: string; canvas_id?: string; revision?: number };
+    if (!action || !["create", "apply", "insert_image", "insert_html"].includes(action) || !validId(canvas_id)) return [];
+    const ref: ObjectRef = { type: "object", key: { kind: "canvas", id: canvas_id, session } };
+    if (revision !== undefined && Number.isSafeInteger(revision) && revision >= 0) ref.revision = String(revision);
+    return [ref];
+  }
+  const document = output as { key?: ResourceKey; revision?: string };
+  const keys: ResourceKey[] = Array.isArray(output) ? output : document.key ? [document.key] : [];
+  return keys.flatMap(key => {
+    if (key?.session !== session || !validId(key.id) ||
+        !["sheet", "document", "surface", "simulation", "design_draft"].includes(key.kind)) return [];
+    const ref: ObjectRef = { type: "object", key: { session, kind: key.kind, id: key.id } };
+    if (isRevision(document.revision)) ref.revision = document.revision;
+    return [ref];
+  });
+}
+
+export function sameResource(a: ResourceKey | undefined, b: ResourceKey) {
+  return a?.session === b.session && a.kind === b.kind && a.id === b.id;
+}
+
+export type SelectionRef = {
+  key: ResourceKey;
+  revision: string;
+  selection: { row_id: string; column_id: string } | { shape_id: string };
+};
+export type SelectionFeedback = { ref: SelectionRef; instance?: string; summary: string; note: string };
+
+export type HistoryResult = {
+  message_id?: string;
+  tool_call?: { run_id: string; call_id: string; name: string; status: string; delivery_missing: boolean; observed_through: number };
+};
+
+// History contains addresses, not outputs. Read one complete, authorized page only on an explicit click.
+export function createHistoryResults(sdk: PanelSdk, session: () => string | null, scope: () => object | null,
+  open: (value: ResultLink) => void, missing: () => void) {
+  type Record = NonNullable<HistoryResult["tool_call"]>;
+  const records = signal(new Map<string, Record>());
+  let request = 0;
+  function add(messages: HistoryResult[]) {
+    const next = new Map(records());
+    for (const { message_id, tool_call } of messages) {
+      if (!message_id || !tool_call || !tool_call.call_id || !tool_call.run_id ||
+          (tool_call.name !== "workspace_document" && tool_call.name !== "canvas")) continue;
+      const previous = next.get(message_id);
+      if (!previous || previous.observed_through < tool_call.observed_through) next.set(message_id, tool_call);
+    }
+    records.set(next);
+  }
+  const forRun = (run: string) => [...records().values()].filter(record => record.run_id === run);
+  async function restore(run: string, call: string) {
+    const key = session(), origin = scope(), token = ++request;
+    // Core can stamp both request and delivery with the same authorized call snapshot.
+    const matches = () => forRun(run).filter(row => row.call_id === call);
+    const record = matches()[0];
+    const unique = () => {
+      const rows = matches();
+      return rows.includes(record) && rows.every(row => row.name === record.name && row.status === record.status &&
+        row.delivery_missing === record.delivery_missing && row.observed_through === record.observed_through);
+    };
+    if (!key || !origin || !record || !unique() || record.status !== "succeeded" || record.delivery_missing) return missing();
+    const current = () => sdk.active() && token === request && origin === scope() && session() === key && unique();
+    const reader = outputReader(sdk, session, current);
+    try {
+      const directory = record.name === "workspace_document" ? await sdk.invokeOnConnection("workbench.list", {
+        session: key, presentation: "editor",
+      }) as { keys: ResourceKey[]; session_instance: string } : undefined;
+      if (!current()) return;
+      await reader.load({ run_id: run, tool_call_id: call });
+      if (!current()) return;
+      const state = reader.state();
+      if (state.error || state.expired || state.limited || state.total !== state.next) return missing();
+      const objects = toolObjects(key, record.name, state.text);
+      if (objects.length !== 1) return missing();
+      const ref = objects[0];
+      if (directory && (!directory.session_instance || !directory.keys.some(item => sameResource(item, ref.key)))) return missing();
+      open({ ref, instance: directory?.session_instance });
+    } catch { if (current()) missing(); }
+  }
+  return { add, restore, clear: () => { ++request; records.set(new Map()); },
+    calls: (run: string) => [...new Set(forRun(run).map(row => row.call_id))] };
+}
