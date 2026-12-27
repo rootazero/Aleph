@@ -1316,6 +1316,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       {(current) => (
         <View
           ref={(node) => (root = node)}
+          testID="panel-shell-root"
           focusable
           onLayout={({ bounds }) => takeFocus(bounds)}
           onTouchStartCapture={cancelSidebarAutoFocus}

@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -17,15 +19,20 @@ class AndroidDevice(unittest.TestCase):
         self.image.touch()
         self.avds = root / 'avds'
         (self.avds / 'Test.avd').mkdir(parents=True)
-        (self.avds / 'Test.ini').write_text(f'path={self.avds}/Test.avd\n')
+        (self.avds / 'Test.ini').write_text(f"path={self.avds / 'Test.avd'}\n")
         self.env = dict(ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.avds),
                         ANDROID_SERIAL='emulator-5584', ADB_SERVER_SOCKET='tcp:5049',
-                        PATH=f'{self.sdk}/platform-tools:{self.sdk}/emulator')
+                        PATH=os.pathsep.join(str(self.sdk / folder) for folder in ('platform-tools', 'emulator')))
+        suffix = '.exe' if os.name == 'nt' else ''
         for tool in ['platform-tools/adb', 'emulator/emulator']:
-            path = self.sdk / tool
+            path = self.sdk / (tool + suffix)
             path.parent.mkdir()
-            path.write_text('#!/bin/sh\necho Test\necho OK\n')
-            path.chmod(0o700)
+            path.touch(mode=0o700)
+        self.adb = self.sdk / ('platform-tools/adb' + suffix)
+        runner = patch('glass_android.subprocess.run')
+        self.run_adb = runner.start()
+        self.addCleanup(runner.stop)
+        self.run_adb.return_value.stdout = 'Test\nOK\n'
         self.check = lambda: preflight(self.env, 'Test', 'emulator-5584')
 
     def test_missing_sdk(self):
@@ -49,7 +56,7 @@ class AndroidDevice(unittest.TestCase):
             self.check()
 
     def test_wrong_running_device(self):
-        (self.sdk / 'platform-tools/adb').write_text('#!/bin/sh\necho Other\necho OK\n')
+        self.run_adb.return_value.stdout = 'Other\nOK\n'
         with self.assertRaisesRegex(ValueError, 'Running AVD'):
             self.check()
 
@@ -61,6 +68,9 @@ class AndroidDevice(unittest.TestCase):
 
     def test_avd(self):
         self.check()
+        self.run_adb.assert_called_once_with(
+            [self.adb, '-s', 'emulator-5584', 'emu', 'avd', 'name'], env=self.env,
+            capture_output=True, text=True, timeout=10, check=True)
         (self.avds / 'Test.ini').write_text('path=/elsewhere\n')
         with self.assertRaisesRegex(ValueError, 'AVD'):
             self.check()
@@ -130,6 +140,82 @@ class DesktopInput(unittest.TestCase):
         self.assertFalse(floating_action([voice], [voice, send]))
         self.assertFalse(floating_action([voice], [dict(send, extents=[1050, 742, 36, 36])]))
 
+    def test_model_probe_reports_only_catalog_failures(self):
+        from unittest.mock import Mock
+        from glass_desktop import model_catalog
+        self.assertEqual(model_catalog(Mock(return_value={'items': []})), 'empty')
+        self.assertEqual(model_catalog(Mock(return_value={'items': [{'model': 'qa-s3-alt'}]})), 'choices')
+        self.assertEqual(model_catalog(Mock(side_effect=RuntimeError('Selectable model publication is unavailable'))), 'error')
+        with self.assertRaisesRegex(RuntimeError, 'timeout'):
+            model_catalog(Mock(side_effect=RuntimeError('timeout')))
+
+    def test_missing_model_trigger_rejects_session_action(self):
+        from glass_desktop import model_trigger
+        button = dict(name='选择对话模型', role='Button', extents=[1, 2, 3, 4])
+        self.assertEqual(model_trigger([button]), button)
+        for rows in ([dict(button, name='会话操作')], [button, button], [dict(button, role='text')],
+                     [dict(button, extents=[1, 2, 0, 1])], [dict(button, extents=[-1, 2, 3, 4])]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                model_trigger(rows)
+
+    def test_close_requires_a_unique_visible_button_even_above_the_options(self):
+        from glass_desktop import picker_button
+        close = dict(role='Button', name='关闭模型选择', extents=[693, 650, 88, 28])
+        option = dict(role='Button', name='选择qa-s3 qa-s3-alt', extents=[479, 210, 302, 60])
+        label = dict(close, role='text')
+        self.assertEqual(picker_button([label, close, option], close['name'], (1200, 815)), close)
+        for rows in ([option, label], [close, close], [dict(close, extents=[693, 890, 88, 28])]):
+            with self.assertRaises(ValueError):
+                picker_button(rows, close['name'], (1200, 815))
+
+    def test_incomplete_lens_is_a_capture_error(self):
+        from glass_platform import profile_bounds
+        for depth in (None, '96', True):
+            rect = dict(x=24, y=176, width=360)
+            if depth is not None:
+                rect['height'] = depth
+            with self.assertRaises(ValueError):
+                profile_bounds(rect, 411, (2280, 1080, 3))
+
+    def test_popup_outcomes_stay_separate(self):
+        from glass_desktop import summarize
+        run = dict(typed=True, draft=True, resources=[dict(stage='idle', rss_mib=10)],
+                   key_ms=[15] * 20, scroll_ms=[40] * 6, popup_ms=[120] * 3)
+        with self.assertRaisesRegex(ValueError, 'outcome'):
+            summarize([dict(run, popup_outcome='error'), dict(run, popup_outcome='choices')])
+
+    def test_summary_rejects_partial_or_mislabeled_picker_trials(self):
+        from glass_desktop import require_complete_run
+        trigger = dict(role='Button', name='选择对话模型', extents=[7, 2, 3, 4])
+        run = dict(typed=True, draft=True, key_ms=[15]*20, scroll_ms=[40]*6, popup_ms=[120]*3,
+                   popup_states=['error']*3, popup_outcome='error', trigger=trigger, initial_size=[10, 10])
+        require_complete_run(run)
+        for mismatch in (dict(popup_states=[]), dict(popup_states=['error', 'loading', 'error']),
+                         dict(popup_outcome=None), dict(initial_size=[9, 10]), dict(trigger=None)):
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                require_complete_run({**run, **mismatch})
+
+    def test_loading_is_only_a_diagnostic_sample(self):
+        from glass_desktop import summarize
+        run = dict(typed=True, draft=True, key_ms=[15]*20, scroll_ms=[40]*6, popup_ms=[120]*3,
+                   resources=[dict(stage='idle', rss_mib=10)], initial_size=[10, 10],
+                   trigger=dict(role='Button', name='选择对话模型', extents=[7, 2, 3, 4]),
+                   popup_states=['loading']*3, popup_outcome='loading')
+        with self.assertRaisesRegex(ValueError, 'diagnostic'):
+            summarize([run])
+        self.assertEqual(summarize([run], diagnostic=True)['popup_outcome'], 'loading')
+
+    def test_popup_requires_exactly_one_observed_state(self):
+        from glass_desktop import popup_outcome
+        def tree(*names):
+            return [dict(name=name, role='button') for name in ('关闭模型选择', *names)]
+        for label, state in [('模型暂不可用。', 'error'), ('没有可用模型。', 'empty'),
+                             ('正在读取模型…', 'loading'), ('选择qa-s3 qa-s3-alt', 'choices')]:
+            self.assertEqual(popup_outcome(tree(label)), state)
+        for rows in ([], tree('使用代理模型'), tree('没有可用模型。', '模型暂不可用。')):
+            with self.assertRaises(ValueError):
+                popup_outcome(rows)
+
     def test_summary_splits_each_launch_before_pooling(self):
         from glass_desktop import summarize
         run = dict(typed=True, draft=True, resources=[dict(stage='open', rss_mib=12)],
@@ -175,13 +261,13 @@ class DesktopInput(unittest.TestCase):
 
     def test_response_excludes_small_caret_changes(self):
         from PIL import Image
-        from glass_desktop import changed
+        from glass_desktop import changed_pixels
         blank = Image.new("RGB", (100, 60), "white")
         cursor = blank.copy()
         cursor.paste("black", (6, 12, 7, 36))
-        self.assertFalse(changed(blank, cursor, 40))
+        self.assertEqual(changed_pixels(blank, cursor), 24)
         cursor.paste("black", (9, 13, 15, 28))
-        self.assertTrue(changed(blank, cursor, 40))
+        self.assertEqual(changed_pixels(blank, cursor), 114)
 
 
 class Refraction(unittest.TestCase):
@@ -195,6 +281,36 @@ class Refraction(unittest.TestCase):
     def check_profile(self, frames):
         import glass_platform
         return glass_platform.compare(self.raw, frames, 1)["refracted"]
+
+    def test_profile_bounds_at_fractional_scale(self):
+        from glass_platform import profile_bounds
+        rect = dict(x=24, y=176, width=1080 / 2.625 - 48, height=96)
+        rows, cols = profile_bounds(rect, 1080 / 2.625, (2280, 1080, 3))
+        self.assertEqual((rows.start, rows.stop, cols.start, cols.stop), (462, 714, 693, 751))
+
+    def test_reject_clipped_profile(self):
+        from glass_platform import profile_bounds
+        rect = dict(x=24, y=176, width=1080 / 2.625 - 48, height=96)
+        for change, height in [({}, 713), ({'clipped': True}, 2280), ({'hidden': True}, 2280),
+                               ({'x': -1}, 2280), ({'width': 50}, 2280), ({'height': 80}, 2280),
+                               ({'y': float('nan')}, 2280), ({'x': 60}, 2280)]:
+            with self.subTest(change=change, height=height), self.assertRaises(ValueError):
+                profile_bounds(dict(rect, **change), 1080 / 2.625, (height, 1080, 3))
+
+    def test_reject_incomplete_or_nonfinite_profiles(self):
+        from glass_platform import compare
+        for frames in (self.shifted[:, :-1], self.shifted * np.nan):
+            with self.assertRaises(ValueError):
+                compare(self.raw[:, :frames.shape[1]], frames, 1)
+
+    def test_one_edge_or_outward_is_not_refraction(self):
+        one = self.shifted.copy()
+        one[:, -10:] = self.tint[:, -10:]
+        self.assertFalse(self.check_profile(one))
+        outward = self.tint.copy()
+        outward[:, :10] = self.tint[:, np.maximum(0, np.arange(10) - 4)]
+        outward[:, -10:] = self.tint[:, np.minimum(95, np.arange(86, 96) + 4)]
+        self.assertFalse(self.check_profile(outward))
 
     def test_desktop_frames_cannot_be_reported_as_android(self):
         import json

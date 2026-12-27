@@ -5842,6 +5842,41 @@ test("legacy glass prefs open as Pleiades", async () => {
   expect(reset.diffViewMode).toBe("unified");
 });
 
+test("window scheme keeps the shell opaque until the matching reply", async () => {
+  const first = deferredReply<null>();
+  const latest = deferredReply<null>();
+  let requests = 0;
+  const app = await openPanel({ platform: "macos", colorScheme: "light",
+    host: { handlers: { ...gateway(), "aleph.windowScheme": () => {
+      requests++;
+      if (requests === 1) return first.wait();
+      if (requests === 2) throw new Error("Window unavailable");
+      return latest.wait();
+    } } } });
+  const root = () => app.viewStyle("id:panel-shell-root");
+  const expectOpaque = () => {
+    const style = root();
+    expect(/^#[0-9a-f]{6}(ff)?$/i.test(style?.backgroundColor ?? "")).toBe(true);
+    expect(style?.effectiveOpacity).toBe(1);
+  };
+  await app.waitFor("id:panel-main-pane");
+  await app.waitUntil(first.hasStarted);
+  expectOpaque();
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => requests === 2);
+  await app.wait(0);
+  expectOpaque();
+  await app.setColorScheme("light");
+  await app.waitUntil(latest.hasStarted);
+  // The old reply matches the current colour, but belongs to a previous request.
+  first.resolve(null);
+  await app.wait(0);
+  expectOpaque();
+  latest.resolve(null);
+  await app.waitUntil(() => root() != null && root()?.backgroundColor == null);
+  expect(root()?.effectiveOpacity).toBe(1);
+});
+
 test("system scheme follows the system appearance without rewriting prefs", async () => {
   const app = await openPanel({ platform: "macos", colorScheme: "light",
     host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } } });
@@ -24923,6 +24958,37 @@ test("desktop composer transfers a new conversation's working directory and can 
   expect(rpcParams(app, "chat.send").map(({ session_key, initial_directory, project_root }) => [session_key, initial_directory, project_root])).toEqual([
     [undefined, chatDirectoryProject.workspace_path, undefined], ["s-assigned", undefined, undefined], ["s-assigned", undefined, undefined],
   ]);
+});
+
+for (const action of ["reopen", "new chat"]) test(`Chat model picker rejects a late retry after ${action}`, async () => {
+  const delayed = deferredReply<unknown>();
+  let reads = 0;
+  const item = (model: string) => ({ provider: "local", provider_label: "Local", model, model_label: model });
+  const app = await openChat(chatGateway({ "chat.models.list": () => {
+    reads++;
+    if (reads === 1) return null;
+    if (reads === 2) return delayed.wait();
+    return { items: [item("Current")] };
+  } }).handlers);
+  await app.press("label:Choose chat model");
+  await app.waitFor("Chat models are unavailable.");
+  const retry = app.press("Retry chat models");
+  try {
+    await delayed.started;
+    await app.waitFor("Loading chat models…");
+    await app.press(action === "reopen" ? "Close model picker" : "label:Start new conversation");
+    await app.waitUntil(() => !app.shows("Loading chat models…"));
+    await app.press("label:Choose chat model");
+    await app.waitFor("Local · Current");
+  } finally {
+    delayed.resolve({ items: [item("Stale")] });
+  }
+  await retry;
+  await app.press("label:Choose Local Current");
+  await app.waitFor("Local · Current");
+  expect(app.shows("Local · Stale")).toBe(false);
+  expect(reads).toBe(3);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
 test("Chat sends the Core model choice as a qualified override", async () => {
