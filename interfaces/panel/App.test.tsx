@@ -5493,6 +5493,7 @@ test("Security form edits rule rows, limits, and built-in PII in one save", asyn
   await app.type("label:Dangerous rule 1 pattern", "^sample-two");
   await app.type("label:Dangerous rule 1 reason", "Sample confirmation");
   await app.press("label:Add virtual key");
+  await app.waitFor("label:Virtual key 1 alias");
   await app.type("label:Virtual key 1 alias", "sample-alias");
   await app.type("label:Virtual key 1 secret name", "SAMPLE_KEY");
   await app.press("label:Add leak pattern");
@@ -19673,6 +19674,7 @@ test("workspace resumes the last browser tab with its fresh generation", async (
     return request.action === "list" ? { type: "tabs", tabs: tabs() } : { type: "tab", tab: tabs().find(row => row.id === request.tab) };
   } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
   await submitLocal(app, "/browser alpha");
+  await app.waitFor("text:https://beta.test");
   await app.press("text:https://beta.test");
   await openChatView(app, "Canvas");
   generation++;
