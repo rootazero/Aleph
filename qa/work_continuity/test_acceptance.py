@@ -122,6 +122,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(report["observations"]), 32)
         self.release(report, "--platform", "Linux")
 
+    def test_matching_report_and_logs_must_match_checkout(self):
+        self.commit = ("0" if self.commit[0] != "0" else "1") + self.commit[1:]
+        failures = self.release(self.package(), "--platform", "Linux")
+        self.assertEqual(failures, ["report commit does not match checkout"])
+
     def test_platforms_and_missing_report(self):
         self.assertIn("missing external observations", self.release(None))
         self.assertIn(
