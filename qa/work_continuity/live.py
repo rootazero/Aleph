@@ -17,6 +17,7 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 from probe import REPO
 from websockets.asyncio.client import connect
@@ -28,6 +29,10 @@ from nsh_panel_gateway import free_port  # noqa: E402
 from subagents.provider_lifecycle import Model, select_default, stage  # noqa: E402
 
 
+# Delegation policy requires a model with known tool capabilities.
+CHILD_MODEL = "gpt-4.1"
+
+
 class ControlledModel(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -35,7 +40,7 @@ class ControlledModel(BaseHTTPRequestHandler):
         model = body["model"]
         interactive = (
             "subagent" in [t["name"] for t in body.get("tools", [])]
-            or model == "child-model"
+            or model == CHILD_MODEL
         )
         print("dial", model, len(body.get("tools", [])), flush=True)
         if interactive:
@@ -62,7 +67,7 @@ class ControlledModel(BaseHTTPRequestHandler):
                     agent_type="explore",
                     task="Check the local calibration",
                     run_in_background=True,
-                    model="qa-child/child-model",
+                    model=f"qa-child/{CHILD_MODEL}",
                 ),
             )
             # A signed-protocol tool turn requires its original signature on replay.
@@ -129,13 +134,14 @@ replica_enabled = true
     if boot == 3:
         return settings.replace('default_provider = "qa-other"', "")
     for name in ("other",) if boot == 1 else ("parent", "child", "other"):
+        model = CHILD_MODEL if name == "child" else f"{name}-model"
         settings += f'''\n[providers.qa-{name}]
 enabled = true
 verified = true
 protocol = "anthropic"
 base_url = "http://127.0.0.1:{ports[name]}"
 api_key = "qa-local-placeholder"
-models = ["{name}-model"]
+models = ["{model}"]
 timeout_seconds = 60
 '''
     return settings
@@ -319,7 +325,7 @@ def check_remote_switch(browser, gateway, binary, env, root, endpoint, owner_tic
             page.keyboard.press("Enter")
             page.locator('[aria-label^="Open chat "]').first.click()
             page.get_by_role("button", name="Inspect recovery", exact=True).click()
-            page.get_by_text("child-model", exact=False).first.wait_for()
+            page.get_by_text(CHILD_MODEL, exact=False).first.wait_for()
             resume = page.get_by_role(
                 "button", name="Continue interrupted run", exact=True
             )
@@ -350,7 +356,7 @@ def check_remote_switch(browser, gateway, binary, env, root, endpoint, owner_tic
             assert audit["late"] == 1 and not audit["resume"] and not resume.count(), (
                 audit
             )
-            assert "child-model" not in page.locator("body").inner_text()
+            assert CHILD_MODEL not in page.locator("body").inner_text()
             (root.parent / "remote-switch.json").write_text(
                 json.dumps(
                     {
@@ -439,7 +445,7 @@ def web_resume(gateway, rpc, root, params, binary, env, endpoint):
         page.screenshot(path=root / "picker.png")
         chat.click()
         page.get_by_role("button", name="Inspect recovery", exact=True).click()
-        page.get_by_text("child-model", exact=False).first.wait_for()
+        page.get_by_text(CHILD_MODEL, exact=False).first.wait_for()
         assert "parent-model" in page.locator("body").inner_text()
         assert not sent
         page.screenshot(path=root / "models.png")
@@ -543,6 +549,13 @@ def exercise(binary, backend, root, model):
                     raise RuntimeError(f"Gateway failed: {log}")
                 with desktop_rpc(endpoint) as rpc:
                     if boot == 0:
+                        policy = rpc("providers.model_policy.get", {})
+                        child = {"provider": "qa-child", "model": CHILD_MODEL}
+                        granted = rpc(
+                            "providers.model_policy.update",
+                            dict(policy, delegation_grants=[child], idempotency_key=str(uuid4())),
+                        )
+                        assert granted["delegation_grants"] == [child], granted
                         key = rpc(
                             "chat.send",
                             {
@@ -551,7 +564,7 @@ def exercise(binary, backend, root, model):
                             },
                         )["session_key"]
                         wait_for(lambda: len(model.models) >= 3)
-                        assert model.models.count("child-model") == 1, model.models
+                        assert model.models.count(CHILD_MODEL) == 1, model.models
                         server.kill()
                         server.wait(timeout=10)
                         model.release.set()
@@ -569,7 +582,7 @@ def exercise(binary, backend, root, model):
                         assert children[0]["phase"] == "interrupted_by_restart", (
                             children
                         )
-                        assert children[0]["model"] == "child-model"
+                        assert children[0]["model"] == CHILD_MODEL
                         assert children[0]["model_provider"] == "qa-child"
                         (root / f"{backend}-providerless.json").write_text(
                             json.dumps(children)
@@ -588,7 +601,7 @@ def exercise(binary, backend, root, model):
                     assert row["recovery"]["run"] == view["run"]
                     assert (
                         len(view["children"]) == 1
-                        and view["children"][0]["model"] == "child-model"
+                        and view["children"][0]["model"] == CHILD_MODEL
                     )
                     assert view["children"][0]["model_provider"] == "qa-child"
                     params = dict(
@@ -640,8 +653,9 @@ def exercise(binary, backend, root, model):
                     assert view["run"]["session_mode"] == "work"
                     assert view["children"][0]["session_mode"] == "work"
                     assert model.models[3:] == ["parent-model"]
+                    expected_providers = {"parent-model": "qa-parent", CHILD_MODEL: "qa-child"}
                     assert [r["provider"] for r in model.requests] == [
-                        "qa-" + name.removesuffix("-model") for name in model.models
+                        expected_providers[name] for name in model.models
                     ], model.requests
                     assert (
                         model.requests[0] == model.requests[-1]
