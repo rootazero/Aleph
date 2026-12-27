@@ -128,11 +128,8 @@ async function main() {
   const button = (name, view = page) => view.getByRole('button', { name, exact: true });
   const title = 'NSH editor effect';
   const mutations = (view = page) => calls.filter(call => call.view === view && call.method === 'canvas.apply' && call.reply?.result);
-  const openCanvasWorkspace = async (view = page) => {
-    await button('Open workspace', view).click();
-    await view.getByRole('tablist', { name: 'Workspace views', exact: true })
-      .getByRole('tab', { name: 'Canvas', exact: true }).click();
-  };
+  const { openChatView } = require('./workspace-benchmark.cjs');
+  const openCanvasWorkspace = (view = page) => openChatView(view, 'Canvas');
   const mountedCanvas = async (view = page) => {
     await openCanvasWorkspace(view);
     await button(`Open canvas ${title}`, view).click();

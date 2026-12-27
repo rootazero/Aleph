@@ -320,20 +320,8 @@ async function run(fixturePath) {
         (document.activeElement !== document.body && document.activeElement?.contains(el)),
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
-      await page.getByLabel('Open workspace', { exact: true }).click();
-      const contextTab = page.getByRole('tablist', { name: 'Workspace views', exact: true })
-        .getByRole('tab', { name: 'Context', exact: true });
-      // The opening spring changes the tab's row while the workspace grows.
-      const pane = await page.getByTestId('panel-workspace-pane').elementHandle();
-      await page.waitForFunction(element => {
-        const width = element.getBoundingClientRect().width;
-        if (element.lastWidth === undefined || Math.abs(width - element.lastWidth) >= 1) {
-          element.lastWidth = width;
-          element.lastResize = performance.now();
-        }
-        return width > 0 && performance.now() - element.lastResize > 150;
-      }, pane, { timeout: 5000 });
-      await contextTab.click();
+      const { openChatView } = require('../nsh_s2_shell/workspace-benchmark.cjs');
+      await openChatView(page, 'Context');
       const tokens = fixture.desktop_turn_tokens;
       const lastTurnUsage = new RegExp(`^(Last completed turn · ${tokens} tokens|最近完成的回合累计 · ${tokens} 个 token)$`);
       try {
@@ -341,7 +329,7 @@ async function run(fixturePath) {
       } catch (error) {
         step('turn_usage_timeout', {
           context_requested: sentMethods(frames).includes('context.breakdown'),
-          context_visible: await page.getByText('Close Context', { exact: true }).isVisible(),
+          context_visible: await page.getByRole('button', { name: 'Refresh Context', exact: true }).isVisible(),
         });
         await page.screenshot({ path: shot('rich-usage-failure') });
         throw error;
@@ -354,7 +342,8 @@ async function run(fixturePath) {
         await page.getByText(/Tool schemas · [0-9]+ bytes/).waitFor();
       }
       await page.screenshot({ path: shot('rich-context') });
-      await page.getByText('Close Context', { exact: true }).click();
+      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      await page.getByTestId('panel-workspace-pane').waitFor({ state: 'hidden' });
       if (!fixture.continuity) {
         await page.setViewportSize({ width: 1100, height: 480 });
         const transcript = await viewport.boundingBox();
