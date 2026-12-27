@@ -26,9 +26,16 @@ class Limits(unittest.TestCase):
                 self.assertEqual(not guard.limit(pressure, free, swap, initial, rss), allowed)
 
     def test_darwin_process_names(self):
-        rows = f'{os.getpid()} 1 10 777 python\n42 1 42 2048 (rustc)\n43 1 43 1024 /opt/bin/rustc\n'
+        rows = (f'{os.getpid()} 1 10 777 00:21 python\n42 1 42 2048 01-01:23:45 (rustc)\n'
+                '43 1 43 1024 00:10 /opt/bin/rustc\n44 1 44 20 01:10:05 sleep\n')
         with patch.object(guard, 'output', return_value=rows):
-            self.assertEqual(guard.partition(guard.processes(), None)[1], ['rustc', 'rustc'])
+            older = set()
+            self.assertEqual(guard.partition(guard.processes(older), None)[1], ['rustc', 'rustc'])
+            self.assertEqual(older, {42, 44})
+        with patch.object(guard, 'output', return_value=rows.replace('01-01:23:45', '00:01')):
+            older = set()
+            guard.processes(older)
+            self.assertEqual(older, {44})
 
     def test_log_writers_exclude_supervisor_and_readers(self):
         with tempfile.NamedTemporaryFile() as log:
@@ -39,11 +46,28 @@ class Limits(unittest.TestCase):
             with patch.object(guard.sys, 'platform', 'darwin'), patch.object(guard.sp, 'run') as run:
                 run.return_value.returncode = 0
                 run.return_value.stdout = fields
+                self.assertEqual(guard.log_writers(path, [], {0, 12, 13, os.getpid()}), {43})
+                args = run.call_args.args[0]
+                self.assertIn('-b', args)
+                self.assertEqual(args[args.index('-p') + 1], '^12,^13')
                 self.assertEqual(guard.log_writers(path, []), {43})
-                self.assertIn('-b', run.call_args.args[0])
+                self.assertNotIn('-p', run.call_args.args[0])
                 run.return_value.stdout = fields[fields.index('p42'):]
                 with self.assertRaises(RuntimeError):
                     guard.log_writers(path, [])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS lsof')
+    def test_lsof_excludes_both_prior_writers(self):
+        with tempfile.NamedTemporaryFile() as log, \
+                guard.sp.Popen(['/bin/sleep', '8'], stdout=log) as a, \
+                guard.sp.Popen(['/bin/sleep', '8'], stdout=log) as b:
+            try:
+                path = Path(log.name)
+                self.assertEqual(guard.log_writers(path, []), {a.pid, b.pid})
+                self.assertEqual(guard.log_writers(path, [], {a.pid, b.pid}), set())
+            finally:
+                a.terminate()
+                b.terminate()
 
     def test_exited_leader_without_members_is_not_signalled(self):
         with patch.object(guard.os, 'killpg') as kill, patch.object(guard.sp, 'Popen') as process:

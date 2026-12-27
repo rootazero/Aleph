@@ -27,22 +27,32 @@ def metrics():
     return pressure, free, swap, file_kib
 
 
-def processes():
+def processes(older=None):
     rows = []
-    for line in output('ps', '-axww', '-o', 'pid=,ppid=,pgid=,rss=,comm=').splitlines():
-        pid, parent, group, rss, name = line.split(None, 4)
-        rows.append((int(pid), int(parent), int(group), int(rss), Path(name).name.strip('()')))
+    ages = {}
+    for line in output('ps', '-axww', '-o', 'pid=,ppid=,pgid=,rss=,etime=,comm=').splitlines():
+        pid, parent, group, rss, elapsed, name = line.split(None, 5)
+        pid = int(pid)
+        rows.append((pid, int(parent), int(group), int(rss), Path(name).name.strip('()')))
+        if older is not None:
+            days, hours, minutes, seconds = ([0, 0] + list(map(int, re.split('[-:]', elapsed))))[-4:]
+            ages[pid] = ((days * 24 + hours) * 60 + minutes) * 60 + seconds
     if not any(row[0] == os.getpid() for row in rows):
         raise RuntimeError('incomplete process table')
+    if older is not None:
+        # Recompute age each sample because a new child can reuse an unrelated PID.
+        older.update(pid for pid, age in ages.items() if age > ages[os.getpid()] + 1)
     return rows
 
 
-def log_writers(path, rows):
+def log_writers(path, rows, existing=frozenset()):
     # A session leader can exit between samples, leaving no parent chain.
     if sys.platform == 'darwin':
         # Avoid stat of unrelated network mounts. Verify the supervisor's open log too.
         info = path.stat()
-        result = sp.run(['lsof', '-nP', '-b', '-w', '-X', '-FpfaDi'],
+        excluded = ','.join(f'^{pid}' for pid in sorted(existing - {os.getpid()}) if pid > 0)
+        selection = ['-p', excluded] if excluded else []
+        result = sp.run(['lsof', '-nP', '-b', '-w', '-X', '-FpfaDi', *selection],
                         capture_output=True, text=True, timeout=2, check=True)
         writers = set()
         for field in result.stdout.splitlines():
@@ -130,8 +140,9 @@ def run(out, command):
                 start = time.monotonic()
                 exited = child is not None and child.poll() is not None
                 leader = child.pid if child else None
-                rows = processes()
-                writers = log_writers(out / 'output.log', rows) if child else ()
+                older = set()
+                rows = processes(older)
+                writers = log_writers(out / 'output.log', rows, older) if child else ()
                 members, external = partition(rows, leader, writers)
                 detached = [r[0] for r in members if r[2] != leader]
                 pressure, free, swap, file_kib = metrics()
