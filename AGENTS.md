@@ -1,5 +1,10 @@
 # Aleph repository instructions / 仓库指令
 
+## Aleph设计理念
+- Everything externally composable is a Capability。
+- 一切需要被 Agent、Runtime 或其他系统动态发现、调用、替换、订阅或管理的能力，都是 Capability。
+- Aleph panel使用Desktop IPC启动和运行和gateway双通道模式，本机桌面使用Desktop IPC启动和运行，gateway是作为独立capability留给web和远程连接使用。开发和测试时要两个并行。
+
 - Rust Core 是应用状态与授权的唯一权威。桌面宿主、Panel 和其他接口负责 I/O 与协议适配，复杂 UI 使用共享 Panel。
 - 需要被动态发现、调用或替换的能力走 Capability 契约。模型负责推理和恢复决策，Harness 提供工具与可见错误。
 - 修改子系统前按路由找到适用的约束和验证入口。跨层设计遵循架构红线。 [Subsystem routing / 子系统路由](docs/reference/SUBSYSTEM_ROUTING.md) ·
