@@ -99,6 +99,7 @@ const DEFAULT_SHAPE_CONTENT = { frame: "Slide frame", note: "Note", text: "Text"
 export function CanvasEditor(props: {
   t: Translator;
   intent?: "canvas" | "design";
+  setTitle?(read: () => string | undefined): void;
   readOnly?: boolean;
   designInstance?: string;
   initial?: unknown;
@@ -138,6 +139,7 @@ export function CanvasEditor(props: {
     return path;
   }
   const document = signal<Document | null>(null);
+  props.setTitle?.(() => document()?.canvas.title);
   const assets = signal(new Map<string, string>());
   const failedAssets = signal(new Set<string>());
   const assetLimits = model.assetLimits() as AssetLimits;
@@ -817,7 +819,7 @@ export function CanvasEditor(props: {
         </If>
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-lg font-semibold">{document()?.canvas.title ?? props.t("chat.panel.canvas_canvas")}</Text>
+        <If when={!props.setTitle}><Text class="text-lg font-semibold">{document()?.canvas.title ?? props.t("chat.panel.canvas_canvas")}</Text></If>
         <PanelAction onPress={props.close} label={props.t("chat.panel.canvas_back")} />
         <PanelAction disabled={saving()} onPress={() => void refresh()} label={props.t("chat.panel.canvas_reload")} />
         <PanelAction disabled={!ready()} onPress={() => add("geo")} label={props.t("chat.panel.canvas_rectangle")} />

@@ -17,6 +17,7 @@ export type CanvasTitleDraft = { row: CanvasRow | null; title: string };
 
 export function CanvasLibrary(props: {
   t: Translator;
+  setTitle?(read: () => string | undefined): void;
   draft(): CanvasTitleDraft | null;
   setDraft(value: CanvasTitleDraft | null): void;
   sdk: PanelSdk;
@@ -224,7 +225,7 @@ export function CanvasLibrary(props: {
       <Each of={[opened()].filter((id): id is string => id !== null)}>
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
-            <CanvasEditor t={props.t} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
+            <CanvasEditor t={props.t} setTitle={props.setTitle} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
               readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={props.capture}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
           </View>

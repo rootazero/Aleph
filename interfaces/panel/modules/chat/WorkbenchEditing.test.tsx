@@ -271,7 +271,7 @@ for (const { width, resume, replace } of [
   await app.press("label:Open sessions");
   await app.press("label:Open chat Sheet room");
   await app.waitFor("Sheet ready");
-  await app.press("label:Open workspace");
+  await openChatView(app, "Sheets");
   await app.press("New sheet");
   await app.waitFor("label:A 1");
   const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
@@ -291,7 +291,7 @@ for (const { width, resume, replace } of [
     expect(app.shows("label:A 1")).toBe(false);
     expect(app.shows("Unpin")).toBe(false);
     expect(attempted).toBe(0);
-    await app.press("label:Open workspace");
+    await openChatView(app, "Sheets");
     await app.press(doc!.key.id);
     await app.waitFor("label:A 1");
     expect(app.shows("Unpin")).toBe(false);
@@ -390,7 +390,7 @@ for (const { width, resume, replace } of [
     if (denied || instance === "recreated") {
       await app.waitFor("Cannot open this resource");
       expect(app.shows("label:A 1")).toBe(false);
-      await app.press("label:Open workspace");
+      await openChatView(app, "Sheets");
       denied = false;
       await app.press(doc!.key.id);
     }
@@ -454,7 +454,7 @@ for (const { width, resume, replace } of [
   expect(writes.length).toBe(0);
   await app.paste("label:A 1", { text: "old" });
   await app.waitFor("Discard");
-  await app.press("label:Close sheet");
+  await app.press("id:workspace-close");
   if (replace) instance = "recreated";
   await app.press("label:Open workspace");
   if (replace) {
@@ -533,7 +533,7 @@ for (const { width, resume, replace } of [
   await app.press("HTML preview");
   await app.waitFor(`HTML · v${beforePreview}`);
   await app.press("Back to sheet");
-  await app.press("label:Close sheet");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
   await app.waitFor("label:A 1");
   expect(app.value("label:A 1")).toBe("中国");
@@ -1075,6 +1075,7 @@ test("report saves prose and two grids in one revision and undoes together", asy
 
 async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string) {
   if (app.shows("label:Open workspace")) await app.press("label:Open workspace");
+  if (!app.shows("label:Workspace views")) await app.press("id:workspace-title");
   await app.press(`label:Workspace views >> ${view}`);
 }
 
@@ -1155,7 +1156,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
     await app.waitFor("Import to edit");
     await app.press("Import to edit");
   } else {
-    await app.press("label:Open workspace");
+    await openChatView(app, "Documents");
     await app.press("New report");
   }
   if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
@@ -1615,7 +1616,7 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     app.onPick(() => [{ name: "draft.txt", type: "text/plain", data: new Uint8Array([65]) }]);
     await app.press("label:Attach files");
     await app.waitFor("draft.txt");
-    await app.press("label:Open workspace");
+    await openChatView(app, "Forms");
     await app.waitFor("survey");
     await app.press("survey");
     await app.waitFor("Review · Go");
@@ -1783,4 +1784,14 @@ for (const count of [4097, 4098]) test(`legacy sheet reassembles ${count} rows b
   draft.stage([edit]); await draft.flush();
   expect(writes).toEqual([[edit]]);
   expect(draft.text(last, "c")).toBe("edited");
+});
+
+test("workspace opens a Chinese document without permanent categories", async () => {
+  const { app } = await openReport();
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:关闭工作区");
+  expect(app.shows("模拟交易")).toBe(false);
+  expect(app.shows("表单与仪表盘")).toBe(false);
+  expect(app.shows("label:关闭工作区")).toBe(true);
+  expect(app.count("id:workspace-title")).toBe(1);
 });

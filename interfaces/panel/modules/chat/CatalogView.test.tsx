@@ -132,6 +132,7 @@ async function survey(width = 1320, manualClock = false) {
     else await app.waitFor("Fixture · First");
     await app.type("label:Message", "untouched draft");
     await app.press("label:Open workspace");
+    await app.press("label:Workspace views >> Forms");
     await app.waitFor("survey");
   }
   await directory();
@@ -147,6 +148,8 @@ test("catalog refresh batch", async () => {
   fixture.body = { ...surface, layout: [{ id: "survey" }], components: [{ id: "survey", type: "text", text: "Initial" }] };
   await app.press("survey");
   await app.waitFor("survey · v1");
+  expect(app.shows("role:header[survey · v1]")).toBe(true);
+  expect(app.count("text:survey · v1")).toBe(1);
   const before = reads.length;
   fixture.body = { ...fixture.body, components: [{ id: "survey", type: "text", text: "Updated" }] };
   state.revision = "2";
@@ -573,7 +576,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     if (width === 540) {
       await app.waitFor("已核对记录，允许新提交");
       await app.setLocaleSettings({ languages: ["en-US"] });
-      await app.press("label:Close forms");
+      await app.press("id:workspace-close");
       await app.press("label:Back to sessions");
       await app.press("label:Open chat Other room");
       await app.waitFor("Other ready");
@@ -584,8 +587,11 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       expect(app.accessibility("label:Choose chat model")?.disabled).toBe(true);
       expect(app.accessibility("label:Choose chat model")?.description).toBe("Use Agent model");
       await app.press("label:Open workspace");
+      if (app.shows("label:Workspace views")) {
+        await app.press("label:Workspace views >> Forms");
+        await app.press("survey");
+      }
       await app.setLocaleSettings({ languages: ["zh-CN"] });
-      if (app.shows("survey")) await app.press("survey");
       await app.waitFor("查询原请求结果");
       await app.press("查询原请求结果");
       await app.waitUntil(() => attempts.length === 2);
@@ -595,13 +601,16 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.press("已核对记录，允许新提交");
       expect(app.shows("未查到原请求结果，请核对会话记录后再决定是否新提交")).toBe(false);
       await app.setLocaleSettings({ languages: ["en-US"] });
-      await app.press("label:Close forms");
+      await app.press("id:workspace-close");
       await app.press("label:Choose chat model");
       await app.press("label:Choose Fixture Second");
       await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · Second");
       await app.press("label:Open workspace");
+      if (app.shows("label:Workspace views")) {
+        await app.press("label:Workspace views >> Forms");
+        await app.press("survey");
+      }
       await app.setLocaleSettings({ languages: ["zh-CN"] });
-      if (app.shows("survey")) await app.press("survey");
       await app.waitFor("核对 · Go");
       await app.press("核对 · Go");
       await app.waitFor("确认发送");

@@ -6196,17 +6196,9 @@
     "workbench.panel.cannot_open_this_resource": {},
     "workbench.panel.canvas": {},
     "workbench.panel.canvas_library": {},
+    "workbench.panel.choose_workspace": {},
     "workbench.panel.chromium": {},
     "workbench.panel.close": {},
-    "workbench.panel.close_canvas_library": {},
-    "workbench.panel.close_conversation_files": {},
-    "workbench.panel.close_design_draft": {},
-    "workbench.panel.close_document": {},
-    "workbench.panel.close_forms": {},
-    "workbench.panel.close_preview": {},
-    "workbench.panel.close_research": {},
-    "workbench.panel.close_sheet": {},
-    "workbench.panel.close_simulation": {},
     "workbench.panel.close_tab": {},
     "workbench.panel.close_workspace": {},
     "workbench.panel.collapse_workspace": {},
@@ -6251,13 +6243,16 @@
     "workbench.panel.loading_files": {},
     "workbench.panel.loading_preview": {},
     "workbench.panel.loading_thought_blocks": {},
+    "workbench.panel.more_workspace": {},
     "workbench.panel.new_files": {
       "count": "integer"
     },
     "workbench.panel.new_tab": {},
     "workbench.panel.no_files_in_this_conversation": {},
+    "workbench.panel.no_matches": {},
     "workbench.panel.no_pinned_files": {},
     "workbench.panel.no_settled_thought_blocks_for_this_turn": {},
+    "workbench.panel.no_views": {},
     "workbench.panel.obscura": {},
     "workbench.panel.open_filename_in_browser": {
       "filename": "string"
@@ -6304,6 +6299,7 @@
     "workbench.panel.save_filename": {
       "filename": "string"
     },
+    "workbench.panel.search_workspace": {},
     "workbench.panel.sheets": {},
     "workbench.panel.simulated_trading": {},
     "workbench.panel.the_draft_changed_or_is_full_try_again": {},

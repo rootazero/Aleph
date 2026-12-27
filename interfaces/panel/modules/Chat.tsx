@@ -278,7 +278,7 @@ export function Chat(props: {
     },
   });
   const { open: workspaceOpen, visible: visibleWorkspace, from: openWorkspaceFrom, remember: rememberOpener,
-    button: workspaceButtonRef, close: closeWorkspace, toggle: toggleWorkspace, hide: hideWorkspace,
+    button: workspaceButtonRef, toggle: toggleWorkspace, hide: hideWorkspace,
     reset: resetWorkspace, select: selectWorkspace } = workbench;
   const setFullscreen = (key: string | null) => {
     const apply = () => {
@@ -3097,7 +3097,7 @@ export function Chat(props: {
       <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} t={props.t} />
     </PanelAction>
   );
-  const contextPanel = (close: () => void) => (
+  const contextPanel = (close?: () => void) => (
     <If when={sessionKey()}>
       <View class="gap-1">
         <View class="flex-row flex-wrap gap-2">
@@ -3210,7 +3210,7 @@ export function Chat(props: {
                 </If>
               </View>
               <If when={touchLayout()}>
-                <WorkspaceToggle open={visibleWorkspace() !== null} t={props.t} icon={enlargedCompact()}
+                <WorkspaceToggle open={workspaceOpen()} t={props.t} icon={enlargedCompact()}
                   buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
@@ -3592,8 +3592,8 @@ export function Chat(props: {
         </GrowingComposer>
       </View>
       </PanelBleed>} render={{
-        context: () => contextPanel(closeWorkspace),
-        catalog: () => <CatalogPanel interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        context: () => contextPanel(),
+        catalog: () => <CatalogPanel setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}
@@ -3626,15 +3626,15 @@ export function Chat(props: {
           }} />,
         tray: () => <WorkspaceTray sdk={sdk} t={props.t} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
-          attach={attachments.addEncoded} attached={closeWorkspace} />,
+          attach={attachments.addEncoded} attached={workbench.close} />,
         design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
           requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
-          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
+          setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
         canvas: () => <CanvasLibrary t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
-          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
+          setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
         browser: () => <BrowserWorkspace t={props.t} sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
           selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}

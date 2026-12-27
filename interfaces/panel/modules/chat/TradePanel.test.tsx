@@ -110,7 +110,10 @@ async function tradeApp(width: number, readOnly = false, failure?: "place" | "de
       await app.press("label:Open chat Trade room");
       await app.waitFor("Trade ready");
     }
-    if (!app.shows("a")) await app.press("label:Open workspace");
+    if (!app.shows("a")) {
+      await app.press("label:Open workspace");
+      await app.press("label:Workspace views >> Simulated trading");
+    }
     await app.waitFor("a");
     await app.setLocaleSettings({ languages: ["zh-CN"] });
   }
@@ -276,8 +279,9 @@ test("trade restores drafts and history after leaving and reconnecting, never th
   await app.drag("label:模拟行情图", { x: 40, y: 20 });
   await app.press("核对委托");
   await app.setLocaleSettings({ languages: ["en-US"] });
-  await app.press("label:Close simulation");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Simulated trading");
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.press("a");
   await app.waitFor("label:限价");
@@ -385,8 +389,9 @@ test("read-only trade restores local chart per symbol, on reopen and on reconnec
   expect(app.enabled("放大")).toBe(true);
   await app.press("AAA");
   await app.setLocaleSettings({ languages: ["en-US"] });
-  await app.press("label:Close simulation");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Simulated trading");
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.press("a");
   restored();

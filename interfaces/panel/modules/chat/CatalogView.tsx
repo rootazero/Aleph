@@ -189,7 +189,7 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
   return sdk.sheetMemory?.(session, JSON.stringify(["surface", endpoint, subject, project, id]));
 }
 
-type PanelProps = { interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+type PanelProps = { setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -224,6 +224,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const { subject, endpoint } = sdk.connection();
   const connection = sdk.connectionScope(), project = props.panel.project;
   const state = signal<CatalogRead | null>(null);
+  const title = () => props.panel.t("chat.panel.catalog_version", { id: key.id, revision: String(state()?.document.revision ?? "…") });
+  props.panel.setTitle?.(title);
   const draft = signal<Draft | null>(null);
   const message = signal<MessageRef | string>({ key: "chat.panel.catalog_loading", args: undefined });
   const conflict = signal(false);
@@ -513,7 +515,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   }
   return <View class="gap-2">
     <PanelAction label={props.panel.t("chat.panel.catalog_back")} onPress={() => props.panel.directory()} />
-    <Text class="text-foreground">{props.panel.t("chat.panel.catalog_version", { id: String(key.id), revision: String(state()?.document.revision ?? "…") })}</Text>
+    <If when={!props.panel.setTitle}><Text class="text-foreground">{title()}</Text></If>
     <If when={message()}>{m => <Text class="text-foreground">{resolveMessage(props.panel.t, m())}</Text>}</If>
     <PanelAction label={props.panel.t("chat.panel.catalog_reload")} onPress={() => void load()} />
     <If when={state()?.document.body.kind === "unsupported_surface"}>

@@ -256,3 +256,20 @@ for (const choice of ["Wheel", "Save", "Cancel", "Revoke", "Change session"]) te
   expect(app.shows(prompt ? "Captured 1 later" : "Captured 1")).toBe(true);
   expect(app.shows("/new topic")).toBe(false);
 });
+
+test("workspace picker cancellation preserves the mounted draft and selection before a failed read", async () => {
+  const app = await open("./WorkbenchLeave.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.type("label:Draft", "private");
+  await app.press("Select shape");
+  await app.press("id:workspace-title");
+  await app.type("label:Search workspace", "missing");
+  await app.waitFor("No matching results. Try a different search.");
+  await app.keyboard.press("escape");
+  await app.waitFor("Selected shape");
+  expect(app.value("label:Draft")).toBe("private");
+  await app.press("Open missing");
+  await app.waitFor("Cannot open this resource");
+  expect(app.count("Cannot open this resource")).toBe(1);
+  expect(app.value("label:Draft")).toBe("private");
+});

@@ -4,27 +4,30 @@ import { covers, isRevision } from "./workspaceReads";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
 import { batch, cleanup, effect, ErrorBoundary, signal, untracked, Text, View, type JSX, type ViewRef } from "nsh";
 import { WorkbenchModel } from "aleph/panel";
-import { PanelAction, PanelStatus, PanelTabs, type BandWorkspace } from "../../ui";
+import { PanelAction, PanelStatus, type BandWorkspace } from "../../ui";
+import { WorkspacePicker, type PickerItem, type WorkspaceTab } from "./WorkspacePicker";
 import { WorkspacePane } from "../../shell/WorkspacePane";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import type { ViewId, WorkspaceViewSpec } from "../../shell/view";
 import { listResearch, type ResearchIdentity } from "./research";
 import type { BrowserWorkspaceTab } from "./BrowserWorkspace";
 
+export type { WorkspaceTab } from "./WorkspacePicker";
+
 export const labels = {
-  files: [(t: Translator) => t("workbench.panel.files"), (t: Translator) => t("workbench.panel.conversation_files"), (t: Translator) => t("workbench.panel.close_conversation_files")],
-  canvas: [(t: Translator) => t("workbench.panel.canvas"), (t: Translator) => t("workbench.panel.canvas_library"), (t: Translator) => t("workbench.panel.close_canvas_library")],
-  research: [(t: Translator) => t("workbench.panel.research"), (t: Translator) => t("workbench.panel.research"), (t: Translator) => t("workbench.panel.close_research")],
-  browser: [(t: Translator) => t("workbench.panel.browser"), (t: Translator) => t("workbench.panel.browser_workspace"), (t: Translator) => t("workbench.panel.back_to_chat")],
-  design: [(t: Translator) => t("workbench.panel.design_preview"), (t: Translator) => t("workbench.panel.prototype_preview"), (t: Translator) => t("workbench.panel.close_preview")],
+  files: [(t: Translator) => t("workbench.panel.files"), (t: Translator) => t("workbench.panel.conversation_files")],
+  canvas: [(t: Translator) => t("workbench.panel.canvas"), (t: Translator) => t("workbench.panel.canvas_library")],
+  research: [(t: Translator) => t("workbench.panel.research"), (t: Translator) => t("workbench.panel.research")],
+  browser: [(t: Translator) => t("workbench.panel.browser"), (t: Translator) => t("workbench.panel.browser_workspace")],
+  design: [(t: Translator) => t("workbench.panel.design_preview"), (t: Translator) => t("workbench.panel.prototype_preview")],
   tray: [(t: Translator) => t("workbench.panel.tray"), (t: Translator) => t("workbench.panel.file_tray")],
   activity: [(t: Translator) => t("workbench.panel.activity"), (t: Translator) => t("workbench.panel.conversation_activity")],
   approvals: [(t: Translator) => t("workbench.panel.approvals"), (t: Translator) => t("workbench.panel.execution_approvals")],
-  design_draft: [(t: Translator) => t("workbench.panel.design_drafts"), (t: Translator) => t("workbench.panel.design_drafts"), (t: Translator) => t("workbench.panel.close_design_draft")],
-  sheet: [(t: Translator) => t("workbench.panel.sheets"), (t: Translator) => t("workbench.panel.sheets"), (t: Translator) => t("workbench.panel.close_sheet")],
-  document: [(t: Translator) => t("workbench.panel.documents"), (t: Translator) => t("workbench.panel.documents"), (t: Translator) => t("workbench.panel.close_document")],
-  trade: [(t: Translator) => t("workbench.panel.simulated_trading"), (t: Translator) => t("workbench.panel.simulated_trading"), (t: Translator) => t("workbench.panel.close_simulation")],
-  catalog: [(t: Translator) => t("workbench.panel.forms"), (t: Translator) => t("workbench.panel.forms_and_dashboards"), (t: Translator) => t("workbench.panel.close_forms")],
+  design_draft: [(t: Translator) => t("workbench.panel.design_drafts"), (t: Translator) => t("workbench.panel.design_drafts")],
+  sheet: [(t: Translator) => t("workbench.panel.sheets"), (t: Translator) => t("workbench.panel.sheets")],
+  document: [(t: Translator) => t("workbench.panel.documents"), (t: Translator) => t("workbench.panel.documents")],
+  trade: [(t: Translator) => t("workbench.panel.simulated_trading"), (t: Translator) => t("workbench.panel.simulated_trading")],
+  catalog: [(t: Translator) => t("workbench.panel.forms"), (t: Translator) => t("workbench.panel.forms_and_dashboards")],
 } satisfies Record<ViewId, ((t: Translator) => string)[]>;
 
 export function visibleViewer(id: ViewId | null, views: readonly WorkspaceViewSpec[], visible: boolean) {
@@ -47,8 +50,6 @@ type Scope = { endpoint: string; subject: string; connection: string; project: s
   session: string; run: string | null; generation: number };
 type ViewData = { catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
-// Context is a local tab of the Files directory, never a Core view ID.
-type WorkspaceTab = ViewId | "context";
 type Context = {
   sdk: PanelSdk;
   fullTranscript(): boolean;
@@ -112,7 +113,11 @@ export function createWorkbench(ctx: Context) {
   const { sdk } = ctx;
   const model = new WorkbenchModel();
   const current = signal<ViewId | null>(null);
+  const editorTitle = signal<(() => string | undefined) | null>(null);
   const focusOnOpen = signal(true);
+  const pickerScope = signal<Scope | null>(null);
+  const inForeground = () => sdk.chatForeground() && !ctx.hidden() && !ctx.fullscreen() && !ctx.team();
+  const picking = () => pickerScope() !== null && inForeground();
   const contextSelected = signal(false);
   const instance = signal(0);
   const proposals = signal<readonly Resource[]>([]);
@@ -127,7 +132,6 @@ export function createWorkbench(ctx: Context) {
   const openers = new Map<ViewId, ViewRef>();
   let opener: ViewId | null = null;
   let toggleButton: ViewRef | undefined;
-  let last: ViewId | null = null;
   let scope: Scope | null = null;
   const activation = signal<Scope | null>(null);
   let generation = 0;
@@ -170,7 +174,7 @@ export function createWorkbench(ctx: Context) {
     return view && selectedTab(view);
   };
   const visible = () => {
-    const view = visibleViewer(current(), views(), !ctx.hidden() && !ctx.fullscreen() && !ctx.team() && sdk.chatForeground());
+    const view = visibleViewer(current(), views(), inForeground());
     return view && selectedTab(view);
   };
   type ResumeLeave = (discard: boolean) => void;
@@ -230,10 +234,12 @@ export function createWorkbench(ctx: Context) {
     }
     return current?.() ? { key: intent.key, current } : null;
   }
-  function clear() {
+  function clear(keepPicker = false) {
     ++revision;
     cancelAnimationFrame(frame);
     replaceLeave(null);
+    if (!keepPicker) pickerScope.set(null);
+    editorTitle.set(null);
     current.set(null);
     retry.set(null);
     error.set("");
@@ -247,10 +253,10 @@ export function createWorkbench(ctx: Context) {
     if (continuity) continuity.workspace = undefined;
     restoring = undefined;
   }
-  function closeUnavailable() {
+  function closeUnavailable(keepPicker = false) {
     newSession = undefined;
-    const wasOpen = current() !== null;
-    clear();
+    const wasOpen = current() !== null && !keepPicker;
+    clear(keepPicker);
     contextSelected.set(false);
     if (wasOpen && sdk.active() && sdk.chatForeground() && !ctx.hidden() && !ctx.team() && !ctx.fullscreen()) ctx.focusComposer();
   }
@@ -273,7 +279,7 @@ export function createWorkbench(ctx: Context) {
     release();
     contextSelected.set(false);
     remembered.clear();
-    last = opener = null;
+    opener = null;
     ctx.onReset();
   }
   function close(discard = false) {
@@ -281,10 +287,12 @@ export function createWorkbench(ctx: Context) {
     if (continuity?.workspace) continuity.workspace.open = false;
     restoring = undefined;
     const origin = opener;
+    const composing = ctx.composing();
     release(true);
     const version = revision;
     frame = requestAnimationFrame(() => {
       if (!sdk.active() || !sdk.chatForeground() || version !== revision || ctx.fullscreen() || ctx.team() || ctx.hidden()) return;
+      if (composing) return ctx.focusComposer();
       const button = origin ? openers.get(origin) : toggleButton;
       restoreOpener(!origin || (available(origin) && ctx.openerVisible(origin)), button && (() => button.focus()), ctx.focusComposer);
     });
@@ -293,7 +301,8 @@ export function createWorkbench(ctx: Context) {
     ++revision;
     if (opener !== view || context) opener = null;
     contextSelected.set(context);
-    last = view;
+    pickerScope.set(null);
+    editorTitle.set(null);
     instance.set(revision);
     current.set(view);
     retry.set(null);
@@ -312,7 +321,7 @@ export function createWorkbench(ctx: Context) {
       clear();
       remembered.delete(result.view);
       if (browser) loaded.set(browser);
-      focusOnOpen.set(true);
+      focusOnOpen.set(!ctx.composing());
       show(result.view, tab === "context" && result.view === "files");
     });
     return true;
@@ -384,7 +393,7 @@ export function createWorkbench(ctx: Context) {
     const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
       result: blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status },
       activity: { compact: ctx.compact(), instance: identity ?? JSON.stringify([origin.connection, origin.project_generation]),
-        editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: false,
+        editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
         fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if (blocked && result.effect === "explain") {
       interact();
@@ -393,11 +402,13 @@ export function createWorkbench(ctx: Context) {
     }
     if (restore) restoring = undefined;
     if (result.effect === "close" || result.effect === "explain") {
+      const reopening = manual && !current() && remembered.get(view)?.id === key.id;
       if (result.effect === "close") closeUnavailable();
       if (status === "denied") {
         if (remembered.get(view)?.id === key.id) remembered.delete(view);
         if (continuity?.workspace?.view === view && continuity.workspace.key.id === key.id) forget();
       }
+      if (reopening) pick();
       if (!run) {
         error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
         retry.set(status === "failed" ? () => {
@@ -428,18 +439,19 @@ export function createWorkbench(ctx: Context) {
       design = writable && cache ? (cache.design ??= {}) : undefined;
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
+      remembered.delete(result.resource.view);
       remembered.set(result.resource.view, result.resource.key);
       loaded.set(data);
       resource.set(result.resource);
-      focusOnOpen.set(run === undefined && !restore);
+      focusOnOpen.set(run === undefined && !restore && !ctx.composing());
       show(result.resource.view);
     });
     return true;
   }
   function rememberBrowser(id: string | null) {
     if (!scope?.session || current() !== "browser") return;
+    remembered.delete("browser");
     if (id) remembered.set("browser", { kind: "webpage", session: scope.session, id });
-    else remembered.delete("browser");
   }
   function openBrowser(origin: Scope | null, id: string, tabs: BrowserWorkspaceTab[]) {
     if (!origin || origin !== scope) return;
@@ -456,11 +468,35 @@ export function createWorkbench(ctx: Context) {
     if (key) openResource(key, view);
     else directory(view);
   }
+  const open = () => current() !== null || picking();
+  function pick() {
+    if (!scope) return;
+    interact();
+    focusOnOpen.set(!ctx.composing());
+    pickerScope.set(scope);
+    ctx.onShow();
+  }
+  function cancelPicker() {
+    if (current()) pickerScope.set(null);
+    else close();
+  }
   function toggle() {
-    if (current()) return close();
+    if (open()) return close();
     opener = null;
-    const id = last && available(last) ? last : views()[0]?.id;
-    if (id) select(selectedTab(id));
+    const recent = [...remembered.keys()].reverse().find(available);
+    if (recent) select(recent);
+    else pick();
+  }
+  function recent(): PickerItem[] {
+    const result: PickerItem[] = [];
+    function add(view: ViewId, key: ResourceKey) {
+      if (available(view) && key.session === scope?.session && !result.some(item => item.id === view && item.key?.id === key.id)) {
+        result.push({ id: view, label: `${key.id} · ${labels[view][0](ctx.t)}`, key });
+      }
+    }
+    for (const proposal of [...proposals()].reverse()) add(proposal.view, proposal.key);
+    for (const [view, key] of [...remembered].reverse()) add(view, key);
+    return result;
   }
   function activate() {
     let prior = "";
@@ -473,7 +509,7 @@ export function createWorkbench(ctx: Context) {
       const next = { endpoint: state.endpoint, subject: state.subject ?? "", connection: `${room ? "room" : "global"}:${sdk.generation}`,
         project: room?.projectId ?? ctx.project() ?? "", project_generation: sdk.workspaceGeneration(), session,
         run: session ? ctx.run() : null };
-      const foreground = sdk.chatForeground() && !ctx.hidden() && !ctx.fullscreen() && !ctx.team();
+      const foreground = inForeground();
       const connected = state.state === "connected" && !!next.subject && !!next.endpoint;
       const ready = ctx.ready();
       const signature = JSON.stringify([next, workspace, foreground, connected, ready]);
@@ -481,20 +517,24 @@ export function createWorkbench(ctx: Context) {
       prior = signature;
       untracked(() => {
         const saved = save();
+        const priorScope = scope ?? pickerScope();
+        const changed = priorScope && (priorScope.session !== session || priorScope.project !== next.project ||
+          priorScope.project_generation !== next.project_generation || priorScope.connection !== next.connection ||
+          priorScope.subject !== next.subject || priorScope.endpoint !== next.endpoint);
         if (!connected || !workspace.length || (room && room.sessionKey !== session)) {
           if (scope) dispatch({ type: connected ? "revoke" : "invalidate", scope });
           if (connected) forget();
           continuity = undefined;
           restoring = undefined;
-          closeUnavailable();
+          // The shell temporarily projects no views while refreshing capabilities. Keep only the search in the same foreground scope.
+          closeUnavailable(connected && foreground && !changed && picking() && !workspace.length);
           remembered.clear();
           suspended = null;
           if (connected) { scope = null; ctx.onReset(); }
           activation.set(null);
           return;
         }
-        if (scope && (scope.session !== session || scope.project !== next.project || scope.project_generation !== next.project_generation ||
-            scope.connection !== next.connection || scope.subject !== next.subject || scope.endpoint !== next.endpoint)) {
+        if (changed) {
           continuity = undefined;
           restoring = undefined;
           clearContext();
@@ -511,7 +551,6 @@ export function createWorkbench(ctx: Context) {
           const recent = continuity?.workspace;
           if (recent && available(recent.view)) {
             remembered.set(recent.view, recent.key);
-            last = recent.view;
             if (recent.open && !current() && !suspended) restoring = recent;
           } else if (recent) forget();
         }
@@ -546,7 +585,7 @@ export function createWorkbench(ctx: Context) {
   return { focusOnOpen, catalog, handleChange, activate, instance, rememberBrowser, openBrowser, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
-    contextAvailable, open: () => current() !== null, revision: () => revision, scope: activation,
+    contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },
     remember: (view: ViewId) => (node: ViewRef) => { openers.set(view, node); },
     button: (node: ViewRef) => { toggleButton = node; } };
@@ -569,15 +608,25 @@ type WorkbenchProps = {
 
 export function Workbench(props: WorkbenchProps): JSX.Element {
   const controller = props.controller;
-  const text = (offset: number) => {
-    const id = controller.visible();
-    if (id === "context" && offset === 2) return props.t("chat.panel.context");
-    return (id && id !== "context" && labels[id][offset / 2]?.(props.t)) || (props.t("workbench.panel.close_workspace"));
+  const title = () => {
+    const view = controller.visible();
+    if (!view) return props.t("workbench.panel.choose_workspace");
+    if (view === "context") return props.t("chat.panel.context");
+    const body = controller.loaded()?.sheet?.document()?.body;
+    const heading = body?.kind === "document" ? body.blocks.find(block => block.kind === "title") : undefined;
+    return controller.editorTitle()?.() || (heading?.kind === "title" && heading.text.trim()) || controller.resource()?.key.id || labels[view][1](props.t);
   };
-  const tabs = () => [
-    ...controller.views().map(({ id }) => ({ key: id, label: labels[id][0](props.t) })),
-    ...(controller.contextAvailable() ? [{ key: "context" as const, label: props.t("chat.panel.context") }] : []),
+  const items = (): PickerItem[] => [
+    ...controller.recent(),
+    ...controller.views().map(({ id }) => ({ id, label: labels[id][0](props.t) })),
+    ...(controller.contextAvailable() ? [{ id: "context" as const, label: props.t("chat.panel.context") }] : []),
   ];
+  function choose(item: PickerItem) {
+    if (controller.visible()) controller.cancelPicker();
+    if (item.key) controller.openResource(item.key, item.id === "context" ? undefined : item.id);
+    else controller.directory(item.id);
+  }
+  const shown = () => controller.visible() !== null || controller.picking();
   const mounted = () => {
     const view = controller.mountedView();
     return view ? [{ view, instance: controller.instance() }] : [];
@@ -594,39 +643,36 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     <If when={controller.error()}>{(message) => <PanelStatus message={message()} />}</If>
     <If when={controller.retry()}>{again => <PanelAction label={props.t("workbench.panel.retry")}
       onPress={() => again()()} />}</If>
-    <If when={controller.resource()}>
-      <View class="flex-row gap-2">
-        <PanelAction class="flex-1" label={controller.pinned() ? props.t("workbench.panel.unpin") : props.t("workbench.panel.pin")} onPress={() => controller.pin(!controller.pinned())} />
-        <PanelAction class="flex-1" label={props.t("workbench.panel.follow")} onPress={controller.follow} />
-      </View>
-    </If>
-    <If when={controller.hint()}>{(offer) => <PanelAction
+    <If when={controller.picking() ? undefined : controller.hint()}>{(offer) => <PanelAction
       label={props.t("workbench.panel.open_view_id", { view: String(labels[offer().view][0](props.t)), id: String(offer().key.id) }) +
         (controller.proposals().length > 1 ? ` +${controller.proposals().length - 1}` : "")}
-      onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
+      accessibilityLiveRegion="polite" onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
   </View>;
   return <View class={props.hidden ? "hidden" : "flex-1 min-w-0"}>
-    <WorkspacePane focusOnOpen={controller.focusOnOpen()} open={controller.visible() !== null} hidden={props.hidden}
+    <WorkspacePane focusOnOpen={controller.focusOnOpen()} open={shown()} hidden={props.hidden}
       windowTop={props.windowTop} band={props.band}
       preferredWidth={props.preferredWidth} onCommitWidth={props.onCommitWidth}
-      title={text(2)} closeLabel={text(4)} t={props.t} close={controller.close}
-      closeText={controller.visible() === "design" || controller.visible() === "browser" ? text(4) : undefined}
+      title={title()} closeLabel={props.t("workbench.panel.close_workspace")} t={props.t} close={controller.close}
+      pick={controller.pick} picking={controller.picking()} cancelPicker={controller.cancelPicker}
+      actions={<If when={controller.resource() && !controller.picking()}>
+        <PanelAction tone="quiet" label={controller.pinned() ? props.t("workbench.panel.unpin") : props.t("workbench.panel.pin")} onPress={() => controller.pin(!controller.pinned())} />
+        <PanelAction tone="quiet" label={props.t("workbench.panel.follow")} onPress={controller.follow} />
+      </If>}
       main={<View class="flex-1 min-h-0 min-w-0">
         {props.main}
-        <If when={controller.visible() === null}>{notices()}</If>
+        <If when={!shown()}>{notices()}</If>
       </View>}>
-      <If when={controller.visible() !== null}>
-        {notices()}
-        <View class="shrink-0 border-b border-border px-2">
-          <PanelTabs label={props.t("workbench.panel.workspace_views")} items={tabs()}
-            selected={controller.visible() ?? "canvas"} select={controller.select} />
-        </View>
+      <If when={shown()}>{notices()}</If>
+      <If when={controller.picking()}>
+        <WorkspacePicker items={items()} choose={choose} cancel={controller.cancelPicker} t={props.t} />
       </If>
-      <Each of={mounted()} key={item => `${item.view}:${item.instance}`}>{(item) => <ErrorBoundary fallback={() =>
-        <PanelAction label={props.t("workbench.panel.retry")} onPress={() => {
-          if (!props.sdk.active()) return;
-          controller.select(item().view);
-        }} />}>{props.render[item().view]()}</ErrorBoundary>}</Each>
+      <View class={controller.picking() ? "hidden" : "flex-1 min-h-0"}>
+        <Each of={mounted()} key={item => `${item.view}:${item.instance}`}>{(item) => <ErrorBoundary fallback={() =>
+          <PanelAction label={props.t("workbench.panel.retry")} onPress={() => {
+            if (!props.sdk.active()) return;
+            controller.select(item().view);
+          }} />}>{props.render[item().view]()}</ErrorBoundary>}</Each>
+      </View>
     </WorkspacePane>
   </View>;
 }

@@ -1,4 +1,5 @@
 import { computed, effect, platform, signal, Text, token, View, type JSX } from "nsh";
+import { Button } from "nsh/base";
 import { GlassGroup, glassOptions } from "./Glass";
 import { paneBackdrop } from "../shell/prefs";
 import { BAND_EDGE_GAP, bandInset, bandLayout, bandTitle, bandWorkspace, EDGE_FADE_DISTANCE, foldPosition, TITLE_BAND_HEIGHT, windowChrome } from "./titleBandModel";
@@ -17,21 +18,23 @@ export function PanelRailHeader(props: { offset: number; children: JSX.Element }
   </View>;
 }
 
-export function PanelPaneTitle(props: { title: string; level?: 1 | 2; leftInset?: number; rightInset?: number }) {
+export function PanelPaneTitle(props: { title: string; pick?: () => void; level?: 1 | 2; leftInset?: number; rightInset?: number }) {
+  const heading = () => <Text role="header" accessibilityLevel={props.level ?? 2} accessibilityLabel={props.title}
+    class="min-w-0 truncate text-sm font-semibold text-foreground">{props.title}</Text>;
   return <View class="shrink-0 justify-center" desktop={{ windowDrag: windowChrome().top > 0 }}
     style={{ minHeight: TITLE_BAND_HEIGHT, paddingLeft: 12 + (props.leftInset ?? 0), paddingRight: 12 + (props.rightInset ?? 0) }}>
-    <Text role="header" accessibilityLevel={props.level ?? 2} accessibilityLabel={props.title}
-      class="min-w-0 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+    {props.pick ? <Button testID="workspace-title" accessibilityLabel={props.title} onPress={props.pick}>{heading()}</Button> : heading()}
   </View>;
 }
 
 export function PanelWorkspaceTitle(props: {
+  pick?: () => void;
   title: string;
   windowTop?: boolean;
   overlayInsets?: { left: number; right: number };
 }) {
   return <View class="shrink-0 overflow-hidden" style={{ minHeight: props.windowTop ? windowChrome().top : 0 }}>
-    <PanelPaneTitle title={props.title}
+    <PanelPaneTitle title={props.title} pick={props.pick}
       leftInset={props.windowTop ? props.overlayInsets?.left : 0}
       rightInset={props.windowTop ? props.overlayInsets?.right ?? windowChrome().right : 0} />
   </View>;
