@@ -1171,6 +1171,52 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
+test("pr_delegation hidden_when_unavailable", async () => {
+  for (const flag of [undefined, false, "true", true]) {
+    const app = await openPanel({ host: { handlers: gateway({
+      "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [], pr_delegation_available: flag,
+        project_context: { project_id: null, generation: 0 } }),
+      "pr.delegation.manage": () => ({ version: 1, result: "list", views: [], as_of: 0, presets: [] }),
+    }) } });
+    await app.waitFor("Gateway: healthy");
+    await app.press("label:Open scheduled jobs");
+    await app.waitFor("label:Heartbeat tab");
+    expect(app.shows("label:Session wakeups tab")).toBe(true);
+    expect(app.shows("label:PR delegations tab")).toBe(flag === true);
+    expect(rpcCalls(app, "pr.delegation.manage")).toBe(0);
+    if (flag === true) {
+      await app.press("label:PR delegations tab");
+      await app.waitFor("No PR delegations.");
+      expect(rpcCalls(app, "pr.delegation.manage")).toBe(1);
+      await app.press("label:Heartbeat tab");
+      expect(app.accessibility("label:Heartbeat tab")?.selected).toBe(true);
+    }
+  }
+});
+
+test("pr_delegation suggests the recent chat only among owned sessions", async () => {
+  let owned = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [], pr_delegation_available: true,
+      project_context: { project_id: null, generation: 0 } }),
+    "pr.delegation.manage": () => ({ version: 1, result: "list", views: [], as_of: 0, presets: [] }),
+    "sessions.list": () => ({ sessions: [...(owned ? [{ key: "s-1", label: "Release notes" }] : []), { key: "s-2", label: "Other" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [] }),
+  }) } });
+  await openModuleTab(app, "Sessions");
+  await app.press("label:Open chat Release notes");
+  await openModuleTab(app, "Dashboard");
+  await app.press("label:Open scheduled jobs");
+  await app.press("label:PR delegations tab");
+  await app.press("New PR delegation");
+  expect(app.accessibility("label:Delegation session Release notes")?.checked).toBe("true");
+  await app.press("Cancel creation");
+  owned = false;
+  await app.press("New PR delegation");
+  expect(app.shows("label:Delegation session Release notes")).toBe(false);
+  expect(app.accessibility("label:Delegation session Other")?.checked).toBe("false");
+});
+
 test("session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];

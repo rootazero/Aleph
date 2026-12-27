@@ -15,6 +15,7 @@ import { SidebarFocus } from "../modules/Sessions";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { createMemoryBatchScopes } from "../modules/MemoryVault";
+import { type DelegationMemory, utc } from "../modules/prDelegationFields";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
@@ -193,6 +194,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   const listeners = new Set<(state: ConnectionState) => void>();
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
+  let delegations: DelegationMemory = { pendingIds: [], asOf: null };
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
@@ -231,6 +233,7 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
+    delegations = { pendingIds: [], asOf: null };
     observationPositions.clear();
     researchDrafts.clear();
     teamCommands.clear();
@@ -1299,7 +1302,14 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
             <If
               when={settingsOpen()}
               else={
-                <If when={connection().state === "connected"} else={<Offline connection={connection} chinese={chinese} />}>
+                <If when={connection().state === "connected"} else={<View class="flex-1">
+                  <If when={delegations.asOf !== null}>
+                    <Text accessibilityLiveRegion="polite" class="p-3 text-muted-foreground">
+                      {chinese() ? "PR 委托数据可能已过期" : "PR delegations may be stale"} · {utc(delegations.asOf)}
+                    </Text>
+                  </If>
+                  <Offline connection={connection} chinese={chinese} />
+                </View>}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
@@ -1315,6 +1325,11 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
                         };
                         cleanup(() => { setSidebarContent(null); sdk.dispose(); });
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
+                          delegations={() => view()?.prDelegationAvailable ? delegations : null}
+                          recentChat={() => {
+                            const session = intents.get(CHAT)?.session_key;
+                            return typeof session === "string" ? session : null;
+                          }}
                           voiceAvailable={() => view()?.voiceAvailable === true}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
@@ -1440,6 +1455,8 @@ export function Shell(props: { initialConnection?: unknown; welcome?: "chat" | "
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
+  delegations: () => DelegationMemory | null;
+  recentChat: () => string | null;
   voiceAvailable: () => boolean;
   revision: number; projectGeneration: number;
   chinese: () => boolean;
@@ -1488,7 +1505,7 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
+      return workspace(<Overview sdk={sdk} delegations={props.delegations} recentChat={props.recentChat} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
