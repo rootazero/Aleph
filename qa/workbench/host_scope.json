@@ -38,6 +38,8 @@
     ["interfaces/panel/modules/chat/workbenchDraft.ts", "const previous = instance;", "memory.instance = instance;"]
   ],
   "additions": [
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "    props.onSelectRecord();", "    props.onSelectRecord();"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "<Each of={keys()} key={k => k.id}>", "<Each of={keys()} key={k => k.id}>"],
     ["interfaces/panel/modules/Chat.tsx", "function beginDesignCapture(", "const selectedModelOverride ="],
     ["interfaces/panel/modules/Chat.tsx", "const expiredCaptures =", "const message = canvasAttachments"],
     ["interfaces/panel/modules/chat/draftAttachments.ts", "addDesignCapture(capture:", "remove: (id: number)"],

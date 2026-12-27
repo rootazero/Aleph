@@ -152,7 +152,7 @@ function recovery(t: Translator, invoke: Invoke, active: () => boolean, reload: 
 
 type RecordLoaded = (key: Key, instance: string, revision: string) => void;
 export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; recordId?: string; recordInstance?: string;
-  onRecord: RecordLoaded; onDirectory(): void; readOnly: boolean }) {
+  onRecord: RecordLoaded; onSelectRecord(): void; onDirectory(): void; readOnly: boolean }) {
   const sdk = props.sdk, session = props.key;
   const invoke: Invoke = (method, params) => sdk.invokeOnConnection(method, params);
   const keys = signal<Key[]>([]), selected = signal<Key | null>(null), error = messageSignal(props.t);
@@ -188,6 +188,7 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
   }
   async function create(example: boolean) {
     if (disabled() || !memory) return;
+    props.onSelectRecord();
     const key: Key = { session, kind: "simulation", id: newIdempotencyKey() };
     const dataset_id = example ? "Aleph 示例" : source().trim(), initial_cash = initial(), session_instance = instance();
     busy.set(true); error.set("");
@@ -208,14 +209,14 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
   });
   cleanup(sdk.on("workbench.changed", ({ data }) => {
     const event = data as { session_key: string; kind: string };
-    if (event?.session_key === session && event.kind === "simulation" && !selected()) void directory();
+    if (event?.session_key === session && event.kind === "simulation" && !selected()) void directory(props.recordId);
   }));
   return <View class="flex-1 min-h-0 gap-1 p-2">
     <View class="flex-row flex-wrap items-center gap-2"><Text class="font-bold text-foreground">{props.t("chat.panel.trade_title")}</Text>
-      <PanelAction label={props.t("chat.panel.trade_records")} onPress={() => selected() ? props.onDirectory() : void directory()} /></View>
+      <PanelAction label={props.t("chat.panel.trade_records")} onPress={() => selected() || props.recordId ? props.onDirectory() : void directory()} /></View>
     <If when={error()}>{msg => <Text class="text-xs text-foreground">{msg()}</Text>}</If>
     <If when={!selected()}><Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2">
-      <Each of={keys()} key={k => k.id}>{k => <PanelAction label={k().id} onPress={() => selected.set(k())} />}</Each>
+      <Each of={keys()} key={k => k.id}>{k => <PanelAction label={k().id} onPress={() => { props.onSelectRecord(); selected.set(k()); }} />}</Each>
       <If when={!props.readOnly}>
         <createRecovery.Notice />
         <Text class="text-foreground">{props.t("chat.panel.trade_new")}</Text>

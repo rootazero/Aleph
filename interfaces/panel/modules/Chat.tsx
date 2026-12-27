@@ -3759,7 +3759,8 @@ export function Chat(props: {
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
         trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance}
-          onRecord={workbench.recordLoaded} onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
+          onSelectRecord={workbench.selectRecord} onRecord={workbench.recordLoaded}
+          onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}

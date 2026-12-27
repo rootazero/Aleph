@@ -480,6 +480,8 @@ export function createWorkbench(ctx: Context) {
     if (!origin.session) return directory("browser", { tabs, selectedTab: id });
     return resolve({ session: origin.session, kind: "webpage", id }, "browser", undefined, { revision: tab.generation, tabs, selectedTab: id });
   }
+  // A manual choice supersedes pending history before the editor read completes.
+  function selectRecord() { ++revision; }
   function recordLoaded(key: ResourceKey, instance: string, version: string) {
     if (!scope || key.session !== scope.session || current() !== "trade" || !instance || !isRevision(version)) return;
     const active = resource();
@@ -625,7 +627,7 @@ export function createWorkbench(ctx: Context) {
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+  return { focusOnOpen, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
