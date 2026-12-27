@@ -235,6 +235,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@v8
         with:
           name: recovery-release
@@ -299,6 +301,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Check external recovery evidence validator
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s qa/work_continuity -p test_acceptance.py -v
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 

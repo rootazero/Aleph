@@ -9,6 +9,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from .observer import parse_json, replay
+else:
+    from observer import parse_json, replay
+
 
 POINTS = (
     "input",
@@ -34,7 +39,7 @@ def platform_name(value: str) -> str | None:
     }.get(token)
 
 
-def verify_report(report: dict, required_platforms: list[str]) -> list[str]:
+def _verify_summary(report: dict, required_platforms: list[str]) -> list[str]:
     if (
         not isinstance(report, dict)
         or not required_platforms
@@ -72,6 +77,8 @@ def verify_report(report: dict, required_platforms: list[str]) -> list[str]:
             and platform_name(machine["os"]) == platform_name(key[0])
             and machine["sync"].strip().upper() == "FULL"
             and row.get("observer") == "external"
+            and isinstance(row.get("refusals"), list)
+            and all(isinstance(x, str) and x.strip() for x in row["refusals"])
             and type(row.get("seed")) is int
             and isinstance(row.get("log"), str)
             and row["log"].strip()
@@ -109,6 +116,30 @@ def verify_report(report: dict, required_platforms: list[str]) -> list[str]:
     return failures
 
 
+def verify_report(
+    report: dict, required_platforms: list[str], root: Path | None = None
+) -> list[str]:
+    failures = _verify_summary(report, required_platforms)
+    if failures:
+        return failures
+    if root is None:
+        return ["missing report directory"]
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, text=True
+    ).strip()
+    if report.get("commit") != commit:
+        return ["report commit does not match checkout"]
+    for i, row in enumerate(report["observations"]):
+        try:
+            observed = replay(root, row["log"], commit)
+        except (OSError, ValueError, RuntimeError) as error:
+            failures.append(f"invalid observation {i}: {error}")
+            continue
+        if observed != row:
+            failures.append(f"observation {i} differs from external log")
+    return failures
+
+
 def process_kill_is_not_power_loss():
     observation = dict(
         seed=42,
@@ -117,6 +148,7 @@ def process_kill_is_not_power_loss():
         effects=["effect-1"],
         receipts=["effect-1"],
         unauthorized_reads=0,
+        refusals=[],
         observer="external",
         log="observer.log",
     )
@@ -149,10 +181,10 @@ def process_kill_is_not_power_loss():
     kill_only = copy.deepcopy(complete)
     for row in kill_only["observations"]:
         row["kind"] = "process_kill"
-    assert verify_report(kill_only, ["macOS"])
-    assert not verify_report(complete, ["macOS"])
-    assert verify_report(complete, ["macOS", "Linux"])
-    assert verify_report({}, [])
+    assert _verify_summary(kill_only, ["macOS"])
+    assert not _verify_summary(complete, ["macOS"])
+    assert _verify_summary(complete, ["macOS", "Linux"])
+    assert _verify_summary({}, [])
     for key, value in [
         ("visible", []),
         ("receipts", ["effect-1"] * 2),
@@ -165,7 +197,7 @@ def process_kill_is_not_power_loss():
     ]:
         invalid = copy.deepcopy(complete)
         invalid["observations"][0][key] = value
-        assert verify_report(invalid, ["macOS"]), key
+        assert _verify_summary(invalid, ["macOS"]), key
     for key, value in [
         ("samples", []),
         ("samples", [0] * 5),
@@ -175,7 +207,7 @@ def process_kill_is_not_power_loss():
     ]:
         invalid = copy.deepcopy(complete)
         invalid["performance"]["after"][key] = value
-        assert verify_report(invalid, ["macOS"]), key
+        assert _verify_summary(invalid, ["macOS"]), key
     print("process_kill_is_not_power_loss passed (17 assertions)")
     print("1 passed, 0 failed, 17 assertions")
 
@@ -260,11 +292,14 @@ if __name__ == "__main__":
         run_live()
     else:
         try:
-            report = json.loads(args.report.read_text()) if args.report else {}
+            if not args.report or args.report.is_symlink() or not args.report.is_file():
+                raise ValueError("missing external observations")
             failures = verify_report(
-                report, args.platform or ["macOS", "Linux", "Windows"]
+                parse_json(args.report.read_text(encoding="utf-8")),
+                args.platform or ["macOS", "Linux", "Windows"],
+                args.report.parent,
             )
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
             failures = [str(error)]
         print(json.dumps({"failures": failures}))
         raise SystemExit(int(bool(failures)))
