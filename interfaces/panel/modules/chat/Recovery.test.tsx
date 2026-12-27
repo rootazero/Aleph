@@ -1,12 +1,15 @@
 import { expect, open, test } from "nsh/test";
-import { recoveryControls, recoveryStatus, type RecoveryView } from "./Recovery";
+import { recoveryReads, recoveryControls, recoveryStatus, type RecoveryView } from "./Recovery";
 import { recoverySettings } from "../AgentSettings";
 
 const assert = { equal: (actual: unknown, expected: unknown) => expect(actual).toBe(expected) };
+const revision = (session: string, visibility = "0", queue = "0") => ({
+  visibility, session, task: "0", child: "0", queue, process: "0", members: [],
+});
 const key = "agent:main:main:s1";
 function interrupted(): RecoveryView {
   return {
-    incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision: 42, actions: ["inspect", "continue"],
+    incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision: revision("42"), actions: ["inspect", "continue"],
     history_complete: true, authority_complete: true, protocol_ready: true, reason: null,
     run: { run_id: "parent", model_provider: "provider-a", model: "interrupted-model", session_mode: "work", think_level: "high", exec_tier: "ask", memory_mode: "off" },
     children: [{ request_id: "child", parent_run_id: "parent", phase: "waiting", model_provider: "provider-b", model: "child-model", timeout_secs: 90 },
@@ -16,6 +19,21 @@ function interrupted(): RecoveryView {
     lag: [{ source: "child", covered: 25, pending: 2, oldest_at_ms: 1700000000000, error_code: "mirror_lag" }],
   };
 }
+
+test("recovery keeps exact positions across visibility resets and rejects incomplete versions", () => {
+  const owner = { subject: "alice", connection: {}, workspace: 1, key, selection: 1 };
+  const reads = recoveryReads(() => owner);
+  const before = { ...interrupted(), revision: revision("9007199254740992", "0", "1") };
+  const after = { ...interrupted(), revision: revision("9007199254740993", "1") };
+  expect(reads.accept(reads.begin(), before)).toBe(true);
+  expect(reads.accept(reads.begin(), after)).toBe(true);
+  expect(reads.accept(reads.begin(), before)).toBe(false);
+  expect(reads.view()?.revision).toEqual(after.revision);
+  for (const invalid of [42, { ...after.revision, queue: undefined }]) {
+    expect(reads.accept(reads.begin(), { ...after, revision: invalid } as unknown as RecoveryView)).toBe(false);
+    expect(reads.view()).toBe(null);
+  }
+});
 
 test("ignore_late_recovery_after_switch", async () => {
   let scope = { subject: "alice", connection: {}, workspace: 1, key, selection: 1 };
@@ -37,9 +55,9 @@ test("ignore_late_recovery_after_switch", async () => {
   const latest = pending.pop()!;
   const view = interrupted();
   reads.accept(latest, view);
-  const late = { ...view, revision: 55, reason: "previous owner", tasks: [] };
+  const late = { ...view, revision: revision("55"), reason: "previous owner", tasks: [] };
   for (const ticket of pending) reads.accept(ticket, late);
-  reads.accept(reads.begin(), { ...late, revision: 41 });
+  reads.accept(reads.begin(), { ...late, revision: revision("41") });
   const previousOwnerTextVisible = reads.view()?.reason === late.reason;
   const blockedStep = Number(reads.view()?.tasks.find(task => task.status === "blocked" && task.dependencies.includes("26"))?.task_id);
   assert.equal(previousOwnerTextVisible, false);
@@ -49,7 +67,7 @@ test("ignore_late_recovery_after_switch", async () => {
   assert.equal(resumeCalls, 0);
   assert.equal(blockedStep, 27);
   reads.accept(reads.begin(), view);
-  const next = { ...view, incarnation: "new", revision: 1 };
+  const next = { ...view, incarnation: "new", revision: revision("1") };
   reads.accept(reads.begin(), next);
   reads.accept(reads.begin(), late);
   expect(reads.view()?.incarnation).toBe("new");
@@ -127,7 +145,7 @@ test("confirmed rescue creation remains visible if navigation fails", async () =
     invoke: async method => {
       calls.push(method);
       if (method === "agent.rescue") return { digest: "proof", evidence: { facts: [], sources: [], inferences: [], conflicts: [], missing: [], next_steps: [] } };
-      return { session_key: "new-key", source: { session_key: key, incarnation: view.incarnation, revision: 42, digest: "proof" } };
+      return { session_key: "new-key", source: { session_key: key, incarnation: view.incarnation, revision: revision("42"), digest: "proof" } };
     },
   }, () => ({ key, selection: 1 }), async () => {}, async () => {}, () => false, () => false);
   reads.accept(reads.begin(), view);
@@ -154,7 +172,7 @@ for (const width of [390, 1300]) test(`resume controls require a fresh authorize
         case "agents.list": return { result: { agents: [{ id: "main", name: "Main Agent" }], default_id: "main" } };
         case "sessions.list": return { result: { sessions: [{ key, topic: "Calibration", recovery: view }], count: 1 } };
         case "chat.history": return { result: { session_key: params.session_key, active_run: null, messages: [], session: { agent_id: "main", recovery: params.session_key === key ? view : null } } };
-        case "agent.resume": view.revision++; view.actions = ["inspect", "rescue"]; return { result: { status: "effect_confirmed", session_key: key } };
+        case "agent.resume": view.revision = revision("43"); view.actions = ["inspect", "rescue"]; return { result: { status: "effect_confirmed", session_key: key } };
         case "agent.rescue": return { result: { digest: "verified", evidence: { facts: ["Observed"], sources: ["receipt"], conflicts: [], inferences: ["Untrusted advice"], missing: ["build"], next_steps: ["Check results"] } } };
         case "agent.rescue.create": return { result: { session_key: "new", source: { session_key: key, incarnation: view.incarnation, revision: view.revision, digest: "verified" } } };
         default: return { error: { code: -32601, message: "Unavailable" } };
@@ -176,14 +194,14 @@ for (const width of [390, 1300]) test(`resume controls require a fresh authorize
   expect(actions()).toHaveLength(0);
   await app.press("label:Continue interrupted run");
   await app.waitFor("Receipt confirmed. The run is still open.");
-  expect(actions()).toEqual([{ method: "agent.resume", params: { session_key: key, incarnation: view.incarnation, revision: 42 } }]);
+  expect(actions()).toEqual([{ method: "agent.resume", params: { session_key: key, incarnation: view.incarnation, revision: revision("42") } }]);
   await app.press("label:Read rescue evidence");
   await app.waitFor("Untrusted advice");
-  expect(actions()[1]).toEqual({ method: "agent.rescue", params: { session_key: key, incarnation: view.incarnation, revision: 43, workspace: false, analyze: false } });
+  expect(actions()[1]).toEqual({ method: "agent.rescue", params: { session_key: key, incarnation: view.incarnation, revision: revision("43"), workspace: false, analyze: false } });
   expect(actions()).toHaveLength(2);
   await app.press("label:Confirm evidence and create conversation");
   await app.waitUntil(() => calls.some(call => call.method === "chat.history" && call.params.session_key === "new"));
-  expect(actions()[2]).toEqual({ method: "agent.rescue.create", params: { session_key: key, incarnation: view.incarnation, revision: 43, workspace: false, confirm_digest: "verified" } });
+  expect(actions()[2]).toEqual({ method: "agent.rescue.create", params: { session_key: key, incarnation: view.incarnation, revision: revision("43"), workspace: false, confirm_digest: "verified" } });
   expect(actions()).toHaveLength(3);
 });
 

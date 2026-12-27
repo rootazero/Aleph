@@ -435,10 +435,10 @@ fn sync_entry_dirs(
         check(&dir.join(_name))?;
     }
     // The generic atomic writer treats directory sync as best effort.
-    std::fs::File::open(dir)?.sync_all()?;
-    std::fs::File::open(root)?.sync_all()?;
+    crate::utils::atomic_io::sync_directory(dir)?;
+    crate::utils::atomic_io::sync_directory(root)?;
     if let Some(parent) = root.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
+        crate::utils::atomic_io::sync_directory(parent)?;
     }
     Ok(())
 }
@@ -1308,6 +1308,43 @@ mod tests {
         assert_eq!(survivors()[0].run_id, "pending");
         assert!(!record_enqueued(payload("pending")));
         assert_eq!(survivors().len(), 1);
+    }
+
+    #[test]
+    fn native_journal_accepts_chat_exact_cancellation_and_panel_draft() {
+        use super::super::{cancel_queued_run, register_panel_draft, register_run_in_lane};
+        let tmp = tempfile::tempdir().unwrap();
+        let _journal = arm(tmp.path());
+        let mut chat = live_request(None);
+        chat.run_id = "native-chat".into();
+        chat.session_key = crate::routing::session_key::SessionKey::main("native-journal");
+        let lane = chat.session_key.to_key_string();
+        let _ticket = register_run_in_lane(&lane, 3, &chat.run_id).unwrap();
+        assert!(record_enqueued(
+            QueuedRunPayload::from_request(&chat, crate::gateway::i18n::Locale::En).unwrap()
+        ));
+        let mut managed = chat.clone();
+        managed.run_id = "native-managed".into();
+        assert!(record_for_review(
+            QueuedRunPayload::from_request(&managed, crate::gateway::i18n::Locale::En).unwrap()
+        ));
+        let mut draft = chat.clone();
+        draft.run_id = "native-draft".into();
+        let _draft = register_panel_draft(&mut draft, "alice".into(), 3, false).unwrap();
+        assert!(cancel_queued_run(&chat.run_id));
+        assert!(!cancel_queued_run(&chat.run_id));
+        assert_eq!(
+            read_reason(tmp.path(), &chat.run_id),
+            Some(SettleReason::Cancelled)
+        );
+        for request in [managed, draft] {
+            let bytes =
+                std::fs::read(entry_dir(tmp.path(), &request.run_id).join("state.json")).unwrap();
+            let saved: JournalEntry = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(saved.phase, QueuedPhase::ReviewOnly);
+            assert_eq!(saved.payload.input, request.input);
+        }
+        assert!(survivors().is_empty());
     }
 
     #[test]

@@ -4,8 +4,33 @@ import type { PanelSdk } from "../../shell/sdk";
 
 type Binding = { model_provider?: string | null; model?: string | null; session_mode?: string | null; think_level?: string | null };
 type RecoveryRun = Binding & { run_id: string; exec_tier?: string | null; memory_mode?: string | null };
+type RecoveryRevision = {
+  visibility: string; session: string; task: string; child: string; queue: string; process: string;
+  members: { task_id: string; head: string; visibility: string }[];
+};
+const sources = ["task", "child", "queue", "process"] as const;
+function position(value: string) {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,19})$/.test(value) &&
+    (value.length < 20 || value <= "18446744073709551615");
+}
+function validRevision(r: RecoveryRevision) {
+  return !!r && position(r.visibility) && position(r.session) &&
+    sources.every(k => position(r[k]) || r[k] === "unavailable") && Array.isArray(r.members) &&
+    r.members.every(m => typeof m?.task_id === "string" && position(m.head) && position(m.visibility));
+}
+function sameRevision(a: RecoveryRevision, b: RecoveryRevision) {
+  return validRevision(a) && a.visibility === b.visibility && a.session === b.session &&
+    sources.every(k => a[k] === b[k]) && a.members.length === b.members.length &&
+    a.members.every((m, i) => m.task_id === b.members[i].task_id && m.head === b.members[i].head &&
+      m.visibility === b.members[i].visibility);
+}
+function older(a: RecoveryRevision, b: RecoveryRevision) {
+  const less = (x: string, y: string) => x.length === y.length ? x < y : x.length < y.length;
+  if (a.visibility !== b.visibility) return less(a.visibility, b.visibility);
+  return less(a.session, b.session) || sources.some(k => position(a[k]) && position(b[k]) && less(a[k], b[k]));
+}
 export type RecoveryView = {
-  incarnation: string; revision: number; history_complete: boolean; authority_complete: boolean; protocol_ready: boolean;
+  incarnation: string; revision: RecoveryRevision; history_complete: boolean; authority_complete: boolean; protocol_ready: boolean;
   actions: string[]; reason: string | null;
   lag: { source: string; covered: number; pending: number; oldest_at_ms: number | null; error_code: string | null }[];
   run: RecoveryRun | null;
@@ -38,13 +63,13 @@ export function recoveryReads(owner: () => Owner | null) {
   }
   function accept(ticket: Owner | null, value?: RecoveryView | null) {
     if (!ticket || !current(ticket)) return false;
-    if (!value?.incarnation || !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+    if (!value?.incarnation || !validRevision(value.revision) ||
         !Array.isArray(value.actions) || !Array.isArray(value.children) || !Array.isArray(value.tasks) || !Array.isArray(value.lag)) {
       accepted.set(null);
       return false;
     }
     const prior = view();
-    if (retired.has(value.incarnation) || (prior?.incarnation === value.incarnation && prior.revision > value.revision)) return false;
+    if (retired.has(value.incarnation) || (prior?.incarnation === value.incarnation && older(value.revision, prior.revision))) return false;
     if (prior && prior.incarnation !== value.incarnation) retired.add(prior.incarnation);
     accepted.set({ scope: ticket, view: value });
     return true;
@@ -95,7 +120,7 @@ export function recoveryControls(sdk: RecoverySdk, selection: () => { key: strin
         await reload();
         const fresh = reads.view();
         if (!current() || !fresh || fresh === displayed || fresh.incarnation !== source.incarnation ||
-            fresh.revision !== source.revision || !fresh.actions.includes("continue")) {
+            !sameRevision(fresh.revision, source.revision) || !fresh.actions.includes("continue")) {
           notify(t("Review the latest recovery state before continuing.", "请核对最新恢复状态后再继续。"));
           return;
         }
@@ -119,7 +144,7 @@ export function recoveryControls(sdk: RecoverySdk, selection: () => { key: strin
         if (!current() || reads.view() !== displayed) return;
         const bound = result.source;
         if (!result.session_key || bound?.session_key !== source.session_key || bound.incarnation !== source.incarnation ||
-          bound.revision !== source.revision || bound.digest !== prior.result.digest) throw new Error();
+          !sameRevision(bound.revision, source.revision) || bound.digest !== prior.result.digest) throw new Error();
         if (!navigate(result.session_key)) {
           notify(t(`Conversation created. Open ${result.session_key} from Sessions.`, `会话已创建，请从会话列表打开 ${result.session_key}。`));
         }
@@ -181,7 +206,7 @@ export function Recovery(props: RecoveryProps): JSX.Element {
     </View>
     <If when={props.message}>{message => <PanelStatus message={message()} />}</If>
     <If when={expanded()}><Scroll class="max-h-64" scrollbar><View class="gap-2">
-      <Text class="text-xs text-muted-foreground">{`${props.sessionKey} · ${props.view.incarnation} · ${props.view.revision}`}</Text>
+      <Text class="text-xs text-muted-foreground">{`${props.sessionKey} · ${props.view.incarnation} · ${props.view.revision.visibility}/${props.view.revision.session}`}</Text>
       {renderRun(props.view.run)}
       <If when={allowed("continue") && !props.generating}><PanelAction label={t("Continue interrupted run", "继续中断的运行")} disabled={props.busy} onPress={() => act({ kind: "continue" })} /></If>
       <Each of={props.view.tasks}>{task => <View class="gap-1">

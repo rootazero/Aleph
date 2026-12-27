@@ -4,7 +4,7 @@ use super::{Position, ScopeKey, Source};
 use crate::agents::background_persistence::PersistedRun;
 use crate::session::SessionId;
 use crate::utils::sqlite_open::open_sqlite_readonly;
-use aleph_protocol::sessions::{RecoveryChild, RecoveryTask, SourceLag};
+use aleph_protocol::sessions::{RecoveryChild, RecoveryRevision, RecoveryTask, SourceLag};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
@@ -60,7 +60,7 @@ pub(crate) fn head(db: &Connection, id: &SessionId) -> Option<Head> {
 #[derive(Default)]
 pub(crate) struct Facts {
     pub attempts: Vec<MemberAttempt>,
-    pub revision: u64,
+    pub revision: RecoveryRevision,
     pub tasks: Vec<RecoveryTask>,
     pub children: Vec<RecoveryChild>,
     pub lag: Vec<SourceLag>,
@@ -273,11 +273,14 @@ impl Head {
         let key = super::export::source_key(&self.scope, self.at.visibility).ok()?;
         let session = self.scope.session.to_key_string();
         let manifest = covered(root, &self.scope);
-        // Every source advances monotonically within this incarnation. Sum the
-        // native high-water marks so changes outside the event log also revoke
-        // a previously read action. Replica publication alone has no effect.
+        // Visibility retirement resets source cursors without replacing the
+        // incarnation. Bind every position independently of replica progress.
         let mut facts = Facts {
-            revision: self.at.commit,
+            revision: RecoveryRevision {
+                visibility: self.at.visibility.to_string(),
+                session: self.at.commit.to_string(),
+                ..Default::default()
+            },
             ..Facts::default()
         };
         for (source, name, dir) in [
@@ -341,6 +344,13 @@ impl Head {
                         },
                     )
                 };
+                let position = match source {
+                    Source::Task => &mut facts.revision.task,
+                    Source::Child => &mut facts.revision.child,
+                    Source::Queue => &mut facts.revision.queue,
+                    Source::Process => &mut facts.revision.process,
+                    Source::Session => unreachable!(),
+                };
                 match result {
                     Ok(commit)
                         if commit >= covered
@@ -349,10 +359,11 @@ impl Head {
                                     .source_mask
                                     .is_some_and(|mask| mask & source.bit() == 0)) =>
                     {
-                        facts.revision = facts.revision.checked_add(commit)?;
+                        *position = commit.to_string();
                         lag.pending = commit - covered;
                     }
                     _ => {
+                        *position = "unavailable".into();
                         facts.incomplete = true;
                         lag.error_code = Some("source_unavailable".into());
                     }

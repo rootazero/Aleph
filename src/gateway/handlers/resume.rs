@@ -20,6 +20,7 @@ pub use rescue::handle_rescue;
 
 use crate::sync_primitives::Arc;
 use aleph_protocol::resume::{RefusedEntry, ResumeReceipt};
+use futures::FutureExt;
 use serde::Deserialize;
 
 use super::super::protocol::{
@@ -31,15 +32,16 @@ use super::super::visibility;
 use super::agent::BuildRunError;
 use super::parse_params;
 use crate::gateway::agent_instance::AgentRegistry;
-use crate::gateway::{ResumeRefusal, ResumeReport};
+use crate::gateway::{resume_coordinator::ResumeSurface, ResumeRefusal, ResumeReport};
 
 /// Parameters for `agent.resume`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResumeParams {
     /// The session whose interrupted run should be re-triggered.
     pub session_key: String,
-    pub incarnation: Option<uuid::Uuid>,
-    pub revision: Option<u64>,
+    pub incarnation: uuid::Uuid,
+    pub revision: aleph_protocol::sessions::RecoveryRevision,
 }
 
 /// Every way an on-demand resume can end, decided once and rendered per
@@ -278,20 +280,13 @@ fn status_of(report: &ResumeReport) -> &'static str {
 /// `tool_permissions`, and Simulated execution runs no tools. It is passed
 /// explicitly at both call sites rather than defaulted, so a new face has to
 /// write down which it is.
-pub async fn resume_named_session(
-    raw_key: &str,
+pub(crate) async fn resume_named_session(
+    params: &ResumeParams,
     session_manager: &Arc<dyn SessionStore>,
     agents: Option<&Arc<AgentRegistry>>,
+    surface: ResumeSurface,
 ) -> ResumeOutcome {
-    resume_with_version(raw_key, session_manager, agents, None).await
-}
-
-async fn resume_with_version(
-    raw_key: &str,
-    session_manager: &Arc<dyn SessionStore>,
-    agents: Option<&Arc<AgentRegistry>>,
-    rpc: Option<&ResumeParams>,
-) -> ResumeOutcome {
+    let raw_key = &params.session_key;
     let Some(session_key) = SessionKey::from_key_string(raw_key) else {
         return ResumeOutcome::InvalidKey;
     };
@@ -338,26 +333,18 @@ async fn resume_with_version(
         return ResumeOutcome::Unavailable;
     };
 
-    if let Some(params) = rpc {
-        if let (Some(incarnation), Some(revision)) = (params.incarnation, params.revision) {
-            if let Some(report) = coordinator
-                .resume_checked(&session_key, incarnation, revision)
-                .await
-            {
-                return ResumeOutcome::Done {
-                    status: status_of(&report),
-                    report,
-                };
-            }
-        }
-        return ResumeOutcome::Failed("recovery_state_changed".into());
-    }
-    match coordinator.resume_session(&session_key).await {
-        Ok(report) => ResumeOutcome::Done {
+    // Bound the dispatch future here so Axum need not resolve Send through
+    // the entire nested channel delivery and hook stack.
+    match coordinator
+        .resume_checked(&session_key, params.incarnation, &params.revision, surface)
+        .boxed()
+        .await
+    {
+        Some(report) => ResumeOutcome::Done {
             status: status_of(&report),
             report,
         },
-        Err(_) => ResumeOutcome::Failed("recovery_unavailable".into()),
+        None => ResumeOutcome::Failed("recovery_state_changed".into()),
     }
 }
 
@@ -381,8 +368,8 @@ async fn resume_with_version(
 ///    the residue moved to **immediately after the revocation**. Nothing on
 ///    this file changed when that happened, and no test went red — the leg was
 ///    a fact about another module, cited from here.
-/// 2. *"The resumed run cannot be steered"* — `ResumeParams` carries only a
-///    session key, and giving a run new instructions means `chat.send`, which
+/// 2. *"The resumed run cannot be steered"* — `ResumeParams` carries only the
+///    session key and confirmation. New instructions require `chat.send`, which
 ///    is gated. Still true.
 ///
 /// Leg 2 alone does not cover it. What `allowed_users` protects is the agent
@@ -413,11 +400,11 @@ pub async fn handle_resume(
         Err(e) => return e,
     };
 
-    let outcome = resume_with_version(
-        &params.session_key,
+    let outcome = resume_named_session(
+        &params,
         &session_manager,
         agents.as_ref(),
-        Some(&params),
+        ResumeSurface::Connected,
     )
     .await;
     match &outcome {
@@ -442,6 +429,20 @@ pub async fn handle_resume(
             JsonRpcResponse::success(request.id, outcome.to_json(&params.session_key))
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn test_resume_gate(
+    key: &str,
+    sessions: &Arc<dyn SessionStore>,
+    agents: Option<&Arc<AgentRegistry>>,
+) -> ResumeOutcome {
+    let params = ResumeParams {
+        session_key: key.into(),
+        incarnation: uuid::Uuid::nil(),
+        revision: Default::default(),
+    };
+    resume_named_session(&params, sessions, agents, ResumeSurface::Connected).await
 }
 
 #[cfg(test)]
@@ -830,7 +831,7 @@ mod tests {
 
         let outcome = as_caller(
             "u-alice",
-            resume_named_session(&key, &sessions, Some(&registry)),
+            test_resume_gate(&key, &sessions, Some(&registry)),
         )
         .await;
 
@@ -854,7 +855,7 @@ mod tests {
 
         let outcome = as_caller(
             "u-alice",
-            resume_named_session(&key, &sessions, Some(&registry)),
+            test_resume_gate(&key, &sessions, Some(&registry)),
         )
         .await;
 
@@ -874,11 +875,7 @@ mod tests {
         let (_t, sessions, _registry, key) = fixture("u-alice", None).await;
         let empty = Arc::new(AgentRegistry::new());
 
-        let outcome = as_caller(
-            "u-alice",
-            resume_named_session(&key, &sessions, Some(&empty)),
-        )
-        .await;
+        let outcome = as_caller("u-alice", test_resume_gate(&key, &sessions, Some(&empty))).await;
 
         assert!(
             matches!(outcome, ResumeOutcome::Unavailable),
@@ -896,7 +893,7 @@ mod tests {
         let (_t, sessions, _registry, key) =
             fixture("u-alice", Some(vec!["u-bob".to_string()])).await;
 
-        let outcome = as_caller("u-alice", resume_named_session(&key, &sessions, None)).await;
+        let outcome = as_caller("u-alice", test_resume_gate(&key, &sessions, None)).await;
 
         assert!(
             matches!(outcome, ResumeOutcome::Unavailable),
@@ -915,7 +912,7 @@ mod tests {
             fixture("u-alice", Some(vec!["u-bob".to_string()])).await;
 
         // Deliberately NOT wrapped in `as_caller`.
-        let outcome = resume_named_session(&key, &sessions, Some(&registry)).await;
+        let outcome = test_resume_gate(&key, &sessions, Some(&registry)).await;
 
         assert!(
             matches!(outcome, ResumeOutcome::Unavailable),

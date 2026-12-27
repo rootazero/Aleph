@@ -88,7 +88,10 @@ impl EvidenceBundle {
 
     pub(crate) fn add_view(&mut self, view: &RecoveryView) {
         self.fact(
-            format!("session/{}", view.revision),
+            format!(
+                "session/{}/{}",
+                view.revision.visibility, view.revision.session
+            ),
             json!({
                 "kind":"recovery", "history_complete":view.history_complete,
                 "authority_complete":view.authority_complete, "protocol_ready":view.protocol_ready,

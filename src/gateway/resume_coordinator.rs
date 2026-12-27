@@ -5651,6 +5651,6 @@ mod tests {
 #[cfg(test)]
 mod handoff_tests;
 mod view;
-pub(crate) use view::recovery_view;
 #[cfg(unix)]
 pub(crate) use view::visible_snapshot;
+pub(crate) use view::{recovery_view, ResumeSurface};

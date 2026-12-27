@@ -100,10 +100,20 @@ pub(crate) fn write_atomic_checked(
     // this sync, the file can be on disk but absent from the directory
     // listing after a power cut. Other platforms return EINVAL on
     // dir-fsync — we treat that as best-effort rather than fail the write.
-    if let Ok(dir) = std::fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
+    let _ = sync_directory(parent);
     Ok(())
+}
+
+/// Unix journals require a directory barrier after rename. Windows flushes
+/// the temporary file before rename and has no equivalent directory fsync.
+pub(crate) fn sync_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return File::open(path)?.sync_all();
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 /// Holds the advisory lock until the protected operation returns.

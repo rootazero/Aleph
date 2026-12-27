@@ -667,7 +667,6 @@ where
         let registration_id = run_id.clone();
         let registration = accepted.scope(async {
             // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
-            // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
             if let Some(mode) = queue_mode {
                 if let Err(error) = spawn_panel_draft(
                     engine,

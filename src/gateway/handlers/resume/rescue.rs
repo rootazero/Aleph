@@ -16,7 +16,7 @@ use std::path::PathBuf;
 struct Params {
     session_key: String,
     incarnation: uuid::Uuid,
-    revision: u64,
+    revision: aleph_protocol::sessions::RecoveryRevision,
     #[serde(default)]
     workspace: bool,
     #[serde(default)]
@@ -172,10 +172,7 @@ async fn rescue(
         }
         // The same confirmed snapshot always uses the same creation key. Its
         // durable source generation survives display-key reuse and restarts.
-        let main_key = format!(
-            "rescue_{}_{}_{}",
-            source.incarnation, params.revision, digest
-        );
+        let main_key = format!("rescue_{}_{}", source.incarnation, digest);
         let agent = source.session.agent_id().to_owned();
         let key = SessionKey::Main {
             agent_id: agent.clone(),

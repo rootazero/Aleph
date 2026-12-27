@@ -5,7 +5,7 @@ use crate::gateway::{
     event_bus::GatewayEventBus,
     event_emitter::EventEmitter,
     execution_engine::{open_fast_command, ExecutionError, RunStatus},
-    handlers::resume::{resume_named_session, ResumeOutcome},
+    handlers::resume::{test_resume_gate, ResumeOutcome},
     router::DesktopChat,
     session_store::{
         file_backend::{FileSessionStore, FileSessionStoreConfig},
@@ -221,7 +221,7 @@ impl Chat {
             Some(crate::scope::ScopeAttribution::personal("alice")),
             CALLER_USER.scope(
                 Some("alice".into()),
-                resume_named_session(
+                test_resume_gate(
                     &key,
                     &self.coordinator.session_store,
                     Some(&self.coordinator.agent_registry),

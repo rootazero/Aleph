@@ -956,9 +956,9 @@ fn file_log(root: &Path) -> io::Result<Connection> {
             || (removed && !dir.join("state.json").try_exists()?)
         {
             if !removed {
-                std::fs::File::open(dir)?.sync_all()?;
+                crate::utils::atomic_io::sync_directory(&dir)?;
             }
-            std::fs::File::open(root)?.sync_all()?;
+            crate::utils::atomic_io::sync_directory(root)?;
             "UPDATE changes SET pending=0 WHERE pending=1"
         } else if current == previous {
             "DELETE FROM changes WHERE pending=1"
@@ -1054,7 +1054,7 @@ impl FileChange<'_> {
             conn.execute("INSERT INTO changes(scope,source,commit_id,version,native_id,entry,token,previous,payload,pending)
                 SELECT ?1,?2,COALESCE(MAX(commit_id),0)+1,1,?3,?4,?5,?6,?7,1 FROM changes WHERE scope=?1 AND source=?2",
                 params![scope,source,self.native_id,entry,token,previous,serde_json::to_string(&self.payload)?]).map_err(io::Error::other)?;
-            std::fs::File::open(root)?.sync_all()?;
+            crate::utils::atomic_io::sync_directory(root)?;
             publish(&bytes)?;
             #[cfg(unix)]
             if let Ok(stamp) = serde_json::from_str::<ScopeKey>(&scope) {
@@ -1129,6 +1129,6 @@ pub(crate) fn remove_journal_entry(dir: &Path) -> io::Result<()> {
             }
         }
         std::fs::remove_dir_all(dir)?;
-        std::fs::File::open(root)?.sync_all()
+        crate::utils::atomic_io::sync_directory(root)
     })
 }

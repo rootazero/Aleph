@@ -1716,8 +1716,8 @@ fn recovery_notice(view: &aleph_protocol::sessions::RecoveryView) -> String {
         }
     }
     let mut lines = vec![format!(
-        "Recovery · {} · revision {}",
-        view.incarnation, view.revision
+        "Recovery · {} · revision {}/{}",
+        view.incarnation, view.revision.visibility, view.revision.session
     )];
     if let Some(reason) = &view.reason {
         if reason == "seed_confirmation_required" {
@@ -4058,7 +4058,7 @@ mod tests {
         async fn resume_browses_then_explicitly_continues_only_the_inspected_version() {
             let history = json!({"session_key":"s-1","messages":[],"active_run":null,
             "session":{"session_key":"s-1", "model":"preference", "recovery":{
-                "incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15","revision":42,
+                "incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15","revision":{"visibility":"1","session":"9007199254740993","task":"5","child":"1","queue":"0","process":"0","members":[]},
                 "history_complete":true,"authority_complete":true,"protocol_ready":true,
                 "reason":null,"actions":["inspect","continue"],"lag":[],
                 "run":{"run_id":"r1","model_provider":"actual","model":"parent","think_level":"high"},
@@ -4112,7 +4112,7 @@ mod tests {
             assert_eq!(
                 rpcs(&h.log, "agent.resume"),
                 [
-                    json!({"session_key":"s-1","incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15","revision":42})
+                    json!({"session_key":"s-1","incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15","revision":{"visibility":"1","session":"9007199254740993","task":"5","child":"1","queue":"0","process":"0","members":[]}})
                 ]
             );
             assert!(rpcs(&h.log, "agent.run").is_empty());

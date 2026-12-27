@@ -26524,7 +26524,8 @@ test("Project room rescue opens the confirmed independent conversation without s
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
   const destination = "agent:main:main:rescue-1";
-  const source = { session_key: key, incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision: 42 };
+  const source = { session_key: key, incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15",
+    revision: { visibility: "0", session: "42", task: "0", child: "0", queue: "0", process: "0", members: [] } };
   const recovery = { ...source, history_complete: false, authority_complete: false, protocol_ready: false,
     actions: ["inspect", "rescue"], reason: "incomplete", run: null, children: [], tasks: [], lag: [] };
   const { handlers } = chatGateway({

@@ -11,7 +11,13 @@
 | 子任务中断 | 由原调度器核实领取资格。`interrupted_by_restart` 表示先前进程已终止。普通后台子代理没有自动重派权，查看已确认进度后再决定是否重新委派。 |
 | 可搜救 | 先只读核实来源、冲突和缺口。确认后可创建独立会话，原证据不会自动执行。 |
 
-[会话视图](../../src/gateway/resume_coordinator/view.rs)从 `sessions.list` 的 `recovery` 和 `chat.history` 的 `session.recovery` 返回。客户端只显示 `actions` 允许的操作。`agent.resume` 提交 `session_key`、`incarnation`、`revision`，遇到 `recovery_state_changed` 时重新读取。`agent.rescue` 只读，`agent.rescue.create` 另需核实摘要和确认。原有 `aleph-server resume` 与管理员接口保留，仍由 Core 校验权限和执行边界。停止沿用原停止入口。
+[会话视图](../../src/gateway/resume_coordinator/view.rs)从 `sessions.list` 的 `recovery` 和 `chat.history` 的 `session.recovery` 返回。客户端只显示 `actions` 允许的操作。`agent.resume` 提交 `session_key`、`incarnation`、`revision`，遇到 `recovery_state_changed` 时重新读取。`agent.rescue` 只读，`agent.rescue.create` 另需核实摘要和确认。停止沿用原停止入口。
+
+`revision` 是完整的位置对象。`visibility` 为可见性代，`session`、`task`、`child`、`queue`、`process` 分别记录各来源的提交位置，`members` 按任务记录 `task_id`、`head`、`visibility`。位置用十进制字符串传输，来源不可读时标记 `unavailable`。客户端原样回传整个对象，不换算为数字，也不把游标相加。旧数字版本、缺字段或过期版本无法确认继续，历史仍可浏览。回退或压缩后需要重新核对。
+
+`aleph-server resume <session-key>` 先通过带管理员凭据的 `POST /v1/admin/resume/inspect` 读取当前确认信息，再将结果提交给 `POST /v1/admin/resume`。两个请求都由管理员认证保护，执行时 Core 在会话占用期间重新校验。仅提交会话键的旧请求会被拒绝，状态变化后需重新发起命令。
+
+队列在重命名前同步临时文件。Unix 还要求同步日志目录及其父目录，失败时拒绝确认。Windows 没有等效的目录同步保证，进程重启测试不能证明整机断电安全。
 
 ## 配置
 

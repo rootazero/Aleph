@@ -7973,14 +7973,16 @@ async fn interrupted_tool_recovery(scenario: MailRecovery) {
     let mail = scenario != MailRecovery::MissingCatalog;
     let dir = tempfile::tempdir().unwrap();
     let sid = SessionKey::main("interrupted-tool");
-    let rpc = matches!(
+    let gateway_session = matches!(
         scenario,
-        MailRecovery::Rpc | MailRecovery::Spend | MailRecovery::PublicSpend
+        MailRecovery::Manual | MailRecovery::Rpc | MailRecovery::Spend | MailRecovery::PublicSpend
     );
-    let db = dir
-        .path()
-        .join(if rpc { "sessions.db" } else { "events.sqlite" });
-    if rpc {
+    let db = dir.path().join(if gateway_session {
+        "sessions.db"
+    } else {
+        "events.sqlite"
+    });
+    if gateway_session {
         assert_eq!(owned_session(&db, sid.agent_id(), "alice").await, sid);
     }
     let store = event_store(&db);
@@ -8295,9 +8297,9 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
         assert!(alephcore::providers::session_model_handle::selectable_models().is_none());
     }
     let sid = SessionKey::main("interrupted-tool");
-    let rpc = matches!(
+    let gateway_session = matches!(
         scenario,
-        MailRecovery::Rpc | MailRecovery::Spend | MailRecovery::PublicSpend
+        MailRecovery::Manual | MailRecovery::Rpc | MailRecovery::Spend | MailRecovery::PublicSpend
     );
     let dir = db.parent().unwrap();
     let service = dir.join("mail.sqlite");
@@ -8360,7 +8362,7 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
         spend_during_replay: scenario == MailRecovery::SpendDuringReplay,
         ..Default::default()
     });
-    let sessions: Arc<dyn SessionStore> = if rpc {
+    let sessions: Arc<dyn SessionStore> = if gateway_session {
         Arc::new(
             SessionManager::new(SessionManagerConfig {
                 db_path: db.to_owned(),
@@ -8579,7 +8581,7 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
             assert_eq!(calls.dispatch.load(Ordering::SeqCst), 0);
             return;
         }
-        if rpc {
+        if gateway_session && scenario != MailRecovery::Manual {
             use alephcore::gateway::{
                 handlers::{resume::handle_resume, session::handle_history_db},
                 protocol::JsonRpcRequest,
@@ -8703,16 +8705,83 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
         }
         if scenario == MailRecovery::Manual {
             use alephcore::gateway::{
-                handlers::resume::resume_named_session, set_global_resume_coordinator,
+                admin_api::{self, AdminApiState},
+                security::{SecurityStore, SharedTokenManager},
+                server::GatewayServer,
+                set_global_resume_coordinator,
             };
-            calls.release.notify_one();
+            use axum::{
+                body::{to_bytes, Body},
+                http::{Request, StatusCode},
+            };
+            use tower::ServiceExt;
             set_global_resume_coordinator(online);
-            let session_key = sid.to_key_string();
-            let sessions: Arc<dyn SessionStore> = sessions.clone();
-            let result = resume_named_session(&session_key, &sessions, None).await;
-            let receipt = result.receipt(&session_key);
-            assert_eq!(result.to_json(&session_key)["status"], "effect_confirmed");
-            assert_eq!(receipt.status, "effect_confirmed", "{result:?}");
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let vault = Arc::new(SecurityStore::open(root.join("vault.db")).unwrap());
+            let shared_token = Arc::new(SharedTokenManager::new(vault, root.join("vault")));
+            let token = shared_token.generate_token().unwrap();
+            let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+            gateway.set_shared_token_manager(shared_token.clone());
+            let router = admin_api::router(AdminApiState {
+                authorization: gateway.authorization().clone(),
+                shared_token,
+                agent_manager: Arc::new(alephcore::AgentManager::new(
+                    root.join("config.toml"),
+                    root.join("workspaces"),
+                    root.join("agents"),
+                    root.join("trash"),
+                )),
+                session_store: sessions.clone(),
+                memory_runtime: None,
+            });
+            let post = |path: &str, body: serde_json::Value, token: &str| {
+                router.clone().oneshot(
+                    Request::post(path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+            };
+            let key = json!({"session_key":sid.to_key_string()});
+            assert_eq!(
+                post("/resume/inspect", key.clone(), "wrong")
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                post("/resume", key.clone(), &token).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            let inspected = post("/resume/inspect", key, &token).await.unwrap();
+            assert_eq!(inspected.status(), StatusCode::OK);
+            let confirmation: serde_json::Value =
+                serde_json::from_slice(&to_bytes(inspected.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert!(confirmation["revision"]["session"].is_string());
+            let mut invalid = confirmation.clone();
+            invalid["revision"].as_object_mut().unwrap().remove("task");
+            assert_eq!(
+                post("/resume", invalid, &token).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            let mut stale = confirmation.clone();
+            stale["revision"]["visibility"] = json!("999");
+            assert_eq!(
+                post("/resume", stale, &token).await.unwrap().status(),
+                StatusCode::CONFLICT
+            );
+            assert_eq!(calls.queries.load(Ordering::SeqCst), 0);
+            calls.release.notify_one();
+            let response = post("/resume", confirmation, &token).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let receipt: aleph_protocol::ResumeReceipt =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert_eq!(receipt.status, "effect_confirmed", "{receipt:?}");
             assert_eq!(
                 receipt.outcome(),
                 aleph_protocol::ResumeStatus::EffectConfirmed
@@ -9209,6 +9278,10 @@ recovery_rpc_case!(rescue_requires_owner_and_confirmation, Signature);
 #[cfg(unix)]
 recovery_rpc_case!(rescue_refuses_replayable_session, Signed);
 recovery_rpc_case!(old_client_cannot_bypass_hold, Normal);
+recovery_rpc_case!(
+    resume_rejects_equal_sum_after_queue_visibility_reset,
+    Signed
+);
 recovery_rpc_case!(
     recovery_parent_exposes_only_its_verified_member_attempts,
     Members
@@ -10110,6 +10183,72 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
     let view =
         recovery_caller("alice", list()).await.result.unwrap()["sessions"][0]["recovery"].clone();
     let params = resume_params(&view);
+    if test == "resume_rejects_equal_sum_after_queue_visibility_reset" {
+        use alephcore::gateway::busy_queue::durable;
+        durable::init(home.join("busy_queue"));
+        let (_, scope, _) = db
+            .continuity_page(None, 10)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|(_, scope, _)| scope.session == sid)
+            .unwrap();
+        db.with_recovery_scope(&scope, async {
+            let mut payload = queue_payload("visibility-reset");
+            payload.addressed_session_key = key.clone();
+            payload.lane_key = key.clone();
+            assert!(durable::record_enqueued(payload));
+        })
+        .await
+        .unwrap();
+        use alephcore::session::continuity::{
+            FileRecoverySource, Position, RecoverySource, Source,
+        };
+        let queue = FileRecoverySource::new(home.join("busy_queue"), Source::Queue).unwrap();
+        let start = Position {
+            source: Source::Queue,
+            commit: 0,
+            visibility: 0,
+        };
+        assert_eq!(queue.read_page(&scope, start, 10).await.unwrap().len(), 1);
+        let before = recovery_caller("alice", history()).await.result.unwrap()["recovery"].clone();
+        assert_ne!(before["revision"], view["revision"], "{before}");
+        assert!(before["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("continue")));
+        let mut wrong_source = resume_params(&before);
+        wrong_source["revision"]["queue"] = json!("0");
+        wrong_source["revision"]["task"] = json!("1");
+        assert!(recovery_caller("alice", resume(wrong_source))
+            .await
+            .error
+            .is_some());
+        assert!(db.retire_record(&sid, 3).await.unwrap());
+        let after = recovery_caller("alice", history()).await.result.unwrap()["recovery"].clone();
+        assert_eq!(before["incarnation"], after["incarnation"]);
+        assert!(after["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("continue")));
+        assert_eq!(before["revision"]["queue"], "1");
+        assert_eq!(after["revision"]["queue"], "0");
+        assert_ne!(
+            before["revision"]["visibility"],
+            after["revision"]["visibility"]
+        );
+        let stale = recovery_caller("alice", resume(resume_params(&before))).await;
+        assert!(
+            stale.error.is_some(),
+            "stale request accepted: {before} -> {after}"
+        );
+        assert!(calls.0.lock().unwrap().is_empty());
+        assert_ne!(before["revision"], after["revision"]);
+        let current = recovery_caller("alice", resume(resume_params(&after))).await;
+        assert!(current.result.is_some(), "{:?}", current.error);
+        assert_eq!(calls.0.lock().unwrap().len(), 1);
+        return;
+    }
     if case == Members {
         let rows = view["tasks"].as_array().unwrap();
         assert_eq!(rows.len(), 3, "{view}");
@@ -10261,6 +10400,9 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
             .is_some());
         let mut stale = params.clone();
         stale["revision"] = json!(0);
+        assert!(call("alice", read, stale, true).await.error.is_some());
+        let mut stale = params.clone();
+        stale["revision"]["visibility"] = json!("999");
         assert!(call("alice", read, stale, true).await.error.is_some());
         let export = call("alice", read, params.clone(), true)
             .await

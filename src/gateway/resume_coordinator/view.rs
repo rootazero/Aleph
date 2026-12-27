@@ -5,7 +5,7 @@ use crate::gateway::{
     caller_identity, fire_gate, session_store::types::SessionMetadata, visibility,
 };
 use crate::session::replay::RecoveryCut;
-use aleph_protocol::sessions::{RecoveryRun, RecoveryView};
+use aleph_protocol::sessions::{MemberPosition, RecoveryRevision, RecoveryRun, RecoveryView};
 
 /// Public history can be readable even when a private protocol block is lost.
 /// Replay policy comes from the mounted catalog, never from a new provider.
@@ -172,7 +172,7 @@ pub(crate) async fn recovery_view(meta: &SessionMetadata) -> Option<RecoveryView
 
 pub(crate) async fn visible_snapshot(meta: &SessionMetadata) -> Option<Snapshot> {
     let coordinator = global_resume_coordinator();
-    let mut result = snapshot(coordinator.as_deref(), meta).await?;
+    let mut result = snapshot(coordinator.as_deref(), meta, ResumeSurface::Connected).await?;
     #[cfg(unix)]
     {
         let id = &result.head.scope.session;
@@ -208,11 +208,23 @@ fn public_run(run: &crate::session::reduction::RunStartFacts) -> RecoveryRun {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ResumeSurface {
+    Connected,
+    Admin,
+}
+
 async fn snapshot(
     coordinator: Option<&ResumeCoordinator>,
     meta: &SessionMetadata,
+    surface: ResumeSurface,
 ) -> Option<Snapshot> {
-    let actor = caller_identity::current_session_control_user()?;
+    // Only the bearer-authenticated route can request an operator snapshot.
+    // Do not manufacture a verified WS caller from session metadata.
+    let actor = match surface {
+        ResumeSurface::Connected => caller_identity::current_session_control_user()?,
+        ResumeSurface::Admin => meta.owner_user_id.clone()?,
+    };
     if meta.owner_user_id.as_deref() != Some(&actor)
         || !visibility::session_visible(meta)
         || crate::research::is_private_session(&meta.key)
@@ -262,10 +274,11 @@ async fn snapshot(
         .await
         {
             if let Some(cut) = member.recovery_cut {
-                facts.revision = facts
-                    .revision
-                    .checked_add(u64::try_from(cut.head).ok()?)?
-                    .checked_add(cut.retirement_generation)?;
+                facts.revision.members.push(MemberPosition {
+                    task_id: task.task_id.clone(),
+                    head: u64::try_from(cut.head).ok()?.to_string(),
+                    visibility: cut.retirement_generation.to_string(),
+                });
             }
             task.run = member.open_run.as_ref().map(public_run);
         }
@@ -436,11 +449,21 @@ impl ResumeCoordinator {
             .unwrap_or(false)
     }
 
+    pub(crate) async fn admin_confirmation(
+        &self,
+        id: &SessionId,
+    ) -> Option<(uuid::Uuid, RecoveryRevision)> {
+        let meta = self.session_store.get_metadata(id).await.ok()??;
+        let current = snapshot(Some(self), &meta, ResumeSurface::Admin).await?;
+        Some((current.view.incarnation, current.view.revision))
+    }
+
     pub(crate) async fn resume_checked(
         &self,
         id: &SessionId,
         incarnation: uuid::Uuid,
-        revision: u64,
+        revision: &RecoveryRevision,
+        surface: ResumeSurface,
     ) -> Option<ResumeReport> {
         let _permit = self.semaphore.clone().acquire_owned().await.ok()?;
         let Some(_slot) = self.try_claim_resume(id) else {
@@ -452,8 +475,8 @@ impl ResumeCoordinator {
         // Re-read under the same per-session claim as boot. A second connection
         // must observe the durable attempt stamp even if it queued before it.
         let meta = self.session_store.get_metadata(id).await.ok()??;
-        let current = snapshot(Some(self), &meta).await?;
-        if (current.view.incarnation, current.view.revision) != (incarnation, revision) {
+        let current = snapshot(Some(self), &meta, surface).await?;
+        if current.view.incarnation != incarnation || &current.view.revision != revision {
             return None;
         }
         let cut = current.attempt?;

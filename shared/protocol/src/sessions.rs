@@ -48,11 +48,41 @@ pub struct SessionOutcome {
     pub kind: OutcomeKind,
 }
 
+/// Native positions are decimal strings so JavaScript can echo every bit.
+/// An unavailable source is distinct from a verified empty source ("0").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRevision {
+    pub visibility: String,
+    pub session: String,
+    pub task: String,
+    pub child: String,
+    pub queue: String,
+    pub process: String,
+    pub members: Vec<MemberPosition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberPosition {
+    pub task_id: String,
+    pub head: String,
+    pub visibility: String,
+}
+
+/// A mismatched server version must not prevent loading ordinary history.
+pub(crate) fn optional_recovery<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RecoveryView>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|view| serde_json::from_value(view).ok()))
+}
+
 /// Re-read after sessions.changed. Continue requires both version fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryView {
     pub incarnation: uuid::Uuid,
-    pub revision: u64,
+    pub revision: RecoveryRevision,
     pub history_complete: bool,
     pub authority_complete: bool,
     pub protocol_ready: bool,
@@ -115,6 +145,7 @@ pub struct RecoveryTask {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionListRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "optional_recovery")]
     pub recovery: Option<RecoveryView>,
     /// Canonical session key (`agent:{id}:main:s{n}`, …).
     #[serde(default)]
@@ -241,6 +272,29 @@ pub enum SessionActivity {
 mod tests {
     use super::*;
     use crate::session_thread::LastRunDisposition;
+
+    #[test]
+    fn legacy_or_incomplete_recovery_keeps_list_and_history_readable() {
+        use crate::session_thread::SessionSnapshot;
+        for revision in [serde_json::json!(42), serde_json::json!({"session":"42"})] {
+            let recovery = serde_json::json!({
+                "incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15", "revision":revision,
+                "history_complete":true, "authority_complete":true, "protocol_ready":true,
+                "actions":["continue"], "lag":[], "children":[], "tasks":[]
+            });
+            let row: SessionListRow = serde_json::from_value(serde_json::json!({
+                "key":"s", "recovery":recovery
+            }))
+            .unwrap();
+            let mut history = serde_json::to_value(SessionSnapshot::default()).unwrap();
+            history["session_key"] = serde_json::json!("s");
+            history["recovery"] = recovery;
+            let snapshot: SessionSnapshot = serde_json::from_value(history).unwrap();
+            assert_eq!(row.key, "s");
+            assert_eq!(snapshot.session_key, "s");
+            assert!(row.recovery.is_none() && snapshot.recovery.is_none());
+        }
+    }
 
     #[test]
     fn activity_outcome_preserves_opaque_ids_and_rejects_user_fields() {
