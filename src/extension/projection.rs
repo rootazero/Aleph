@@ -393,6 +393,7 @@ mod tests {
         use base64::Engine;
         use sha2::Digest;
 
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
         let root = tempfile::tempdir().unwrap();
         let bytes = b"export const panel = true;";
         std::fs::write(root.path().join("overview.js"), bytes).unwrap();
