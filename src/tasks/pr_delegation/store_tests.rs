@@ -340,6 +340,68 @@ fn restart_loses_candidate_and_read_but_never_refunds() {
 }
 
 #[test]
+fn restart_marks_only_missed_read_times_and_never_catches_up() {
+    let (_dir, store) = database();
+    let row = create(&store, 12);
+    let first = dispatch(&store, Change::ClaimRead(row.due()), 0);
+    let waiting = project(&store, settle(&first, observed(&row, "other")), 3);
+    for now in [59_999, 60_000] {
+        noop(&store, Change::Recover(waiting.due()), now);
+    }
+    let recovered = project(&store, Change::Recover(waiting.due()), 180_001);
+    assert_eq!(recovered.phase(), Phase::Waiting);
+    assert_eq!(recovered.control_version, waiting.control_version);
+    assert_eq!(recovered.progress.observation, waiting.progress.observation);
+    assert_eq!(recovered.remaining_reads(), 11);
+    assert_eq!(recovered.progress.next_read, Some(60_000));
+    let gap = recovered.progress.gap.as_ref().unwrap();
+    assert_eq!(
+        (gap.reason, gap.start, gap.end),
+        (Reason::Restarted, 60_000, None)
+    );
+    noop(&store, Change::Recover(recovered.due()), 180_002);
+    let next = dispatch(&store, Change::ClaimRead(recovered.due()), 180_002);
+    let current = project(&store, settle(&next, observed(&row, "other")), 180_003);
+    assert_eq!(current.progress.next_read, Some(240_002));
+    assert_eq!(current.progress.gap.unwrap().end, Some(180_003));
+    assert_eq!(store.attempts(&row.id).unwrap().len(), 2);
+}
+
+#[test]
+fn restart_crossing_deadline_preserves_the_gap_until_an_actual_observation() {
+    for limited in [false, true] {
+        let (_dir, store) = database();
+        let row = create(&store, 12);
+        let first = dispatch(&store, Change::ClaimRead(row.due()), 0);
+        let outcome = if limited {
+            Settlement::Retry {
+                reason: Reason::RateLimited,
+                retry_at: None,
+            }
+        } else {
+            observed(&row, "other")
+        };
+        let waiting = project(&store, settle(&first, outcome), 3);
+        let expired = project(&store, Change::Recover(waiting.due()), END + 1);
+        assert_eq!(expired.phase(), Phase::Expired);
+        assert_eq!(expired.control_version, waiting.control_version);
+        assert_eq!(expired.remaining_reads(), 11);
+        assert_eq!(expired.progress.observation, waiting.progress.observation);
+        let gap = expired.progress.gap.as_ref().unwrap();
+        let expected = if limited {
+            (Reason::RateLimited, 0)
+        } else {
+            (Reason::Restarted, 60_000)
+        };
+        assert_eq!((gap.reason, gap.start), expected);
+        assert_eq!(gap.end, None);
+        noop(&store, Change::Recover(expired.due()), END + 2);
+        noop(&store, Change::ClaimRead(expired.due()), END + 2);
+        assert_eq!(store.attempts(&row.id).unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn retry_after_preserves_fact_and_gap_through_pause() {
     let (_dir, store) = database();
     let row = create(&store, 12);

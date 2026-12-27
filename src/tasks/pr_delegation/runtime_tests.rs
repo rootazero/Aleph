@@ -392,6 +392,7 @@ async fn same_agent_id_recreated_between_rounds_loses_old_permit() {
     let rt = rig.start().await;
     rt.tick(1).await.unwrap();
     assert_eq!(rig.row().phase(), Phase::Paused);
+    assert_eq!(rig.row().reason(), Some(Reason::Forbidden));
     assert_eq!(rig.row().progress.reads_used, 0);
     rt.shutdown().await.unwrap();
 }
@@ -1344,10 +1345,7 @@ async fn busy_boundary(stage: Boundary, change: DuringLock) {
         DuringLock::Expire => assert_eq!(row.phase(), Phase::Expired),
         DuringLock::RemoveAgent => {
             assert_eq!(row.phase(), Phase::Paused);
-            assert!(matches!(
-                row.reason(),
-                Some(Reason::Forbidden | Reason::BindingChanged)
-            ));
+            assert_eq!(row.reason(), Some(Reason::Forbidden));
         }
         _ => (),
     }

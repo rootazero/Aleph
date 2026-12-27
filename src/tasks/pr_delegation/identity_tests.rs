@@ -373,7 +373,12 @@ async fn agent_round_trip() {
         .await
         .unwrap();
         assert!(old_permit.validate().is_err());
-        assert!(authority.authorize(&row, Action::Read).await.is_err());
+        for action in [Action::Read, Action::Send] {
+            assert_eq!(
+                authority.authorize(&row, action).await.err(),
+                Some(DelegationError::BindingChanged)
+            );
+        }
         // The verified owner retains read access to both agents. A chat turn does not.
         as_owner(authority.authorize(&row, Action::View("alice")))
             .await

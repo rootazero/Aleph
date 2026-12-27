@@ -129,6 +129,8 @@ def expected_reason(case, step):
             return 'budget_exhausted'
         if case.name in ('pause', 'rollback'):
             return 'paused'
+        if case.name == 'handoff':
+            return 'binding_changed'
         return step.failure or 'forbidden'
     if case.name == 'candidate' and step.read and not step.receive:
         return 'restarted'
@@ -573,8 +575,10 @@ def verify_controls(case, logs, events, initial, final):
     if name == 'handoff':
         check([e['binding'] for e in matching(events, 'handoff')] == [dict(agent_id='other', revision=1),
               dict(agent_id='main', revision=2)], 'missing ABA handoff')
+        check(final['details']['gap'] == dict(start=START + 60_000, end=None, reason='binding_changed'),
+              'missing binding change gap')
     if name in CHANGES:
-        check(final['reason'] == ('paused' if name == 'rollback' else 'forbidden'), 'wrong suspension reason')
+        check(final['reason'] == expected_reason(case, case.steps[-1]), 'wrong suspension reason')
         if name in ('source', 'destination'):
             changed = one(events, name)['manifest']['sources'][0]
             previous = terms['source_instance'] if name == 'source' else one(events, 'setup')['instance']
@@ -607,7 +611,15 @@ def verify_controls(case, logs, events, initial, final):
               and before['goals'] == after['goals'] == [{k: goal[k] for k in (
                   'session_id', 'objective', 'status', 'scope_id', 'created_at_ms', 'updated_at_ms')}],
               'lost unrelated goal')
+    if name == 'rerun':
+        check(final['details']['gap'] == dict(start=START + 60_000, end=START + 119_999, reason='restarted'),
+              'missing observation gap before rerun')
     if name == 'downtime':
+        first = logs['core'][0]['view']
+        check(final['details']['gap'] == dict(start=START + 60_000, end=START + case.duration, reason='restarted')
+              and final['details']['observation'] == first['details']['observation']
+              and final['details']['attempts'] == first['details']['attempts']
+              and final['control_version'] == first['control_version'], 'missing observation gap at deadline')
         check(logs['core'][0]['ns'] < matching(events, 'stop')[0]['ns'] < logs['clock'][1]['ns']
               < matching(events, 'starting')[1]['ns'] < matching(events, 'boot')[1]['ns']
               < logs['core'][1]['ns'], 'deadline crossed while running')

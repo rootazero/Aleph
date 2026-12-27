@@ -340,6 +340,29 @@ async fn read_plan_only_returns_after_candidate_recovery_and_stops_on_send() {
 }
 
 #[tokio::test]
+async fn restart_across_deadline_shows_missed_first_read_without_inventing_an_observation() {
+    let r = Rig::new().await;
+    let id = r.create().await;
+    let key = DelegationId(id.as_str().unwrap().into());
+    let store = &r.fixture.store;
+    for now in [800_000, 810_000] {
+        store
+            .apply(Change::Recover(store.get(&key).unwrap().due()), now)
+            .unwrap();
+        r.now.store(now, Ordering::SeqCst);
+        let expired = r.assert_read_plan(&id, "expired", None).await;
+        assert_eq!(
+            expired["gap"],
+            json!({"start":0,"end":720_000,"reason":"restarted"})
+        );
+        assert_eq!(expired["observation"], Value::Null);
+        assert_eq!(expired["attempts"], json!([]));
+        assert_eq!(expired["terms"]["reads_remaining"], 3);
+    }
+    r.host.close_and_await().await;
+}
+
+#[tokio::test]
 async fn read_plan_expires_before_retirement_and_bounds_the_gap_at_the_deadline() {
     let r = Rig::new().await;
     let id = r.create().await;

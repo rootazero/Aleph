@@ -10,7 +10,7 @@ from pathlib import Path
 from baseline_evidence import check
 from delegation import report, save
 from delegation_fixture import LOGS
-from delegation_scenarios import lines, matching, matrix, one
+from delegation_scenarios import START, lines, matching, matrix, one
 from drive import digest
 
 
@@ -33,11 +33,15 @@ def mutations():
     yield 'sent', 'events', 'failed Gateway startup', lambda r: r.insert(
         r.index(one(r, 'kill')) + 1, dict(event='startup-unavailable', boot=2))
     yield 'sent', 'events', 'wrong Gateway lifetime', lambda r: one(r, 'kill').update(pid=-1)
+    yield 'handoff', 'core', 'wrong live reason', lambda r: r[-1]['view'].update(reason='forbidden')
+    yield 'rerun', 'core', 'missing observation gap before rerun', lambda r: r[-1]['view']['details'].update(gap=None)
+    yield 'downtime', 'core', 'missing observation gap at deadline', lambda r: r[-1]['view']['details'].update(gap=None)
     yield 'downtime', 'events', 'deadline crossed while running', lambda r: matching(r, 'starting')[1].update(
         ns=matching(r, 'stop')[0]['ns'] + 1)
     yield 'dual', 'events', 'event for another instance', lambda r: matching(r, 'stop')[0].pop('instance')
     yield 'web', 'events', 'event for another instance', lambda r: one(r, 'cross').update(instance='other')
     yield 'ipc', 'events', 'event for another delegation', lambda r: one(r, 'stop').pop('delegation_id')
+    yield 'candidate', 'core', 'candidate was not discarded', lambda r: r[1]['view']['details'].update(next_read=START)
     yield 'candidate', 'events', 'missing or unclosed Gateway', lambda r: r.remove(one(r, 'kill'))
     yield 'candidate', 'events', 'event for another delegation', lambda r: one(r, 'BeforeSend').update(delegation_id='other')
     yield 'candidate', 'events', 'missing or divergent recovery', lambda r: r.remove(matching(r, 'recovered')[0])
