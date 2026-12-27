@@ -175,6 +175,7 @@ export type BandWorkspace = {
   open: () => boolean;
   unread: () => number;
   toggle: () => void;
+  composing?: () => boolean;
   buttonRef?: (node: ViewRef) => void;
   openLabel?: string;
   closeLabel?: string;

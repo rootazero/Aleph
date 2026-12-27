@@ -5,7 +5,7 @@ import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
+import { batch, cleanup, computed, effect, horizontalSizeClass, host, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
@@ -2556,6 +2556,13 @@ export function Chat(props: {
       };
     },
   });
+  const composingForWorkspace = () => platform.os === "web" && thinking.composing();
+  const workspaceBlocked = signal(false);
+  if (platform.os === "web" && host.available()) {
+    cleanup(host.on("aleph.workspace.compositionBlocked", () => {
+      if (sdk.chatForeground() && composingForWorkspace()) workspaceBlocked.set(true);
+    }));
+  }
   const mention = createDirectMention(sdk, draft, () => desktopHost, thinking.composing, sessionKey, draftSelection);
   function resetAgentOptions() {
     firstMode = null;
@@ -3101,7 +3108,7 @@ export function Chat(props: {
     <If when={sessionKey()}>
       <View class="gap-1">
         <View class="flex-row flex-wrap gap-2">
-          <PanelMeta numeric>{() => vialShort(occupancy()) ?? contextStatus()}</PanelMeta>
+          <If when={vialShort(occupancy())}>{short => <PanelMeta numeric>{short()}</PanelMeta>}</If>
           <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{contextStatus()}</Text>
           <If when={cachePercentage() !== null}>
             <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
@@ -3173,7 +3180,7 @@ export function Chat(props: {
       </If>
       <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
         windowTop={windowTop()}
-        band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, buttonRef: workspaceButtonRef,
+        band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, composing: composingForWorkspace, buttonRef: workspaceButtonRef,
           floatingChat: fullTranscript, mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
         preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} t={props.t} main={
       <PanelBleed enabled={transcriptAtWindowTop()}>
@@ -3211,7 +3218,7 @@ export function Chat(props: {
               </View>
               <If when={touchLayout()}>
                 <WorkspaceToggle open={workspaceOpen()} t={props.t} icon={enlargedCompact()}
-                  buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
+                  buttonRef={workspaceButtonRef} composing={composingForWorkspace()} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
             <View class={showConversationTools() ? "flex-row flex-wrap items-center gap-2" : "hidden"}>
@@ -3316,7 +3323,7 @@ export function Chat(props: {
           input={(style, measure) => (
             <PanelInput
               style={style()} onContentSizeChange={({ size }) => measure(size.height)}
-              ref={(node) => { composer = node; }}
+              testID="chat-message-input" ref={(node) => { composer = node; }}
               value={draft()}
               onPaste={({ text }) => mention.paste(text)} onSelectionChange={mention.selection.set}
               onChange={({ value }) => editComposer(value)}
@@ -3325,7 +3332,10 @@ export function Chat(props: {
                 if (active) desktopControls?.cancelSidebarAutoFocus?.();
                 composing = active;
                 thinking.composing.set(active);
-                if (!active) finishDirectMention();
+                if (!active) {
+                  workspaceBlocked.set(false);
+                  finishDirectMention();
+                }
               }}
               onKeyPress={({ key }) => {
                 if (key !== "Escape" || composing || thinking.open()) return;
@@ -3410,6 +3420,10 @@ export function Chat(props: {
             <PanelAction onPress={() => providers.set(null)}><Text>{props.t("chat.panel.close")}</Text></PanelAction>
           </View>
         </View>}</If>
+        <If when={workspaceBlocked() && composingForWorkspace()}>
+          <Text class="absolute top-12 self-center rounded-md bg-background px-2 py-1 text-sm text-foreground pointer-events-none"
+            accessibilityLiveRegion="polite">{props.t("workbench.panel.finish_composition")}</Text>
+        </If>
         <If when={noticeText()}>{(text) => <>
           <PanelStatus error={noticeError()} message={text()} />
           <If when={props.openProviderSettings && /provider|model[_ ]not[_ ]found|api[_ ]key|quota|authentication|模型|密钥|余额/i.test(text())}>

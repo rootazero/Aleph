@@ -25,6 +25,7 @@ export function snapWidth(size: number, rest: number): number {
 
 export function WorkspaceToggle(props: {
   open: boolean;
+  composing?: boolean;
   t: Translator;
   onPress: () => void;
   buttonRef?: (node: ViewRef) => void;
@@ -41,7 +42,8 @@ export function WorkspaceToggle(props: {
   const count = () => unread() > 9 ? "9+" : String(unread());
   const description = () => unread() ? (props.t("workbench.panel.new_files", { count: unread() })) : undefined;
   return <PanelAction tone="quiet" icon={props.icon} ref={props.buttonRef} expanded={props.open} testID="panel-workspace-toggle"
-    accessibilityLabel={label()} accessibilityDescription={description()} tooltip={label()}
+    disabled={props.composing} accessibilityLabel={label()} tooltip={label()}
+    accessibilityDescription={props.composing ? props.t("workbench.panel.finish_composition") : description()}
     class={props.icon ? "relative shrink-0" : "shrink-0 flex-row gap-1.5"} onPress={props.onPress}>
     {props.icon ? <WorkbenchIcon name="workspace" /> : <Text class="text-foreground">{props.text ?? label()}</Text>}
     <If when={unread() > 0}>

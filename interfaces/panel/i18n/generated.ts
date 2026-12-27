@@ -4825,6 +4825,7 @@ export type Args = {
   "workbench.panel.exported_filename": { "filename": string };
   "workbench.panel.file_tray": undefined;
   "workbench.panel.files": undefined;
+  "workbench.panel.finish_composition": undefined;
   "workbench.panel.follow": undefined;
   "workbench.panel.forms": undefined;
   "workbench.panel.forms_and_dashboards": undefined;
@@ -38838,6 +38839,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Files";
           case "zh-Hans": return "文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.finish_composition":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finish typing before opening the workspace.";
+          case "zh-Hans": return "请先完成输入，再打开工作区。";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.follow":

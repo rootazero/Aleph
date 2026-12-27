@@ -121,6 +121,7 @@
       "other": "{count} 个新文件"
     },
     "collapse_workspace": "收起工作区",
+    "finish_composition": "请先完成输入，再打开工作区。",
     "open_workspace": "展开工作区",
     "resize_workspace": "调整工作区宽度",
     "reset_workspace_width": "重置工作区宽度",

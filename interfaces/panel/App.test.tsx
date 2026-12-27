@@ -26665,3 +26665,50 @@ for (const deleted of [false, true]) test(`workspace rechecks the last opened ob
     expect(app.shows("label:Search workspace")).toBe(false);
   }
 });
+
+test("workspace Context shows unknown occupancy once in English and Chinese", async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Context");
+  await app.waitFor("text:Context occupancy unknown");
+  expect(app.count("text:Context occupancy unknown")).toBe(1);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("text:上下文占用未知");
+  expect(app.count("text:上下文占用未知")).toBe(1);
+});
+
+for (const width of [390, 1320]) test(`Web workspace waits for Message composition at ${width}`, async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "web", width, reducedMotion: true });
+  await app.type("label:Message", "草稿");
+  await app.compose("label:Message", "zhong");
+  expect(app.accessibility("id:panel-workspace-toggle")?.disabled).toBe(true);
+  await app.host.send("aleph.workspace.compositionBlocked", null);
+  await app.waitFor("Finish typing before opening the workspace.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请先完成输入，再打开工作区。");
+  await app.keyboard.press("enter");
+  expect(app.value("label:消息")).toBe("草稿zhong");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(app.shows("请先完成输入，再打开工作区。")).toBe(false);
+  await app.press("id:panel-workspace-toggle");
+  await app.waitFor("id:workspace-close");
+});
+
+test("workspace Context keeps the measured summary and cache through refresh", async () => {
+  const app = await openChat(chatGateway({ "chat.history": workspaceRun().history,
+    "context.breakdown": () => ({ session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
+      messages: { tool_results: 0, reasoning: 0, other: 0 } }),
+  }).handlers, { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Context");
+  await app.waitFor("Last measured request · turn 7");
+  await app.host.send("aleph.event", { topic: "stream.context_gauge", data: {
+    run_id: "r-1", seq: 1, context_tokens: 2000, context_window: 8000 } });
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", seq: 2,
+    event: { kind: "provider_usage", input_tokens: 60, cache_read_tokens: 40 } } });
+  await app.press("Refresh Context");
+  await app.waitFor("Last measured request · turn 7");
+  expect(rpcCalls(app, "context.breakdown")).toBe(2);
+  expect(app.count("text:2K / 8K")).toBe(1);
+  expect(app.count("text:2,000 / 8,000 tokens (25%)")).toBe(1);
+  expect(app.count("text:Cache 40%")).toBe(1);
+  expect(app.shows("text:Context occupancy unknown")).toBe(false);
+});

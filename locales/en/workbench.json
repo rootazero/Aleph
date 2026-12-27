@@ -123,6 +123,7 @@
       "other": "{count} new files"
     },
     "collapse_workspace": "Collapse workspace",
+    "finish_composition": "Finish typing before opening the workspace.",
     "open_workspace": "Open workspace",
     "resize_workspace": "Resize workspace",
     "reset_workspace_width": "Reset workspace width",
