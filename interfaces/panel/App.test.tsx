@@ -26923,3 +26923,83 @@ test("workspace historical result hides call identifiers and keeps numbered acti
   await app.waitFor("Cannot open this resource");
   expect(rpcParams(app, "trace.tool_output").map(call => call.tool_call_id)).toEqual([ids[1]]);
 });
+
+for (const view of ["design", "browser"]) test(`workspace feedback refuses revoked ${view} after attaching without sending the comment`, async () => {
+  const paths = workspacePaths.slice();
+  const { encoded, capture, screenshot } = designSelectionFixture();
+  const tab = { id: "alpha", generation: 3, engine: "chromium", url: "https://alpha.test/" };
+  const app = await openChat(projectedChat(paths, {
+    "browser.workspace": params => (params as { action: string }).action === "list" ? { type: "tabs", tabs: [tab] } :
+      { type: "frame", tab, frame: { document_epoch: 7, viewport: { width: 320, height: 240 }, jpeg_base64_chunks: [screenshot] } },
+    "browser.design_preview": params => {
+      switch ((params as { operation: { action: string } }).operation.action) {
+        case "list": return { resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] };
+        case "open": return { viewer_id: "viewer" };
+        case "frame": return { frame: encoded };
+        case "capture": return capture;
+        case "close": return { closed: true };
+      }
+    },
+  }), { width: 1320, clock: {}, reducedMotion: true });
+  await app.type("label:Message", "Keep my comment");
+  if (view === "design") {
+    await openChatView(app, "Design preview");
+    await app.waitFor("Open preview 1");
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+    await app.press("id:design-preview-frame");
+  } else {
+    await openChatView(app, "Browser");
+    await app.waitFor("id:desktop-browser-frame");
+    await app.press("Website feedback");
+  }
+  const remove = `label:Remove ${view === "design" ? capture.locator : tab.url}`;
+  await app.waitFor(remove);
+  paths.splice(paths.findIndex(([id]) => id === view), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("label:Open workspace");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("Keep my comment");
+  await app.waitFor("This selection is no longer available. Select it again.");
+  expect(app.shows(remove)).toBe(false);
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("Keep my comment");
+  expect(rpcParams(app, "chat.send")[0].attachments ?? []).toEqual([]);
+});
+
+for (const action of ["open B", "close", "cancel"]) test(`workspace delayed historical output respects newer navigation · ${action}`, async () => {
+  const held = deferredReply<void>();
+  const call = { run_id: "old", call_id: "draw", name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 2 };
+  const output = JSON.stringify({ action: "create", canvas_id: "A" });
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "tool", message_id: "req", run_id: "old", tool_call: call, timestamp: "t1", content: "{}" },
+      { role: "assistant", message_id: "reply", content: "Earlier answer", run_id: "old", timestamp: "t2" },
+    ] }),
+    "trace.tool_output": async () => {
+      await held.wait();
+      return { tool_call_id: "draw", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
+    },
+    "canvas.list": () => ({ canvases: [{ id: "B", title: "Second drawing", shape_count: 0, revision: 1 }] }),
+    "canvas.get": params => ({ canvas: { id: (params as { canvas_id: string }).canvas_id, title: "Second drawing", revision: 1,
+      shapes: [], created_at_ms: 1, updated_at_ms: 1 }, selection: [] }),
+  }), { width: 1320, reducedMotion: true });
+  await app.waitFor("View result");
+  if (action !== "open B") await openChatView(app, "Canvas");
+  const click = app.press("View result");
+  try {
+    await held.started;
+    if (action === "open B") {
+      await openChatView(app, "Canvas");
+      await app.waitFor("label:Open canvas Second drawing");
+      await app.press("label:Open canvas Second drawing");
+      await app.waitFor("Back to canvases");
+    } else if (action === "close") await app.press("id:workspace-close");
+    else { await app.press("id:workspace-title"); await app.press("Cancel"); }
+  } finally { held.resolve(); await click; }
+  expect(rpcParams(app, "canvas.get").map(row => row.canvas_id)).toEqual(action === "open B" ? ["B"] : []);
+  expect(app.shows("id:workspace-close")).toBe(action !== "close");
+  expect(app.shows("Back to canvases")).toBe(action === "open B");
+});

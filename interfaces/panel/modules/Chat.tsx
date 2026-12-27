@@ -672,7 +672,7 @@ export function Chat(props: {
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
   const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
-    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }));
+    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision);
   const resetWindowRequests = () => {
     historyResults.clear();
     ++historyEpoch;
@@ -1791,7 +1791,8 @@ export function Chat(props: {
   }
 
   function beginDesignCapture(view: "design" | "browser" = "design") {
-    if (!canSend() || !attachments.available() || !designAvailable()) return null;
+    const owner = resultOwner();
+    if (!owner || !canSend() || !attachments.available() || !designAvailable() || !workbench.available(view)) return null;
     const routeRevision = designRouteRevision;
     const revision = draftRevision;
     const epoch = conversationEpoch;
@@ -1802,7 +1803,7 @@ export function Chat(props: {
     return (capture: DesignCapture) => canSend() && visibleWorkspace() === view && designAvailable() &&
       routeRevision === designRouteRevision && workspaceVersion === workbench.revision() && revision === draftRevision &&
       epoch === conversationEpoch && navigation === childNavigation &&
-      text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
+      owner === resultOwner() && text === draft() && files === attachments.files() && attachments.addDesignCapture(capture, view, owner);
   }
 
   const selectedModelOverride = (): CatalogSend["model_override"] => {
@@ -1857,6 +1858,17 @@ export function Chat(props: {
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const originalFiles = attachments.files();
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
+    const expiredCaptures = () => submittedFiles.filter(file => "capture" in file &&
+      (file.owner !== resultOwner() || !designAvailable() || !workbench.available(file.view)));
+    const rejectCaptures = (files: DraftFile[]) => {
+      for (const file of files) attachments.remove(file.id);
+      notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+      return "refused" as const;
+    };
+    if (!canvasAttachments) {
+      const expired = expiredCaptures();
+      if (expired.length) return rejectCaptures(expired);
+    }
     const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
@@ -1908,6 +1920,13 @@ export function Chat(props: {
         if (!attachments.active() || sendIsStale() || originalFiles !== attachments.files() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
+        }
+        // File encoding can outlive the grant that authorized the captured pixels.
+        const expired = expiredCaptures();
+        if (expired.length) {
+          // Refusal restores submitted attachments. Remove revoked captures after settlement.
+          lease.finish("refused");
+          return rejectCaptures(expired);
         }
         if (!encodedAttachmentsWithinLimit(payload)) {
           notice.set(attachmentLimit);
@@ -3739,7 +3758,8 @@ export function Chat(props: {
             return recovery ? recoverCatalogSend(request)
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
-        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
+        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance}
+          onRecord={workbench.recordLoaded} onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}

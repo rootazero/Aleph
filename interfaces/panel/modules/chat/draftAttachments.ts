@@ -7,7 +7,7 @@ export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
 export type DraftPayload = { name: string; mime_type: string; data: string };
 export type DraftFile = { id: number } & (
-  { selection: Omit<SelectionFeedback, "note">; owner: string } | { file: File } | { capture: DesignCapture } | { encoded: DraftPayload; size: number }
+  { selection: Omit<SelectionFeedback, "note">; owner: string } | { file: File } | { capture: DesignCapture; view: "browser" | "design"; owner: string } | { encoded: DraftPayload; size: number }
 );
 
 export function draftAttachmentName(entry: DraftFile) {
@@ -179,8 +179,8 @@ export function createDraftAttachments(active: () => boolean,
       files.set([...saved, { id: ++nextId, selection, owner }]);
       return true;
     },
-    addDesignCapture(capture: DesignCapture) {
-      const entry = { id: nextId + 1, capture };
+    addDesignCapture(capture: DesignCapture, view: "browser" | "design", owner: string) {
+      const entry = { id: nextId + 1, capture, view, owner };
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0 || attachmentBytes(entry) > remainingBytes(saved)) return false;
       ++nextId;

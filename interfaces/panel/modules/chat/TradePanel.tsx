@@ -150,7 +150,9 @@ function recovery(t: Translator, invoke: Invoke, active: () => boolean, reload: 
   return { pending, checking, sync, check, Notice };
 }
 
-export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; recordId?: string; recordInstance?: string; readOnly: boolean }) {
+type RecordLoaded = (key: Key, instance: string, revision: string) => void;
+export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; recordId?: string; recordInstance?: string;
+  onRecord: RecordLoaded; onDirectory(): void; readOnly: boolean }) {
   const sdk = props.sdk, session = props.key;
   const invoke: Invoke = (method, params) => sdk.invokeOnConnection(method, params);
   const keys = signal<Key[]>([]), selected = signal<Key | null>(null), error = messageSignal(props.t);
@@ -210,7 +212,7 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
   }));
   return <View class="flex-1 min-h-0 gap-1 p-2">
     <View class="flex-row flex-wrap items-center gap-2"><Text class="font-bold text-foreground">{props.t("chat.panel.trade_title")}</Text>
-      <PanelAction label={props.t("chat.panel.trade_records")} onPress={() => { selected.set(null); void directory(); }} /></View>
+      <PanelAction label={props.t("chat.panel.trade_records")} onPress={() => selected() ? props.onDirectory() : void directory()} /></View>
     <If when={error()}>{msg => <Text class="text-xs text-foreground">{msg()}</Text>}</If>
     <If when={!selected()}><Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2">
       <Each of={keys()} key={k => k.id}>{k => <PanelAction label={k().id} onPress={() => selected.set(k())} />}</Each>
@@ -224,11 +226,11 @@ export function TradePanel(props: { t: Translator; sdk: PanelSdk; key: string; r
         <PanelAction label={props.t("chat.panel.trade_import")} disabled={disabled()} onPress={() => void create(false)} />
       </If>
     </View></Scroll></If>
-    <If when={selected()}>{k => <RecordView t={props.t} sdk={sdk} record={k()} instance={instance()} readOnly={props.readOnly} />}</If>
+    <If when={selected()}>{k => <RecordView t={props.t} sdk={sdk} record={k()} instance={instance()} onRecord={props.onRecord} readOnly={props.readOnly} />}</If>
   </View>;
 }
 
-function RecordView(props: { t: Translator; sdk: PanelSdk; record: Key; instance: string; readOnly: boolean }) {
+function RecordView(props: { t: Translator; sdk: PanelSdk; record: Key; instance: string; onRecord: RecordLoaded; readOnly: boolean }) {
   const { sdk, record: key, instance: session_instance } = props;
   const invoke: Invoke = (method, params) => sdk.invokeOnConnection(method, params);
   const editor = signal<Editor | null>(null), busy = signal(false), error = messageSignal(props.t);
@@ -287,6 +289,7 @@ function RecordView(props: { t: Translator; sdk: PanelSdk; record: Key; instance
         restore(saved && Object.hasOwn(sim.positions, saved) ? saved : sim.bars[0].symbol);
       }
       editor.set(next);
+      props.onRecord(key, session_instance, next.document.revision);
       if (allowed && operation.pending() && !busy()) void operation.check();
     } catch (e) { if (!disposed && seq === sequence) { editor.set(null); error.set(e instanceof TradeFailure ? e.ref : String(e)); } }
   }

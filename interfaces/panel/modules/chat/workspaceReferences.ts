@@ -83,7 +83,7 @@ export type HistoryResult = {
 
 // History contains addresses, not outputs. Read one complete, authorized page only on an explicit click.
 export function createHistoryResults(sdk: PanelSdk, session: () => string | null, scope: () => object | null,
-  open: (value: ResultLink) => void, missing: () => void) {
+  open: (value: ResultLink) => void, missing: () => void, navigation: () => number) {
   type Record = NonNullable<HistoryResult["tool_call"]>;
   const records = signal(new Map<string, Record>());
   let request = 0;
@@ -99,7 +99,7 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
   }
   const forRun = (run: string) => [...records().values()].filter(record => record.run_id === run);
   async function restore(run: string, call: string) {
-    const key = session(), origin = scope(), token = ++request;
+    const key = session(), origin = scope(), version = navigation(), token = ++request;
     // Core can stamp both request and delivery with the same authorized call snapshot.
     const matches = () => forRun(run).filter(row => row.call_id === call);
     const record = matches()[0];
@@ -109,7 +109,7 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
         row.delivery_missing === record.delivery_missing && row.observed_through === record.observed_through);
     };
     if (!key || !origin || !record || !unique() || record.status !== "succeeded" || record.delivery_missing) return missing();
-    const current = () => sdk.active() && token === request && origin === scope() && session() === key && unique();
+    const current = () => sdk.active() && token === request && version === navigation() && origin === scope() && session() === key && unique();
     const reader = outputReader(sdk, session, current);
     try {
       const directory = record.name === "workspace_document" ? await sdk.invokeOnConnection("workbench.list", {

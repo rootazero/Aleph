@@ -38,6 +38,14 @@
     ["interfaces/panel/modules/chat/workbenchDraft.ts", "const previous = instance;", "memory.instance = instance;"]
   ],
   "additions": [
+    ["interfaces/panel/modules/Chat.tsx", "function beginDesignCapture(", "const selectedModelOverride ="],
+    ["interfaces/panel/modules/Chat.tsx", "const expiredCaptures =", "const message = canvasAttachments"],
+    ["interfaces/panel/modules/chat/draftAttachments.ts", "addDesignCapture(capture:", "remove: (id: number)"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "type RecordLoaded =", "  const sdk = props.sdk, session = props.key;"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "<PanelAction label={props.t(\"chat.panel.trade_records\")}", "<PanelAction label={props.t(\"chat.panel.trade_records\")}"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "<If when={selected()}>{k => <RecordView", "<If when={selected()}>{k => <RecordView"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "function RecordView(props:", "function RecordView(props:"],
+    ["interfaces/panel/modules/chat/TradePanel.tsx", "props.onRecord(key, session_instance, next.document.revision);", "props.onRecord(key, session_instance, next.document.revision);"],
     ["interfaces/panel/modules/Chat.tsx", "!visibleWorkspace() && !workbench.picking()", "!visibleWorkspace() && !workbench.picking()"],
     ["interfaces/panel/modules/Chat.tsx", "import { readSheet, type CatalogSend", "import { readSheet, type CatalogSend"],
     ["interfaces/panel/modules/Chat.tsx", "import { createHistoryResults", "import { createHistoryResults"],

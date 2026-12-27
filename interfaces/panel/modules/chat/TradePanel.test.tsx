@@ -286,9 +286,10 @@ test("trade restores drafts and history after leaving and reconnecting, never th
   await app.setLocaleSettings({ languages: ["en-US"] });
   await app.press("id:workspace-close");
   await app.press("label:Open workspace");
-  await app.press("label:Workspace views >> Simulated trading");
+  await app.waitFor("Source sample · Progress 3 · Time 1");
+  expect(app.shows("label:Workspace views")).toBe(false);
   await app.setLocaleSettings({ languages: ["zh-CN"] });
-  await app.press("a");
+  expect(app.shows("确认模拟委托")).toBe(false);
   await app.waitFor("label:限价");
   expect(app.value("label:限价")).toBe("8.25");
   expect(app.value("label:数量")).toBe(quantity);
@@ -396,9 +397,10 @@ test("read-only trade restores local chart per symbol, on reopen and on reconnec
   await app.setLocaleSettings({ languages: ["en-US"] });
   await app.press("id:workspace-close");
   await app.press("label:Open workspace");
-  await app.press("label:Workspace views >> Simulated trading");
+  await app.waitFor("Source sample · Progress 3 · Time 1");
+  expect(app.shows("label:Workspace views")).toBe(false);
   await app.setLocaleSettings({ languages: ["zh-CN"] });
-  await app.press("a");
+  expect(app.shows("确认模拟委托")).toBe(false);
   restored();
   await reconnect();
   await app.press("a");
@@ -587,4 +589,39 @@ for (const change of ["deleted", "recreated", "temporarily unavailable"]) test(`
     await app.waitFor("Source b · Progress 3 · Time 1");
     expect(reads.includes("a")).toBe(false);
   }
+});
+
+for (const change of ["switch", "refresh"]) test(`workspace simulation synchronizes ${change} with the active record`, async () => {
+  const { app, records, state, reads, requests } = await tradeApp(1300, false, "history");
+  await app.setLocaleSettings({ languages: ["en-US"] });
+  await app.press("id:workspace-close");
+  state.revision = "3";
+  const send = (topic: string, seq: number, payload: object) => app.host.send("aleph.event", { topic,
+    data: { run_id: "run", session_key: "s", seq, ...payload } });
+  await send("stream.chat_tool", 1, { type: "chat_tool", tool_call_id: "get", change: { kind: "started", display_name: "Workbench", args_text: "" } });
+  await send("stream.agent_trace", 2, { event: { kind: "tool_call_completed", call: { tool_name: "workspace_document", tool_id: "get" },
+    result: { Success: { output: JSON.stringify({ key: records[1], revision: "2" }) } } } });
+  await send("stream.chat_tool", 3, { type: "chat_tool", tool_call_id: "get", change: { kind: "finished", success: true, duration_ms: 1, presentation_omitted: false } });
+  await app.waitFor("Open result b");
+  await app.press("Open result b");
+  await app.waitFor("Source b · Progress 3 · Time 1");
+  await app.waitFor("Referenced v2 · Current v3");
+  if (change === "refresh") {
+    state.revision = "4";
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s", kind: "simulation", id: "b", revision: "4" } });
+    await app.waitFor("Referenced v2 · Current v4");
+  } else {
+    await app.press("Records");
+    await app.waitFor("a");
+    expect(app.shows("Referenced v2 · Current v3")).toBe(false);
+    await app.press("a");
+    await app.waitFor("Source a · Progress 3 · Time 1");
+    await app.press("id:workspace-close");
+    const before = reads.length;
+    await app.press("label:Open workspace");
+    await app.waitFor("Source a · Progress 3 · Time 1");
+    expect(reads.slice(before).includes("b")).toBe(false);
+    expect(app.shows("Referenced v2 · Current v3")).toBe(false);
+  }
+  expect(requests).toHaveLength(0);
 });

@@ -319,7 +319,7 @@ export function createWorkbench(ctx: Context) {
     ctx.onShow();
   }
   // Resuming a view respects its directory, while reopening the workspace rechecks the last object.
-  const remembered = new Map<ViewId, { key: ResourceKey; directory: boolean }>();
+  const remembered = new Map<ViewId, { key: ResourceKey; directory: boolean; recordInstance?: string }>();
   function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }, discard = false) {
     const view = tab === "context" ? "files" : tab;
     if (!scope || !available(view) || (tab === "context" && !ctx.fullTranscript())) return;
@@ -351,6 +351,7 @@ export function createWorkbench(ctx: Context) {
     if (!available(view)) return;
     const manual = run === undefined && !restore;
     const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next, minimum, link);
+    if (manual) ++revision;
     if (manual && !save(resume, discard)) return;
     const leavingAt = interaction;
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
@@ -441,7 +442,7 @@ export function createWorkbench(ctx: Context) {
       error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
     });
     if (restore?.pinned) pin(true);
-    if (continuity) continuity.workspace = identity ? { key, view: result.resource.view, instance: identity, pinned: pinned(), open: true } : undefined;
+    if (continuity) continuity.workspace = identity && key.kind !== "simulation" ? { key, view: result.resource.view, instance: identity, pinned: pinned(), open: true } : undefined;
     if (run !== undefined && resource()?.key.kind === key.kind && resource()?.key.id === key.id) {
       resource.set(result.resource);
       return true;
@@ -452,8 +453,14 @@ export function createWorkbench(ctx: Context) {
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
       remembered.delete(result.resource.view);
-      remembered.set(result.resource.view, { key: result.resource.key, directory: false });
-      if (link && referenceState(link.ref, String(data.revision)) === "changed") data.originalRevision = link.ref.revision;
+      remembered.set(result.resource.view, { key: result.resource.key, directory: false, recordInstance: data.recordInstance });
+      if (link && (key.kind === "simulation" || referenceState(link.ref, String(data.revision)) === "changed")) data.originalRevision = link.ref.revision;
+      // The authorized trade reader is already mounted. Preserve its drafts and viewer lease.
+      if (listed && key.kind === "simulation") {
+        loaded.set(data);
+        resource.set(result.resource);
+        return;
+      }
       loaded.set(data);
       resource.set(result.resource);
       focusOnOpen.set(run === undefined && !restore && !ctx.composing());
@@ -473,10 +480,27 @@ export function createWorkbench(ctx: Context) {
     if (!origin.session) return directory("browser", { tabs, selectedTab: id });
     return resolve({ session: origin.session, kind: "webpage", id }, "browser", undefined, { revision: tab.generation, tabs, selectedTab: id });
   }
+  function recordLoaded(key: ResourceKey, instance: string, version: string) {
+    if (!scope || key.session !== scope.session || current() !== "trade" || !instance || !isRevision(version)) return;
+    const active = resource();
+    if (active) {
+      if (sameResource(active.key, key) && loaded()?.recordInstance === instance && active.revision !== version) {
+        resource.set({ ...active, revision: version });
+      }
+      return;
+    }
+    void resolve(key, "trade", undefined, { recordInstance: instance, revision: version });
+  }
   function openResult(link: ResultLink) {
     void resolve(link.ref.key, undefined, undefined, undefined, undefined, undefined, false, undefined, link);
   }
-  function openResource(key: ResourceKey, preferred?: ViewId): void { void resolve(key, preferred); }
+  function openResource(key: ResourceKey, preferred?: ViewId): void {
+    const record = remembered.get("trade");
+    if (key.kind === "simulation" && record?.recordInstance && sameResource(record.key, key)) {
+      return openResult({ ref: { type: "object", key }, instance: record.recordInstance });
+    }
+    void resolve(key, preferred);
+  }
   function offerResource(key: ResourceKey, runId: string, seq?: number): void { void resolve(key, undefined, runId, undefined, undefined, seq); }
   function select(view: WorkspaceTab) {
     if (view === "context") return directory(view);
@@ -487,12 +511,14 @@ export function createWorkbench(ctx: Context) {
   const open = () => current() !== null || picking();
   function pick() {
     if (!scope) return;
+    ++revision;
     interact();
     focusOnOpen.set(!ctx.composing());
     pickerScope.set(scope);
     ctx.onShow();
   }
   function cancelPicker() {
+    ++revision;
     if (current()) pickerScope.set(null);
     else close();
   }
@@ -599,7 +625,7 @@ export function createWorkbench(ctx: Context) {
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+  return { focusOnOpen, catalog, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
@@ -649,7 +675,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     return view ? [{ view, instance: controller.instance() }] : [];
   };
   const notices = () => <View class="shrink-0">
-    <If when={controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
+    <If when={controller.loaded()?.originalRevision === controller.resource()?.revision ? undefined : controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
       original: original(), current: String(controller.resource()?.revision) })}</Text>}</If>
     <If when={controller.pendingLeave()}>
       <Text>{props.t("workbench.panel.save_failed")}</Text>
