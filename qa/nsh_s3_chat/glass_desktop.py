@@ -103,7 +103,9 @@ def require_complete_run(run):
     # Phase 4 has no picker metadata. Once present it must cover all three trials.
     if {'popup_states', 'trigger', 'initial_size', 'popup_outcome'}.intersection(run):
         state = run.get('popup_outcome')
-        if state not in ('error', 'loading', 'choices', 'empty') or run.get('popup_states') != [state] * 3:
+        if state == 'loading':
+            raise ValueError('Loading is a diagnostic outcome, not a completed picker sample')
+        if state not in ('error', 'choices', 'empty') or run.get('popup_states') != [state] * 3:
             raise ValueError('Incomplete or inconsistent model popup outcomes')
         size = run.get('initial_size')
         if not isinstance(size, list) or len(size) != 2 or any(type(n) is not int or n <= 0 for n in size):

@@ -195,6 +195,16 @@ class DesktopInput(unittest.TestCase):
             with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
                 require_complete_run({**run, **mismatch})
 
+    def test_loading_is_only_a_diagnostic_sample(self):
+        from glass_desktop import summarize
+        run = dict(typed=True, draft=True, key_ms=[15]*20, scroll_ms=[40]*6, popup_ms=[120]*3,
+                   resources=[dict(stage='idle', rss_mib=10)], initial_size=[10, 10],
+                   trigger=dict(role='Button', name='选择对话模型', extents=[7, 2, 3, 4]),
+                   popup_states=['loading']*3, popup_outcome='loading')
+        with self.assertRaisesRegex(ValueError, 'diagnostic'):
+            summarize([run])
+        self.assertEqual(summarize([run], diagnostic=True)['popup_outcome'], 'loading')
+
     def test_popup_requires_exactly_one_observed_state(self):
         from glass_desktop import popup_outcome
         def tree(*names):

@@ -77,10 +77,11 @@ with self.assertRaises(ValueError):
 
 ```tsx
 const root = () => app.viewStyle("id:panel-shell-root");
-expect(root()?.backgroundColor).toBeDefined();
-// After the matching reply
+expect(/^#[0-9a-f]{6}(ff)?$/i.test(root()?.backgroundColor ?? "")).toBe(true);
+expect(root()?.effectiveOpacity).toBe(1);
+// The NSH test API exposes backgroundColor and opacity only for this check.
 await app.waitUntil(() => root() != null && root()?.backgroundColor == null);
-expect(root()?.backgroundImage).toBeUndefined();
+expect(root()?.effectiveOpacity).toBe(1);
 ```
 
 - [ ] 补根标识，重跑定向测试。复查 `chat glass material follows appearance` 的草稿、输入法和发送断言。用隔离副本开关对应 mask，保持其余布局一致。同图对照 `assert np.all(delta == 0)`，错位截图拒收。记录淡出起止行、固定内容和未遮罩区域差异。
