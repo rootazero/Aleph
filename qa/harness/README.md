@@ -138,7 +138,13 @@ RUST_MIN_STACK=33554432 PROPTEST_CASES=1024 \
 
 [全库失败复核](RESULTS-2026-12-27-core-test-reliability.md)记录了两个容易混淆的测试条件。先用 `python3 -B -m unittest discover -s qa/harness -p test_build_guard.py -v` 分别验证日志写端超时和指标采样失败都返回 75 并终止子进程。实际运行遇到写端超时仍须停机。再用 `python3 -B -m unittest discover -s qa/sandbox -p 'test*shell_interaction.py' -v` 检查 Shell 请求与回执的时钟差。真实测量仍要求正耗时。
 
-核对 CI 时根据 `Running unittests src/lib.rs` 后的程序路径定位 `alephcore`，分别查看该步骤的环境、平台条件和实际退出码。前面浏览器提供程序的栈设置及测试汇总只适用于该步骤。仅当无过滤、汇总与唯一测试名计数逐项一致时，才在对应平台运行清单。保留失败清单的退出码。
+核对 CI 时根据 `Running unittests` 后的程序路径定位 `alephcore`。Linux 和 macOS 日志使用 `src/lib.rs`，Windows 也可能使用 `src\lib.rs`。按每次调用拆开，核实提交、步骤环境、平台条件和退出码。前面浏览器提供程序的栈设置及测试汇总只适用于该步骤。仅当无过滤、汇总与唯一测试名计数逐项一致时，才在对应平台运行清单。保留失败清单的退出码。
+
+### 浏览器黄金文件与 Harness 行数
+
+从仓库根目录运行 `python3 -B scripts/check_repo_contracts.py`。对于脚本报告的 `*.golden.txt`，用 `git check-attr text eol -- <路径>` 确认 `text: set`、`eol: lf`，再用 `git ls-files --eol -- <路径>` 核对索引和工作区都是 LF。迁移夹具时同步更新根目录的 `.gitattributes`。在私有索引中用 `core.autocrlf=true` 和 `false` 分别导出，按字节对照 Git 对象。更改属性后，已有工作区的旧副本可能仍带 CRLF。
+
+仓库契约的 Rust 步骤单独检查生产文件清单、行数和后端依赖。按上面的资源要求准备隔离环境，在守护下分别运行 `CARGO_MANIFEST_DIR="$PWD" rustc --edition=2024 --test src/harness/tests/budget.rs -o "$TMPDIR/harness-budget"` 和 `"$TMPDIR/harness-budget"`。行数变少时也会触发相等断言，先查清具体文件和变更，再下调冻结值。复现结果见[跨平台记录](RESULTS-2026-12-28-core-cross-platform.md)。
 
 ## macOS 双通道
 

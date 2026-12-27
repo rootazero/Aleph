@@ -133,6 +133,8 @@ loop {
 
 [预算测试](../../src/harness/tests/budget.rs) 递归枚举 `src/harness`（排除 `tests`）、`crates/aleph-harness-runtime/src` 和 `crates/aleph-subagents-provider/src`。三处共用一份清单和总行数上限。每个文件全文计行，含内联测试。只在三个目录之间迁移代码无法降低总数。
 
+`the_harness_line_budget_does_not_grow` 要求实测行数与 `CEILING` 严格相等。删除生产行后，核对每个文件的增减并将 `CEILING` 同步降到实测值。增加行数前须按 R10 说明理由。这个数只约束源码行数，与模型请求的上下文预算无关。[仓库契约工作流](../../.github/workflows/repo-contracts.yml)独立编译这组测试。[跨平台复核](../../qa/harness/RESULTS-2026-12-28-core-cross-platform.md)记录了一次生产文件净减一行、冻结值未同步的故障。
+
 历史上，按测试属性截断会漏计后续生产代码。当前检查没有截断步骤。[共享扫描器](../../src/utils/source_scan.rs)也会拒绝在预算测试中重新引入手写截断。
 
 The former attribute cutoff could hide production code below a test. Full-file counting removes that risk. The [shared scanner](../../src/utils/source_scan.rs) also rejects reintroducing a handwritten cutoff in the budget test.

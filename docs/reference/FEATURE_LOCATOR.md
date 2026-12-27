@@ -1198,6 +1198,8 @@ The dictionary below preserves round-specific implementation evidence and earlie
 
 Core 全量或服务端构建中断时，先按[资源检查手册](../../qa/harness/README.md#macos-构建资源检查)核对启动和停止原因。[构建守护](../../qa/harness/build_guard.py)记录进程组、各进程常驻内存和系统压力。[真实进程测试](../../qa/harness/test_build_guard.py)覆盖脱组、孤儿和采样失败。[构建记录](../../qa/harness/RESULTS-2026-12-27-core-build.md)分别列出本机编译和远端测试运行的证据。[全库失败复核](../../qa/harness/RESULTS-2026-12-27-core-test-reliability.md)区分 Core 与其他测试调用，列出配置拒写、预览就绪、取消栈及 [Shell 时钟夹具](../../qa/sandbox/test_gateway_shell_interaction.py)的复现条件。
 
+Windows 上浏览器黄金树断言失败时，先查[共享夹具](../../crates/aleph-browser-provider/src/browser/page_state/fixtures/thirteen-node.golden.txt)的[检出规则](../../.gitattributes)。[提供程序](../../crates/aleph-browser-provider/src/browser/page_state/build.rs)和 [Core](../../src/browser/page_state/build.rs) 编译时嵌入同一份文件。[仓库检查](../../scripts/check_repo_contracts.py)会报告迁移后丢失 LF 属性的路径。Harness 行数断言失败时，按[生产文件清单](HARNESS_PHILOSOPHY.md#41-生产目录与预算--production-inventory-and-budget)区分文件变动和计数变化。两项复测与全库验收进度见[跨平台记录](../../qa/harness/RESULTS-2026-12-28-core-cross-platform.md)。
+
 - [文件读取](TOOL_SYSTEM.md#file-operations)按会话隔离重复读取提示。[审批](SECURITY.md)和[子代理](SUBAGENTS_CAPABILITY.md)的权限与会话状态由 Rust Core 裁定。
 - [历史与手动摘要](AGENT_LOOP_CONTEXT_BUDGET.md)分别检查原始记录和模型请求。[上下文插件](CONTEXT_PLUGINS.md)的真实 Wasm guest 与编译缓存隔离另有 Rust 测试，未列入默认八项。
 
