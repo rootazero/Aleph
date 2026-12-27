@@ -5854,22 +5854,27 @@ test("window scheme keeps the shell opaque until the matching reply", async () =
       return latest.wait();
     } } } });
   const root = () => app.viewStyle("id:panel-shell-root");
+  const expectOpaque = () => {
+    const style = root();
+    expect(/^#[0-9a-f]{6}(ff)?$/i.test(style?.backgroundColor ?? "")).toBe(true);
+    expect(style?.effectiveOpacity).toBe(1);
+  };
   await app.waitFor("id:panel-main-pane");
   await app.waitUntil(first.hasStarted);
-  expect(root()?.backgroundColor).toBeDefined();
+  expectOpaque();
   await app.setColorScheme("dark");
   await app.waitUntil(() => requests === 2);
   await app.wait(0);
-  expect(root()?.backgroundColor).toBeDefined();
+  expectOpaque();
   await app.setColorScheme("light");
   await app.waitUntil(latest.hasStarted);
   // The old reply matches the current colour, but belongs to a previous request.
   first.resolve(null);
   await app.wait(0);
-  expect(root()?.backgroundColor).toBeDefined();
+  expectOpaque();
   latest.resolve(null);
   await app.waitUntil(() => root() != null && root()?.backgroundColor == null);
-  expect(root()?.backgroundImage).toBeUndefined();
+  expect(root()?.effectiveOpacity).toBe(1);
 });
 
 test("system scheme follows the system appearance without rewriting prefs", async () => {
