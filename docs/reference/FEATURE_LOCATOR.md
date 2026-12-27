@@ -1196,7 +1196,7 @@ The dictionary below preserves round-specific implementation evidence and earlie
 
 排查长历史请求为何重新计数时，从 [预检返回值](../../src/context/compact/request.rs) 追到 [预算复用](../../src/context/budget/mod.rs) 和 [追加提示后的重测](../../src/harness/agent/think.rs)。[预算消融记录](../../qa/harness/RESULTS-2026-12-27-core-ablation.md)区分字符遍历、消息分类和完整请求的证据。
 
-Core 全量或服务端构建中断时，先按[资源检查手册](../../qa/harness/README.md#macos-构建资源检查)核对启动和停止原因。[构建守护](../../qa/harness/build_guard.py)记录进程组、各进程常驻内存和系统压力。[真实进程测试](../../qa/harness/test_build_guard.py)覆盖脱组、孤儿和采样失败。[本轮记录](../../qa/harness/RESULTS-2026-12-27-core-build.md)分别列出本机编译和远端测试运行的证据。
+Core 全量或服务端构建中断时，先按[资源检查手册](../../qa/harness/README.md#macos-构建资源检查)核对启动和停止原因。[构建守护](../../qa/harness/build_guard.py)记录进程组、各进程常驻内存和系统压力。[真实进程测试](../../qa/harness/test_build_guard.py)覆盖脱组、孤儿和采样失败。[构建记录](../../qa/harness/RESULTS-2026-12-27-core-build.md)分别列出本机编译和远端测试运行的证据。[全库失败复核](../../qa/harness/RESULTS-2026-12-27-core-test-reliability.md)区分 Core 与其他测试调用，列出配置拒写、预览就绪、取消栈及 [Shell 时钟夹具](../../qa/sandbox/test_gateway_shell_interaction.py)的复现条件。
 
 - [文件读取](TOOL_SYSTEM.md#file-operations)按会话隔离重复读取提示。[审批](SECURITY.md)和[子代理](SUBAGENTS_CAPABILITY.md)的权限与会话状态由 Rust Core 裁定。
 - [历史与手动摘要](AGENT_LOOP_CONTEXT_BUDGET.md)分别检查原始记录和模型请求。[上下文插件](CONTEXT_PLUGINS.md)的真实 Wasm guest 与编译缓存隔离另有 Rust 测试，未列入默认八项。
