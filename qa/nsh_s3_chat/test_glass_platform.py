@@ -130,6 +130,53 @@ class DesktopInput(unittest.TestCase):
         self.assertFalse(floating_action([voice], [voice, send]))
         self.assertFalse(floating_action([voice], [dict(send, extents=[1050, 742, 36, 36])]))
 
+    def test_model_probe_reports_only_catalog_failures(self):
+        from unittest.mock import Mock
+        from glass_desktop import model_catalog
+        self.assertEqual(model_catalog(Mock(return_value={'items': []})), 'empty')
+        self.assertEqual(model_catalog(Mock(return_value={'items': [{'model': 'qa-s3-alt'}]})), 'choices')
+        self.assertEqual(model_catalog(Mock(side_effect=RuntimeError('Selectable model publication is unavailable'))), 'error')
+        with self.assertRaisesRegex(RuntimeError, 'timeout'):
+            model_catalog(Mock(side_effect=RuntimeError('timeout')))
+
+    def test_missing_model_trigger_rejects_session_action(self):
+        from glass_desktop import model_trigger
+        button = dict(name='选择对话模型', role='Button', extents=[1, 2, 3, 4])
+        self.assertEqual(model_trigger([button]), button)
+        for rows in ([dict(button, name='会话操作')], [button, button], [dict(button, role='text')],
+                     [dict(button, extents=[1, 2, 0, 1])], [dict(button, extents=[-1, 2, 3, 4])]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                model_trigger(rows)
+
+    def test_popup_outcomes_stay_separate(self):
+        from glass_desktop import summarize
+        run = dict(typed=True, draft=True, resources=[dict(stage='idle', rss_mib=10)],
+                   key_ms=[15] * 20, scroll_ms=[40] * 6, popup_ms=[120] * 3)
+        with self.assertRaisesRegex(ValueError, 'outcome'):
+            summarize([dict(run, popup_outcome='error'), dict(run, popup_outcome='choices')])
+
+    def test_summary_rejects_partial_or_mislabeled_picker_trials(self):
+        from glass_desktop import require_complete_run
+        trigger = dict(role='Button', name='选择对话模型', extents=[7, 2, 3, 4])
+        run = dict(typed=True, draft=True, key_ms=[15]*20, scroll_ms=[40]*6, popup_ms=[120]*3,
+                   popup_states=['error']*3, popup_outcome='error', trigger=trigger, initial_size=[10, 10])
+        require_complete_run(run)
+        for mismatch in (dict(popup_states=[]), dict(popup_states=['error', 'loading', 'error']),
+                         dict(popup_outcome=None), dict(initial_size=[9, 10]), dict(trigger=None)):
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                require_complete_run({**run, **mismatch})
+
+    def test_popup_requires_exactly_one_observed_state(self):
+        from glass_desktop import popup_outcome
+        def tree(*names):
+            return [dict(name=name, role='button') for name in ('关闭模型选择', *names)]
+        for label, state in [('模型暂不可用。', 'error'), ('没有可用模型。', 'empty'),
+                             ('正在读取模型…', 'loading'), ('选择qa-s3 qa-s3-alt', 'choices')]:
+            self.assertEqual(popup_outcome(tree(label)), state)
+        for rows in ([], tree('使用代理模型'), tree('没有可用模型。', '模型暂不可用。')):
+            with self.assertRaises(ValueError):
+                popup_outcome(rows)
+
     def test_summary_splits_each_launch_before_pooling(self):
         from glass_desktop import summarize
         run = dict(typed=True, draft=True, resources=[dict(stage='open', rss_mib=12)],
@@ -175,13 +222,13 @@ class DesktopInput(unittest.TestCase):
 
     def test_response_excludes_small_caret_changes(self):
         from PIL import Image
-        from glass_desktop import changed
+        from glass_desktop import changed_pixels
         blank = Image.new("RGB", (100, 60), "white")
         cursor = blank.copy()
         cursor.paste("black", (6, 12, 7, 36))
-        self.assertFalse(changed(blank, cursor, 40))
+        self.assertEqual(changed_pixels(blank, cursor), 24)
         cursor.paste("black", (9, 13, 15, 28))
-        self.assertTrue(changed(blank, cursor, 40))
+        self.assertEqual(changed_pixels(blank, cursor), 114)
 
 
 class Refraction(unittest.TestCase):

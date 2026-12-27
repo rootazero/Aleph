@@ -24886,6 +24886,37 @@ test("desktop composer transfers a new conversation's working directory and can 
   ]);
 });
 
+for (const action of ["reopen", "new chat"]) test(`Chat model picker rejects a late retry after ${action}`, async () => {
+  const delayed = deferredReply<unknown>();
+  let reads = 0;
+  const item = (model: string) => ({ provider: "local", provider_label: "Local", model, model_label: model });
+  const app = await openChat(chatGateway({ "chat.models.list": () => {
+    reads++;
+    if (reads === 1) return null;
+    if (reads === 2) return delayed.wait();
+    return { items: [item("Current")] };
+  } }).handlers);
+  await app.press("label:Choose chat model");
+  await app.waitFor("Chat models are unavailable.");
+  const retry = app.press("Retry chat models");
+  try {
+    await delayed.started;
+    await app.waitFor("Loading chat models…");
+    await app.press(action === "reopen" ? "Close model picker" : "label:Start new conversation");
+    await app.waitUntil(() => !app.shows("Loading chat models…"));
+    await app.press("label:Choose chat model");
+    await app.waitFor("Local · Current");
+  } finally {
+    delayed.resolve({ items: [item("Stale")] });
+  }
+  await retry;
+  await app.press("label:Choose Local Current");
+  await app.waitFor("Local · Current");
+  expect(app.shows("Local · Stale")).toBe(false);
+  expect(reads).toBe(3);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("Chat sends the Core model choice as a qualified override", async () => {
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{
