@@ -20,7 +20,6 @@ pub use rescue::handle_rescue;
 
 use crate::sync_primitives::Arc;
 use aleph_protocol::resume::{RefusedEntry, ResumeReceipt};
-use futures::FutureExt;
 use serde::Deserialize;
 
 use super::super::protocol::{
@@ -333,11 +332,8 @@ pub(crate) async fn resume_named_session(
         return ResumeOutcome::Unavailable;
     };
 
-    // Bound the dispatch future here so Axum need not resolve Send through
-    // the entire nested channel delivery and hook stack.
     match coordinator
         .resume_checked(&session_key, params.incarnation, &params.revision, surface)
-        .boxed()
         .await
     {
         Some(report) => ResumeOutcome::Done {

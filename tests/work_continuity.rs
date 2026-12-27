@@ -8744,19 +8744,24 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
                         .unwrap(),
                 )
             };
-            let key = json!({"session_key":sid.to_key_string()});
+            let request_key = json!({"session_key":sid.to_key_string()});
             assert_eq!(
-                post("/resume/inspect", key.clone(), "wrong")
+                post("/resume/inspect", request_key.clone(), "wrong")
                     .await
                     .unwrap()
                     .status(),
                 StatusCode::UNAUTHORIZED
             );
             assert_eq!(
-                post("/resume", key.clone(), &token).await.unwrap().status(),
+                post("/resume", request_key.clone(), &token)
+                    .await
+                    .unwrap()
+                    .status(),
                 StatusCode::UNPROCESSABLE_ENTITY
             );
-            let inspected = post("/resume/inspect", key, &token).await.unwrap();
+            let inspected = post("/resume/inspect", request_key.clone(), &token)
+                .await
+                .unwrap();
             assert_eq!(inspected.status(), StatusCode::OK);
             let confirmation: serde_json::Value =
                 serde_json::from_slice(&to_bytes(inspected.into_body(), 65536).await.unwrap())
@@ -8776,7 +8781,7 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
             );
             assert_eq!(calls.queries.load(Ordering::SeqCst), 0);
             calls.release.notify_one();
-            let response = post("/resume", confirmation, &token).await.unwrap();
+            let response = post("/resume", confirmation.clone(), &token).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let receipt: aleph_protocol::ResumeReceipt =
                 serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
@@ -8805,6 +8810,69 @@ async fn recover_mail(scenario: MailRecovery, db: &std::path::Path, boot: u32) {
                     ..
                 }
             ));
+            assert_eq!(calls.dispatch.load(Ordering::SeqCst), 0);
+            // Once answered, the same authenticated route must distinguish
+            // an obsolete confirmation from a current, harmless no-op.
+            let at = now_ms();
+            let answer = SessionEvent::AssistantMessage {
+                turn_id: key.turn_id,
+                content: MessageContent {
+                    text: "Sent".into(),
+                    blocks: vec![],
+                    thinking: None,
+                    thinking_signature: None,
+                },
+                usage: None,
+                at,
+                model: None,
+                model_provider: None,
+                model_generation: None,
+            };
+            let finished = SessionEvent::RunFinished {
+                run_id: "run".into(),
+                outcome: alephcore::session::events::RunOutcome::Completed,
+                at,
+            };
+            store
+                .append_batch(
+                    &sid,
+                    snapshot.cut.unwrap().head + 1,
+                    &[(answer, at), (finished, at)],
+                    None,
+                    Durability::Barrier,
+                )
+                .await
+                .unwrap();
+            let completed = store.load_recovery_events(&sid).await.unwrap();
+            let queries = calls.queries.load(Ordering::SeqCst);
+            assert_eq!(
+                post("/resume", confirmation, &token)
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            let inspected = post("/resume/inspect", request_key, &token).await.unwrap();
+            assert_eq!(inspected.status(), StatusCode::OK);
+            let current =
+                serde_json::from_slice(&to_bytes(inspected.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            let response = post("/resume", current, &token).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let receipt: aleph_protocol::ResumeReceipt =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert_eq!(receipt.status, "already_finished");
+            assert_eq!(receipt.session_key, Some(sid.to_key_string()));
+            assert_eq!(
+                (receipt.scanned, receipt.skipped, receipt.resumed),
+                (1, 1, 0)
+            );
+            assert_eq!(
+                store.load_recovery_events(&sid).await.unwrap().cut,
+                completed.cut
+            );
+            assert_eq!(calls.queries.load(Ordering::SeqCst), queries);
             assert_eq!(calls.dispatch.load(Ordering::SeqCst), 0);
             return;
         }

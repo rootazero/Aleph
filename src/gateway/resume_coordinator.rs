@@ -3379,8 +3379,12 @@ impl ResumeCoordinator {
                         conversation,
                         render(crate::gateway::i18n::delivery_locale()),
                     );
+                    // Keep the nested channel delivery and hook stack out of
+                    // the resume handlers' Send checks.
+                    use futures::FutureExt;
                     if let Err(e) = reg
                         .send(&crate::gateway::channel::ChannelId::new(channel), msg)
+                        .boxed()
                         .await
                     {
                         tracing::warn!(session = ?session_id, error = %e, "resume: abandon notice delivery failed");

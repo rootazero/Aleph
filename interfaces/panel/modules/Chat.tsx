@@ -958,7 +958,7 @@ export function Chat(props: {
         if (!refreshChangedBinding(confirmed)) applyModeAndTier(history, optionRequest);
         return;
       }
-      if (!recovery.accept(recoveryRead, history.session?.recovery) && history.session?.recovery) return;
+      if (recovery.accept(recoveryRead, history.session?.recovery) === "stale") return;
       const messages = history.messages;
       const previous = binding();
       const change = agentChange();

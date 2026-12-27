@@ -25,14 +25,34 @@ test("recovery keeps exact positions across visibility resets and rejects incomp
   const reads = recoveryReads(() => owner);
   const before = { ...interrupted(), revision: revision("9007199254740992", "0", "1") };
   const after = { ...interrupted(), revision: revision("9007199254740993", "1") };
-  expect(reads.accept(reads.begin(), before)).toBe(true);
-  expect(reads.accept(reads.begin(), after)).toBe(true);
-  expect(reads.accept(reads.begin(), before)).toBe(false);
+  expect(reads.accept(reads.begin(), before)).toBe("accepted");
+  expect(reads.accept(reads.begin(), after)).toBe("accepted");
+  expect(reads.accept(reads.begin(), before)).toBe("stale");
   expect(reads.view()?.revision).toEqual(after.revision);
   for (const invalid of [42, { ...after.revision, queue: undefined }]) {
-    expect(reads.accept(reads.begin(), { ...after, revision: invalid } as unknown as RecoveryView)).toBe(false);
+    expect(reads.accept(reads.begin(), { ...after, revision: invalid } as unknown as RecoveryView)).toBe("history-only");
     expect(reads.view()).toBe(null);
   }
+});
+
+test("recovery member positions cannot regress when only a member advances", () => {
+  const owner = { subject: "alice", connection: {}, workspace: 1, key, selection: 1 };
+  const reads = recoveryReads(() => owner);
+  const other = { task_id: "26", visibility: "0", head: "1" };
+  function member(visibility: string, head: string, reverse = false) {
+    const members = [{ task_id: "27", visibility, head }, other];
+    return { ...interrupted(), revision: { ...revision("42"), members: reverse ? members.reverse() : members } };
+  }
+  const latest = member("2", "6");
+  expect(reads.accept(reads.begin(), latest)).toBe("accepted");
+  expect(reads.accept(reads.begin(), member("2", "5", true))).toBe("stale");
+  expect(reads.view()?.revision).toEqual(latest.revision);
+  const reset = member("3", "1", true);
+  expect(reads.accept(reads.begin(), reset)).toBe("accepted");
+  expect(reads.accept(reads.begin(), latest)).toBe("stale");
+  expect(reads.view()?.revision).toEqual(reset.revision);
+  expect(reads.accept(reads.begin(), member("3", "9007199254740993"))).toBe("accepted");
+  expect(reads.accept(reads.begin(), member("3", "9007199254740992"))).toBe("stale");
 });
 
 test("ignore_late_recovery_after_switch", async () => {

@@ -157,13 +157,19 @@ pub(super) fn readiness(
     }
 }
 
+enum ResumeAction {
+    Unavailable,
+    AlreadyFinished,
+    Continue(RecoveryCut),
+}
+
 pub(crate) struct Snapshot {
     pub(crate) view: RecoveryView,
     #[cfg(unix)]
     pub(crate) head: crate::session::continuity::view::Head,
     #[cfg(unix)]
     pub(crate) workspace: Option<crate::session::events::WorkspaceEvidence>,
-    attempt: Option<RecoveryCut>,
+    action: ResumeAction,
 }
 
 pub(crate) async fn recovery_view(meta: &SessionMetadata) -> Option<RecoveryView> {
@@ -316,7 +322,7 @@ async fn snapshot(
         children: facts.children,
         tasks: facts.tasks,
     };
-    let mut attempt = None;
+    let mut action = ResumeAction::Unavailable;
     if !visibility::session_visible(meta)
         || !matches!(
             fire_gate::session_may_act(Some(meta)),
@@ -333,7 +339,16 @@ async fn snapshot(
             }
             None
         }
-        (_, Some(r)) if matches!(r.disposition, RunDisposition::Clean) => None,
+        (_, Some(r)) if matches!(r.disposition, RunDisposition::Clean) => {
+            // A clean log without a run marker is not a completed run.
+            if matches!(surface, ResumeSurface::Admin)
+                && r.run_anchor.is_some()
+                && view.history_complete
+            {
+                action = ResumeAction::AlreadyFinished;
+            }
+            None
+        }
         (None, _) => Some(HoldReason::CapabilityUnavailable),
         (Some(c), Some(r)) => {
             // A list read must not walk project directories. The coordinator
@@ -358,7 +373,7 @@ async fn snapshot(
                     head,
                     #[cfg(unix)]
                     workspace: None,
-                    attempt: None,
+                    action: ResumeAction::Unavailable,
                 });
             }
             let kind = session_owner(&id);
@@ -413,7 +428,7 @@ async fn snapshot(
                     Decision::Hold(reason) => Some(reason),
                     Decision::Observe => Some(HoldReason::Stopped),
                     Decision::Continue | Decision::Verify => {
-                        attempt = Some(r.recovery_cut?);
+                        action = ResumeAction::Continue(r.recovery_cut?);
                         view.actions.push("continue".into());
                         None
                     }
@@ -424,7 +439,7 @@ async fn snapshot(
     view.reason = reason.map(|r| r.as_str().into());
     Some(Snapshot {
         view,
-        attempt,
+        action,
         #[cfg(unix)]
         head,
         #[cfg(unix)]
@@ -479,13 +494,21 @@ impl ResumeCoordinator {
         if current.view.incarnation != incarnation || &current.view.revision != revision {
             return None;
         }
-        let cut = current.attempt?;
         let mut report = ResumeReport {
             scanned: 1,
             ..Default::default()
         };
-        self.handle_interrupted(id, true, Some(cut), &mut report)
-            .await;
+        match current.action {
+            ResumeAction::Unavailable => return None,
+            ResumeAction::AlreadyFinished => {
+                report.skipped = 1;
+                return Some(report);
+            }
+            ResumeAction::Continue(cut) => {
+                self.handle_interrupted(id, true, Some(cut), &mut report)
+                    .await;
+            }
+        }
         if report.effects_confirmed > 0 || report.resumed > 0 || report.abandoned > 0 {
             let event = crate::gateway::event_bus::TopicEvent::new(
                 "sessions.changed",

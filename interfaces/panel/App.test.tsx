@@ -18253,6 +18253,24 @@ async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<O
   return app;
 }
 
+for (const [format, revision] of [
+  ["legacy", 42],
+  ["incomplete", { visibility: "1", session: "42", task: "0", child: "0", process: "0", members: [] }],
+] as const) test(`chat history stays readable with ${format} recovery revision`, async () => {
+  const recovery = { incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision,
+    history_complete: true, authority_complete: true, protocol_ready: true,
+    actions: ["inspect", "continue", "rescue"], reason: null, run: null, children: [], tasks: [], lag: [] };
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: null, session: { session_key: "s-1", recovery },
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  for (const label of ["Inspect recovery", "Continue interrupted run", "Read rescue evidence"]) {
+    expect(app.shows(`label:${label}`)).toBe(false);
+  }
+  for (const method of ["agent.resume", "agent.rescue", "agent.rescue.create"]) expect(rpcParams(app, method)).toHaveLength(0);
+});
+
 test("history tool detail budget counts assistant runs only", async () => {
   const assistantRuns = Array.from({ length: 12 }, (_, i) => `completed-${i}`);
   const { handlers } = chatGateway({

@@ -27,7 +27,13 @@ function sameRevision(a: RecoveryRevision, b: RecoveryRevision) {
 function older(a: RecoveryRevision, b: RecoveryRevision) {
   const less = (x: string, y: string) => x.length === y.length ? x < y : x.length < y.length;
   if (a.visibility !== b.visibility) return less(a.visibility, b.visibility);
-  return less(a.session, b.session) || sources.some(k => position(a[k]) && position(b[k]) && less(a[k], b[k]));
+  if (less(a.session, b.session) || sources.some(k => position(a[k]) && position(b[k]) && less(a[k], b[k]))) return true;
+  const previous = new Map(b.members.map(m => [m.task_id, m] as const));
+  return a.members.some(member => {
+    const prior = previous.get(member.task_id);
+    if (!prior) return false;
+    return member.visibility === prior.visibility ? less(member.head, prior.head) : less(member.visibility, prior.visibility);
+  });
 }
 export type RecoveryView = {
   incarnation: string; revision: RecoveryRevision; history_complete: boolean; authority_complete: boolean; protocol_ready: boolean;
@@ -61,18 +67,18 @@ export function recoveryReads(owner: () => Owner | null) {
     const entry = accepted();
     return entry && same(entry.scope, owner()) ? entry.view : null;
   }
-  function accept(ticket: Owner | null, value?: RecoveryView | null) {
-    if (!ticket || !current(ticket)) return false;
+  function accept(ticket: Owner | null, value?: RecoveryView | null): "stale" | "history-only" | "accepted" {
+    if (!ticket || !current(ticket)) return "stale";
     if (!value?.incarnation || !validRevision(value.revision) ||
         !Array.isArray(value.actions) || !Array.isArray(value.children) || !Array.isArray(value.tasks) || !Array.isArray(value.lag)) {
       accepted.set(null);
-      return false;
+      return "history-only";
     }
     const prior = view();
-    if (retired.has(value.incarnation) || (prior?.incarnation === value.incarnation && older(value.revision, prior.revision))) return false;
+    if (retired.has(value.incarnation) || (prior?.incarnation === value.incarnation && older(value.revision, prior.revision))) return "stale";
     if (prior && prior.incarnation !== value.incarnation) retired.add(prior.incarnation);
     accepted.set({ scope: ticket, view: value });
-    return true;
+    return "accepted";
   }
   return { begin, current, accept, clear, view };
 }
