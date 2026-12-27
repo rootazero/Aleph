@@ -25659,6 +25659,7 @@ for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers
   } });
   const app = await openPanel({ host: { handlers } });
   await openModuleTab(app, "Chat");
+  await app.waitFor("label:Attach files");
   app.onPick(() => [{ name: "alpha.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
   await app.waitFor("alpha.txt");
