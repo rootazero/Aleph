@@ -112,100 +112,19 @@ RPC and event tests independently share a nonempty inventory only after both tre
 | `agent.status` | Get run status | `run_id` |
 | `agent.cancel` | Cancel running agent | `run_id` |
 | `agent.abort` | Force abort | `run_id` |
-| `agent.resume` | Re-trigger this session's interrupted run (see [On-demand resume](#on-demand-resume)) | `session_key` |
+| `agent.resume` | [显式继续](#on-demand-resume) | `session_key`、`incarnation`、`revision` |
+| `agent.rescue` | 只读搜救，返回 `digest` 和 `evidence`（Unix） | 同上，可选 `workspace`、`analyze` |
+| `agent.rescue.create` | 确认后创建独立会话（Unix） | 同一会话、版本与 `workspace` 选择，另传 `confirm_digest`，不可启用 `analyze` |
 
 #### On-demand resume
 
-`ResumeCoordinator` scans for interrupted runs once, at boot. That covers the
-case it was built for and nothing else: a run interrupted while the daemon kept
-running, or a candidate skipped after a transient store error, had no second
-trigger and no way for anyone to ask for one. `agent.resume` and
-`POST /v1/admin/resume` (which `aleph-server resume <session-key>` calls) are
-that ask.
+从 `sessions.list` 的 `recovery` 或 `chat.history` 的 `session.recovery` 读取当前会话的恢复依据。只展示 `actions` 允许的操作。用户确认继续时，随 `session_key` 原样回传 `incarnation` 和完整的 `revision` 对象。仅传键或传旧数字版本会被拒绝。切换主体、远端或工作区，或收到 `recovery_state_changed` 时，重新读取并确认。详见[工作连续性](WORK_CONTINUITY.md)。
 
-Both land in `handlers::resume::resume_named_session` →
-`ResumeCoordinator::resume_session` → `resume_from_markers`, which the boot
-scan also calls. Every judgement — recency filter, crash-loop cap,
-crash-boundary repair, concurrency permit — is made once. **Change a resume
-criterion in `resume_from_markers` or you have built a second, weaker resume
-wearing the same word.**
+`aleph-server resume <session-key>` 只连接运行中的服务。它用管理员凭据向 `POST /v1/admin/resume/inspect` 提交 `session_key`，再向 `POST /v1/admin/resume` 提交返回的三项参数。两个路由都要求管理员认证。
 
-Four things worth knowing before touching it:
-
-- **`resume_session` deliberately ignores `[resume] enabled`.** That switch
-  governs whether the daemon resumes things nobody asked it to. An operator
-  naming a session has already made the decision it exists to defer, and
-  silently ignoring an explicit request is the kind of no-op that reads as a
-  broken feature. Consequently `set_global_resume_coordinator` must be called
-  **outside** the `enabled` branch at boot — a handle installed under a
-  narrower condition than its consumers fails closed on exactly the
-  deployments that need the manual verb most, and its only symptom is a
-  rejection.
-- **Visibility is `KeyChecked`, and it is worth different amounts per
-  transport.** Over JSON-RPC the caller identity is scoped around
-  `process_request`, so `visibility::session_visible` compares against a real
-  actor and an invisible session gets the byte-identical `not_found` a missing
-  one gets. Over `/v1/admin` there is no such scope, `visible_owner_filter()`
-  is `None`, and the gate admits everything — which is the trust model working
-  (that route is bearer-authenticated with the operator's shared token, and an
-  operator sees every session). The check lives in the shared body so this
-  reasoning is stated once rather than re-derived per transport.
-- **Lane is `Execute`, set explicitly.** `agent.resume` starts agent
-  execution; it just takes its input from the session log instead of the
-  request. The `.resume` suffix matches no heuristic token, so without the
-  `lane.rs::override_for` entry it defaults to `Mutate` and a burst of resumes
-  competes on the generic mutation lane instead of the run-concurrency budget.
-- **The CLI is IPC-only, with no local fallback.** Resuming means re-entering
-  the harness with the session's provider, tools and workspace. A `LockOrIpc`
-  local half would either do nothing or stand a second runtime beside the
-  singleton, so `aleph-server resume` uses `run_no_lock` + `forward_to_server`
-  and says so when no server is running.
-
-- **One resume per session at a time.** `repair_boundary`
-  (`src/session/boundary_repair.rs` since round-2; the coordinator keeps only
-  the `in_flight` slot) is a read-then-append, so two concurrent resumes of one
-  session both compute the same repair set and both append it — leaving one
-  `call_id` answered by **two synthetic `ToolError`s**. What that costs is worth
-  stating exactly, because this page said the wrong thing about it until
-  2026-09-02: since `harness::agent::prompt` learned to downgrade an
-  orphaned/duplicate `tool_result` to a plain user note (7929bbda6) it is **no
-  longer a provider rejection**. The model reads the same "outcome unknown"
-  sentence twice, the second time as prose that no longer references the call it
-  answers — duplicated text it must reconcile, not an API error that bricks
-  every later turn. The boot scan never
-  exposed this on its own: through round-2 it walked sessions in a sequential
-  loop, and since round-3 (T15) `launch_resume` spawns one `JoinSet` task per
-  candidate under `[resume] max_concurrent` permits
-  (`resume_coordinator.rs:1070-1121`, permits from `:997`, default 2 at
-  `config/types/resume.rs:46-48`) — but every task claims a **different**
-  session, so the fan-out cannot collide with itself. Before T15 the knob
-  bounded only `retrigger` and the scan was serial, so the permit pool was never
-  contended; now one permit spans a candidate's boundary repair AND re-trigger
-  and is shared with the on-demand face (`resume_session` takes the same
-  permit). The on-demand face is what can collide with the boot scan, which is
-  spawned while the gateway is already serving requests.
-  `ResumeCoordinator.in_flight` claims the session before anything reads the
-  log; a collision returns `busy` rather than proceeding (line numbers measured
-  at `dded43c7f`). `already_resuming` is checked **first** when deriving the status
-  word, because a busy report has every other counter at zero and would
-  otherwise render as `no_runs` — telling the operator a session has no history
-  at the moment it is being resumed.
-  What the fan-out still costs is latency, not correctness: each candidate
-  task holds its permit across the whole re-triggered run, `launch.settle()`
-  joins every task, and boot's late `reinject_survivors` pass (busy-queue
-  survivors whose session the scan visits) and the §8.2(b) lost-input notices
-  (`adjudicate_orphaned_tasks`, run from `settle`) only start after that join
-  — so a survivor for a session the scan merely skipped, or a user whose
-  message was lost pre-seed, waits for the **slowest resumed run** to finish
-  (`src/bin/aleph-server/commands/start/mod.rs` argues why the order must hold; FOLLOW-UP F27 is the
-  per-session release).
-
-Status vocabulary (same on both surfaces): `resumed` · `already_resuming` ·
-`already_finished`
-(scanned, newest marker was a `RunFinished`) · `no_runs` (the session has no
-run markers at all — an answer, not a failure) · `abandoned` (too old, or the
-crash-loop cap tripped) · `not_resumed` (interrupted, but the boundary repair
-or the re-trigger failed; the server log has the reason).
+- [共享处理器](../../src/gateway/handlers/resume.rs) `resume_named_session` 先检查会话可见性，再检查 Agent 准入。RPC 按当前主体核验，不可见与不存在返回相同错误。`agent.resume` 走 `KeyChecked` 和 `Execute`。管理员路由使用操作者权限。
+- [协调器](../../src/gateway/resume_coordinator/view.rs) `resume_checked` 与启动扫描共用并发许可和会话占用，在占用期间重读状态并复核版本。占用冲突返回 `already_resuming`。关闭 `[resume].enabled` 后仍可显式请求继续，Core 仍须核验执行条件。
+- 两个入口共用 [ResumeReceipt](../../shared/protocol/src/resume.rs)。请同时检查 `status` 和 `refused`。`resumed` 表示已接续，`effect_confirmed` 仅表示核实了外部效果，`delegated` 交回原调度器，`log_inconsistent` 需先核查日志。遇到未知效果不要自动重发。进程重启与整机断电的保证范围见[发布证据](WORK_CONTINUITY.md#发布证据)。
 
 **Crash-boundary wording is part of this contract.** A dangling
 `ToolCallRequested` is answered by `boundary_repair_text(tool, provenance,
