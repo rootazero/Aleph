@@ -115,9 +115,26 @@ python3 -B qa/harness/e2e.py --rows "$V/self_summary/rows.jsonl" \
 
 ## 长历史和输入法回归
 
-[本轮结果与未测范围](RESULTS-2026-12-26-long-history.md)记录了组合输入回归和预算对照。按[长历史实验设计](../../docs/superpowers/specs/2026-12-26-harness-long-history-design.md)分开报告实际请求预检与合成估算。预算纯函数测试只能判定字符数、比例和取整是否一致。跨事务复用历史前，需逐项核对重置范围、退役行、损坏记录、来源验证和当前授权。保留未完成的编译日志，只有完整测试日志才能交给对应平台的回归检查器。
+[12 月 26 日结果与未测范围](RESULTS-2026-12-26-long-history.md)记录了组合输入回归和预算对照。按[长历史实验设计](../../docs/superpowers/specs/2026-12-26-harness-long-history-design.md)分开报告实际请求预检与合成估算。预算纯函数测试只能判定字符数、比例和取整是否一致。只在同一请求、同一授权视图和同一事务内评估复用，并逐项核对重置范围、退役行、损坏记录、来源验证和当前授权。保留未完成的编译日志，只有完整测试日志才能交给对应平台的回归检查器。
+
+[Core 构建与预算消融](RESULTS-2026-12-27-core-ablation.md)记录了新的 Linux 资源采样和真实消息差分测试。比较 `pressure.rs` 的隔离副本时，先核对基线和补丁目标的 Git 对象，再核对实际编译文件的 SHA-256。分别报告执行次数、不同文本数和按消息类型划分的结果。只有保留真实预检和适配器编码的同条件测量才能判断请求时延。
 
 在双通道验收前运行 `nsh test interfaces/panel --filter composition`。输入法开始组词后检查按钮禁用，结束后不再修改草稿，点击发送并核对仅有一次 `chat.send`。浏览器的普通填充与真实组合事件分开记录。
+
+## macOS 构建资源检查
+
+在单独的工作树中准备好锁定的 Rust 工具链、依赖、独立的 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 和临时目录。使用真实的子模块签出。先运行守护测试，再将每条重命令单独交给守护。日志目录必须在本地盘，每次使用新目录，同一批次共用父目录以便互斥。下面的命令假设 `ALEPH_TEST_SANDBOX_PROVIDER` 已指向同一工作树构建并核验过的程序。
+
+```bash
+python3 -B -m unittest discover -s qa/harness -p test_build_guard.py -v
+V=.superpowers/verification/core-build
+RUST_MIN_STACK=33554432 PROPTEST_CASES=1024 \
+  python3 -B qa/harness/build_guard.py "$V/full-01" cargo test --locked -p alephcore --lib
+```
+
+[守护脚本](build_guard.py)检查压力、可用比例、交换和任务组常驻内存，禁用编译缓存包装器、增量和调试信息，限制 Cargo 为一个任务。启动要求压力正常、可用至少 60%、交换至多 5300 MiB。运行时压力异常、可用低于 35%、交换超过 5350 MiB 或较启动增加超过 128 MiB、组内存超过 10 GiB 都会停止。发现组外编译、子进程脱组或采样失败也会停止。它适用于保持同一进程组的命令，无法覆盖两次采样之间脱组、失去父链且关闭日志的进程。
+
+先查看 `result.json` 的 `stop` 和 `exit`，再读 `samples.jsonl`、`output.log`。守护返回 75 时先排查原因，`exit` 为空表示未启动。只有包含完整 libtest 汇总的日志才能用于 `scripts/check_core_regressions.py core`。实验参数和限制见[构建资源记录](RESULTS-2026-12-27-core-build.md)。
 
 ## macOS 双通道
 

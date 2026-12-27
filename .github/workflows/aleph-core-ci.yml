@@ -12,6 +12,7 @@ on:
   push:
     paths:
       - 'rust-toolchain.toml'
+      - 'qa/nsh_s3_chat/glass_android.py'
       - 'qa/nsh_s3_chat/glass_desktop.py'
       - 'qa/nsh_s3_chat/glass_load.py'
       - 'qa/nsh_s3_chat/*glass_platform.py'
@@ -117,6 +118,7 @@ on:
   pull_request:
     paths:
       - 'rust-toolchain.toml'
+      - 'qa/nsh_s3_chat/glass_android.py'
       - 'qa/nsh_s3_chat/glass_desktop.py'
       - 'qa/nsh_s3_chat/glass_load.py'
       - 'qa/nsh_s3_chat/*glass_platform.py'

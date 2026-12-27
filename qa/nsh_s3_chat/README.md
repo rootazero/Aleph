@@ -8,6 +8,12 @@ no provider, so Core runs the simulated engine and streams real `stream.*` frame
 在 macOS 上对一个隔离 Gateway 驱动 TSX Chat 模块：桌面壳走 Desktop IPC，Chrome 走 Web v1。Gateway 无
 provider，Core 使用模拟引擎推送真实 `stream.*` 帧。使用 `--rich` 时改用临时回环脚本模型；写入和编辑仍由真实 Core 工具执行。
 
+## 玻璃实窗与设备验收
+
+- `glass_macos.py` 和 `glass_scenes.py` 默认按 macOS 系统侧栏检查。系统侧栏与玻璃分列，聊天常规、弹窗、关闭共 10、11、10 个原生玻璃视图。旧版玻璃侧栏宿主加 `--v2`，通透场景保留旧计数。标准模式为零。
+- `glass_desktop.py --summary` 后依次传入同版本各轮的 response.json。首次操作始终进入总分位。`repeat` 只含每轮扣除前两键、第一次滚动或第一次弹窗后的对应样本。
+- 仅在已隔离的 API 36 ARM64 模拟器上运行 `python3 -B qa/nsh_s3_chat/glass_android.py --avd "$AVD" --serial "$ANDROID_SERIAL"`。预先设置 ANDROID_HOME、ANDROID_AVD_HOME、PATH、ANDROID_SERIAL 和独立 ADB_SERVER_SOCKET，按[组件说明](../../packages/nsh-liquid-glass/README.md)分两次采集。每个目录单独执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --folder "$folder"`。保留非零退出码及原图。
+
 ## Run / 运行
 
 ```sh

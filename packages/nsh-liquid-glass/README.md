@@ -23,6 +23,8 @@ Android 使用无桌面窗口的移动入口。在有 Android SDK、相应构建
 nsh build example/Mobile.tsx -o mobile
 nsh run --target android example/Mobile.tsx
 nsh package --target android example/Mobile.tsx
+# For an ARM64-only emulator with just the corresponding Rust target
+nsh package --target android --abi arm64-v8a example/Mobile.tsx
 ```
 
 移动入口已构建出脚本。无界面测试覆盖 320 至 820 点宽的模拟视口、1.0 至 1.6 倍字号、安全区、旋转和键盘高度变化。横屏键盘占用空间较大时，先收起透镜和工具，保留编辑器与草稿。APK、真机材质、触摸、旋转、软键盘、返回手势与前后台恢复仍需设备验证。请分别检查硬件加速的 API 33 及以上设备和 API 32 及以下设备。
@@ -55,7 +57,7 @@ export function ReadButton(props: { open: () => void }) {
 | --- | --- |
 | macOS | NSH 采用系统材质。26 起支持常规玻璃，27 起支持互动，旧系统由 NSH 回退为背景模糊。 |
 | Windows、Linux | 使用 NSH 的 `sample_backdrop` 和包内 WGSL。自建 Rust 宿主如关闭默认功能，须为对应 `nsh-platform-windows` 或 `nsh-platform-linux` 开启 `shader`。设备不可用时回退实色。独立窗口和另一个合成层里的弹窗可能无法读取底下的内容，应用应提供可读底色。 |
-| Android | API 33 及以上尝试 NSH 的 RuntimeShader，同时保留深浅两种半透明底色，覆盖尚无背景或未加速的首帧。未知或更早的版本使用实色。只验证了示例文字与底色的静态对比度，设备上的折射和动态可读性仍须实测。 |
+| Android | API 33 及以上尝试 NSH 的 RuntimeShader，同时保留深浅两种半透明底色，覆盖尚无背景或未加速的首帧。未知或更早的版本使用实色。API 36 ARM64 模拟器上磨砂和通透分别传入 regular 和 clear，按钮保留 interactive。两档实测下缘内折分别为 0 点、2 点，均低于 3 点要求。真机与旧系统仍待验证。 |
 | 其他 | 使用实色。 |
 
 本示例使用合成数据。复制本目录即可独立构建。仓库中的 `scripts/check_nsh_glass.py` 在干净副本中检查依赖、交互和两个入口。
@@ -68,6 +70,6 @@ export function ReadButton(props: { open: () => void }) {
 python3 -B qa/nsh_s3_chat/glass_platform.py --platform macos --folder /path/to/copy
 ```
 
-Android 竖屏用 `example/MobileCapture.fixture.tsx`，改名为 `example/Capture.test.tsx` 后执行 `nsh test --target android example/Capture.test.tsx > capture.log 2>&1`。这条路径使用真实移动入口，检查按压和选中，不发出鼠标悬停事件。API 33 及以上的采集可用 `--platform android` 分析。旧设备请确认显示 Solid、按钮可操作且保留草稿，分析器会拒绝把实色回退当作折射证据。
+Android 竖屏为两档材质各建一份干净副本。仅在副本中将 `example/MobileCapture.fixture.tsx` 改名为 `example/Capture.test.tsx`。磨砂执行 `nsh test --target android example/Capture.test.tsx --filter Frosted -j 1 > capture.log 2>&1`，通透在另一副本把过滤参数改为 `--filter Clear`。各自保留日志和原始 PNG。这条路径使用真实移动入口，检查按压和选中，不发出鼠标悬停事件。API 33 及以上的采集可用 `--platform android` 分析。旧设备请确认显示 Solid、按钮可操作且保留草稿，分析器会拒绝把实色回退当作折射证据。
 
 同一滚动轨迹依次采集镜片和裸背景各 16 张。检查上下边缘相对裸背景向内偏移、中心接近原位、镜片外像素匹配，以及控件反馈和菜单操作。请保留原图。折射结果只适用于该宿主、该设备和该表面。

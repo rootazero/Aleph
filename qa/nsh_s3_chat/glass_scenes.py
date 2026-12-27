@@ -161,6 +161,13 @@ def exercise(out, report, desktop, gateway, pid, before, window):
     action('activate')
     action('scroll', 510, 420, 0)
     first = snap('rest')
+    if version == 'v3' and not solid:
+        lines = (out / 'heap-rest.txt').read_text().splitlines()
+        report['visual_effect_views'] = glass.native_views(lines, 'NshMaterialBackdrop')
+        if not report['visual_effect_views']:
+            raise ValueError('No AppKit visual effect view')
+        with Image.open(out / 'rest.png') as image:
+            report['ground'] = glass.sidebar_pixels(np.asarray(image.convert('RGB')), report['theme'])
     if report.get('appearance'):
         action('press', '外观与设置')
         time.sleep(.9)
@@ -201,7 +208,7 @@ def exercise(out, report, desktop, gateway, pid, before, window):
         button = next(r for r in moved if r['role'] == 'AXButton' and any(
             label.startswith('跳到底部') for label in r['labels']))
         x, y, w, h = report['button'] = button['bounds']
-        if version == 'v2' and ([w, h] != [36, 36] or '跳到底部' not in button['labels']):
+        if version != 'v1' and ([w, h] != [36, 36] or '跳到底部' not in button['labels']):
             raise ValueError(f'Unexpected jump control: {button}')
         action('click', x+w/2, y+h/2)
         snap('returned')
@@ -286,7 +293,7 @@ def exercise(out, report, desktop, gateway, pid, before, window):
         px, py, pw, ph = pin['bounds']
         inside = delta('rest', 'moved', (px+7, py+4, px+pw-7, py+ph-4))
         report['pinned_pixels'] = inside
-        if version == 'v2' and not solid and not glass.pinned_verified(
+        if version != 'v1' and not solid and not glass.pinned_verified(
                 pin, row(moved, 'chat-pinned-prompt'), delta('rest', 'moved', (400, 50, 975, 400)), inside):
             raise ValueError('Pinned foreground or sampling changed unexpectedly')
         action('scroll', 630, 420, -5000)
@@ -360,7 +367,9 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     parser.add_argument('--theme', choices=['light', 'dark'], default='light')
     parser.add_argument('--material', choices=['solid', 'clear', 'frosted'], default='frosted')
-    parser.add_argument('--v1', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--v1', action='store_true')
+    mode.add_argument('--v2', action='store_true', help='Glass sidebar before the system sidebar')
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--appearance', action='store_true', help='Switch the material on the appearance page')
     scenario.add_argument('--stress', action='store_true', help='Add 1000 sessions, large text and a narrow layout')
@@ -370,7 +379,8 @@ def main():
     root = args.out.resolve()
     out = root / 'scenes'
     out.mkdir(parents=True)
-    report = dict(version='v1' if args.v1 else 'v2', theme=args.theme, material=args.material)
+    version = 'v1' if args.v1 else 'v2' if args.v2 or args.material == 'clear' else 'v3'
+    report = dict(version=version, theme=args.theme, material=args.material)
     scene = glass.SCENE
     if args.appearance:
         if args.material != 'frosted' or args.v1:

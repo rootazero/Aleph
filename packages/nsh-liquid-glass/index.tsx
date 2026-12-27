@@ -1,6 +1,6 @@
 import { colorScheme, platform, reduceMotion, Shader, shadersAvailable, signal, split, View, type JSX, type ViewProps, type ViewStyle } from "nsh";
 import { Button, type ButtonProps } from "nsh/base";
-import { androidGlassFill, glassBackend, glassStyle } from "./material";
+import { androidGlassFill, glassBackend, nativeGlassStyle, type GlassVariant } from "./material";
 import { GLASS_SHADER } from "./shader";
 
 export { glassBackend, glassStyle, type GlassBackend } from "./material";
@@ -17,7 +17,7 @@ interface MaterialProps {
   /** The app may further reduce, but never override, system motion preferences. */
   reducedMotion?: boolean;
   glassTone?: "light" | "dark";
-  glassVariant?: "frosted" | "clear";
+  glassVariant?: GlassVariant;
 }
 
 export type SurfaceProps = ViewProps & MaterialProps;
@@ -37,7 +37,7 @@ function material(props: MaterialProps) {
   const requested = () => props.enabled ?? platform.os === "macos";
   const route = () => glassBackend(platform.os, requested(), glassShadersAvailable(), platform.version);
   function style(interactive: boolean): ViewStyle {
-    const result = glassStyle(route() === "native", interactive, reduced());
+    const result = nativeGlassStyle(platform.os, route() === "native", interactive, reduced(), props.glassVariant);
     if (route() === "native" && platform.os === "android") result.backgroundColor = androidGlassFill(dark());
     if (route() === "solid" && (requested() || props.fallbackColor !== null)) result.backgroundColor = base();
     return result;

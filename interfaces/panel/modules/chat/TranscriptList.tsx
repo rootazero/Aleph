@@ -180,6 +180,7 @@ export function TranscriptList(props: {
   titleInsets: { left: number; right: number };
   columnInset: number;
   dockHeight: number;
+  bottomFade: number;
   keys: () => string[];
   callKeys: () => string[];
   group: (key: string) => string[] | undefined;
@@ -602,6 +603,7 @@ export function TranscriptList(props: {
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
       <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
+        style={props.bottomFade > 0 ? { maskImage: `linear-gradient(0deg, transparent, black ${props.bottomFade}px)` } : undefined}
         contentStyle={{ paddingHorizontal: props.columnInset, paddingTop: props.topInset,
           paddingBottom: props.dockHeight ? props.dockHeight + 40 : 0 }}
         empty={<PanelEmpty text={t("chat.panel.empty")} />}
