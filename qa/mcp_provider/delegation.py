@@ -36,13 +36,16 @@ def save(path, data):
     path.write_text(json.dumps(data, sort_keys=True) + '\n')
 
 
-def prepare(root, provider, port, model_port, instance):
+def prepare(root, provider, port, model_port, instance, *, panel=None, language=None):
     drive.configure(root, port, provider, model_port=model_port, outbound_fixture=False,
                     expose=['checks__pr_checks'])
     store = root / 'home/.aleph'
     (store / 'data').mkdir()
-    (root / 'home/panel').mkdir()
-    (root / 'home/panel/index.html').touch()
+    if panel is not None:
+        shutil.copytree(panel, root / 'home/panel')
+    else:
+        (root / 'home/panel').mkdir()
+        (root / 'home/panel/index.html').touch()
     config = store / 'config.toml'
     config.write_text(config.read_text().replace('[gateway]', '[gateway]\npanel_web_dir = "/qa/panel"') + '''
 [[agents.list]]
@@ -56,6 +59,8 @@ defer_mcp_tools = false
 [policies.tool_permissions.overrides]
 checks__pr_checks = "allow"
 ''')
+    if language:
+        config.write_text(config.read_text().replace('[general]', '[general]\nlanguage = ' + json.dumps(language)))
     for name, mode in [('checks', 'service'), ('receiver', 'sink')]:
         script = store / name
         argv = ['/usr/bin/python3', '-B', str(drive.HERE / 'delegation_fixture.py'), mode, str(STORE), instance]
@@ -93,7 +98,7 @@ def secondary(store):
 
 
 @asynccontextmanager
-async def web(owner, port, context, user='u-owner'):
+async def web(owner, port, context, user='u-owner', *, notifications=None):
     origin = f'https://{drive.HOST}:{port}'
     ticket = await owner.result('gateway.ticket.create', {'user_id': user})
 
@@ -122,6 +127,8 @@ async def web(owner, port, context, user='u-owner'):
                     check(int.from_bytes(data[:4], 'big') == len(data) - 4, 'Web frame length')
                     row = json.loads(data[4:])
                     if 'method' in row:
+                        if notifications is not None:
+                            notifications.append(row['params']['topic'] if row['method'] == 'event' else row['method'])
                         continue
                     if expected_error is not None:
                         check(row.get('id') == identifier and 'result' not in row
@@ -150,7 +157,7 @@ class Runtime:
         append(self.store, 'events', event=event, instance=self.instance, **data)
 
     @asynccontextmanager
-    async def setup(self, case, root):
+    async def setup(self, case, root, *, panel=None, language=None):
         self.case, self.root = case, root
         self.instance = str(uuid4())
         async with AsyncExitStack() as stack:
@@ -163,7 +170,8 @@ class Runtime:
                 tasks.create_task(capture(reader, writer, self.ledger))
 
             server = await stack.enter_async_context(await asyncio.start_server(handle, drive.HOST, 0))
-            self.store = prepare(root, self.provider, self.port, server.sockets[0].getsockname()[1], self.instance)
+            self.store = prepare(root, self.provider, self.port, server.sockets[0].getsockname()[1], self.instance,
+                                 panel=panel, language=language)
             if case.name in ('ipc', 'web'):
                 (self.store / 'clock').write_text(str(START - 300_000))
             if case.name == 'coexist':
