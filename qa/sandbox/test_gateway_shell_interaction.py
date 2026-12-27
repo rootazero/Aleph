@@ -137,7 +137,8 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(GatewayProbeError, "^close_tool_error$"):
             tool_value(refusal("Protected Shell action refused (PRIVATE)"), "close")
 
-    async def test_ignores_tool_free_request_then_recognizes_enveloped_chat_turn(self):
+    @patch.object(probe, "time", wraps=probe.time)
+    async def test_ignores_tool_free_request_then_recognizes_enveloped_chat_turn(self, clock):
         model = GitDialogueModel()
         message, receipt = model.arm(START)
         request = {"model": "qa", "messages": [{"role": "user", "content": f"[Chat context]\n{message}"}]}
@@ -146,6 +147,7 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(model.sent)
 
         request["tools"] = [{"name": "bash", "description": "QA Bash", "input_schema": {"properties": {}}}]
+        clock.monotonic_ns.return_value = 100
         wire = model.sse(request, "agent").decode()
         self.assertTrue(model.sent)
         self.assertIn(model.tool_id, wire)
@@ -153,9 +155,10 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
 
         result = {"type": "tool_result", "tool_use_id": model.tool_id, "content": json.dumps({"process_id": 17})}
         request["messages"].append({"role": "user", "content": [result]})
+        clock.monotonic_ns.return_value = 137
         model.sse(request, "agent")
         self.assertEqual(tool_value(await receipt, "test"), {"process_id": 17})
-        self.assertGreater(model.roundtrip_ns, 0)
+        self.assertEqual(model.roundtrip_ns, 37)
         model.arm(START)
         self.assertIsNone(model.roundtrip_ns)
 

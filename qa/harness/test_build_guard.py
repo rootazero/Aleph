@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -124,14 +125,24 @@ class Supervision(unittest.TestCase):
             raise RuntimeError('incomplete process table')
 
         self.metrics.side_effect = [(1, 80, 0, 123), OSError('lost sample')]
-        with patch.object(guard, 'terminate', side_effect=cleanup):
+        with patch.object(guard, 'log_writers', return_value=set()), \
+                patch.object(guard, 'terminate', side_effect=cleanup):
             self.assertEqual(self.launch('exit(0)'), 75)
+        self.assertIn('lost sample', self.result()['stop'])
         self.assertIn('cleanup failed: incomplete process table', self.result()['stop'])
 
     def test_failed_sampling_terminates_group(self):
         self.metrics.side_effect = [(1, 80, 0, 123), OSError('lost sample')]
-        self.assertNotEqual(self.launch('import time; time.sleep(12)'), 0)
+        with patch.object(guard, 'log_writers', return_value=set()):
+            self.assertEqual(self.launch('import time; time.sleep(12)'), 75)
         self.assertIn('lost sample', self.result()['stop'])
+        self.assertLess(self.result()['exit'], 0)
+
+    def test_writer_timeout_terminates_group(self):
+        timeout = subprocess.TimeoutExpired(cmd='lsof', timeout=2)
+        with patch.object(guard, 'log_writers', side_effect=timeout):
+            self.assertEqual(self.launch('import time; time.sleep(12)'), 75)
+        self.assertIn('TimeoutExpired', self.result()['stop'])
         self.assertLess(self.result()['exit'], 0)
 
     def test_orphan_still_holding_log_is_stopped(self):
