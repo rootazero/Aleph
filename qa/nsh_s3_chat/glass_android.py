@@ -11,7 +11,8 @@ def preflight(env, avd, serial):
     sdk = Path(env.get('ANDROID_HOME', ''))
     if not sdk.is_absolute() or not sdk.is_dir():
         raise ValueError('Missing ANDROID_HOME')
-    for name in ('platform-tools/adb', 'emulator/emulator'):
+    suffix = '.exe' if os.name == 'nt' else ''
+    for name in ('platform-tools/adb' + suffix, 'emulator/emulator' + suffix):
         found = shutil.which(Path(name).name, path=env.get('PATH', ''))
         if not found or Path(found).resolve() != (sdk / name).resolve():
             raise ValueError(f'PATH must select {sdk / name}')
@@ -31,7 +32,7 @@ def preflight(env, avd, serial):
     if (not ini.is_file() or not folder.is_dir() or folder.is_symlink()
             or f'path={folder}' not in ini.read_text().splitlines()):
         raise ValueError('AVD path mismatch')
-    result = subprocess.run([sdk / 'platform-tools/adb', '-s', serial, 'emu', 'avd', 'name'],
+    result = subprocess.run([sdk / ('platform-tools/adb' + suffix), '-s', serial, 'emu', 'avd', 'name'],
                             env=env, capture_output=True, text=True, timeout=10, check=True)
     if result.stdout.splitlines() != [avd, 'OK']:
         raise ValueError('Running AVD mismatch')

@@ -58,7 +58,59 @@ def audit(folder):
     return dict(rim=rim, model=round(label, 2), placeholder=round(placeholder, 2))
 
 
+def model_trigger(rows: list, size=None) -> dict:
+    return picker_button(rows, '选择对话模型', size)
+
+
+def picker_button(rows, label, size):
+    matches = [r for r in rows if isinstance(r, dict) and r.get('name') == label
+               and r.get('role', '').lower() == 'button']
+    if len(matches) != 1:
+        raise ValueError(f'Expected one {label} button, got {len(matches)}')
+    box = matches[0].get('extents')
+    if (not isinstance(box, (list, tuple)) or len(box) != 4 or any(type(i) is not int for i in box)
+            or min(box[:2]) < 0 or min(box[2:]) <= 0):
+        raise ValueError(f'Invalid {label} bounds: {box!r}')
+    if size is not None and (box[0] + box[2] > size[0] or box[1] + box[3] > size[1]):
+        raise ValueError(f'{label} outside window')
+    return matches[0]
+
+
+def model_catalog(call):
+    try:
+        items = call('chat.models.list', {})['items']
+    except RuntimeError as error:
+        if 'Selectable model publication is unavailable' not in str(error):
+            raise
+        return 'error'
+    if not isinstance(items, list):
+        raise ValueError('Invalid chat.models.list response')
+    return 'choices' if items else 'empty'
+
+
+def popup_outcome(rows):
+    names = {r['name'] for r in rows}
+    states = {'模型暂不可用。': 'error', '没有可用模型。': 'empty', '正在读取模型…': 'loading'}
+    seen = [state for label, state in states.items() if label in names]
+    if any(r['role'].lower() == 'button' and r['name'].startswith('选择qa-s3 ') for r in rows):
+        seen.append('choices')
+    if '关闭模型选择' not in names or len(seen) != 1:
+        raise ValueError(f'Missing or ambiguous model popup outcome: {seen}')
+    return seen[0]
+
+
 def require_complete_run(run):
+    # Phase 4 has no picker metadata. Once present it must cover all three trials.
+    if {'popup_states', 'trigger', 'initial_size', 'popup_outcome'}.intersection(run):
+        state = run.get('popup_outcome')
+        if state == 'loading':
+            raise ValueError('Loading is a diagnostic outcome, not a completed picker sample')
+        if state not in ('error', 'choices', 'empty') or run.get('popup_states') != [state] * 3:
+            raise ValueError('Incomplete or inconsistent model popup outcomes')
+        size = run.get('initial_size')
+        if not isinstance(size, list) or len(size) != 2 or any(type(n) is not int or n <= 0 for n in size):
+            raise ValueError('Invalid model trigger window')
+        model_trigger([run.get('trigger')], size)
     for key in ('typed', 'draft'):
         if run.get(key) is not True:
             raise ValueError(f'{key}: input was not confirmed across the resize')
@@ -72,6 +124,9 @@ def require_complete_run(run):
 def summarize(runs, *, diagnostic=False):
     """Only an explicit diagnostic summary may pool incomplete samples."""
     import numpy as np
+    outcomes = {run.get('popup_outcome') for run in runs}
+    if len(outcomes) != 1:
+        raise ValueError('Do not pool different popup outcomes or unclassified archives')
     if not diagnostic:
         for run in runs:
             require_complete_run(run)
@@ -80,7 +135,7 @@ def summarize(runs, *, diagnostic=False):
         low, high = [round(float(x), 2) for x in np.percentile(values, [50, 95])] if values else (None, None)
         return dict(p50=low, p95=high, count=len(values), missing=len(samples) - len(values))
 
-    result = {}
+    result = {'popup_outcome': runs[0]['popup_outcome']} if 'popup_outcome' in runs[0] else {}
     for key, first in (('key_ms', 2), ('scroll_ms', 1), ('popup_ms', 1)):
         result[key] = distribution([x for run in runs for x in run[key]])
         if diagnostic:
@@ -120,9 +175,9 @@ def floating_action(rest, typed):
     return voice is not None and voice == slot(typed, "发送")
 
 
-def changed(before, frame, count):
+def changed_pixels(before, frame):
     histogram = ImageChops.difference(before, frame).convert('L').histogram()
-    return sum(histogram[36:]) >= count
+    return sum(histogram[36:])
 
 
 def record_interactions(out, grab, read, move, click, wheel, type_one):
@@ -209,20 +264,24 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
         start = time.monotonic()
         event()
         injected = time.monotonic()
-        grabs = []
+        grabs, captures = [], []
         elapsed = None
         while time.monotonic() - start < 1.5:
             capture_start = time.monotonic()
             image = grab()
-            grabs.append((time.monotonic() - capture_start) * 1000)
-            if changed(before, image.crop(rect), count):
+            end = time.monotonic()
+            grabs.append((end - capture_start) * 1000)
+            delta = changed_pixels(before, image.crop(rect))
+            captures.append(dict(start_ms=(capture_start-start)*1000, end_ms=(end-start)*1000, pixels=delta))
+            if delta >= count:
                 elapsed = (time.monotonic() - start) * 1000
                 frames.append((key, image))
                 break
             time.sleep(0.008)
         report[key].append(elapsed)
         report.setdefault('probes', []).append(dict(event=key, injection_ms=(injected-start)*1000,
-                                                     grab_ms=grabs, response_ms=elapsed))
+                                                     grab_ms=grabs, response_ms=elapsed, captures=captures,
+                                                     threshold=count, trial=len(report[key])))
         time.sleep(.16)
 
     try:
@@ -250,19 +309,22 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
         typed = snap('typed')
         report['typed'] = any('1' * 20 in row.get('value', '') for row in typed)
         report['floating_action'] = floating_action(rows, typed)
-        for label in ('选择对话模型', '会话操作'):
-            trigger = next((r for r in typed if r['name'] == label), None)
-            if trigger:
-                break
-        if trigger:
-            tx, ty, tw, th = trigger['extents']
-            for trial in range(3):
-                response('popup_ms', 250, (x, y // 3, width, ty), lambda: click(tx + tw // 2, ty + th // 2))
-                if not trial:
-                    snap('open')
-                click(x + w // 2, y // 3)
-                time.sleep(.55)
-            snap('closed')
+        trigger = model_trigger(typed, (width, height))
+        tx, ty, tw, th = trigger['extents']
+        report.update(trigger=trigger, initial_size=[width, height], popup_states=[])
+        for trial in range(3):
+            response('popup_ms', 250, (x, y // 3, width, ty), lambda: click(tx + tw // 2, ty + th // 2))
+            opened = snap('open' if not trial else f'open-{trial}')
+            report['popup_states'].append(popup_outcome(opened))
+            close = picker_button(opened, '关闭模型选择', (width, height))
+            cx, cy, cw, ch = close['extents']
+            click(cx + cw // 2, cy + ch // 2)
+            closed = snap('closed' if trial == 2 else f'closed-{trial}')
+            if any(r['name'] == '关闭模型选择' for r in closed):
+                raise ValueError('Model popup did not close')
+            if model_trigger(closed, (width, height))['extents'] != trigger['extents']:
+                raise ValueError('Model trigger moved between trials')
+        report['popup_outcome'] = report['popup_states'][0]
         narrow()
         time.sleep(.7)
         rows = snap('narrow')
@@ -276,10 +338,10 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
     require_complete_run(report)
 
 
-def linux(server, shell, out, scene, theme, translucency, renderer, record):
+def linux(server, shell, out, scene, theme, translucency, renderer, record, *, model_fixture=False):
     import desktop_light_linux as host
     with host.native_session(server, shell, out, scene, theme, translucency=translucency,
-                             gsk_renderer=renderer) as (qa, process, gateway, _):
+                             gsk_renderer=renderer, model_fixture=model_fixture) as (qa, process, gateway, _):
         host._sample(qa, process, gateway, shell, out, scene)
         pid = process.pid
         wid = str(host._window(qa, pid, shell)['id'])
@@ -310,6 +372,15 @@ def linux(server, shell, out, scene, theme, translucency, renderer, record):
                  lambda d: qa.xdotool('click', '--delay', '1', '4' if d > 0 else '5'),
                  lambda: qa.xdotool('key', '--delay', '1', '1'),
                  lambda: qa.xdotool('windowsize', wid, '880', '620'), record)
+        if not record:
+            # Observe Core after the timing series to avoid warming up the picker.
+            with qa.s2.desktop_rpc(gateway.endpoint, name='glass-model-qa') as call:
+                state = model_catalog(call)
+            observed = json.loads((out / 'response.json').read_text())['popup_outcome']
+            save(out / 'catalog.json', {'state': state, 'fixture': model_fixture, 'observed': observed})
+            # Loading is a diagnostic outcome, never a completed picker sample.
+            if state != observed or (model_fixture and state != 'choices'):
+                raise ValueError(f'Model picker showed {observed}, Core returned {state}, fixture={model_fixture}')
 
 
 def windows(server, shell, out, scene, theme, translucency, renderer, record):
@@ -384,13 +455,18 @@ def main():
     parser.add_argument('--theme', choices=['light', 'dark'], default='light')
     parser.add_argument('--material', choices=['solid', 'frosted', 'clear'])
     parser.add_argument('--gsk-renderer', choices=['ngl', 'vulkan', 'cairo'])
+    parser.add_argument('--model-fixture', action='store_true', help='Seed a loopback provider on Linux')
     args = parser.parse_args()
+    if args.model_fixture and sys.platform != 'linux':
+        parser.error('--model-fixture requires Linux')
     if args.gsk_renderer and sys.platform != 'linux':
         parser.error('--gsk-renderer requires Linux')
     scene = json.loads(Path(__file__).with_name('desktop_light_scene.json').read_text(encoding='utf-8'))
     args.out.mkdir(parents=True)
     target = {'win32': windows, 'linux': linux}[sys.platform]
-    target(args.server.resolve(), args.shell.resolve(), args.out.resolve(), scene, args.theme, args.material, args.gsk_renderer, args.record)
+    options = {'model_fixture': True} if args.model_fixture else {}
+    target(args.server.resolve(), args.shell.resolve(), args.out.resolve(), scene, args.theme, args.material,
+           args.gsk_renderer, args.record, **options)
     if args.expect_floating and not json.loads((args.out / 'response.json').read_text())['floating_action']:
         raise ValueError('The floating composer was not active. Check the host shader feature and device.')
 

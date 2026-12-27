@@ -257,7 +257,7 @@ def capture_native(server, shell, out, scene, theme, *, fixture_socket=None, che
 
 @contextmanager
 def native_session(server, shell, out, scene, theme, *, fixture_socket=None, check_cancelled=None, live_fixture=None,
-                   translucency=None, gsk_renderer=None):
+                   translucency=None, gsk_renderer=None, model_fixture=False):
     """Use LIGHT_XVFB=1 in a private Xvfb and D-Bus session. A forwarded socket is layout-only."""
     if sys.platform != 'linux' or os.getenv('LIGHT_XVFB') != '1' or not all(
             os.getenv(k) for k in ('DISPLAY', 'DBUS_SESSION_BUS_ADDRESS')):
@@ -266,6 +266,8 @@ def native_session(server, shell, out, scene, theme, *, fixture_socket=None, che
         raise ValueError('Native capture requires an empty output directory')
     if (server is None) != (fixture_socket is not None) or (fixture_socket and not fixture_socket.is_socket()):
         raise ValueError('Provide a local Gateway or a private fixture socket')
+    if model_fixture and (live_fixture is not None or server is None):
+        raise ValueError('Model choices require the seeded local Gateway')
     if live_fixture is not None and server is None:
         raise ValueError('A live fixture requires a local Gateway')
     for binary, name in ((shell, 'aleph-nsh-shell'), (server, 'aleph-server')):
@@ -312,6 +314,12 @@ def native_session(server, shell, out, scene, theme, *, fixture_socket=None, che
             if server and live_fixture is None:
                 from desktop_light_fixture import seed_scene
                 seed_scene(aleph, scene)
+                if model_fixture:
+                    from fixture_provider import install
+                    provider = install(aleph, root / 'ready', root / 'release', root / 'web-release',
+                                       out / 'provider.log', alternate_model='qa-s3-alt')
+                    cleanup.callback(provider.server_close)
+                    cleanup.callback(provider.shutdown)
                 cleanup.callback(stop_gateway)
                 gateway.start('gw.sock', graceful_shutdown=True)
             if check_cancelled:

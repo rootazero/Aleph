@@ -8,9 +8,30 @@ import numpy as np
 from PIL import Image
 
 
+def profile_bounds(rect: dict, width: float, shape: tuple) -> tuple[slice, slice]:
+    """Reject clipped captures before NumPy can silently shorten the sample."""
+    height, pixels = shape[:2]
+    left, top, span, depth = (rect.get(key) for key in ('x', 'y', 'width', 'height'))
+    values = (width, left, top, span, depth)
+    if (rect.get('hidden') or rect.get('clipped')
+            or any(type(n) not in (int, float) for n in values) or not np.isfinite(values).all()
+            or width <= 0 or min(left, top) < 0 or span <= 0):
+        raise ValueError('Invalid or clipped lens')
+    scale = pixels / width
+    x = round((left + 0.66 * span) * scale)
+    y = round(top * scale)
+    end = x + round(22 * scale)
+    bottom = y + round(96 * scale)
+    if (round(depth * scale) != round(96 * scale) or bottom > height
+            or not x < end <= round((left + span) * scale) <= pixels):
+        raise ValueError('Lens or sampling band outside capture')
+    return slice(y, bottom), slice(x, end)
+
+
 def compare(raw, lens, scale):
     """Measure inward displacement on both sides, in logical points."""
-    if raw.shape != lens.shape or len(raw) < 3 or not np.isfinite([raw, lens]).all():
+    if (not np.isfinite(scale) or scale <= 0 or raw.ndim != 3 or raw.shape[1] != round(96 * scale)
+            or raw.shape != lens.shape or len(raw) < 3 or not np.isfinite([raw, lens]).all()):
         raise ValueError("Need at least three matched, finite profile pairs")
 
     def corr(a, b):
@@ -75,21 +96,20 @@ def measure(folder, platform):
             return np.asarray(im.convert("RGB"), dtype=float)
 
     first = image("lens0")
+    rows, cols = profile_bounds(rect, width, first.shape)
     scale = first.shape[1] / width
-    y = round(rect["y"] * scale)
-    x = round((rect["x"] + 0.66 * rect["width"]) * scale)
 
     def profile(name):
         pixels = image(name)
         if pixels.shape != first.shape:
             raise ValueError("Capture dimensions changed")
-        return pixels[y:y + round(96 * scale), x:x + round(22 * scale)].mean(axis=1)
+        return pixels[rows, cols].mean(axis=1)
 
     result = compare(*(np.stack([profile(f"{kind}{i}") for i in range(16)])
                        for kind in ("bare", "lens")), scale)
     edge = max(1, round(rect["x"] * scale / 3))
     def outside(name):
-        return image(name)[y:y + round(96 * scale), edge]
+        return image(name)[rows, edge]
     mismatch = max(float(np.abs(outside(f"lens{i}") - outside(f"bare{i}")).mean())
                    for i in range(16))
     if mismatch > 2:
