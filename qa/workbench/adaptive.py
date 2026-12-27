@@ -131,13 +131,20 @@ def count_scope(root, scope):
     def matches(line, marker):
         return (line if marker.startswith(' ') else line.lstrip()).startswith(marker)
 
+    migrated = scope.get('migrated', [])
+    modern = False
+    if migrated:
+        catalog = root / scope['catalog'][0]
+        modern = 'export type CatalogRead =' in catalog.read_text(encoding='utf-8')
     for group, lines in selected.items():
         entries = scope[group].copy()
-        if group == 'legacy':
-            entries.extend([name] for name in scope.get('replacements', []) if (root / name).exists())
+        if migrated and group == 'legacy':
+            entries.extend(migrated if modern else [scope['catalog']])
+        if modern and group == 'new':
+            entries.extend(scope['additions'])
         for name, *bounds in entries:
             path = root / name
-            if group == 'new' and not path.exists():
+            if group == 'new' and not bounds and not path.exists():
                 continue
             if 'generated' in path.parts or '.test.' in name or 'tests' in path.parts:
                 continue
@@ -156,6 +163,14 @@ def count_scope(root, scope):
                     break
                 if i >= begin and line.strip() and not line.lstrip().startswith('//'):
                     lines.add((name, i))
+    if modern:
+        for name, symbols in scope['symbols'].items():
+            src = (root / name).read_text(encoding='utf-8').splitlines()
+            for symbol in symbols:
+                hits = {(name, i) for i, line in enumerate(src) if symbol in line and not line.lstrip().startswith('//')}
+                if not hits:
+                    raise ValueError(f'范围符号缺失 {name} {symbol}')
+                selected['legacy'].update(hits)
     selected['new'] -= selected['legacy']
     for name, _ in selected['legacy'] | selected['new']:
         files[name] = files.get(name, 0) + 1
@@ -255,16 +270,23 @@ def compare(before: Path, after: Path, out: Path) -> int:
         if a['run'] == b['run'] or a['conditions'] != b['conditions']:
             raise ValueError('运行重复或负载条件不一致')
 
-        def opening_paths(run):
-            return sorted((r['scenario'], r['seq'], r['first_workspace'], r['actions'])
-                          for r in run['rows'] + run['preparation'] if r['scenario'] in ('cold', 'warm', 'prepare'))
+        def inputs(run, scenario):
+            if scenario not in ('cold', 'warm', 'drag'):
+                return None
+            rows = sorted((r for r in run['rows'] if r['scenario'] == scenario), key=lambda r: r['seq'])
+            if scenario in ('cold', 'warm'):
+                return [(r['first_workspace'], r['actions'], r['expected']) for r in rows]
+            # Navigation is complete before the first measured press.
+            return (run['preparation'][0]['expected'], [(r['source'], r['target']) for r in rows]) if rows else None
 
-        if opening_paths(a) != opening_paths(b):
-            raise ValueError('首次工作区或展开操作序列不符')
         client = a['conditions']['host'] == 'web'
-        results = {}
+        results, excluded = {}, {}
         for scenario in LOAD:
             if not client and scenario in ('update', 'burst'):
+                excluded[scenario] = DRIVER_LIMIT
+                continue
+            if inputs(a, scenario) != inputs(b, scenario):
+                excluded[scenario] = '工作区目标、操作路径或拖拽输入不同'
                 continue
             results[scenario] = {}
             for field in ('p50_ms', 'p95_ms'):
@@ -277,12 +299,12 @@ def compare(before: Path, after: Path, out: Path) -> int:
         resolution = [drag_resolution(r['rows']) for r in (a, b)]
         report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
                       'latency': results, 'lines': delta, 'drag_passed': drag_passed,
-                      'passed': client and all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution),
-                      'excluded_scenarios': [] if client else ['update', 'burst'],
+                      'passed': not excluded and all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution),
+                      'excluded_scenarios': list(excluded), 'exclusion_reasons': excluded,
                       'notification_source': notification_source(a['conditions']['host']),
                       'notification_load_verified': client,
                       'limitations': [] if client else [DRIVER_LIMIT],
-                      'comparable': True, 'drag_resolution': resolution, 'core_options': a['conditions']['core_options'],
+                      'comparable': bool(results), 'drag_resolution': resolution, 'core_options': a['conditions']['core_options'],
                       'burst': [burst_counts(r) for r in (a, b)],
                       'workbench_get': [r.get('workbench_get') for r in (a, b)]}
     except (ValueError, KeyError, OSError, TypeError, IndexError, AttributeError) as exc:
@@ -322,6 +344,8 @@ def validate_identity(run):
         if conditions['drag_capture'] != 'desktop-title-strip' or conditions['connection'] != 'desktop-ipc-only':
             raise ValueError('原生捕获条件不符')
         counts = run['workbench_get']
+        if counts['sheet_actions'] != run['sheet_actions']:
+            raise ValueError('独立计数轮打开表格的路径不符')
         if counts['notification_source'] != 'driver-only' or counts['client_notifications'] is not None:
             raise ValueError('无法验证原生客户端通知')
         notification_batch(counts['notifications'], SHEET, 101, 100)
@@ -388,6 +412,11 @@ def validate_clients(run):
             or any(r['scenario'] != 'prepare' for r in preparation)):
         raise ValueError('冷开进程重复或缺少分组准备')
     drag, sheet = preparation
+    actions = ['sheets', SHEET['id']]
+    if sheet['first_workspace'] in ('files', 'recent') and sheet.get('picker_available'):
+        actions.insert(0, 'picker')
+    if run['sheet_actions'] != actions:
+        raise ValueError('表格打开操作序列不符')
     timeline = []
     for phase in ('cold', 'opened', 'warm', 'hidden_start', 'hidden_end', 'finished', drag, 'drag_opened',
                   'drag', 'drag_finished', sheet, 'sheet_opened', 'edit', 'update_start', 'update', 'update_end',
@@ -421,7 +450,7 @@ def validate_operation(row, folder, host):
     scenario, start = row['scenario'], row['start_ms']
     if scenario == 'drag':
         x, _, width, _ = row['final_bounds']
-        if (x + width // 2 != row['position'] or not row['frames']
+        if (row['workspace'] != 'files' or x + width // 2 != row['position'] or not row['frames']
                 or any(t1 >= t2 for (t1, _), (t2, _) in pairwise(row['frames']))):
             raise ValueError('拖拽终点证据不符')
         if host == 'web':
@@ -447,9 +476,25 @@ def validate_operation(row, folder, host):
             identity = {k: row[k] for k in ('start_ms', 'pid', 'run', 'revision')}
             if not 0 <= row['launch_ms'] < start or receipt != identity | {'bounds': row['input_bounds']}:
                 raise ValueError('冷开输入不符')
-        if (row['first_workspace'], row['actions']) not in [('files', ['open']), ('canvas', ['open', 'files'])]:
+        first = row['first_workspace']
+        preparing_drag = scenario == 'prepare' and row['seq'] == LOAD['cold'] + 1
+        actions = ['open']
+        if first == 'canvas' or (preparing_drag and first == 'picker'):
+            actions.append('files')
+        if preparing_drag and first == 'recent':
+            actions.extend(['picker', 'files'])
+        picker = row['picker_available']
+        if (type(picker) is not bool or (first in ('recent', 'picker') and not picker)
+                or (first == 'canvas' and picker) or row['actions'] != actions):
             raise ValueError('展开路径不符')
-        expected = '会话文件' if host == 'windows' else 'Conversationfiles'
+        target = 'files' if len(actions) > 1 else first
+        if target not in OPEN_TEXT or row['expected'] not in OPEN_TEXT[target]:
+            raise ValueError('工作区目标不符')
+        expected = row['expected']
+        if preparing_drag:
+            empty = EMPTY_FILES[OPEN_TEXT['files'].index(expected)].replace(' ', '').rstrip('。.')
+            if not matches_text(empty.casefold(), row['content_observed'].casefold()):
+                raise ValueError('拖拽前文件内容不符')
     elif scenario == 'switch':
         expected = '独立会话内容'
     else:
@@ -488,6 +533,8 @@ def validated(folder):
     if (conditions['load'] != LOAD or conditions['build'] != 'release' or
             not all(conditions.get(k) for k in ('window', 'stage', 'platform', 'device', 'host', 'scope', 'observer', 'connection'))):
         raise ValueError('构建或负载不符')
+    if conditions['observer'] != digest(Path(__file__)) or conditions['scope'] != digest(HERE / 'host_scope.json'):
+        raise ValueError('观测脚本或计量范围已变化，需同版重采')
     validate_identity(run)
     validate_clients(run)
     if conditions['host'] == 'windows' and windows_runtime(run['build']) != conditions.get('runtime'):
@@ -519,11 +566,17 @@ def validated(folder):
             keys = ['bounds']
             if row['scenario'] != 'drag':
                 keys.append('revision_bounds' if row['scenario'] in ('update', 'burst') else 'input_bounds')
+            if row['scenario'] == 'prepare' and row['seq'] == LOAD['cold'] + 1:
+                keys.append('content_bounds')
             for key in keys:
                 x, y, w, h = row[key]
                 if not (0 <= x < x + w <= im.width and 0 <= y < y + h <= im.height):
                     raise ValueError('截图与元素位置不符')
             x, y, w, h = row['bounds']
+            if 'content_bounds' in keys:
+                cx, cy, cw, ch = row['content_bounds']
+                if im.crop((cx, cy, cx+cw, cy+ch)).convert('RGB').getcolors(1) is not None:
+                    raise ValueError('拖拽前文件内容为空白')
             if im.crop((x, y, x+w, y+h)).convert('RGB').getcolors(1) is not None:
                 raise ValueError('目标区域为空白')
     run['summary'] = summaries(run)
@@ -565,7 +618,7 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
         run['scope'] = count_scope(source, scope)
         if run['revision'] == resolve(OLD):
             counts = [run['scope']['files'][entry[0]] for entry in scope['legacy'][:4]]
-            if counts != [417, 168, 44, 530]:
+            if counts != [417, 168, 44, 530] or run['scope']['legacy'] != 1451:
                 raise ValueError(f'旧版行数不符 {counts}')
         run['version'] = (source / 'VERSION').read_text().strip()
         run['workbench_get'] = {'passed': False, 'reads': None, 'peak': None,
@@ -643,8 +696,49 @@ def last_input():
     return info[1]
 
 
+CLOSE_FILES = ('关闭会话文件', 'Close conversation files')
+CLOSE_CANVAS = ('关闭画布库', 'Close Canvas library')
+CLOSE_WORKSPACE = ('关闭工作区', 'Close workspace')
+SEARCH = ('搜索工作区', 'Search workspace')
+FILES = ('文件', 'Files')
+SHEETS = ('表格', 'Sheets')
+EMPTY_FILES = ('当前会话暂无文件。', 'No files in this conversation.')
+OPEN_TEXT = {'files': ('会话文件', 'Conversationfiles'), 'picker': ('搜索工作区', 'Searchworkspace'),
+             'recent': (SHEET['id'],)}
+
+
+def workspace_state(rows):
+    names = {r['name'] for r in rows if r.get('role') == 'Button'}
+    for lang, close in enumerate(CLOSE_WORKSPACE):
+        if close not in names:
+            continue
+        title = [r['name'] for r in rows if r['id'] == 'workspace-title' and r['role'] == 'Button']
+        edits = {r['name'] for r in rows if r['role'] == 'Edit'}
+        if SEARCH[lang] in edits:
+            if title == [('打开', 'Open')[lang]] and {FILES[lang], SHEETS[lang]} <= names:
+                return 'picker', OPEN_TEXT['picker'][lang]
+        elif title == [('会话文件', 'Conversation files')[lang]]:
+            return 'files', OPEN_TEXT['files'][lang]
+        elif title == [SHEET['id']] and 'A 1' in edits:
+            return 'recent', SHEET['id']
+        raise RuntimeError('工作区选择器、标题或对象不完整')
+    for lang, close in enumerate(CLOSE_FILES):
+        if close in names:
+            return 'files', OPEN_TEXT['files'][lang]
+    if names.intersection(CLOSE_CANVAS):
+        return 'canvas', None
+    raise RuntimeError('缺少可见的工作区关闭控件')
+
+
+def recognize_crop(crop, scale):
+    import asyncio
+    if scale != 1:
+        crop = crop.resize((scale*crop.width, scale*crop.height))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, recognize(crop)).result()
+
+
 class Panel:
-    title_text = '会话文件'
 
     def __init__(self, gateway, child, folder, run):
         import ctypes
@@ -805,7 +899,6 @@ class Panel:
             print(json.dumps(row, ensure_ascii=False), file=log)
 
     def visible(self, scenario, seq, start, rect, expected, **fields):
-        import asyncio
         x, y, w, h = rect
         deadline = now() + 12000
         while True:
@@ -815,22 +908,33 @@ class Panel:
             if scenario == "switch" and not isinstance(self, WebPanel):
                 from PIL import ImageOps
                 crop = ImageOps.expand(crop, 10, "white")
-            if isinstance(self, WebPanel) or expected.isdigit():
-                scale = 4 if expected.isdigit() else 2
-                crop = crop.resize((scale * w, scale * h))
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                text = pool.submit(asyncio.run, recognize(crop)).result()
-            if matches_text(expected, text):
+            scale = 4 if expected.isdigit() else 2 if isinstance(self, WebPanel) else 1
+            text = recognize_crop(crop, scale)
+            correct = matches_text(expected, text)
+            if 'content_bounds' in fields:
+                empty = EMPTY_FILES[OPEN_TEXT['files'].index(expected)].replace(' ', '').rstrip('。.')
+                cx, cy, cw, ch = fields['content_bounds']
+                fields['content_observed'] = recognize_crop(image.crop((cx, cy, cx+cw, cy+ch)), scale)
+                correct = correct and matches_text(empty.casefold(), fields['content_observed'].casefold())
+            if correct:
+                if scenario in ('cold', 'warm', 'prepare'):
+                    try:
+                        if workspace_state(self.tree())[1] != expected:
+                            raise RuntimeError('工作区在上屏时已变化')
+                    except RuntimeError:
+                        image.save(self.folder / f'{scenario}-{seq}-failed.png')
+                        raise
                 self.record(scenario, seq, start, stamp, rect, image, expected=expected, observed=text, **fields)
                 return
             if now() > deadline:
                 image.save(self.folder / f'{scenario}-failed.png')
-                save(self.folder / f"{scenario}-failed.json", {"bounds": rect, "text": text})
+                save(self.folder / f'{scenario}-failed.json', {'bounds': rect, 'text': text, **fields})
                 raise RuntimeError(f'{scenario} 未显示 {expected}，识别为 {text}')
             if scenario in ("cold", "warm", "prepare"):
-                x, y, w, h = self.locate("panel-workspace-pane", "会话文件", "Conversation files")
-                h = min(h, 145)
-                self.title = rect = [x, y, w, h]
+                rect = self.open_bounds(expected)
+                x, y, w, h = rect
+                if 'content_bounds' in fields:
+                    fields['content_bounds'] = self.text_bounds(*EMPTY_FILES)
             if scenario == 'switch':
                 rect = self.locate(expected)
                 x, y, w, h = rect
@@ -868,28 +972,108 @@ class Panel:
         if scenario == 'cold':
             save(self.folder / f'cold-{seq}-input.json', {'start_ms': start, 'bounds': opener,
                  'pid': self.pid, 'run': self.run['run'], 'revision': self.run['revision']})
-        self.locate('关闭会话文件', 'Close conversation files', '关闭画布库', 'Close Canvas library')
-        canvas = any(row['name'] in ('关闭画布库', 'Close Canvas library') for row in self.tree())
+        self.locate(*CLOSE_FILES, *CLOSE_CANVAS, *CLOSE_WORKSPACE)
+        rows = self.tree()
+        first, expected = workspace_state(rows)
         actions = ['open']
-        if canvas:
+        fields = {'picker_available': any(r['name'] in CLOSE_WORKSPACE for r in rows)}
+        preparing_drag = scenario == 'prepare' and seq == LOAD['cold'] + 1
+        if first == 'canvas' or (preparing_drag and first != 'files'):
+            if first == 'recent':
+                self.show_picker()
+                actions.append('picker')
             actions.append('files')
-            if isinstance(self, WebPanel):
-                self.page.get_by_label(re.compile('^(Files|文件)$')).first.click()
+            if first == 'canvas':
+                if isinstance(self, WebPanel):
+                    self.page.get_by_label(re.compile('^(Files|文件)$')).first.click()
+                else:
+                    self.click(self.locate(*FILES))
+                self.locate(*CLOSE_FILES)
+                _, expected = workspace_state(self.tree())
             else:
-                self.click(self.locate('文件', 'Files'))
-            self.locate('关闭会话文件', 'Close conversation files')
-        if not hasattr(self, 'title'):
-            x, y, w, h = self.locate('panel-workspace-pane', '会话文件', 'Conversation files')
-            self.title = [x, y, w, min(h, 145)]
-        self.visible(scenario, seq, start, self.title, self.title_text, input_bounds=opener,
-                     first_workspace='canvas' if canvas else 'files', actions=actions)
+                self.choose(FILES)
+                self.locate('会话文件', 'Conversation files')
+                _, expected = workspace_state(self.tree())
+        if preparing_drag:
+            fields['content_bounds'] = self.text_bounds(*EMPTY_FILES)
+        self.visible(scenario, seq, start, self.open_bounds(expected), expected, input_bounds=opener,
+                     first_workspace=first, actions=actions, **fields)
+
+    def text_bounds(self, *names):
+        x, y, w, h = self.locate(*names)
+        # Web often exposes just the line box. Include its padding for OCR.
+        if isinstance(self, WebPanel) and h < 24 and min(x, y) >= 6:
+            return [x-6, y-6, w+12, h+12]
+        return [x, y, w, h]
+
+    def open_bounds(self, expected):
+        if expected in OPEN_TEXT['picker']:
+            return self.text_bounds(*SEARCH)
+        if expected == SHEET['id']:
+            return self.text_bounds('workspace-title')
+        x, y, w, h = self.locate('panel-workspace-pane', '会话文件', 'Conversation files')
+        self.title = [x, y, w, min(h, 145)]
+        return self.title
+
+    def show_picker(self):
+        rows = self.tree()
+        titles = [r['name'] for r in rows if r['id'] == 'workspace-title' and r['role'] == 'Button']
+        if len(titles) != 1:
+            raise RuntimeError('工作区标题按钮缺失或重复')
+        title = titles[0]
+        self.activate(self.locate('workspace-title'), (title,))
+        self.locate(*SEARCH)
+
+    def choose(self, names):
+        rect = self.locate(*names)
+        rows = self.tree()
+        if (not any(r['name'] in SEARCH and r['role'] == 'Edit' for r in rows)
+                or not any(r['name'] in names and r['role'] == 'Button' for r in rows)
+                or not any(r['name'] in CLOSE_WORKSPACE and r['role'] == 'Button' for r in rows)):
+            raise RuntimeError('选择器不再可用')
+        self.activate(rect, names)
+        deadline = now() + 3000
+        while True:
+            rows = self.tree()
+            if not any(r['name'] in CLOSE_WORKSPACE for r in rows):
+                raise RuntimeError('选择后缺少工作区控件')
+            if not any(r['name'] in SEARCH for r in rows):
+                return
+            if now() >= deadline:
+                raise RuntimeError('选择后工作区未切换')
+            time.sleep(.03)
+
+    def open_sheet(self, key):
+        rows = self.tree()
+        state, _ = workspace_state(rows)
+        actions = []
+        if any(r['name'] in CLOSE_WORKSPACE for r in rows):
+            if state != 'picker':
+                self.show_picker()
+                actions.append('picker')
+            self.choose(SHEETS)
+        else:
+            self.click(self.locate(*SHEETS))
+        item = self.locate(key['id'])
+        if any(r['name'] in CLOSE_WORKSPACE for r in rows):
+            self.activate(item, (key['id'],))
+        else:
+            self.click(item)
+        cell = self.locate('A 1')
+        self.run['sheet_actions'] = actions + ['sheets', key['id']]
+        return cell
 
     def collapse(self):
-        names = ('关闭会话文件', 'Close conversation files')
+        names = CLOSE_FILES + CLOSE_WORKSPACE
         self.activate(self.locate(*names), names)
         self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
         deadline = now() + 3000
-        while any(r['id'] == 'panel-workspace-pane' for r in self.tree()):
+        while True:
+            rows = self.tree()
+            if not rows:
+                raise RuntimeError('收起后缺少无障碍树')
+            if not any(r['id'] == 'panel-workspace-pane' for r in rows):
+                return
             if now() > deadline:
                 self.screen().save(self.folder / 'collapse-failed.png')
                 raise RuntimeError('收起后仍有工作区')
@@ -968,9 +1152,16 @@ class Panel:
             raise RuntimeError('按下前分隔条位置改变')
         event = capture_drag(screen, lambda: self.mouse(0x201, source, middle, True), release, source, target)
         stamp = next((t for t, pos in event['frames'] if t > event['start'] and pos == target), None)
-        boxes = [r['bounds'] for r in self.tree() if r['name'] in ('调整工作区宽度', 'Resize workspace')]
+        rows = self.tree()
+        boxes = [r['bounds'] for r in rows if r['name'] in ('调整工作区宽度', 'Resize workspace')]
         rect = boxes[0] if len(boxes) == 1 else None
         position = rect[0] + rect[2] // 2 if rect and rect[1] + rect[3] // 2 == middle else None
+        if 'failure' not in timings:
+            try:
+                if workspace_state(rows)[0] != 'files':
+                    timings['failure'] = 'workspace_changed'
+            except RuntimeError:
+                timings['failure'] = 'workspace_missing'
         event.update(final_bounds=rect, **timings)
         if 'failure' in timings or not stamp or not hit or position != target:
             event.setdefault('failure', 'geometry_mismatch' if position != target else 'missing_frame')
@@ -983,7 +1174,7 @@ class Panel:
             return position
         self.record('drag', seq, event.pop('start') / 1e6, stamp / 1e6,
                     [target - source - offset, 0, 220, h], hit[0], position=target,
-                    capture_bounds=[x, top, width, h], **event)
+                    workspace='files', capture_bounds=[x, top, width, h], **event)
         return position
 
     def has_capture(self):
@@ -1068,9 +1259,7 @@ class Panel:
 
     def sheet(self, rpc, key, instance):
         from workbench_dual import sheet_edit
-        self.click(self.locate('表格', 'Sheets'))
-        self.click(self.locate(key['id']))
-        cell = self.locate('A 1')
+        cell = self.open_sheet(key)
         input_bounds = cell
         cell_click = self.click(cell)
         typing, start = self.enter_value()
@@ -1288,7 +1477,6 @@ def web_reads(start, end):
 
 
 class WebPanel(Panel):
-    title_text = 'Conversationfiles'
 
     def __init__(self, gateway, browser, page, folder, run):
         self.gateway, self.browser, self.page, self.folder, self.run = gateway, browser, page, folder, run
@@ -1319,12 +1507,17 @@ class WebPanel(Panel):
         return Image.open(BytesIO(b64decode(result['data']))).convert('RGB')
 
     def tree(self):
+        self.check()
         return self.page.evaluate("""() => Array.from(document.querySelectorAll('[aria-label],[data-testid]'))
-            .filter(n => n.getBoundingClientRect().width > 0)
-            .map(n => ({name:n.getAttribute('aria-label'), id:n.getAttribute('data-testid')}))""")
+            .filter(n => n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0 &&
+                         getComputedStyle(n).visibility === 'visible' && !n.matches(':disabled,[aria-disabled=true]'))
+            .map(n => ({name:n.getAttribute('aria-label'), id:n.getAttribute('data-testid'),
+                        role:n.matches('button,[role=button]') ? 'Button' :
+                             n.matches('input,textarea,[role=textbox]') ? 'Edit' : 'Group'}))""")
 
     def locate(self, *names, timeout=12):
-        if names[0].startswith('打开聊天') and not self.page.get_by_role('button', name=names[1], exact=True).count():
+        if names[0].startswith('打开聊天') and not any(
+                self.page.get_by_role('button', name=name, exact=True).count() for name in names):
             self.open_sessions()
         deadline = now() + 1000 * timeout
         while True:
@@ -1347,7 +1540,7 @@ class WebPanel(Panel):
             self.page.wait_for_timeout(50)
 
     def open_sessions(self):
-        row = self.page.get_by_role('button', name='Open sessions', exact=True).first
+        row = self.page.get_by_role('button', name=re.compile('^(Open sessions|会话)$')).first
         if row.is_visible():
             row.click()
             return
@@ -1358,6 +1551,13 @@ class WebPanel(Panel):
             self.page.get_by_role('button', name='More: Sessions', exact=True).click()
 
     def activate(self, rect, names):
+        self.check()
+        if not self.page.evaluate("""([names, [x,y,w,h]]) => {
+            const node = document.elementFromPoint(x+w/2,y+h/2)?.closest('button,[role=button]');
+            return node && !node.matches(':disabled,[aria-disabled=true]') &&
+              names.includes(node.getAttribute('aria-label') || node.textContent.trim());
+        }""", [names, rect]):
+            raise RuntimeError('目标按钮已变化或不可用')
         return self.click(rect)
 
     def click(self, rect):
@@ -1385,9 +1585,12 @@ class WebPanel(Panel):
         x, y, w, h = self.locate('Resize workspace', '调整工作区宽度')
         source, middle = x + w // 2, y + h // 2
         dx = -48 if seq % 2 else 48
-        left, top, _, height = self.locate('Conversation files', '会话文件')
+        left, top, _, height = self.locate('workspace-title', 'Conversation files', '会话文件')
         height = min(58, height)
         template = self.screen().crop((left, top, left + 160, top + height))
+        low, high = template.convert('L').getextrema()
+        if high - low < 50:
+            raise RuntimeError('标题没有可追踪标记')
         session = self.capture_session
         received = []
 
@@ -1439,12 +1642,20 @@ class WebPanel(Panel):
         if first:
             stamp, arrival, timestamp, image = first
             rect = self.locate('Resize workspace', '调整工作区宽度')
+            try:
+                if workspace_state(self.tree())[0] != 'files':
+                    raise RuntimeError('拖拽终点已不是文件工作区')
+            except RuntimeError:
+                image.save(self.folder / f'drag-failed-{seq}.png')
+                save(self.folder / f'drag-failed-{seq}.json', evidence | {'frames': frames})
+                raise
             self.record('drag', seq, before[2] / 1e6, stamp / 1e6, [left + dx, top, 160, height], image,
-                        position=rect[0] + rect[2] // 2, final_bounds=rect, source=source, target=source + dx,
+                        workspace='files', position=rect[0] + rect[2] // 2, final_bounds=rect, source=source, target=source + dx,
                         frames=frames, release_ns=release, clock_pairs=[before, after], received_ns=arrival,
                         compositor_timestamp=timestamp, first_frame_upper_bound=True)
             return
-        save(self.folder / 'drag-failed.json', evidence | {'frames': frames})
+        self.screen().save(self.folder / f'drag-failed-{seq}.png')
+        save(self.folder / f'drag-failed-{seq}.json', evidence | {'frames': frames})
         raise RuntimeError('未观测到目标位置的有效合成帧，门槛不可判定')
 
     def resources(self):
@@ -1562,11 +1773,8 @@ def native_reads(text, writes, driver_reads):
 
 def count_native(panel, rpc, key, instance, log):
     from workbench_dual import sheet_edit
-    panel.click(panel.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本'))
-    panel.click(panel.locate('打开会话文件', '展开工作区'))
-    panel.click(panel.locate('表格', 'Sheets'))
-    panel.click(panel.locate(key['id']))
-    panel.locate('A 1')
+    panel.expand('prepare', LOAD['cold'] + 2)
+    panel.open_sheet(key)
     time.sleep(.4)
     offset = log.stat().st_size
     rpc('workbench.list', {'session': key['session']})
@@ -1591,6 +1799,7 @@ def count_native(panel, rpc, key, instance, log):
     notifications = notification_batch(panel.events[first_event:], key, 101, 100)
     reads = native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 100, 2)
     return {'passed': True, 'reads': reads, 'writes': 100, 'driver_reads': 2, 'revision': 101, 'peak': None,
+            'sheet_actions': panel.run['sheet_actions'],
             'timing': False, 'log_offset': offset, 'notifications': notifications,
             'notification_source': 'driver-only', 'client_notifications': None}
 

@@ -16,12 +16,46 @@
     ["interfaces/panel/modules/Chat.tsx", "const researchRun =", "cleanup(sdk.on(\"research.changed\""],
     ["interfaces/panel/modules/Chat.tsx", "<Workbench sdk=", "<PanelBleed enabled="],
     ["interfaces/panel/modules/Chat.tsx", "</PanelBleed>} render={{", "      }} />"],
-    ["interfaces/panel/modules/chat/CatalogView.tsx", "async function load()", "async function save()"],
     ["interfaces/panel/modules/chat/SheetEditor.tsx", "    cleanup(sdk.on(\"workbench.changed\"", "    return <Scroll class="],
     ["interfaces/panel/modules/chat/SheetEditor.tsx", "  cleanup(sdk.on(\"workbench.changed\"", "const labels = () => ({ unsaved:"],
     ["interfaces/panel/modules/chat/TradePanel.tsx", "const event = data as { session_key: string; kind: string };", "  return <View class=\"flex-1 min-h-0 gap-1 p-2\""],
     ["interfaces/panel/modules/chat/TradePanel.tsx", "const event = data as { session_key: string; kind: string; id: string };", "cleanup(() => { save(); disposed = true; });"]
   ],
-  "replacements": ["interfaces/panel/modules/chat/workspaceReads.ts", "interfaces/panel/modules/chat/WorkspacePicker.tsx"],
-  "new": [["interfaces/panel/modules/chat/workspaceReferences.ts"]]
+  "new": [
+    ["interfaces/panel/modules/chat/workspaceReferences.ts"]
+  ],
+  "catalog": ["interfaces/panel/modules/chat/CatalogView.tsx", "async function load()", "async function save()"],
+  "migrated": [
+    ["interfaces/panel/modules/chat/workspaceReads.ts"],
+    ["interfaces/panel/modules/chat/WorkspacePicker.tsx"],
+    ["interfaces/panel/modules/chat/CatalogView.tsx", "export type CatalogRead =", "export function visibleRows("],
+    ["interfaces/panel/shell/Shell.tsx", "if (!current || workspacePending()) return;", "let snapshotRequest ="],
+    ["interfaces/panel/modules/chat/CatalogView.tsx", "const connection = sdk.connectionScope(), project =", "const draft = signal<Draft | null>"],
+    ["interfaces/panel/modules/chat/CatalogView.tsx", "let candidate: { instance:", "async function save()"],
+    ["interfaces/panel/modules/chat/CatalogView.tsx", "export function catalogMemory(", "type PanelProps ="],
+    ["interfaces/panel/modules/chat/workbenchDraft.ts", "view?: import(", "design?:"],
+    ["interfaces/panel/modules/chat/workbenchDraft.ts", "const memory = sdk.sheetMemory?.(session, JSON.stringify([\"office\"", "export type Draft ="],
+    ["interfaces/panel/modules/chat/workbenchDraft.ts", "const previous = instance;", "memory.instance = instance;"]
+  ],
+  "additions": [
+    ["interfaces/panel/modules/Chat.tsx", "const composingForWorkspace =", "const mention = createDirectMention("],
+    ["interfaces/panel/modules/Chat.tsx", "<If when={workspaceBlocked()", "<If when={noticeText()"],
+    ["interfaces/panel/web/host.js", "const compositionListeners =", "async function initializeHost("],
+    ["interfaces/panel/web/host.js", "protectChatComposition(player, env);", "protectChatComposition(player, env);"]
+  ],
+  "symbols": {
+    "interfaces/panel/modules/Chat.tsx": ["workbench.clearContext(", "workbench.saveBeforeSwitch(", "workbench.beforeNew(", "hideWorkspace(", "resetWorkspace(", "workbench.handleChange("],
+    "interfaces/panel/shell/Shell.tsx": ["workspace().composing"],
+    "interfaces/panel/ui/titleBandModel.ts": ["composing?:"],
+    "interfaces/panel/modules/chat/chatActions.ts": ["beforeNew(topic:", "select(session:", "const target = await host.beforeNew(", "if (!target?.current()", "return host.select(target.key"],
+    "interfaces/panel/modules/chat/ContextSheet.tsx": ["close?:", "props.close"],
+    "interfaces/panel/modules/chat/SheetEditor.tsx": ["interact?", "props.interact", "directory.view"],
+    "interfaces/panel/modules/chat/CanvasEditor.tsx": ["interact?", "props.interact", "setTitle?", "props.setTitle"],
+    "interfaces/panel/modules/chat/CanvasLibrary.tsx": ["interact?", "props.interact", "setTitle?", "props.setTitle"],
+    "interfaces/panel/modules/chat/ResearchPane.tsx": ["interact?", "props.interact"],
+    "interfaces/panel/modules/chat/OfficeEditor.tsx": ["interact?", "props.interact"],
+    "interfaces/panel/modules/chat/CatalogView.tsx": ["interact?", "props.interact", "setTitle?", "props.panel.setTitle", "reviewEpoch", "memory?.catalog !== local", "load({ key:", "if (current()) load();"],
+    "interfaces/panel/modules/chat/workbenchDraft.ts": ["memory.instance = instance;", "memory.view = key.kind;", "let invalidated:", "memory.selectedBlock = undefined; selectedBlock.set(undefined);", "return revision;", "passive", "readRevision", "onInvalidated(fn:"],
+    "interfaces/panel/ui/TitleBand.tsx": ["pick?:", "props.pick", "const heading = () =>", "{heading()}"]
+  }
 }
