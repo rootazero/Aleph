@@ -4327,6 +4327,10 @@ async fn metadata_removal_cannot_bypass_replica_cleanup() {
 }
 
 #[cfg(unix)]
+#[path = "work_continuity/fault_worker.rs"]
+mod fault_worker;
+
+#[cfg(unix)]
 #[tokio::test]
 #[ignore]
 async fn invalidation_crash_worker() {
@@ -4343,7 +4347,7 @@ async fn invalidation_restarts_at_each_durable_boundary() {
     use alephcore::session::continuity::{replica::*, revocation::reconcile, PublicFact};
     use revocation_fixture::*;
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     for stage in ["denied", "intent", "commit", "clean", "rebuilt", "released"] {
         let dir = tempfile::tempdir().unwrap();
         let (path, root, key) = setup(&dir.path().canonicalize().unwrap());
@@ -4351,13 +4355,7 @@ async fn invalidation_restarts_at_each_durable_boundary() {
         let scope = &records[0].scope;
         let protection = Protection::Encrypted(&key);
         publish_with_protection(&root, None, &records, protection).unwrap();
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "invalidation_crash_worker",
-                "--nocapture",
-            ])
+        let mut child = fault_worker::command("invalidation_crash_worker")
             .env("CONTINUITY_DB", &path)
             .env("ALEPH_TEST_INVALIDATION_CUT", stage)
             .stdout(Stdio::piped())
@@ -4879,21 +4877,15 @@ async fn raw_retirement_worker() {
 #[cfg(unix)]
 fn restart_artifact_cleanup(case: &str, stages: &[&str]) {
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let command = |stage: &str| {
-        let mut cmd = Command::new(env::current_exe().unwrap());
-        cmd.args([
-            "--ignored",
-            "--exact",
-            "artifact_cleanup_worker",
-            "--nocapture",
-        ])
-        .env("HOME", &home)
-        .env("ALEPH_HOME", &home)
-        .env("ARTIFACT_STAGE", stage)
-        .env("ARTIFACT_CASE", case);
+        let mut cmd = fault_worker::command("artifact_cleanup_worker");
+        cmd.env("HOME", &home)
+            .env("ALEPH_HOME", &home)
+            .env("ARTIFACT_STAGE", stage)
+            .env("ARTIFACT_CASE", case);
         cmd
     };
     if case == "corrupt" {
@@ -5624,13 +5616,12 @@ async fn missing_signature_blocks_promotion() {
 #[test]
 fn restore_shared_database_is_atomic_and_fences_old_writers() {
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let command = |stage: &str| {
-        let mut cmd = Command::new(env::current_exe().unwrap());
-        cmd.args(["--ignored", "--exact", "restore_worker", "--nocapture"])
-            .env("HOME", &home)
+        let mut cmd = fault_worker::command("restore_worker");
+        cmd.env("HOME", &home)
             .env("ALEPH_HOME", &home)
             .env("RESTORE_STAGE", stage);
         cmd
@@ -7233,7 +7224,7 @@ async fn interrupt_registration(stage: &str, delete: bool) {
         session::continuity::{catchup::backfill, replica::*},
     };
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let (path, root, key) = revocation_fixture::setup(&home.path().canonicalize().unwrap());
     let session = owned_session(&path, "registration", OWNER_USER_ID).await;
@@ -7241,13 +7232,7 @@ async fn interrupt_registration(stage: &str, delete: bool) {
         .append_batch(&session, 1, &[message()], None, Durability::Barrier)
         .await
         .unwrap();
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "registration_crash_worker",
-            "--nocapture",
-        ])
+    let mut child = fault_worker::command("registration_crash_worker")
         .env("HOME", home.path())
         .env("ALEPH_HOME", home.path())
         .env("CONTINUITY_DB", &path)
