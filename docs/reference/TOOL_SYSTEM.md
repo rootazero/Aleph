@@ -165,6 +165,15 @@ Native team task controls commit their state transitions through `CoordTaskStore
 
 `/loop` 和 Agent 的 `loop` 工具调用已挂载的会话唤醒 Task Capability。Panel 的 `loop.wakeup.manage` 进入同一处理器。Gateway 核对会话归属、创建者权限与实例后提交。协调任务触发器通过专用 EventSource 获取授权快照。 / The slash command, Agent tool and Panel control share the mounted session wakeup Task Capability. Gateway checks the conversation owner, creator authority and loop instance before committing. A dedicated EventSource provides the authorized task snapshot. [Session wakeups / 会话唤醒](SESSION_WAKEUPS.md)
 
+## 单个 PR 委托工具
+
+[隔离构建启用委托](CAPABILITY_SETTINGS.md#单个-pr-委托的隔离开关)后，`pr_delegation` 与[本人管理方法](GATEWAY.md#单个-pr-委托管理)共用 `pr_delegation_control` Task Capability。[工具入口](../../src/tasks/pr_delegation/control.rs)只允许在本人交互会话中调用，拒绝无人值守回合。`action` 有两种取值。
+
+- `draft` 按 [Draft](../../shared/protocol/src/pr_delegation.rs) 检查 `draft` 的必填字段、正整数 PR 号、未来截止时间和正整数读取上限。Core 用当前对话覆盖 `session`，返回草案及工作台入口。此时尚未创建委托，也不会开始读取。
+- `get` 按 `delegation_id` 核对本人、原会话、智能体实例和交接版本，只返回脱敏状态，不返回详情或管理按钮。
+
+创建、恢复、暂停和撤销由本人在工作台操作。要获取 PR 最新结果，另走[主动只读查询](MCP_CAPABILITY.md#出站工具验证)，单独计量。读取委托状态不会触发新的 PR 检查。
+
 ## `tools.invoke` compatibility boundary / 兼容调用边界
 
 Ordinary `tools.invoke` calls still dispatch through raw `ToolRegistry`, even
