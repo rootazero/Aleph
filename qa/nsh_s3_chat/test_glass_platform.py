@@ -196,6 +196,36 @@ class Refraction(unittest.TestCase):
         import glass_platform
         return glass_platform.compare(self.raw, frames, 1)["refracted"]
 
+    def test_profile_bounds_at_fractional_scale(self):
+        from glass_platform import profile_bounds
+        rect = dict(x=24, y=176, width=1080 / 2.625 - 48, height=96)
+        rows, cols = profile_bounds(rect, 1080 / 2.625, (2280, 1080, 3))
+        self.assertEqual((rows.start, rows.stop, cols.start, cols.stop), (462, 714, 693, 751))
+
+    def test_reject_clipped_profile(self):
+        from glass_platform import profile_bounds
+        rect = dict(x=24, y=176, width=1080 / 2.625 - 48, height=96)
+        for change, height in [({}, 713), ({'clipped': True}, 2280), ({'hidden': True}, 2280),
+                               ({'x': -1}, 2280), ({'width': 50}, 2280), ({'height': 80}, 2280),
+                               ({'y': float('nan')}, 2280), ({'x': 60}, 2280)]:
+            with self.subTest(change=change, height=height), self.assertRaises(ValueError):
+                profile_bounds(dict(rect, **change), 1080 / 2.625, (height, 1080, 3))
+
+    def test_reject_incomplete_or_nonfinite_profiles(self):
+        from glass_platform import compare
+        for frames in (self.shifted[:, :-1], self.shifted * np.nan):
+            with self.assertRaises(ValueError):
+                compare(self.raw[:, :frames.shape[1]], frames, 1)
+
+    def test_one_edge_or_outward_is_not_refraction(self):
+        one = self.shifted.copy()
+        one[:, -10:] = self.tint[:, -10:]
+        self.assertFalse(self.check_profile(one))
+        outward = self.tint.copy()
+        outward[:, :10] = self.tint[:, np.maximum(0, np.arange(10) - 4)]
+        outward[:, -10:] = self.tint[:, np.minimum(95, np.arange(86, 96) + 4)]
+        self.assertFalse(self.check_profile(outward))
+
     def test_desktop_frames_cannot_be_reported_as_android(self):
         import json
         import tempfile
