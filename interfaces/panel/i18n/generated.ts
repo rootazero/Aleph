@@ -4831,7 +4831,8 @@ export type Args = {
   "workbench.panel.forms": undefined;
   "workbench.panel.forms_and_dashboards": undefined;
   "workbench.panel.go": undefined;
-  "workbench.panel.history_result": { "call": string };
+  "workbench.panel.history_result": undefined;
+  "workbench.panel.history_result_index": { "index": string };
   "workbench.panel.image_preview_for_filename": { "filename": string };
   "workbench.panel.import_failed_check_the_file_and_retry": undefined;
   "workbench.panel.import_to_edit": undefined;
@@ -38891,10 +38892,17 @@ export function createTranslator(current: () => Locale): Translator {
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.history_result":
-        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "call") || typeof args["call"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "View result · " + String(args["call"]);
-          case "zh-Hans": return "查看成果 · " + String(args["call"]);
+          case "en": return "View result";
+          case "zh-Hans": return "查看成果";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.history_result_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View result " + String(args["index"]);
+          case "zh-Hans": return "查看成果 " + String(args["index"]);
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.image_preview_for_filename":

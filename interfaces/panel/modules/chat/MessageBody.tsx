@@ -132,8 +132,10 @@ export function MessageBody(props: { t: Translator;
         }} />
       <If when={streaming() ? undefined : props.run}>{run => <View>
         <ResultLinks t={props.t} results={props.results} run={run()} />
-        <Each of={props.results.history(run())} key={call => call}>{call =>
-          <PanelAction tone="quiet" class="self-start" label={props.t("workbench.panel.history_result", { call: call() })}
+        <Each of={props.results.history(run())} key={call => call}>{(call, index) =>
+          <PanelAction tone="quiet" class="self-start" label={props.results.history(run()).length === 1
+            ? props.t("workbench.panel.history_result")
+            : props.t("workbench.panel.history_result_index", { index: String(index() + 1) })}
             onPress={() => props.results.restore(run(), call())} />}
         </Each>
       </View>}</If>

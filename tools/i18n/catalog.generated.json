@@ -6238,8 +6238,9 @@
     "workbench.panel.forms": {},
     "workbench.panel.forms_and_dashboards": {},
     "workbench.panel.go": {},
-    "workbench.panel.history_result": {
-      "call": "string"
+    "workbench.panel.history_result": {},
+    "workbench.panel.history_result_index": {
+      "index": "string"
     },
     "workbench.panel.image_preview_for_filename": {
       "filename": "string"

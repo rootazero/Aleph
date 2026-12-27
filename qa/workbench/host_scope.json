@@ -38,6 +38,7 @@
     ["interfaces/panel/modules/chat/workbenchDraft.ts", "const previous = instance;", "memory.instance = instance;"]
   ],
   "additions": [
+    ["interfaces/panel/modules/Chat.tsx", "!visibleWorkspace() && !workbench.picking()", "!visibleWorkspace() && !workbench.picking()"],
     ["interfaces/panel/modules/Chat.tsx", "import { readSheet, type CatalogSend", "import { readSheet, type CatalogSend"],
     ["interfaces/panel/modules/Chat.tsx", "import { createHistoryResults", "import { createHistoryResults"],
     ["interfaces/panel/modules/Chat.tsx", "import { Diff, type Change, type DiffSource", "import { Diff, type Change, type DiffSource"],

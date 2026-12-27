@@ -8252,6 +8252,7 @@ test("Gateway Skills keeps inventory after install and removal refusals", async 
     "skills.install": () => new FixtureRefusal("Fixture install refused"),
     "skills.remove": () => new FixtureRefusal("Fixture removal refused"),
   }) } });
+  await app.waitFor("label:Settings");
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
   await app.waitFor("Fixture skill");
@@ -15987,7 +15988,8 @@ test("Chat activity visible receipt retries a bodyless failure only after recove
   expect(rpcParams(app, "sessions.acknowledge")).toEqual(Array(2).fill({ session_key: "s-1", result: outcomeB.result }));
 });
 
-test("Chat activity visible receipt ignores obscured history and an old account", async () => {
+for (const close of [false, true]) test(close ? "Chat activity visible receipt resumes once after closing the picker" :
+  "Chat activity visible receipt ignores obscured history and an old account", async () => {
   const held = deferredReply<void>();
   let old = false;
   const { handlers } = chatGateway({
@@ -16008,6 +16010,15 @@ test("Chat activity visible receipt ignores obscured history and an old account"
   expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
   await app.host.send("aleph.chat.foreground", true);
   await app.waitFor("label:Workspace views >> Context");
+  await app.wait(100);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  if (close) {
+    await app.press("id:workspace-close");
+    await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
+    await app.wait(100);
+    expect(rpcParams(app, "sessions.acknowledge")).toEqual([{ session_key: "s-1", result: outcomeA.result }]);
+    return;
+  }
   await openChatView(app, "Context");
   await app.wait(100);
   expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
@@ -19994,6 +20005,7 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await app.waitFor("Back to canvases");
   await completion(run, 3, "new-drawing", "s-1", "drawing-call");
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 2);
+  await app.waitFor("role:header[new-drawing]");
   await app.press("id:workspace-close");
   await completion(run, 4, "new-drawing", "s-1", "drawing-call");
   await completion(run, 2, "out-of-order");
@@ -20006,8 +20018,8 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await completion(run, 6, "while-reading");
   expect(app.shows("Open Canvas · while-reading")).toBe(false);
   expect(app.shows("role:header[Conversation files]")).toBe(true);
-  // Reopening the last workspace verifies the first drawing again.
-  expect(rpcParams(app, "canvas.get").map(p => p.canvas_id)).toEqual(["first-drawing", "new-drawing", "first-drawing"]);
+  // Reopening rechecks the last drawing displayed before dismissal.
+  expect(rpcParams(app, "canvas.get").map(p => p.canvas_id)).toEqual(["first-drawing", "new-drawing", "new-drawing"]);
   await app.press("id:workspace-close");
   await completion(run, 7, "while-reading");
   expect(app.shows("label:Open workspace")).toBe(true);
@@ -20029,7 +20041,7 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await app.waitFor("Back to canvases");
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 4);
   expect(rpcParams(app, "canvas.get")).toEqual([
-    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "first-drawing" }, { canvas_id: "second-drawing" },
+    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "second-drawing" },
   ]);
 });
 
@@ -26818,8 +26830,8 @@ for (const mode of ["changed", "unversioned", "deleted", "expired", "partial", "
       "canvas.list": () => ({ canvases: [canvas] }),
     }), { width: 1300 });
     expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
-    await app.waitFor("View result · make");
-    await app.press("View result · make");
+    await app.waitFor("View result");
+    await app.press("View result");
     if (mode === "changed" || mode === "unversioned") {
       await app.waitFor("label:Canvas drawing");
       expect(app.shows("Referenced v3 · Current v5")).toBe(mode === "changed");
@@ -26848,10 +26860,10 @@ test("workspace historical result merges the request and delivery of a single sh
       key, revision: "3", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} },
     } }),
   }), { platform: "web", width: 1320, reducedMotion: true });
-  await app.waitFor("View result · apply");
-  expect(app.texts().filter(text => text === "View result · apply")).toHaveLength(1);
+  await app.waitFor("View result");
+  expect(app.texts().filter(text => text === "View result")).toHaveLength(1);
   expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
-  await app.press("View result · apply");
+  await app.press("View result");
   await app.waitFor("Referenced v2 · Current v3");
   await app.waitFor("label:A 1");
   expect(rpcParams(app, "trace.tool_output")).toHaveLength(1);
@@ -26876,8 +26888,8 @@ test("workspace delayed historical output cannot open or move focus in another c
       return { tool_call_id: "draw", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
     },
   }), { width: 1320, reducedMotion: true });
-  await app.waitFor("View result · draw");
-  const click = app.press("View result · draw");
+  await app.waitFor("View result");
+  const click = app.press("View result");
   try {
     await held.started;
     if (!app.shows("label:Open chat Other draft")) await openModuleTab(app, "Sessions");
@@ -26890,4 +26902,22 @@ test("workspace delayed historical output cannot open or move focus in another c
   expect(rpcParams(app, "canvas.get")).toHaveLength(0);
   expect(rpcParams(app, "chat.send")).toHaveLength(0);
   expect(app.shows("id:workspace-close")).toBe(false);
+});
+
+test("workspace historical result hides call identifiers and keeps numbered actions distinct", async () => {
+  const ids = ["sheet_8937036f-6965-4fa6-a39b-92ab1a355bc0", "sheet_2ca2693e-687b-41ad-8d22-12bbb924fe52"];
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      ...ids.map((call_id, index) => ({ role: "tool", message_id: `message-${index}`, run_id: "r-1", timestamp: `t${index}`, content: "{}",
+        tool_call: { run_id: "r-1", call_id, name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 8 } })),
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+    ] }),
+    "workbench.list": () => ({ session_instance: "one", keys: [] }),
+    "trace.tool_output": params => ({ tool_call_id: (params as { tool_call_id: string }).tool_call_id, source: "expired", offset: 0, total_bytes: 0, text: "", truncated: true }),
+  }), { width: 390, reducedMotion: true });
+  expect(app.texts().some(text => ids.some(id => text.includes(id)))).toBe(false);
+  await app.waitFor("View result 1");
+  await app.press("View result 2");
+  await app.waitFor("Cannot open this resource");
+  expect(rpcParams(app, "trace.tool_output").map(call => call.tool_call_id)).toEqual([ids[1]]);
 });

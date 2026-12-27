@@ -372,7 +372,7 @@ export function Chat(props: {
   const canViewOutcome = () => sdk.chatForeground() && historyReady() && !historyFailed() && !loading() &&
     !recovering() && !waitingForAdmission() && !fullscreen() && !thoughtTarget() && !showContext() &&
     !team() && !voiceOpen() && !conversationActionsOpen() && !confirmingClear() && !tierPickerOpen() &&
-    !visibleWorkspace() && !scrolling().needsLatest;
+    !visibleWorkspace() && !workbench.picking() && !scrolling().needsLatest;
   const onOutcomeVisible = async (key: string, result: OutcomeRef) => {
     if (key !== sessionKey() || result !== outcome()?.result || !canViewOutcome()) return;
     const id = JSON.stringify([key, result.generation, result.run_id, result.seq]);
