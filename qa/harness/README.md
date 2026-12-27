@@ -121,6 +121,21 @@ python3 -B qa/harness/e2e.py --rows "$V/self_summary/rows.jsonl" \
 
 在双通道验收前运行 `nsh test interfaces/panel --filter composition`。输入法开始组词后检查按钮禁用，结束后不再修改草稿，点击发送并核对仅有一次 `chat.send`。浏览器的普通填充与真实组合事件分开记录。
 
+## macOS 构建资源检查
+
+在单独的工作树中准备好锁定的 Rust 工具链、依赖、独立的 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 和临时目录。使用真实的子模块签出。先运行守护测试，再将每条重命令单独交给守护。日志目录必须在本地盘，每次使用新目录，同一批次共用父目录以便互斥。下面的命令假设 `ALEPH_TEST_SANDBOX_PROVIDER` 已指向同一工作树构建并核验过的程序。
+
+```bash
+python3 -B -m unittest discover -s qa/harness -p test_build_guard.py -v
+V=.superpowers/verification/core-build
+RUST_MIN_STACK=33554432 PROPTEST_CASES=1024 \
+  python3 -B qa/harness/build_guard.py "$V/full-01" cargo test --locked -p alephcore --lib
+```
+
+[守护脚本](build_guard.py)检查压力、可用比例、交换和任务组常驻内存，禁用编译缓存包装器、增量和调试信息，限制 Cargo 为一个任务。启动要求压力正常、可用至少 60%、交换至多 5300 MiB。运行时压力异常、可用低于 35%、交换超过 5350 MiB 或较启动增加超过 128 MiB、组内存超过 10 GiB 都会停止。发现组外编译、子进程脱组或采样失败也会停止。它适用于保持同一进程组的命令，无法覆盖两次采样之间脱组、失去父链且关闭日志的进程。
+
+先查看 `result.json` 的 `stop` 和 `exit`，再读 `samples.jsonl`、`output.log`。守护返回 75 时先排查原因，`exit` 为空表示未启动。只有包含完整 libtest 汇总的日志才能用于 `scripts/check_core_regressions.py core`。实验参数和限制见[构建资源记录](RESULTS-2026-12-27-core-build.md)。
+
 ## macOS 双通道
 
 按 [Panel 聊天验证](../nsh_s3_chat/README.md) 准备服务器、带 TSX Panel 的 shell、Web 包、窗口探针和浏览器。原生审批和聊天共用 `qa/nsh_s2_shell/run.py` 的 `Desktop.run`，直接启动指定的 shell，通过窗口探针确认前台窗口。原生操作需辅助功能权限。每个决定的 `approvals/desktop/<决定>/` 保留 shell 日志、控件快照和文件结果。启动或交互超时会使本次命令失败。以下命令要求输出目录不存在。只传 `--server` 和 `--out` 可单独复跑两种 RPC。

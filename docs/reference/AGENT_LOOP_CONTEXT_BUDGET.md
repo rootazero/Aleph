@@ -95,6 +95,8 @@ LLM-free transforms.
 
 `Ready(None)` 表示调用方没有可复用的测量。缺少 Fabric、预检和交接压缩均未启用，或预检改变了消息，都可能走这条路径。`ContextBudget::reuse_measurement` 只检查预算、估算比例和推理回放设置。调用方负责保证消息、系统提示和工具输入没有改变。`think.rs` 在追加预算提示后调用 `measure_prompt` 重测。统计重复工作时要区分首次测量、复用命中、输入变化后的重测和工具结果返回后的下一次请求，见[预算消融记录](../../qa/harness/RESULTS-2026-12-27-core-ablation.md)。
 
+复测时分别记录预检内 `measure_prompt` 的调用次数、`Ready` 是否携带测量，以及 `reuse_measurement` 回退到重测的次数。预检可能测量候选消息，携带测量也可能因参数变化而失效。追加提示后的重测单列。对照授权读取时，[原文快照](../../src/session/store.rs)还要检查重置边界和退役记录的折叠依据，普通 `query_rows` 只读未退役行。不能用后者替换[请求组装](../../src/context/compact/request.rs)首尾的授权与版本复核。本轮预检探针尚无可执行结果，已验证的差分和未测范围见[构建与探针记录](../../qa/harness/RESULTS-2026-12-27-core-build.md)。
+
 模型入口通过 `measure_prompt` 计入系统提示、工具定义和本轮附加消息。加入增长提醒后重新测量。需要压缩时释放预算锁，由 `fold_or_reload` 尝试范围折叠并重新读取历史。插件调用约束见[上下文插件](CONTEXT_PLUGINS.md)。
 
 ### The system prompt is budgeted too
