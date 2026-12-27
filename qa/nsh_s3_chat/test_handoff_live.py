@@ -812,7 +812,7 @@ class OracleTests(unittest.TestCase):
                 self.assertEqual(len(model.requests), 1 + bool(tools))
 
     def test_permission_errors_hide_tool_values(self):
-        path = Path('/isolated/private-marker.txt')
+        path = Path('/aleph-permission-canary/private-marker.txt')
         invocation = 'qa_read_1'
         private = f'unexpected-private-value {path}'
 
