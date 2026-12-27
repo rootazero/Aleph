@@ -31,12 +31,19 @@ class Limits(unittest.TestCase):
             self.assertEqual(guard.partition(guard.processes(), None)[1], ['rustc', 'rustc'])
 
     def test_log_writers_exclude_supervisor_and_readers(self):
-        fields = f'p{os.getpid()}\nf4\naw\np42\nf2\nar\np43\nf7\nau\n'
-        with patch.object(guard.sys, 'platform', 'darwin'), patch.object(guard.sp, 'run') as run:
-            run.return_value.returncode = 0
-            run.return_value.stdout = fields
-            self.assertEqual(guard.log_writers(Path('out'), []), {43})
-            self.assertNotIn('-d', run.call_args.args[0])
+        with tempfile.NamedTemporaryFile() as log:
+            path = Path(log.name)
+            identity = f'D{path.stat().st_dev:#x}\ni{path.stat().st_ino}\n'
+            fields = (f'p{os.getpid()}\nf4\naw\n{identity}p42\nf2\nar\n{identity}'
+                      f'p43\nf7\nau\n{identity}p44\nf2\naw\nD0xff\ni1\n')
+            with patch.object(guard.sys, 'platform', 'darwin'), patch.object(guard.sp, 'run') as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = fields
+                self.assertEqual(guard.log_writers(path, []), {43})
+                self.assertIn('-b', run.call_args.args[0])
+                run.return_value.stdout = fields[fields.index('p42'):]
+                with self.assertRaises(RuntimeError):
+                    guard.log_writers(path, [])
 
     def test_exited_leader_without_members_is_not_signalled(self):
         with patch.object(guard.os, 'killpg') as kill, patch.object(guard.sp, 'Popen') as process:

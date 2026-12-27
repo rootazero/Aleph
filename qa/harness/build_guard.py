@@ -40,17 +40,25 @@ def processes():
 def log_writers(path, rows):
     # A session leader can exit between samples, leaving no parent chain.
     if sys.platform == 'darwin':
-        result = sp.run(['lsof', '-nP', '-Fpfa', '--', str(path)],
-                        capture_output=True, text=True, timeout=2)
-        if result.returncode and (result.returncode != 1 or result.stderr):
-            raise RuntimeError('cannot list log writers')
+        # Avoid stat of unrelated network mounts. Verify the supervisor's open log too.
+        info = path.stat()
+        result = sp.run(['lsof', '-nP', '-b', '-w', '-X', '-FpfaDi'],
+                        capture_output=True, text=True, timeout=2, check=True)
         writers = set()
         for field in result.stdout.splitlines():
             if field.startswith('p'):
                 pid = int(field[1:])
-            elif field in ('aw', 'au') and pid != os.getpid():
+            elif field.startswith('f'):
+                writable = same_device = False
+            elif field in ('aw', 'au'):
+                writable = True
+            elif field.startswith('D'):
+                same_device = int(field[1:], 16) == info.st_dev
+            elif field == f'i{info.st_ino}' and writable and same_device:
                 writers.add(pid)
-        return writers
+        if os.getpid() not in writers:
+            raise RuntimeError('cannot identify open log')
+        return writers - {os.getpid()}
     writers = set()
     for pid, _, _, _, _ in rows:
         for fd in (1, 2):
