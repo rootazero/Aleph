@@ -68,15 +68,61 @@ aleph-server recovery export --root "$REPLICA_ROOT" --workspace "$WORKSPACE" --k
 
 [核验清单](../superpowers/plans/2026-12-22-work-continuity-recovery.md#t17-发布核验)和[设计](../superpowers/specs/2026-12-22-work-continuity-recovery-design.md)分别记录操作步骤和保证边界。只在隔离测试目录执行。进程强杀、虚拟机关机、专用设备物理断电分开报告。缺少后两类外部证据时阻止对应平台的断电保证发布，禁止在开发机上执行断电试验。
 
-真实交互需要 Python 的 `websockets` 15 或 16、`playwright` 和 Chromium，以及仓库锁定的 NSH、Node 和 OpenSSL。可用 `CONTINUITY_CHROME` 指定浏览器可执行文件，用 `CONTINUITY_PANEL_WEB` 指定本次打包的 Web Panel 目录。默认自动打包。先在工作树内构建 Gateway 和子代理执行组件。`--live` 在 file 走浏览器，在 SQLite 走桌面 IPC，两者均重启真实 Gateway，配对两个主体并重查可见性。Web 另通过本机 TCP 转发在两台隔离 Gateway 之间切换，保留同一页面并重新配对。第二个主体连接后交付原连接上延迟的真实历史响应，检查旧确认失效。无提供商时，列表和历史仍须显示旧进程子任务已中断及其模型。
+### 本机复验
+
+在仓库根目录隔离 `HOME`、`ALEPH_HOME`、`TMPDIR`、端口与服务。以下两项仅用 Python 标准库，合成数据只验证校验器。
+
+```sh
+python3 qa/work_continuity/acceptance.py --self-test
+python3 -m unittest discover -s qa/work_continuity -p test_acceptance.py -v
+```
+
+进程矩阵与性能脚本会调用 Cargo。真实交互需要 Python 的 `websockets` 15 或 16、`playwright`、Chromium、NSH、Node 和 OpenSSL。可用 `CONTINUITY_CHROME` 指定浏览器，用 `CONTINUITY_PANEL_WEB` 指定本次打包的 Web Panel 目录，默认自动打包。记录被测提交、构建来源和随机种子。
 
 ```sh
 cargo build --locked -p alephcore --bin aleph-server -p aleph-subagents-provider --bin aleph-subagents-provider
-python3 qa/work_continuity/acceptance.py --self-test
 python3 qa/work_continuity/probe.py --matrix --rounds 5 --seed 20261222
 python3 qa/work_continuity/acceptance.py --live
 python3 qa/work_continuity/bench.py --compare
-python3 qa/work_continuity/acceptance.py --release --report "$REPORT"
 ```
 
-[报告校验](../../qa/work_continuity/acceptance.py)默认核对 macOS、Linux、Windows，`--platform` 可重复指定。每个目标都需要两类机器、两种后端、八类故障点的外部观察，保存机器配置、种子、确认与读回集合、效果与回执、越权次数和脱敏日志。人工复核报告来源和原始记录。CI 手动核验通过 `recovery_report_run` 读取指定运行的 `recovery-release/report.json`。机器操作系统须与目标平台匹配，机器提交同步设置和性能样本均须为 `FULL`。仅有自测数据、空样本或不同持久等级均不能支持发布。性能比较分列原始样本、波动、同步和写入量，冷缓存无法控制时仅记录热读。每组另建一个已授权会话，测量最后一次提交确认至副本完整读回的延迟与剩余提交数、主库索引受损后的修复、主库内容损坏后的独立搜救。这些测量与全库热读分别列出。
+- [进程矩阵](../../qa/work_continuity/probe.py)核对故障点和重启读回。[真实交互](../../qa/work_continuity/live.py)覆盖 file 浏览器、SQLite 桌面 IPC、Gateway 重启、无提供商历史与子任务模型。Web 在同一页面切换两台隔离 Gateway，重新配对后交付旧历史响应，检查旧确认失效。`--live` 还要通过 Panel 和 Web 测试，超时或跳过须单列。
+- [性能比较](../../qa/work_continuity/bench.py)从 `target/work-continuity/baseline-*/warm.json` 读取指定基线提交的样本。分列原始分布、波动、同步、写入量、全库热读、授权会话副本延迟与积压、索引修复和独立搜救。无法控制冷缓存只报告热读。没有足量同条件、同持久等级的对照或收益未超过波动时，不报告提速倍数。
+
+### 整机外部证据
+
+在独立于故障机的持久盘上预建报告包目录 `$PACKAGE` 和日志父目录。每个组合由单一写入者使用包内新的相对路径 `$REL`，不得越出报告包。外部观察者每收到一条真实脱敏记录，就把该 JSON 对象赋给 `$JSON` 并执行一次下列命令。[记录器](../../qa/work_continuity/observer.py)逐行写入、刷新并 `fsync`，事件采集和故障触发由外部系统负责。
+
+```sh
+python3 qa/work_continuity/observer.py --root "$PACKAGE" --log "$REL" --event "$JSON"
+```
+
+每份日志采用 JSONL，每行一个对象并以换行符结尾，只含 `event` 和下表所列的同级字段。每组以 `start` 开始，以 `restart_readback` 结束。
+
+| `event` | 字段与时序 |
+| --- | --- |
+| `start` | `commit` 为被测完整提交，`observer` 为 `external`，另有 `platform`、`kind`、`backend`、`point`、整数 `seed` 和 `machine` 对象。`machine` 含 `os`、`filesystem`、`device`、`cache`、`sync`，系统须匹配平台，提交同步为 `FULL`。 |
+| `ack`、`effect`、`receipt` | 每条只带一个非空字符串 `id`，分别记录确认、服务端效果和回执。同类 ID 不重复，回执须已有对应效果。 |
+| `fault` | 控制器确认实际触发时记录一次，`kind` 和 `point` 必须与 `start` 相同。故障后到读回前只可补记故障前已生效动作的 `receipt`，不得新增 `ack` 或 `effect`。 |
+| `restart_readback` | `visible` 为重启可见 ID 数组，`refusals` 为拒绝原因数组（可空），数组元素均为非空字符串。`unauthorized_reads` 为整数且须为零。 |
+
+在被测提交的检出中逐份回放，把每次输出的完整对象（含相对路径 `log`）放入 `$PACKAGE/report.json` 顶层 `observations` 数组。`acknowledged`、`visible`、`effects`、`receipts` 各自非空且无重复，确认项须全部可见，效果与回执的 ID 集合须相等。顶层还需同一 `commit` 和 `performance` 对象，后者的 `before`、`after` 各含 `durability` 值 `FULL` 和至少五个有限正数的 `samples` 数组。
+
+```sh
+SHA=$(git rev-parse HEAD)
+python3 qa/work_continuity/observer.py --root "$PACKAGE" --log "$REL" --commit "$SHA"
+```
+
+组包完成后执行[发布校验](../../qa/work_continuity/acceptance.py)，它将报告和每份日志的提交与检出 HEAD 比对，并回放核对每一行观察结果。
+
+```sh
+python3 qa/work_continuity/acceptance.py --release --report "$PACKAGE/report.json"
+```
+
+默认覆盖 `macOS`、`Linux`、`Windows`。可重复传 `--platform` 限定目标，例如仅含 Linux 的包加 `--platform Linux`。每个平台的 `kind`、`backend`、`point` 各取下列值，每个组合须恰好出现一次。
+
+- `kind` 取 `vm_power_off` 或 `physical_power_loss`。
+- `backend` 取 `sqlite` 或 `file`。
+- `point` 取 `input`、`tool`、`projection`、`publication`、`deletion`、`migration`、`switch` 或 `recovery`。
+
+[Core CI](../../.github/workflows/aleph-core-ci.yml) 在 Linux 构建前运行校验器单测，常规检查含自测与进程矩阵，定时运行 `--live`、随机多轮矩阵和 `--compare`。手动触发时填写 `recovery_report_run`，`recovery-release` 作业检出 `github.sha`，下载指定运行的同名工件。工件根目录须有 `report.json` 和按相对路径存放的日志，按默认全平台校验。**人工验源**仍须核对报告来源、观察者独立性、原始记录、故障控制器记录和性能采样条件。自动回放只能验证一致性，无法证明真实断电。
