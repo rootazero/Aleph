@@ -331,6 +331,12 @@ def validate_cold_clients(rows, launches):
 SHEET = {'kind': 'sheet', 'session': 'agent:main:main:s120', 'id': 'sample-sheet'}
 
 
+def sheet_entry(row):
+    if row['scenario'] != 'prepare' or row['seq'] != LOAD['cold'] + 2:
+        raise ValueError('缺少选表准备记录')
+    return {k: row[k] for k in ('first_workspace', 'actions', 'picker_available', 'expected')}
+
+
 def validate_identity(run):
     conditions, build = run['conditions'], run['build']
     host = conditions['host']
@@ -344,7 +350,8 @@ def validate_identity(run):
         if conditions['drag_capture'] != 'desktop-title-strip' or conditions['connection'] != 'desktop-ipc-only':
             raise ValueError('原生捕获条件不符')
         counts = run['workbench_get']
-        if counts['sheet_actions'] != run['sheet_actions']:
+        if (counts['sheet_actions'] != run['sheet_actions'] or type(counts['sheet_entry']['picker_available']) is not bool
+                or counts['sheet_entry'] != sheet_entry(run['preparation'][-1])):
             raise ValueError('独立计数轮打开表格的路径不符')
         if counts['notification_source'] != 'driver-only' or counts['client_notifications'] is not None:
             raise ValueError('无法验证原生客户端通知')
@@ -534,6 +541,40 @@ def validate_operation(row, folder, host):
         raise ValueError('画面内容不符')
 
 
+def grid_headers(crop):
+    from PIL import Image
+    # SheetEditor puts column A above A1 and row 1 to its left. Windows OCR
+    # drops isolated glyphs, so repeat the same two labels from this frame.
+    labels = crop.convert('RGB').resize((116, 96))
+    pair = Image.new('RGB', (152, 80), 'white')
+    for x in (20, 76):
+        pair.paste(labels.crop((88, 0, 116, 40)), (x, 20))
+        pair.paste(labels.crop((0, 56, 28, 96)), (x + 28, 20))
+    return pair
+
+
+def validate_open_frame(row, image, title, host, cache):
+    from PIL import ImageOps
+
+    def read_crop(crop, scale):
+        key = (crop.size, scale, sha256(crop.tobytes()).digest())
+        if key not in cache:
+            cache[key] = recognize_crop(crop, scale)
+        return cache[key]
+
+    expected = row['expected']
+    observed = read_crop(title, 2 if host == 'web' else 1)
+    if host == 'windows' and not matches_text(expected, observed) and row['scenario'] == 'prepare':
+        observed = read_crop(ImageOps.expand(title, 10, 'white'), 1)
+    if not matches_text(expected, observed):
+        raise ValueError('展开目标与归档截图不符')
+    if expected == SHEET['id']:
+        x, y, w, h = row['content_bounds']
+        headers = grid_headers(image.crop((x, y, x+w, y+h)))
+        if row['content_observed'] != 'A1A1' or read_crop(headers, 1) != 'A1A1':
+            raise ValueError('最近表格正文与归档截图不符')
+
+
 def validated(folder):
     run = read(folder / 'run.json')
     if run.get('errors') or not run['rows']:
@@ -555,6 +596,7 @@ def validated(folder):
         raise ValueError('Core 参数与运行记录不符')
     from PIL import Image
     shots = set()
+    ocr_cache = {}
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', run['run']) or (folder / run['run']).resolve() != folder.resolve() / run['run']:
         raise ValueError('无效运行号')
     if conditions['host'] == 'web':
@@ -578,7 +620,7 @@ def validated(folder):
             keys = ['bounds']
             if row['scenario'] != 'drag':
                 keys.append('revision_bounds' if row['scenario'] in ('update', 'burst') else 'input_bounds')
-            if row['scenario'] == 'prepare' and row['seq'] == LOAD['cold'] + 1:
+            if (row['scenario'] == 'prepare' and row['seq'] == LOAD['cold'] + 1) or row.get('expected') == SHEET['id']:
                 keys.append('content_bounds')
             for key in keys:
                 x, y, w, h = row[key]
@@ -588,9 +630,12 @@ def validated(folder):
             if 'content_bounds' in keys:
                 cx, cy, cw, ch = row['content_bounds']
                 if im.crop((cx, cy, cx+cw, cy+ch)).convert('RGB').getcolors(1) is not None:
-                    raise ValueError('拖拽前文件内容为空白')
-            if im.crop((x, y, x+w, y+h)).convert('RGB').getcolors(1) is not None:
+                    raise ValueError('工作区正文为空白')
+            title = im.crop((x, y, x+w, y+h)).convert('RGB')
+            if title.getcolors(1) is not None:
                 raise ValueError('目标区域为空白')
+            if row['scenario'] in ('cold', 'warm', 'prepare'):
+                validate_open_frame(row, im, title, conditions['host'], ocr_cache)
     run['summary'] = summaries(run)
     if any(s['wrong'] or s['missing'] or s['p95_ms'] is None for s in run['summary'].values()):
         raise ValueError('样本错误或缺失')
@@ -952,7 +997,12 @@ class Panel:
             scale = 4 if expected.isdigit() else 2 if isinstance(self, WebPanel) else 1
             text = recognize_crop(crop, scale)
             correct = matches_text(expected, text)
-            if 'content_bounds' in fields:
+            if expected == SHEET['id']:
+                cx, cy, cw, ch = fields['content_bounds']
+                headers = grid_headers(image.crop((cx, cy, cx+cw, cy+ch)))
+                fields['content_observed'] = recognize_crop(headers, 1)
+                correct = correct and fields['content_observed'] == 'A1A1'
+            elif 'content_bounds' in fields:
                 from PIL import ImageOps
                 fields.pop('content_reference', None)
                 if not correct and not isinstance(self, WebPanel):
@@ -990,7 +1040,9 @@ class Panel:
             if scenario in ("cold", "warm", "prepare"):
                 rect = self.open_bounds(expected)
                 x, y, w, h = rect
-                if 'content_bounds' in fields:
+                if expected == SHEET['id']:
+                    fields['content_bounds'] = self.grid_bounds()
+                elif 'content_bounds' in fields:
                     fields['content_bounds'] = self.text_bounds(*EMPTY_FILES)
             if scenario == 'switch':
                 rect = self.locate(expected)
@@ -1053,8 +1105,15 @@ class Panel:
                 _, expected = workspace_state(self.tree())
         if preparing_drag:
             fields['content_bounds'] = self.text_bounds(*EMPTY_FILES)
+        elif expected == SHEET['id']:
+            fields['content_bounds'] = self.grid_bounds()
         self.visible(scenario, seq, start, self.open_bounds(expected), expected, input_bounds=opener,
                      first_workspace=first, actions=actions, **fields)
+
+    def grid_bounds(self):
+        x, y, _, h = self.locate('A 1')
+        scale = h / 28
+        return [x-round(44*scale), y-round(24*scale), round(58*scale), round(48*scale)]
 
     def text_bounds(self, *names):
         x, y, w, h = self.locate(*names)
@@ -1607,6 +1666,13 @@ class WebPanel(Panel):
                 raise RuntimeError(f'未找到 Web 控件 {names}')
             self.page.wait_for_timeout(50)
 
+    def grid_bounds(self):
+        # A narrow pane can clip the right edge of A1 while both headers remain visible.
+        box = self.page.get_by_label('A 1', exact=True).bounding_box()
+        if not box:
+            raise RuntimeError('最近表格缺少 A 1')
+        return [round(box['x'])-44, round(box['y'])-24, 58, 48]
+
     def open_sessions(self):
         row = self.page.get_by_role('button', name=re.compile('^(Open sessions|会话)$')).first
         if row.is_visible():
@@ -1867,7 +1933,7 @@ def count_native(panel, rpc, key, instance, log):
     notifications = notification_batch(panel.events[first_event:], key, 101, 100)
     reads = native_reads(log.read_bytes()[offset:].decode('utf-8', errors='replace'), 100, 2)
     return {'passed': True, 'reads': reads, 'writes': 100, 'driver_reads': 2, 'revision': 101, 'peak': None,
-            'sheet_actions': panel.run['sheet_actions'],
+            'sheet_actions': panel.run['sheet_actions'], 'sheet_entry': sheet_entry(panel.run['preparation'][-1]),
             'timing': False, 'log_offset': offset, 'notifications': notifications,
             'notification_source': 'driver-only', 'client_notifications': None}
 

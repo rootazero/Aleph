@@ -22,6 +22,8 @@ def complete_evidence(folder, run):
                       drag_capture='desktop-title-strip', window={'size': [180, 50], 'dpi': 96})
     run['build'] = {'revision': run['revision'], 'host_sha256': 'c'*64, 'server_sha256': 'd'*64}
     run['workbench_get'].update(sheet_actions=['sheets', SHEET['id']], notification_source='driver-only', client_notifications=None, writes=100, revision=101, driver_reads=2, timing=False)
+    run['workbench_get']['sheet_entry'] = {'first_workspace': 'files', 'actions': ['open'], 'picker_available': False,
+                                           'expected': 'Conversationfiles'}
     run['workbench_get']['notifications'] = [[i, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
                                                  'revision': str(i)}] for i in range(2, 102)]
     times = [1500, 13000, 14000, 14100, 16000, 50300, 50800, 51500, 62500, 63000, 65000, 67000]
@@ -47,9 +49,9 @@ def complete_evidence(folder, run):
             row['launch_ms'] = start-5
             save(path.with_name(f'cold-{seq}-input.json'), {k: row[k] for k in ('start_ms', 'pid', 'run', 'revision')} | {'bounds': bounds})
         if name in ('cold', 'warm', 'prepare'):
-            row.update(first_workspace='files', actions=['open'], expected='会话文件', picker_available=False)
+            row.update(first_workspace='files', actions=['open'], expected='Conversationfiles', picker_available=False)
             if name == 'prepare' and seq == LOAD['cold'] + 1:
-                row.update(content_bounds=bounds, content_observed='当前会话暂无文件。')
+                row.update(content_bounds=bounds, content_observed='Nofilesinthisconversation.')
         elif name == 'switch':
             row['expected'] = '独立会话内容'
         elif name == 'drag':
@@ -150,9 +152,11 @@ class AdaptiveTests(unittest.TestCase):
                       heading.setAttribute('aria-label','Conversation files');content.hidden=false">Files</button>
                     <button aria-label="Sheets" onclick="picker.hidden=true;catalog.hidden=false">Sheets</button></div>
                     <div hidden id="content"><span>No files in this conversation.</span></div>
-                    <button hidden id="catalog" aria-label="sample-sheet" onclick="cell.hidden=false;catalog.hidden=true;
+                    <button hidden id="catalog" aria-label="sample-sheet" onclick="grid.hidden=false;catalog.hidden=true;
                       heading.textContent='sample-sheet';heading.setAttribute('aria-label','sample-sheet')">sample-sheet</button>
-                    <input hidden id="cell" aria-label="A 1"></section>''')
+                    <div hidden id="grid" style="font:14px/20px Arial"><div style="margin-left:44px">A</div>
+                    <div style="display:flex;align-items:center;margin-top:4px"><span style="width:44px">1</span>
+                    <input style="box-sizing:border-box;height:28px" id="cell" aria-label="A 1"></div></div></section>''')
                 gateway = Mock()
                 gateway.poll.return_value = None
                 run = {'run': 'probe', 'revision': 'sample', 'conditions': {'device': 'test'}, 'rows': []}
@@ -175,6 +179,49 @@ class AdaptiveTests(unittest.TestCase):
                 self.assertIn('sample-sheet', run['rows'][-1]['observed'])
             finally:
                 browser.close()
+
+    def test_recent_requires_grid_in_title_frame(self):
+        from unittest.mock import Mock, patch
+
+        from adaptive import Panel, validate_open_frame
+        from PIL import Image, ImageDraw
+        with temporary() as tmp:
+            panel = Panel.__new__(Panel)
+            panel.pid, panel.folder = 7, Path(tmp)
+            panel.run = {'run': 'test', 'revision': 'sample', 'conditions': {'device': 'd'}, 'rows': []}
+            panel.tree = Mock(return_value=[{'name': '关闭工作区', 'role': 'Button', 'id': 'workspace-close'},
+                                            {'name': 'sample-sheet', 'role': 'Button', 'id': 'workspace-title'},
+                                            {'name': 'A 1', 'role': 'Edit', 'id': ''}])
+            panel.locate = lambda name, *args: [60, 72, 128, 28] if name == 'A 1' else [0, 0, 100, 28]
+            panel.activate = Mock(return_value=1)
+            title = Image.new('RGB', (200, 110), 'white')
+            ImageDraw.Draw(title).text((2, 2), 'sample-sheet', fill='black')
+            grid = title.copy()
+            for x, y, label in [(60, 48, 'A'), (16, 76, '1')]:
+                ImageDraw.Draw(grid).text((x, y), label, fill='black')
+
+            def recognize(crop, scale):
+                if crop.size == (100, 28):
+                    return 'sample-sheet'
+                return 'A1A1' if crop.getcolors(1) is None else ''
+
+            panel.screen = Mock(side_effect=[title, grid])
+            with patch('adaptive.recognize_crop', recognize), patch('adaptive.now', side_effect=[1, 2, 3, 4]):
+                panel.expand('warm', 1)
+            self.assertEqual(panel.run['rows'][0]['visible_ms'], 4)
+            row = panel.run['rows'][0]
+            self.assertEqual(row['content_observed'], 'A1A1')
+            cache = {}
+            with patch('adaptive.recognize_crop', side_effect=recognize) as ocr:
+                for image in (grid, grid.copy()):
+                    validate_open_frame(row, image, title.crop((0, 0, 100, 28)), 'windows', cache)
+                self.assertEqual(ocr.call_count, 2)
+                with self.assertRaises(ValueError):
+                    validate_open_frame(row, title, title.crop((0, 0, 100, 28)), 'windows', cache)
+            panel.screen = Mock(return_value=title)
+            with patch('adaptive.recognize_crop', recognize), patch('adaptive.now', side_effect=[1, 2, 13000]), self.assertRaises(RuntimeError):
+                panel.expand('warm', 2)
+            self.assertEqual(len(panel.run['rows']), 1)
 
     def test_native_prepare_retries_ocr_on_same_frame_without_moving_drag_marker(self):
         from unittest.mock import Mock, patch
@@ -377,8 +424,20 @@ class AdaptiveTests(unittest.TestCase):
         self.assertFalse(summarize_run([], 0)['passed'])
 
     def test_reject_duplicate_shot_and_mixed_devices_in_complete_comparison(self):
+        from unittest.mock import patch
+
         from adaptive import CORE_OPTIONS, LOAD, digest, save
-        from PIL import Image
+        from PIL import Image, ImageDraw
+
+        def frame(text):
+            image = Image.new('RGB', (180, 50), 'white')
+            ImageDraw.Draw(image).text((2, 2), text, fill='black')
+            return image
+
+        labels = {frame(text).tobytes(): text for text in ('Conversationfiles', 'Searchworkspace')}
+        ocr = patch('adaptive.recognize_crop', side_effect=lambda crop, scale: labels.get(crop.tobytes(), ''))
+        self.addCleanup(ocr.stop)
+        ocr.start()
         with temporary() as tmp:
             root = Path(tmp)
             before, after, out = root / 'old', root / 'new', root / 'result'
@@ -438,7 +497,27 @@ class AdaptiveTests(unittest.TestCase):
                     with self.assertRaises((KeyError, ValueError)):
                         validated(after)
                     record[key] = old
-            rows[0].update(first_workspace='picker', picker_available=True, expected='搜索工作区', observed='搜索工作区')
+            counts = run['workbench_get']
+            entry = counts['sheet_entry']
+            counts['sheet_entry'] = {'first_workspace': 'picker', 'actions': ['open'], 'picker_available': True,
+                                     'expected': 'Searchworkspace'}
+            save(after / 'run.json', run)
+            with self.subTest('same sheet actions, different first workspace'):
+                self.assertNotEqual(compare(before, after, out), 0)
+            for key, value in [('first_workspace', 'picker'), ('actions', ['open', 'files']),
+                               ('picker_available', True), ('expected', 'Searchworkspace')]:
+                counts['sheet_entry'] = entry | {key: value}
+                save(after / 'run.json', run)
+                with self.subTest(entry=key), self.assertRaisesRegex(ValueError, '独立计数轮'):
+                    validated(after)
+            counts['sheet_entry'] = entry
+            rows[0].update(first_workspace='picker', picker_available=True, expected='Searchworkspace', observed='Searchworkspace')
+            save(after / 'run.json', run)
+            with self.subTest('JSON-only picker'):
+                self.assertNotEqual(compare(before, after, out), 0)
+            shot = after / rows[0]['shot']
+            frame('Searchworkspace').save(shot)
+            rows[0]['sha256'] = digest(shot)
             save(after / 'run.json', run)
             self.assertEqual(compare(before, after, out), 0)
             receipt = json.loads((out / 'comparison.json').read_text(encoding='utf-8'))
@@ -448,7 +527,9 @@ class AdaptiveTests(unittest.TestCase):
             rows[0].update(first_workspace='canvas', picker_available=False, actions=['open', 'files'])
             save(after / 'run.json', run)
             self.assertNotEqual(compare(before, after, out), 0)
-            rows[0].update(first_workspace='files', actions=['open'], expected='会话文件', observed='会话文件')
+            frame('Conversationfiles').save(shot)
+            rows[0].update(first_workspace='files', actions=['open'], expected='Conversationfiles',
+                           observed='Conversationfiles', sha256=digest(shot))
             runtime = {'variant': 'nsh-0.11.0-rdp', 'original_sha256': 'a'*64, 'presence_sha256': 'b'*64}
             run['build']['runtime'] = runtime
             save(after / 'run.json', run)
