@@ -18271,6 +18271,27 @@ for (const [format, revision] of [
   for (const method of ["agent.resume", "agent.rescue", "agent.rescue.create"]) expect(rpcParams(app, method)).toHaveLength(0);
 });
 
+test("chat history refreshes after a task is reassigned to a new member session", async () => {
+  let reassigned = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => {
+      const run_id = reassigned ? "new-run" : "old-run";
+      const revision = { visibility: "0", session: "42", task: reassigned ? "10" : "9", child: "0", queue: "0", process: "0",
+        members: [{ task_id: "27", head: reassigned ? "1" : "6", visibility: "0" }] };
+      const recovery = { incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision,
+        history_complete: true, authority_complete: true, protocol_ready: true, actions: ["inspect"], reason: null,
+        run: null, children: [], tasks: [{ task_id: "27", status: "in_progress", dependencies: [], run: { run_id } }], lag: [] };
+      return { session_key: "s-1", active_run: null, session: { session_key: "s-1", recovery },
+        messages: [{ role: "assistant", content: reassigned ? "Reassigned answer" : "Earlier answer", timestamp: "t0" }] };
+    },
+  });
+  const app = await openChat(handlers);
+  reassigned = true;
+  await app.press("label:Inspect recovery");
+  await app.waitFor("Reassigned answer");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
 test("history tool detail budget counts assistant runs only", async () => {
   const assistantRuns = Array.from({ length: 12 }, (_, i) => `completed-${i}`);
   const { handlers } = chatGateway({

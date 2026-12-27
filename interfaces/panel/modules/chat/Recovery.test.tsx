@@ -55,6 +55,29 @@ test("recovery member positions cannot regress when only a member advances", () 
   expect(reads.accept(reads.begin(), member("3", "9007199254740992"))).toBe("stale");
 });
 
+test("reassignment resets only the replaced member after a task commit", () => {
+  const owner = { subject: "alice", connection: {}, workspace: 1, key, selection: 1 };
+  const reads = recoveryReads(() => owner);
+  function snapshot(task: string, run: string, head: string, other = "4"): RecoveryView {
+    const view = interrupted();
+    view.tasks[0].run!.run_id = run;
+    view.revision = { ...view.revision, task, members: [
+      { task_id: "26", head: other, visibility: "0" },
+      { task_id: "27", head, visibility: "0" },
+    ] };
+    return view;
+  }
+  const before = snapshot("9007199254740992", "original", "6");
+  const next = snapshot("9007199254740993", "replacement", "1");
+  expect(reads.accept(reads.begin(), before)).toBe("accepted");
+  expect(reads.accept(reads.begin(), snapshot(before.revision.task, "replacement", "1"))).toBe("stale");
+  expect(reads.accept(reads.begin(), snapshot(next.revision.task, "original", "1"))).toBe("stale");
+  expect(reads.accept(reads.begin(), snapshot(next.revision.task, "replacement", "1", "3"))).toBe("stale");
+  expect(reads.accept(reads.begin(), next)).toBe("accepted");
+  expect(reads.accept(reads.begin(), before)).toBe("stale");
+  expect(reads.view()).toEqual(next);
+});
+
 test("ignore_late_recovery_after_switch", async () => {
   let scope = { subject: "alice", connection: {}, workspace: 1, key, selection: 1 };
   let resumeCalls = 0;
@@ -91,6 +114,11 @@ test("ignore_late_recovery_after_switch", async () => {
   reads.accept(reads.begin(), next);
   reads.accept(reads.begin(), late);
   expect(reads.view()?.incarnation).toBe("new");
+  for (const invalid of [42, { ...late.revision, queue: undefined }]) {
+    const cached = { ...late, revision: invalid } as unknown as RecoveryView;
+    expect(reads.accept(reads.begin(), cached)).toBe("stale");
+    expect(reads.view()).toEqual(next);
+  }
   scope = { ...scope, subject: "charlie" };
   expect(reads.view()).toBe(null);
 });

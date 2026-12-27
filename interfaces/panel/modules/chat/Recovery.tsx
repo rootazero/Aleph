@@ -24,15 +24,22 @@ function sameRevision(a: RecoveryRevision, b: RecoveryRevision) {
     a.members.every((m, i) => m.task_id === b.members[i].task_id && m.head === b.members[i].head &&
       m.visibility === b.members[i].visibility);
 }
-function older(a: RecoveryRevision, b: RecoveryRevision) {
+function older(incoming: RecoveryView, current: RecoveryView) {
+  const a = incoming.revision, b = current.revision;
   const less = (x: string, y: string) => x.length === y.length ? x < y : x.length < y.length;
   if (a.visibility !== b.visibility) return less(a.visibility, b.visibility);
   if (less(a.session, b.session) || sources.some(k => position(a[k]) && position(b[k]) && less(a[k], b[k]))) return true;
+  const taskAdvanced = position(a.task) && position(b.task) && less(b.task, a.task);
   const previous = new Map(b.members.map(m => [m.task_id, m] as const));
   return a.members.some(member => {
     const prior = previous.get(member.task_id);
     if (!prior) return false;
-    return member.visibility === prior.visibility ? less(member.head, prior.head) : less(member.visibility, prior.visibility);
+    const regressed = member.visibility === prior.visibility ? less(member.head, prior.head) : less(member.visibility, prior.visibility);
+    if (!regressed || !taskAdvanced) return regressed;
+    // A committed reassignment can start a new run in a different member session.
+    const run = incoming.tasks.find(t => t.task_id === member.task_id)?.run?.run_id;
+    const oldRun = current.tasks.find(t => t.task_id === member.task_id)?.run?.run_id;
+    return !run || !oldRun || run === oldRun;
   });
 }
 export type RecoveryView = {
@@ -69,13 +76,14 @@ export function recoveryReads(owner: () => Owner | null) {
   }
   function accept(ticket: Owner | null, value?: RecoveryView | null): "stale" | "history-only" | "accepted" {
     if (!ticket || !current(ticket)) return "stale";
+    if (value?.incarnation && retired.has(value.incarnation)) return "stale";
     if (!value?.incarnation || !validRevision(value.revision) ||
         !Array.isArray(value.actions) || !Array.isArray(value.children) || !Array.isArray(value.tasks) || !Array.isArray(value.lag)) {
       accepted.set(null);
       return "history-only";
     }
     const prior = view();
-    if (retired.has(value.incarnation) || (prior?.incarnation === value.incarnation && older(value.revision, prior.revision))) return "stale";
+    if (prior?.incarnation === value.incarnation && older(value, prior)) return "stale";
     if (prior && prior.incarnation !== value.incarnation) retired.add(prior.incarnation);
     accepted.set({ scope: ticket, view: value });
     return "accepted";

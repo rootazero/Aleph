@@ -9850,6 +9850,7 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
         }
         _ => {}
     }
+    let mut researcher_claim = None;
     if case == Members {
         use alephcore::tasks::coordination::ScheduledClaim;
         use alephcore::teams::{
@@ -9909,6 +9910,9 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
                         .unwrap()
                         .unwrap();
                     assert!(tasks.begin_dispatch(&claim).await.unwrap());
+                    if owner == "researcher" {
+                        researcher_claim = Some(claim);
+                    }
                     tasks
                         .list_task_runs(&task.id)
                         .await
@@ -10335,6 +10339,99 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
             assert_eq!(task["run"]["exec_tier"], "plan");
             assert_eq!(task["run"]["think_level"], "max");
             assert!(task["run"]["run_id"].is_string());
+        }
+
+        // A new dispatch can move a task into a different member session.
+        use alephcore::tasks::coordination::{ScheduledClaim, SettlementDisposition};
+        use alephcore::teams::run_mode::TEAM_TASK_TASK_TYPE;
+        let tasks =
+            SqliteCoordTaskStore::new(open_sqlite_safe(&dir.path().join("coord.db")).unwrap());
+        let claim = researcher_claim.unwrap();
+        let old = SessionKey::task("researcher", TEAM_TASK_TASK_TYPE, &claim.id);
+        let mut started = db.load_recovery_events(&old).await.unwrap().events[0]
+            .event
+            .clone();
+        let SessionEvent::RunStarted { run_id, .. } = &mut started else {
+            panic!("expected a dispatched member")
+        };
+        let original = run_id.clone();
+        db.append(
+            &old,
+            2,
+            &SessionEvent::RunFinished {
+                run_id: original.clone(),
+                outcome: alephcore::session::events::RunOutcome::Completed,
+                at,
+            },
+            at,
+        )
+        .await
+        .unwrap();
+        let outcome =
+            serde_json::from_value(json!({"status":"completed","update":{"status":"completed"}}))
+                .unwrap();
+        assert_eq!(
+            tasks.settle_scheduled_run(&claim, outcome).await.unwrap(),
+            SettlementDisposition::Applied
+        );
+        let before =
+            recovery_caller("alice", chat()).await.result.unwrap()["session"]["recovery"].clone();
+        let edited = tasks
+            .edit_task(
+                &claim.id,
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::Pending),
+                    owner: Some("replacement".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let next = tasks
+            .claim_scheduled_task(&edited, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tasks.begin_dispatch(&next).await.unwrap());
+        let replacement = tasks
+            .list_task_runs(&claim.id)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap()
+            .id;
+        assert_ne!(original, replacement);
+        *run_id = replacement.clone();
+        let new = SessionKey::task("replacement", TEAM_TASK_TASK_TYPE, &claim.id);
+        db.append(&new, 1, &started, at).await.unwrap();
+        let after =
+            recovery_caller("alice", chat()).await.result.unwrap()["session"]["recovery"].clone();
+        assert_eq!(before["incarnation"], after["incarnation"]);
+        let task_cursor = |v: &serde_json::Value| {
+            v["revision"]["task"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        assert!(task_cursor(&after) > task_cursor(&before));
+        for (snapshot, expected_run, head) in [(&before, original, "2"), (&after, replacement, "1")]
+        {
+            let task = snapshot["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["task_id"] == claim.id)
+                .unwrap();
+            let member = snapshot["revision"]["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["task_id"] == claim.id)
+                .unwrap();
+            assert_eq!(task["run"]["run_id"], expected_run);
+            assert_eq!(member["visibility"], "0");
+            assert_eq!(member["head"], head);
         }
         return;
     }
