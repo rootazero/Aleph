@@ -49,10 +49,10 @@ impl From<HandoffError> for DelegationError {
 #[derive(Clone)]
 pub(crate) struct Authority {
     source: Arc<Source>,
-    handoff: HandoffService,
 }
 
 struct Source {
+    handoff: HandoffService,
     registration: Registration,
     manager: McpManagerHandle,
 }
@@ -117,6 +117,42 @@ impl Source {
             destination_instance: m.destination_instance.to_string(),
             destination_version: m.destination_version,
         })
+    }
+
+    fn saved_target(&self, grant: &Grant, original: &Binding) -> Result<SessionKey> {
+        let saved = original.record();
+        let key = self.target(&saved.principal, grant)?;
+        let expected = self.binding(
+            &saved.principal,
+            grant,
+            saved.handoff.clone(),
+            saved.agent_stamp,
+        )?;
+        if &expected != original {
+            return Err(DelegationError::ScopeMismatch);
+        }
+        Ok(key)
+    }
+
+    async fn handoff_conflict(&self, grant: &Grant, original: Option<&Binding>) -> DelegationError {
+        let Some(original) = original else {
+            return DelegationError::ScopeMismatch;
+        };
+        let Ok(key) = self.saved_target(grant, original) else {
+            return DelegationError::ScopeMismatch;
+        };
+        let saved = original.record();
+        // Watch invalidation alone also covers deletion, replacement and unrelated registry edits.
+        if self
+            .handoff
+            .delegation_binding_changed(&key, &saved.handoff, saved.agent_stamp)
+            .await
+            && self.with_definition(|_, _| Ok(())).is_ok()
+        {
+            DelegationError::BindingChanged
+        } else {
+            DelegationError::ScopeMismatch
+        }
     }
 
     fn with_definition<T>(
@@ -192,8 +228,8 @@ impl Authority {
             source: Arc::new(Source {
                 registration,
                 manager: manager.clone(),
+                handoff: handoff.clone(),
             }),
-            handoff: handoff.clone(),
         })
     }
 
@@ -263,10 +299,17 @@ impl Authority {
         original: Option<&Binding>,
     ) -> Result<Lease> {
         let key = self.source.target(principal, grant)?;
-        let turn = self
+        let turn = match self
+            .source
             .handoff
             .delegation_turn(&key, original.map(|b| &b.record().handoff))
-            .await?;
+            .await
+        {
+            Err(HandoffError::Conflict) => {
+                return Err(self.source.handoff_conflict(grant, original).await)
+            }
+            result => result?,
+        };
         let binding = self
             .source
             .binding(principal, grant, turn.turn.run_handoff(), turn.stamp)?;
@@ -277,7 +320,7 @@ impl Authority {
             .source
             .with_catalog(|binding, catalog, _| Ok((binding.clone(), catalog.clone())))?;
         if !turn.access.valid() {
-            return Err(DelegationError::ScopeMismatch);
+            return Err(self.source.handoff_conflict(grant, original).await);
         }
         Ok(Lease {
             turn,
@@ -326,19 +369,11 @@ impl Authority {
         let access = match action {
             Action::View(user) => {
                 verify_owner(row, user)?;
-                let key = self.source.target(user, &row.grant)?;
+                let key = self.source.saved_target(&row.grant, &row.binding)?;
                 let proof = &row.binding.record().handoff;
-                if self.source.binding(
-                    user,
-                    &row.grant,
-                    proof.clone(),
-                    row.binding.record().agent_stamp,
-                )? != row.binding
-                {
-                    return Err(DelegationError::ScopeMismatch);
-                }
                 let saved = store.get(&row.id)?;
                 let access = self
+                    .source
                     .handoff
                     .delegation_history(
                         &key,
@@ -570,7 +605,7 @@ impl Permit {
         let Access::Live(source, lease, Some(kind)) = &self.access else {
             return Err(DelegationError::ScopeMismatch);
         };
-        lease
+        match lease
             .turn
             .deliver(|| {
                 let submit = || {
@@ -592,6 +627,12 @@ impl Permit {
                     None => submit(),
                 }
             })
-            .await?
+            .await
+        {
+            Err(HandoffError::Conflict) => Err(source
+                .handoff_conflict(&self.grant, Some(&self.original))
+                .await),
+            result => result?,
+        }
     }
 }

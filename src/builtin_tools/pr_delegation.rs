@@ -1,6 +1,6 @@
 use crate::{
-    error::{AlephError, Result},
-    tasks::pr_delegation::control::{invoke_tool, ToolOperation},
+    error::Result,
+    tasks::pr_delegation::control::{failure, invoke_tool, ToolOperation},
     tools::AlephTool,
 };
 use aleph_protocol::pr_delegation::Reply;
@@ -12,13 +12,33 @@ pub(crate) struct PrDelegationTool;
 #[async_trait]
 impl AlephTool for PrDelegationTool {
     const NAME: &'static str = "pr_delegation";
-    const DESCRIPTION: &'static str = "Draft a PR check delegation for the current conversation or get its owner's redacted status by ID. Only the owner can confirm in Panel under Scheduled tasks / PR delegations.";
+    const DESCRIPTION: &'static str = "Draft a PR check delegation for personal confirmation or inspect its status. Only the owner can authorize it in Scheduled tasks.";
     type Args = ToolOperation;
     type Output = Reply;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
-        invoke_tool(args)
+        Ok(invoke_tool(args).await.unwrap_or_else(failure))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executor::{BuiltinToolRegistry, ToolRegistry};
+
+    #[tokio::test]
+    async fn unmounted_registry_cannot_dispatch_a_valid_pr_delegation_request() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let registry = BuiltinToolRegistry::with_config(Default::default())
             .await
-            .map_err(|_| AlephError::tool("PR delegation is unavailable".to_string()))
+            .unwrap();
+        assert!(registry.get_tool(PrDelegationTool::NAME).is_none());
+        let request = serde_json::json!({"action":"get", "delegation_id":"unknown"});
+        assert!(serde_json::from_value::<ToolOperation>(request.clone()).is_ok());
+        let error = registry
+            .execute_tool(PrDelegationTool::NAME, request)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Unknown tool"));
     }
 }

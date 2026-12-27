@@ -478,6 +478,11 @@ while head := sys.stdin.buffer.read(4):
             ..Default::default()
         };
         let tree = Arc::new(OwnershipTree::new());
+        let extensions =
+            alephcore::extension::ExtensionManager::with_defaults_with_ownership_tree(tree.clone())
+                .await
+                .unwrap();
+        assert!(alephcore::gateway::init_extension_manager(Arc::new(extensions)).is_ok());
         let registry = Arc::new(ToolHandlerRegistry::new());
         let host = ProjectionHost::mount((*registry).clone(), tree.clone());
         assert!(host.wait_until_ready().await);

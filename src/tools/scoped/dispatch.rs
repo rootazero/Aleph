@@ -32,6 +32,7 @@ use super::ScopedToolService;
 
 #[derive(Clone)]
 pub(crate) struct McpReadScope {
+    pub(crate) hooks: Option<Arc<crate::extension::hooks::HookRegistry>>,
     pub(crate) registry: Arc<ToolHandlerRegistry>,
     pub(crate) facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
     pub(crate) config: Arc<tokio::sync::RwLock<crate::Config>>,
@@ -98,6 +99,17 @@ impl McpReadEntry {
             name: name.clone(),
             reason: "unattended MCP read is not authorized".into(),
         };
+        // Pin publication through enqueue. Unattended reads cannot run extension hooks.
+        let hooks = self
+            .scope
+            .hooks
+            .as_ref()
+            .ok_or_else(denied)?
+            .try_read()
+            .map_err(|_| denied())?;
+        if hooks.governs_tool_execution() || hooks.has_hooks_for(HookEvent::PermissionDenied) {
+            return Err(denied());
+        }
         let crate::tools::service::ToolSource::Mcp { server_id } = &descriptor.source else {
             return Err(denied());
         };

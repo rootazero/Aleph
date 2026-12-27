@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use tokio::sync::{broadcast, Notify, TryLockError};
-use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio::sync::{broadcast, Notify};
+use tokio::sync::{RwLock, RwLockReadGuard, TryLockError};
 
 use super::{HookExecutor, HookInventoryEntry};
 use crate::capability::descriptor::CapabilityId;
@@ -481,7 +481,6 @@ impl HookRegistry {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn try_read(&self) -> Result<HookReadGuard<'_>, TryLockError> {
         let gate = self.gate.try_read()?;
         Ok(HookReadGuard {

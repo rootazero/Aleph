@@ -152,7 +152,7 @@ impl Observer {
             |_| storage_error(),
             |result| match result {
                 Ok(_) => ToolExecutionSettlement::Succeeded,
-                Err(Error::ScopeMismatch) => {
+                Err(Error::ScopeMismatch | Error::BindingChanged) => {
                     ToolExecutionSettlement::AuthorizationRefusedBeforeEntry
                 }
                 Err(_) => ToolExecutionSettlement::Failed,

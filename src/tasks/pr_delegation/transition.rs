@@ -580,6 +580,17 @@ impl Row {
         } else if self.progress.mode == Mode::Candidate {
             self.progress.mode = Mode::Waiting;
             self.gap(now, Reason::Restarted);
+        } else if let Some(due) = self.progress.next_read.filter(|&due| {
+            due < now
+                && self.phase() == Phase::Waiting
+                && self
+                    .progress
+                    .gap
+                    .as_ref()
+                    .is_none_or(|gap| gap.end.is_some())
+        }) {
+            // The first missed read is known. The time the process stopped is not.
+            self.gap(due, Reason::Restarted);
         } else {
             return self.progress.terminal_at.is_none() && now >= self.grant.draft().deadline;
         }

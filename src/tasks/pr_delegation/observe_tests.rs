@@ -187,6 +187,9 @@ pub(super) async fn mounted(
         crate::extension::PermissionAction::Allow,
     );
     let scope = McpReadScope {
+        hooks: Some(Arc::new(crate::extension::hooks::HookRegistry::new(
+            crate::extension::hooks::HookExecutor::empty(),
+        ))),
         registry,
         facade,
         config: Arc::new(tokio::sync::RwLock::new(config)),
@@ -222,8 +225,79 @@ async fn one_exact_read() {
 }
 
 #[tokio::test]
+async fn unknown_hook_policy_denies_background_dispatch() {
+    let mut r = Read::new().await;
+    r.scope.hooks = None;
+    let permit = r.permit().await;
+    let (binding, revision, _) = permit.read_target().unwrap();
+    let entry = r
+        .scope
+        .capture(binding, revision, "checks:pr_checks", "checks__pr_checks")
+        .unwrap();
+    let result = permit
+        .with_read_entry(entry)
+        .dispatch(&r.attempt, || 1, |_, _| ())
+        .await;
+    assert_eq!(result, Err(Error::ScopeMismatch));
+    r.assert_not_submitted();
+}
+
+#[tokio::test]
+async fn tool_hooks_published_after_capture_block_background_dispatch() {
+    use crate::extension::hooks::load_registered_user_hooks;
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let project = tempfile::tempdir().unwrap();
+    let path = project.path().join(".aleph");
+    std::fs::create_dir(&path).unwrap();
+    let r = Read::new().await;
+    let hooks = r.scope.hooks.as_ref().unwrap();
+    for event in [
+        "before_tool_call",
+        "after_tool_call",
+        "after_tool_call_failure",
+        "tool_result_persist",
+        "permission_denied",
+    ] {
+        let permit = r.observer.prepare(r.permit().await).unwrap();
+        let config =
+            json!({"hooks":{(event):[{"hooks":[{"type":"command", "command":"echo denied"}]}]}});
+        std::fs::write(path.join("hooks.json"), config.to_string()).unwrap();
+        let inputs = load_registered_user_hooks(Some(project.path()), &[]);
+        hooks
+            .publish_transition(hooks.begin_transition(), vec![], inputs)
+            .await
+            .unwrap();
+        assert!(
+            hooks
+                .read()
+                .await
+                .has_hooks_for(serde_json::from_value(json!(event)).unwrap()),
+            "{event}"
+        );
+        let result = permit.dispatch(&r.attempt, || 1, |_, _| ()).await;
+        assert_eq!(result, Err(Error::ScopeMismatch), "{event}");
+        r.assert_not_submitted();
+        hooks
+            .publish_transition(hooks.begin_transition(), vec![], vec![])
+            .await
+            .unwrap();
+    }
+    let permit = r.observer.prepare(r.permit().await).unwrap();
+    permit.dispatch(&r.attempt, || 1, |_, _| ()).await.unwrap();
+}
+
+#[tokio::test]
 async fn revoked_at_handoff() {
-    for change in ["revoke", "catalog", "replace", "unmount", "ask", "deny"] {
+    for change in [
+        "revoke",
+        "catalog",
+        "replace",
+        "unmount",
+        "ask",
+        "deny",
+        "switch",
+        "switch-remove",
+    ] {
         let mut r = Read::new().await;
         let permit = r.permit().await;
         let gate = r.live.hold_dispatch().await;
@@ -232,6 +306,22 @@ async fn revoked_at_handoff() {
                 tokio::task::yield_now().await;
             }
             match change {
+                "switch" | "switch-remove" => {
+                    let chat = &r.fixture.chat;
+                    as_owner(chat.service().switch_agent(
+                        aleph_protocol::chat_handoff::SwitchAgent {
+                            session_key: chat.key.to_key_string(),
+                            agent_id: "main".into(),
+                            expected_revision: 1,
+                            request_id: "switch-at-dispatch".into(),
+                        },
+                    ))
+                    .await
+                    .unwrap();
+                    if change == "switch-remove" {
+                        chat.agents.remove("second").await.unwrap();
+                    }
+                }
                 "unmount" => {
                     r.scope.registry.unregister("checks__pr_checks").unwrap();
                 }
@@ -279,6 +369,7 @@ async fn revoked_at_handoff() {
         let expected = match change {
             "catalog" | "unmount" => Error::Unavailable,
             "revoke" => Error::Conflict,
+            "switch" => Error::BindingChanged,
             _ => Error::ScopeMismatch,
         };
         assert_eq!(result.unwrap_err(), expected, "{change}");
@@ -287,7 +378,7 @@ async fn revoked_at_handoff() {
                 r.journal().contains("\"settlement\":\"failed\""),
                 "{change}"
             );
-        } else if matches!(change, "ask" | "deny") {
+        } else if matches!(change, "ask" | "deny" | "switch" | "switch-remove") {
             assert!(
                 r.journal().contains("authorization_refused_before_entry"),
                 "{change}"

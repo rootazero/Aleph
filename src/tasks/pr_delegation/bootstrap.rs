@@ -37,6 +37,17 @@ pub(crate) fn registering_tools() -> bool {
     REGISTER_TOOLS.try_with(|_| ()).is_ok()
 }
 
+#[cfg(test)]
+pub(crate) fn registered_tool_for_test() -> crate::tool_metadata::UnifiedTool {
+    REGISTER_TOOLS.sync_scope((), || {
+        let mut tools = std::collections::HashMap::new();
+        crate::executor::BuiltinToolRegistry::register_core_tools(&mut tools);
+        tools
+            .remove("pr_delegation")
+            .expect("QA registry must advertise PR delegation")
+    })
+}
+
 pub struct Prepared {
     owner: Exclusive,
     manager: McpManagerHandle,
@@ -74,7 +85,8 @@ pub struct Bootstrap {
     prepared: Mutex<Option<Prepared>>,
     runs: Arc<AgentRunManager>,
     sessions: Arc<dyn SessionService>,
-    scope: McpReadScope,
+    registry: Arc<ToolHandlerRegistry>,
+    config: Arc<RwLock<crate::Config>>,
     host: Arc<ProjectionHost>,
 }
 
@@ -91,11 +103,8 @@ impl Bootstrap {
             prepared: Mutex::new(Some(prepared)),
             runs,
             sessions,
-            scope: McpReadScope {
-                registry,
-                facade: host.facade(),
-                config,
-            },
+            registry,
+            config,
             host,
         }
     }
@@ -136,12 +145,20 @@ impl Bootstrap {
             .wait_for_tool_projection(tokio::time::Instant::now() + Duration::from_secs(10))
             .await
             .map_err(|_| Error::Unavailable)?;
+        let hooks = match crate::extension::try_extension_manager() {
+            Some(manager) => manager.loaded_hook_registry().await.ok(),
+            None => None,
+        };
+        let scope = McpReadScope {
+            registry: self.registry.clone(),
+            facade: self.host.facade(),
+            config: self.config.clone(),
+            hooks,
+        };
         let clock = settings.clone();
-        let observer = Arc::new(Observer::new(
-            self.sessions.clone(),
-            self.scope.clone(),
-            move || clock.now(),
-        ));
+        let observer = Arc::new(Observer::new(self.sessions.clone(), scope, move || {
+            clock.now()
+        }));
         let runtime = Arc::new(Runtime::new(
             owner.clone(),
             authorities,

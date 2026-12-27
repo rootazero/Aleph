@@ -400,11 +400,38 @@ impl HandoffService {
         {
             return Err(HandoffError::Forbidden);
         }
+        self.verify_delegation_agents(key, proof, history_agents, stamp)
+            .await
+            .map(|(access, _, _)| access)
+    }
+
+    pub(crate) async fn delegation_binding_changed(
+        &self,
+        key: &SessionKey,
+        proof: &crate::session::events::RunHandoff,
+        stamp: uuid::Uuid,
+    ) -> bool {
+        let agents = [proof.agent_id.clone()].into();
+        self.verify_delegation_agents(key, proof, &agents, stamp)
+            .await
+            .is_ok_and(|(access, meta, current)| {
+                current.revision > proof.revision && Self::writable(&meta).is_ok() && access.valid()
+            })
+    }
+
+    async fn verify_delegation_agents(
+        &self,
+        key: &SessionKey,
+        proof: &crate::session::events::RunHandoff,
+        history_agents: &std::collections::BTreeSet<String>,
+        stamp: uuid::Uuid,
+    ) -> Result<(DelegationAccess, SessionMetadata, AgentBinding), HandoffError> {
+        let user = &proof.owner_user_id;
         let access = self.delegation_access(key).await;
         if stamp != self.agents.delegation_stamp(&proof.agent_id).await {
             return Err(HandoffError::Forbidden);
         }
-        let (meta, current) = Self::owned_by(self.sessions.as_ref(), key, &user).await?;
+        let (meta, current) = Self::owned_by(self.sessions.as_ref(), key, user).await?;
         if current.revision < proof.revision
             || (current.revision == proof.revision && current.agent_id != proof.agent_id)
         {
@@ -413,13 +440,13 @@ impl HandoffService {
         super::restore::check_owner_account(&meta)?;
         for id in history_agents {
             self.require_registered_agent(id).await?;
-            Self::target_for(&self.agents, id, Some(&user)).await?;
+            Self::target_for(&self.agents, id, Some(user)).await?;
         }
         if !history_agents.contains(&current.agent_id) {
             self.require_registered_agent(&current.agent_id).await?;
-            Self::target_for(&self.agents, &current.agent_id, Some(&user)).await?;
+            Self::target_for(&self.agents, &current.agent_id, Some(user)).await?;
         }
-        Ok(access)
+        Ok((access, meta, current))
     }
 
     pub(crate) async fn delegation_turn(
