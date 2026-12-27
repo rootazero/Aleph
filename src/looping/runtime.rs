@@ -188,8 +188,9 @@ impl WakeupRuntime {
         let sessions = self.sessions.clone();
         let journal = self.journal.clone();
         let subagents = self.subagents.clone();
+        let recovery_slots = runtime.recovery_slots();
         runtime.install_session_worker(Arc::new(move |store, stop| {
-            let scheduler = crate::workflow::scheduler::WorkflowScheduler::new(
+            let mut scheduler = crate::workflow::scheduler::WorkflowScheduler::new(
                 store.clone(),
                 agents.clone(),
                 adapter.clone(),
@@ -200,6 +201,10 @@ impl WakeupRuntime {
                 timeout,
                 retries,
             );
+            scheduler.resume = Some(config.clone());
+            if let Some(slots) = &recovery_slots {
+                scheduler.recovery_slots = slots.clone();
+            }
             let journal = journal.clone();
             let config = config.clone();
             let registry = registry.clone();

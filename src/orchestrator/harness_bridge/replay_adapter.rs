@@ -8,8 +8,8 @@ use crate::capability::zahir_facade::ZahirFacade;
 
 use crate::session::events::{now_ms, SessionEvent, TurnId};
 use crate::session::replay::{
-    ReplayCandidate, ReplayInvocation, ReplayInvoker, ReplayOutcome, ReplayPermit, ReplayPrepare,
-    ReplayPreparer,
+    ReplayCandidate, ReplayContractLease, ReplayInvocation, ReplayInvoker, ReplayOutcome,
+    ReplayPermit, ReplayPrepare, ReplayPreparer,
 };
 use crate::session::store::{ReplayClaim, SessionEventStore};
 use crate::session::tool_execution::ToolExecutionKey;
@@ -84,13 +84,9 @@ impl ReplayAdapter {
             facade: None,
         }
     }
-}
 
-impl ReplayPreparer for ReplayAdapter {
-    fn prepare(&self, session: &SessionId, candidate: &ReplayCandidate) -> ReplayPrepare {
-        let Some(lease) = self.registry.capture_replay_entry(&candidate.tool_name) else {
-            return ReplayPrepare::Refused;
-        };
+    fn capture(&self, candidate: &ReplayCandidate) -> Option<CapturedReplay> {
+        let lease = self.registry.capture_replay_entry(&candidate.tool_name)?;
         let entry = lease.entry();
         let stored = candidate.identity;
         let current = ToolCallIdentity::from_descriptor(&entry.descriptor);
@@ -101,14 +97,14 @@ impl ReplayPreparer for ReplayAdapter {
             || stored.replay_contract_fingerprint != current.replay_contract_fingerprint
             || stored.replay_contract_fingerprint.is_none()
         {
-            return ReplayPrepare::Refused;
+            return None;
         }
         let authority = if let Some(facade) = &self.facade {
             if !crate::builtin_tools::runtime_control::MemoryRuntimeStatusTool::owns_replay_contract(
                 &entry.descriptor,
                 &candidate.input,
             ) {
-                return ReplayPrepare::Refused;
+                return None;
             }
             let Ok(backend) = facade.resolve_with_capture(
                 Reference {
@@ -120,16 +116,36 @@ impl ReplayPreparer for ReplayAdapter {
                 },
                 lease.clone(),
             ) else {
-                return ReplayPrepare::Refused;
+                return None;
             };
             Some((facade.clone(), backend))
         } else {
             None
         };
-        let key = &candidate.dispatch.key;
-        let invoker = PermitInvoker {
+        Some(CapturedReplay {
             authority,
             registry: self.registry.clone(),
+            lease,
+        })
+    }
+}
+
+impl ReplayPreparer for ReplayAdapter {
+    fn capture_contract(
+        &self,
+        candidate: &ReplayCandidate,
+    ) -> Option<Box<dyn ReplayContractLease>> {
+        Some(Box::new(self.capture(candidate)?))
+    }
+
+    fn prepare(&self, session: &SessionId, candidate: &ReplayCandidate) -> ReplayPrepare {
+        let Some(capture) = self.capture(candidate) else {
+            return ReplayPrepare::Refused;
+        };
+        let entry = capture.lease.entry();
+        let current = ToolCallIdentity::from_descriptor(&entry.descriptor);
+        let key = &candidate.dispatch.key;
+        let invoker = PermitInvoker {
             handler: entry.handler.clone(),
             admission: ReplayAdmissionToken::new(
                 key.call_id.clone(),
@@ -141,7 +157,7 @@ impl ReplayPreparer for ReplayAdapter {
             turn_id: key.turn_id,
             max_result_tokens: entry.max_result_tokens,
             effective_input: candidate.input.clone(),
-            lease,
+            capture,
         };
         ReplayPrepare::Ready(ReplayPermit::new(
             session.clone(),
@@ -151,10 +167,14 @@ impl ReplayPreparer for ReplayAdapter {
     }
 }
 
-struct PermitInvoker {
+struct CapturedReplay {
     authority: Option<(Arc<ZahirFacade>, BackendLease)>,
     registry: Arc<ToolHandlerRegistry>,
     lease: CanonicalEntryLease,
+}
+
+struct PermitInvoker {
+    capture: CapturedReplay,
     handler: Arc<dyn ToolHandler>,
     admission: ReplayAdmissionToken,
     call_id: String,
@@ -163,8 +183,8 @@ struct PermitInvoker {
     effective_input: serde_json::Value,
 }
 
-impl PermitInvoker {
-    fn authority_is_current(&self) -> bool {
+impl ReplayContractLease for CapturedReplay {
+    fn is_current(&self) -> bool {
         self.registry
             .capture_replay_entry(&self.lease.entry().descriptor.name)
             .is_some_and(|current| self.lease.validate_capture(&current))
@@ -182,20 +202,21 @@ impl ReplayInvoker for PermitInvoker {
         claim: &'a ReplayClaim,
     ) -> BoxFuture<'a, Result<ReplayInvocation, SessionError>> {
         Box::pin(async move {
-            if !store.validates_replay_claim(claim).await? || !self.authority_is_current() {
+            if !store.validates_replay_claim(claim).await?
+                || !self.capture.is_current()
+                || !claim.effect_allows_entry()
+            {
                 return Ok(ReplayInvocation::Refused);
             }
             // Keep the exact captured lease available through outcome delivery.
             let PermitInvoker {
-                authority,
+                capture,
                 handler,
                 admission,
                 call_id,
                 turn_id,
                 max_result_tokens,
                 effective_input,
-                lease,
-                registry,
             } = *self;
             let invocation = crate::tools::dispatch_verdict::with_replay_admission(
                 admission,
@@ -210,16 +231,16 @@ impl ReplayInvoker for PermitInvoker {
             )
             .await;
             #[cfg(feature = "test-helpers")]
-            if authority.is_some() {
+            if capture.authority.is_some() {
                 crate::session::replay_qa::observe("replay-entry").await;
             }
             if !store.validates_replay_claim(claim).await? {
                 return Ok(ReplayInvocation::Refused);
             }
             let at = now_ms();
-            let name = &lease.entry().descriptor.name;
+            let name = &capture.lease.entry().descriptor.name;
             let result = match result {
-                Ok(mut output) if authority.is_some() => {
+                Ok(mut output) if capture.authority.is_some() => {
                     let budget = crate::tools::result_processing::resolve_result_budget(
                         name,
                         max_result_tokens,
@@ -265,14 +286,7 @@ impl ReplayInvoker for PermitInvoker {
             };
             Ok(ReplayInvocation::Outcome(ReplayOutcome::new(
                 event,
-                move || {
-                    registry
-                        .capture_replay_entry(&lease.entry().descriptor.name)
-                        .is_some_and(|current| lease.validate_capture(&current))
-                        && authority
-                            .as_ref()
-                            .is_none_or(|(facade, lease)| facade.validate_lease(lease).is_ok())
-                },
+                move || capture.is_current(),
             )))
         })
     }
@@ -758,6 +772,96 @@ pub(crate) mod tests {
         )
         .await;
         assert!(matches!(after, Err(ToolError::PermissionDenied { .. })));
+    }
+
+    #[test]
+    fn receipt_lease_rejects_replacement_even_with_an_identical_descriptor() {
+        let (registry, identity) = register_safe("receipt");
+        let adapter = ReplayAdapter::fixture(registry.clone());
+        let req = request("receipt", identity, Some(serde_json::json!({})));
+        let lease = adapter.capture_contract(&req).unwrap();
+        assert!(lease.is_current());
+        registry
+            .replace(safe_desc("receipt"), handler("receipt", false))
+            .unwrap();
+        assert!(!lease.is_current());
+        assert!(adapter.capture_contract(&req).unwrap().is_current());
+        registry
+            .replace(desc("receipt"), handler("receipt", false))
+            .unwrap();
+        assert!(adapter.capture_contract(&req).is_none());
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
+    }
+
+    #[tokio::test]
+    async fn idempotency_expiry_fences_entry_but_preserves_in_flight_result() {
+        use crate::session::store::{ReplayClaimResult, ReplayOutcomeResult};
+        use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+        struct SlowHandler {
+            until: AtomicI64,
+            entries: AtomicUsize,
+        }
+        #[async_trait]
+        impl ToolHandler for SlowHandler {
+            fn definition(&self) -> ToolDefinition {
+                handler("slow", false).definition()
+            }
+            async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
+                self.entries.fetch_add(1, Ordering::SeqCst);
+                let remaining = self.until.load(Ordering::SeqCst) - now_ms();
+                if remaining > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(remaining as u64 + 5))
+                        .await;
+                }
+                handler("slow", false).invoke(input).await
+            }
+        }
+        for expired in [true, false] {
+            let slow = Arc::new(SlowHandler {
+                until: AtomicI64::new(0),
+                entries: AtomicUsize::new(0),
+            });
+            let registry = Arc::new(ToolHandlerRegistry::new());
+            registry.register(safe_desc("slow"), slow.clone()).unwrap();
+            let identity =
+                ToolDescriptorLookup::tool_call_identity(registry.as_ref(), "slow").unwrap();
+            let (store, req) = admit(request("slow", identity, Some(serde_json::json!({})))).await;
+            let adapter = ReplayAdapter::fixture(registry);
+            let ReplayPrepare::Ready(permit) = adapter.prepare(&session(), &req) else {
+                panic!("current contract")
+            };
+            let ReplayClaimResult::Claimed(mut claim) =
+                store.claim_replay_call(&session(), &req).await.unwrap()
+            else {
+                panic!("live reservation")
+            };
+            let until = now_ms() + if expired { -1 } else { 500 };
+            slow.until.store(until, Ordering::SeqCst);
+            claim.effect_valid_until_ms = Some(until);
+            let result = permit.invoke(&store, &mut claim).await.unwrap();
+            assert!(now_ms() >= until);
+            if expired {
+                assert!(matches!(result, ReplayInvocation::Refused));
+                assert_eq!(slow.entries.load(Ordering::SeqCst), 0);
+                continue;
+            }
+            assert_eq!(slow.entries.load(Ordering::SeqCst), 1);
+            let ReplayInvocation::Outcome(outcome) = result else {
+                panic!("an admitted result must survive idempotency expiry")
+            };
+            let event = outcome.deliver(&req.dispatch.key, true);
+            assert!(matches!(event, SessionEvent::ToolResult { .. }));
+            assert_eq!(
+                store.commit_replay_outcome(&claim, &event).await.unwrap(),
+                ReplayOutcomeResult::Committed {
+                    seq: req.cut.head + 1
+                }
+            );
+        }
     }
 
     #[tokio::test]

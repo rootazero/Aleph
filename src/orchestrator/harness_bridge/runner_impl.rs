@@ -27,20 +27,18 @@ async fn emit_run_finish(
     session: &SessionId,
     run_id: String,
     outcome: RunOutcome,
-) {
-    if let Err(e) = service
-        .emit_event(
-            session,
-            SessionEvent::RunFinished {
-                run_id,
-                outcome,
-                at: crate::session::events::now_ms(),
-            },
-        )
-        .await
-    {
+    mut terminal: Vec<SessionEvent>,
+) -> Result<(), FlowError> {
+    terminal.push(SessionEvent::RunFinished {
+        run_id,
+        outcome,
+        at: crate::session::events::now_ms(),
+    });
+    if let Err(e) = service.emit_batch(session, terminal, None).await {
         tracing::warn!(error = %e, "failed to emit RunFinished marker");
+        return Err(FlowError::ReceiptUnavailable);
     }
+    Ok(())
 }
 
 #[async_trait]
@@ -268,12 +266,50 @@ impl HarnessRunner for AgentHarnessRunner {
             return Err(FlowError::Cancelled);
         }
         envelope.local_only = local_only;
+        // `project_root` rides on RunStarted so `ResumeCoordinator` can
+        // re-trigger a crashed run in the same user-picked folder. The
+        // field is omitted from the wire form when None (skip_serializing_if)
+        // so legacy event logs stay byte-identical.
+        let bound_workspace =
+            crate::sandbox::context::current_exec_workspace_for(workspace_override.as_deref());
+        let owned_checkout = bound_workspace
+            .as_ref()
+            .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
+        let workspace_evidence = bound_workspace
+            .as_ref()
+            .map_or_else(
+                || {
+                    crate::session::events::WorkspaceEvidence::capture(
+                        workspace_override.as_deref(),
+                    )
+                },
+                crate::sandbox::context::ExecWorkspace::workspace_evidence,
+            )
+            .with_session_directory(crate::projects::current_binding().as_ref());
+        let project_root_str = workspace_override
+            .as_ref()
+            .filter(|_| !owned_checkout)
+            .and_then(|p| p.to_str())
+            .map(str::to_owned);
+        // Capture the actual prepared binding before the first durable input.
+        // RunStarted samples it again after the seed awaits.
+        let (provider, model) = binding.context_route(&spec.brain);
+        let execution = crate::session::events::SeedExecution {
+            run_id: run_id.clone(),
+            workspace: workspace_evidence.clone(),
+            envelope: run_envelope_snapshot(
+                &envelope,
+                think_level,
+                snapshot_model_pair(&provider, model.as_deref()).as_ref(),
+                None,
+            ),
+        };
         let seeded_turn = session_seed::seed_session(
             self.session_service.as_ref(),
             &session_id,
             input,
             telecom_provenance.clone(),
-            Some((&run_id, &envelope)),
+            Some((&execution, &envelope)),
         )
         .await?;
         if let (Some(media), Some(turn)) = (&pending_media, seeded_turn.framed_turn_id) {
@@ -302,11 +338,7 @@ impl HarnessRunner for AgentHarnessRunner {
             .as_deref()
             .unwrap_or_else(|| binding.transport.name())
             .to_owned();
-        let recovery_hint = match &spec.brain {
-            crate::orchestrator::flow_spec::BrainRef::Strict { model: Some(_), .. } => None,
-            _ => context_model.as_deref(),
-        };
-        let snapshot_model = snapshot_model_pair(binding.directive, recovery_hint);
+        let snapshot_model = snapshot_model_pair(&cost_provider, context_model.as_deref());
 
         let usage_sink = Arc::new(super::run_usage::RunUsageSink {
             usage: Default::default(),
@@ -754,32 +786,6 @@ impl HarnessRunner for AgentHarnessRunner {
         // fallback retry loop re-dispatches under the same run — so a by-id
         // reader pairs each closer with the LAST opener before it.
         let run_marker_id = run_id;
-        // `project_root` rides on RunStarted so `ResumeCoordinator` can
-        // re-trigger a crashed run in the same user-picked folder. The
-        // field is omitted from the wire form when None (skip_serializing_if)
-        // so legacy event logs stay byte-identical.
-        let bound_workspace =
-            crate::sandbox::context::current_exec_workspace_for(workspace_override.as_deref());
-        let owned_checkout = bound_workspace
-            .as_ref()
-            .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
-        let workspace_evidence = bound_workspace
-            .as_ref()
-            .map_or_else(
-                || {
-                    crate::session::events::WorkspaceEvidence::capture(
-                        workspace_override.as_deref(),
-                    )
-                },
-                crate::sandbox::context::ExecWorkspace::workspace_evidence,
-            )
-            .with_session_directory(crate::projects::current_binding().as_ref());
-        let project_root_str = workspace_override
-            .as_ref()
-            .filter(|_| !owned_checkout)
-            .and_then(|p| p.to_str())
-            .map(str::to_owned);
-        let requires_handoff = run_envelope_snapshot.handoff.is_some();
         let start = self
             .session_service
             .emit_event(
@@ -796,11 +802,9 @@ impl HarnessRunner for AgentHarnessRunner {
             )
             .await
             .inspect_err(|e| tracing::warn!(error = %e, "failed to emit RunStarted marker"));
-        if requires_handoff && start.is_err() {
-            return Err(FlowError::Internal("could not record chat handoff".into()));
-        }
-        crate::tools::directory_transition::record_start(start)
-            .map_err(|_| FlowError::Internal("could not record directory continuation".into()))?;
+        crate::tools::directory_transition::record_start(start.as_ref())
+            .map_err(|_| FlowError::ReceiptUnavailable)?;
+        let start_seq = start.map_err(|_| FlowError::ReceiptUnavailable)?;
 
         let progress_events = events.clone();
         let run_result = crate::context::compact::progress::scope(
@@ -812,7 +816,19 @@ impl HarnessRunner for AgentHarnessRunner {
                         aleph_protocol::AgentTraceEvent::ContextProgress { progress },
                     ));
             },
-            harness.run(&session_id, &mut cb, &cancel),
+            crate::session::continuity::export::with_run(
+                &session_id,
+                Some(start_seq),
+                Some(&run_marker_id),
+                crate::session::continuity::binding::with_binding(
+                    self.session_service.clone(),
+                    &session_id,
+                    start_seq,
+                    &run_marker_id,
+                    (cost_provider.clone(), context_model),
+                    harness.run(&session_id, &mut cb, &cancel),
+                ),
+            ),
         )
         .await;
         // Flush the trace sink regardless of success or error (no-op when None).
@@ -856,6 +872,7 @@ impl HarnessRunner for AgentHarnessRunner {
         // The terminal marker, not the later stream drain, decides the exact
         // stop race. A transient attempt with a successor is not terminal for
         // the receipt; it closes its own marker without sealing the retry.
+        let receipt_failed = matches!(run_result, Err(FlowError::ReceiptUnavailable));
         let handoff = crate::tools::directory_transition::ready_turn();
         if handoff.is_some() && cancel.is_cancelled() {
             run_result = Err(FlowError::Cancelled);
@@ -874,28 +891,10 @@ impl HarnessRunner for AgentHarnessRunner {
             }
         });
 
-        if let Some(turn) = handoff.filter(|_| run_result.is_ok()) {
-            let service = Arc::clone(&self.session_service);
-            let session = session_id.clone();
-            let run_id = run_marker_id.clone();
-            turn.defer_close(move |outcome| async move {
-                emit_run_finish(service.as_ref(), &session, run_id, outcome).await;
-            });
-        } else {
-            let outcome = match &run_result {
-                Ok(()) => RunOutcome::Completed,
-                Err(FlowError::Cancelled) => RunOutcome::Cancelled,
-                Err(_) => RunOutcome::Errored,
-            };
-            emit_run_finish(
-                self.session_service.as_ref(),
-                &session_id,
-                run_marker_id.clone(),
-                outcome,
-            )
-            .await;
+        if receipt_failed {
+            // Cancellation may race a failed append. Neither permits a completion receipt.
+            run_result = Err(FlowError::ReceiptUnavailable);
         }
-
         // Step 7: read final AssistantMessage text + count assistant turns.
         //
         // Deliberately ABOVE the error return: everything from here down to
@@ -1016,25 +1015,38 @@ impl HarnessRunner for AgentHarnessRunner {
             None => String::new(),
         };
 
-        // Durable receipt for a run whose input a guardrail refused. Placed
-        // here rather than beside `RunFinished` above because the discriminator
-        // IS the run-scoped assistant count — known only once the log has been
-        // read, a read this path already performs, and only on the `Ok` branch
-        // where the receipt can apply at all.
-        //
-        // That `Ok` restriction used to be implicit — the error `?` sat above
-        // this line. Now that the settle spans both arms it is an explicit
-        // condition. An input screen ends the run `Ok` by construction, so a
-        // failed run has no receipt to leave.
+        // The assistant count distinguishes an input refusal from output sanitization.
+        // Commit its reason before the finish in the same transaction.
+        let mut terminal = Vec::new();
         if run_result.is_ok() {
-            callback::record_input_block(
+            callback::record_input_block(&mut terminal, &records, cb.blocked_reason(), iterations);
+        }
+        if let Some(turn) = handoff.filter(|_| run_result.is_ok()) {
+            let service = Arc::clone(&self.session_service);
+            let session = session_id.clone();
+            let run_id = run_marker_id.clone();
+            turn.defer_close(move |outcome| async move {
+                // Deferred close only runs on cancellation or a failed handoff.
+                let _ =
+                    emit_run_finish(service.as_ref(), &session, run_id, outcome, terminal).await;
+            });
+        } else {
+            let outcome = match &run_result {
+                Ok(()) => RunOutcome::Completed,
+                Err(FlowError::Cancelled) => RunOutcome::Cancelled,
+                Err(_) => RunOutcome::Errored,
+            };
+            if let Err(error) = emit_run_finish(
                 self.session_service.as_ref(),
                 &session_id,
-                &records,
-                cb.blocked_reason(),
-                iterations,
+                run_marker_id.clone(),
+                outcome,
+                terminal,
             )
-            .await;
+            .await
+            {
+                run_result = Err(error);
+            }
         }
 
         // `total_tokens` and `hit_limit` are read straight off the harness
@@ -1152,6 +1164,9 @@ impl HarnessRunner for AgentHarnessRunner {
         // fires when the drain never saw this frame — i.e. for a genuine
         // pre-outcome failure (unknown agent / flow, cancelled before the loop
         // started), which is what its doc always claimed it was for.
+        if matches!(run_result, Err(FlowError::ReceiptUnavailable)) {
+            cb.withhold_completion();
+        }
         cb.on_complete_with_outcome(&outcome);
 
         // `events` is unused after this point — kept in scope so the broadcast
@@ -1429,31 +1444,12 @@ pub(crate) fn seeded_calibration_for_model(model: &str) -> Option<f64> {
     calibration_seed_for_model(&CALIBRATION_CARRYOVER, model)
 }
 
-/// The ④ snapshot's model half: the pair a resume replays, or `None` when this
-/// run cannot be said to have served on any nameable model.
-///
-/// Extracted so the precedence is a value one test can drive, rather than a
-/// line inside a 400-line function that only an end-to-end resume could
-/// falsify. Two rules, and both are about honesty rather than completeness:
-///
-/// 1. A directive wins outright — it names the provider too, and a pin the
-///    operator wrote down is a stronger fact than what a chain happened to
-///    pick.
-/// 2. Without one, the chain's own hint is recorded UNQUALIFIED. The provider
-///    is left `None` on purpose: the only provider spelling available at this
-///    point that is guaranteed non-empty is the wrapper name, which is
-///    `"failover"` in production, and a snapshot naming it would be dropped on
-///    resume for a reason that describes this code instead of the server.
-fn snapshot_model_pair(
-    directive: Option<(Option<String>, String)>,
-    serving_hint: Option<&str>,
-) -> Option<(Option<String>, String)> {
-    directive.or_else(|| {
-        serving_hint
-            .map(str::trim)
-            .filter(|hint| !hint.is_empty())
-            .map(|hint| (None, hint.to_string()))
-    })
+/// The resolved context route includes the strict brain and the concrete
+/// primary of a default chain. A later dial can supersede this initial pair.
+fn snapshot_model_pair(provider: &str, model: Option<&str>) -> Option<(Option<String>, String)> {
+    let model = model?.trim();
+    let provider = provider.trim();
+    (!model.is_empty() && !provider.is_empty()).then(|| (Some(provider.into()), model.into()))
 }
 
 /// ④ Freeze the envelope a run is executing under, for its `RunStarted`
@@ -1508,42 +1504,15 @@ mod run_envelope_snapshot_tests {
         (provider.map(str::to_string), model.to_string())
     }
 
-    /// The operator's pin outranks whatever the chain happened to pick, and
-    /// keeps its provider — that is the one case where the provider half is a
-    /// fact rather than a guess.
     #[test]
-    fn a_directive_outranks_the_chains_hint_and_keeps_its_provider() {
+    fn snapshot_keeps_the_concrete_provider_for_default_and_strict_routes() {
         assert_eq!(
-            snapshot_model_pair(Some(pair(Some("openai"), "gpt-5")), Some("deepseek-chat")),
-            Some(pair(Some("openai"), "gpt-5"))
+            snapshot_model_pair("relay", Some("org/model")),
+            Some(pair(Some("relay"), "org/model"))
         );
-    }
-
-    /// The defect this ruling closes: a run with no directive used to record
-    /// NOTHING, so a resume re-derived the model from a session that may have
-    /// been re-pinned since. It now records what actually served — and records
-    /// it unqualified, because the only provider spelling in reach here is the
-    /// wrapper name.
-    #[test]
-    fn a_directiveless_run_records_what_the_chain_says_it_serves() {
-        assert_eq!(
-            snapshot_model_pair(None, Some("deepseek-chat")),
-            Some(pair(None, "deepseek-chat"))
-        );
-    }
-
-    /// The remaining `None`. It must stay reachable: this is the input that
-    /// makes `plan_resume` say "this run recorded no model" instead of
-    /// substituting one in silence, and a fallback that always produced a pair
-    /// would delete that sentence's full-run trigger (the fast path is its
-    /// other one).
-    #[test]
-    fn a_run_whose_chain_cannot_name_a_model_records_none() {
-        assert_eq!(snapshot_model_pair(None, None), None);
-        // A chain that answers with blanks has not named a model either. Empty
-        // is not a model id; recorded as one it would resume onto a pin no
-        // catalog can resolve.
-        assert_eq!(snapshot_model_pair(None, Some("   ")), None);
+        assert_eq!(snapshot_model_pair("relay", None), None);
+        assert_eq!(snapshot_model_pair("relay", Some("  ")), None);
+        assert_eq!(snapshot_model_pair("", Some("model")), None);
     }
 
     /// What the turn is running under is what the marker records — each of the

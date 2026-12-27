@@ -21,6 +21,10 @@ pub fn open_sqlite_safe(path: &Path) -> rusqlite::Result<Connection> {
         }
     }
     let conn = Connection::open(path)?;
+    #[cfg(unix)]
+    if path.file_name() == Some(std::ffi::OsStr::new("sessions.db")) {
+        crate::session::continuity::catchup::install_writer(&conn)?;
+    }
     // `busy_timeout` first: switching the journal mode needs an exclusive
     // lock, so a database another process is currently writing to has to be
     // waited for instead of being rejected with `SQLITE_BUSY` outright.

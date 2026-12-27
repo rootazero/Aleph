@@ -81,6 +81,8 @@ pub(crate) mod tests {
         ("activity.stats", Class::Admin),
         ("agent.cancel", Class::Open),
         ("agent.list", Class::Open),
+        ("agent.rescue", Class::Open),
+        ("agent.rescue.create", Class::Open),
         ("agent.resume", Class::Open),
         ("agent.run", Class::Open),
         ("agent.status", Class::Open),

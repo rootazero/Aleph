@@ -658,7 +658,7 @@ impl BashExecTool {
         let live_for_status = live.clone();
         let launch_control = control.clone();
         let submission = crate::sandbox::context::shell_submission();
-        let mut job = tokio::spawn(async move {
+        let background = async move {
             // Task locals do not cross tokio::spawn. These are for admission
             // of the original launch only, not authority for later calls.
             let launch = async {
@@ -725,7 +725,8 @@ impl BashExecTool {
                     .await;
             }
             startup_error
-        });
+        };
+        let mut job = tokio::spawn(crate::session::continuity::export::carry_scope(background));
         reservation.control = None;
         if automation.is_some() {
             let started = tokio::select! {

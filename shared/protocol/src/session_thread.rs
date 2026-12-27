@@ -370,6 +370,10 @@ pub struct ModeRouteSnapshot {
 pub struct SessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_binding: Option<crate::chat_handoff::AgentBinding>,
+    /// Current, caller-scoped recovery state for an explicitly selected conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::sessions::optional_recovery")]
+    pub recovery: Option<crate::sessions::RecoveryView>,
     /// Canonical session key this snapshot describes.
     pub session_key: String,
 

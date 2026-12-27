@@ -458,8 +458,17 @@ pub(super) async fn begin_dispatch(
     conn.execute(
         "UPDATE coord_task_runs SET dispatch_phase='sent' WHERE id=?1 AND task_id=?2
         AND status='running' AND dispatch_phase='intent' AND EXISTS
-        (SELECT 1 FROM coord_tasks WHERE id=?2 AND claim_id=?1 AND status='in_progress')",
-        params![claim.claim_id().as_str(), claim.id],
+        (SELECT 1 FROM coord_tasks WHERE id=?2 AND claim_id=?1 AND status='in_progress'
+         AND locked_by=?3 AND locked_at=?4 AND owner=?3 AND subject=?5 AND description=?6
+         AND json_extract(metadata, '$.paused_from') IS NULL)",
+        params![
+            claim.claim_id().as_str(),
+            claim.id,
+            claim.owner,
+            claim.locked_at,
+            claim.subject,
+            claim.description
+        ],
     )
     .map(|n| n == 1)
     .map_err(db_err)

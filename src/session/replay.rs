@@ -4,6 +4,7 @@
 use futures::future::BoxFuture;
 use serde_json::Value;
 
+use crate::session::continuity::policy::EffectEvidence;
 use crate::session::events::{EventSeq, SessionEvent};
 use crate::session::store::{ReplayClaim, RetireGeneration, SessionEventStore};
 use crate::session::tool_execution::{ReplayAttestation, ToolExecutionKey};
@@ -33,12 +34,102 @@ pub struct ReplayCandidate {
     pub attestation: ReplayAttestation,
 }
 
+/// A provider response scoped to the exact operation it verified. Never persisted.
+pub struct EffectProof {
+    pub session: SessionId,
+    pub candidate: ReplayCandidate,
+    pub evidence: EffectEvidence,
+    pub valid_until_ms: Option<i64>,
+}
+
+impl EffectProof {
+    pub fn checked(
+        &self,
+        session: &SessionId,
+        candidate: &ReplayCandidate,
+        now: i64,
+    ) -> EffectEvidence {
+        if &self.session != session || &self.candidate != candidate {
+            return EffectEvidence::Conflict;
+        }
+        if self.evidence == EffectEvidence::ValidIdempotency
+            && !self.valid_until_ms.is_some_and(|until| now < until)
+        {
+            return EffectEvidence::Missing;
+        }
+        self.evidence
+    }
+}
+
 pub enum ReplayPrepare {
     Ready(ReplayPermit),
     Refused,
 }
 
+#[cfg(feature = "test-helpers")]
+impl ReplayPrepare {
+    /// Exercise the production claim and delivery gates around a controlled tool result.
+    pub fn test_result(
+        session: &SessionId,
+        candidate: &ReplayCandidate,
+        invoke: impl FnOnce() -> Value + Send + 'static,
+    ) -> Self {
+        struct Tool<F>(ToolExecutionKey, F);
+        impl<F: FnOnce() -> Value + Send + 'static> ReplayInvoker for Tool<F> {
+            fn invoke<'a>(
+                self: Box<Self>,
+                _: &'a dyn SessionEventStore,
+                _: &'a ReplayClaim,
+            ) -> BoxFuture<'a, Result<ReplayInvocation, SessionError>> {
+                Box::pin(async move {
+                    let Tool(key, call) = *self;
+                    let event = SessionEvent::ToolResult {
+                        turn_id: key.turn_id,
+                        call_id: key.call_id,
+                        output: crate::session::events::ToolOutput {
+                            value: call(),
+                            metadata: Default::default(),
+                        },
+                        at: crate::session::events::now_ms(),
+                    };
+                    Ok(ReplayInvocation::Outcome(ReplayOutcome::new(event, || {
+                        true
+                    })))
+                })
+            }
+        }
+        Self::Ready(ReplayPermit::new(
+            session.clone(),
+            candidate.clone(),
+            Box::new(Tool(candidate.dispatch.key.clone(), invoke)),
+        ))
+    }
+}
+
+/// Read-only proof of a matching live tool publication. Holding it never grants entry.
+pub trait ReplayContractLease: Send + Sync {
+    fn is_current(&self) -> bool;
+}
+
 pub trait ReplayPreparer: Send + Sync {
+    /// Capture the exact current descriptor and backend generation without entering the tool.
+    fn capture_contract(
+        &self,
+        _candidate: &ReplayCandidate,
+    ) -> Option<Box<dyn ReplayContractLease>> {
+        None
+    }
+
+    /// Return a lazy, read-only receipt lookup for an effectful operation.
+    /// Only an authorized C recovery may poll it. Never activate a cold provider.
+    fn effect_query<'a>(
+        &'a self,
+        _session: &'a SessionId,
+        _candidate: &'a ReplayCandidate,
+    ) -> Option<BoxFuture<'a, EffectProof>> {
+        None
+    }
+
     /// Prepare against current authority without entering the handler.
     fn prepare(&self, session: &SessionId, candidate: &ReplayCandidate) -> ReplayPrepare;
 }
@@ -110,6 +201,7 @@ impl ReplayPermit {
     ) -> Result<ReplayInvocation, SessionError> {
         if !claim.take_invocation(&self.session, &self.candidate)
             || !store.validates_replay_claim(claim).await?
+            || !claim.effect_allows_entry()
         {
             return Ok(ReplayInvocation::Refused);
         }

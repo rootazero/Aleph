@@ -5,12 +5,13 @@ use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
 use crate::orchestrator::errors::FlowError;
 use crate::orchestrator::flow_spec::{FlowHistoryTurn, FlowInput};
 use crate::session::events::{
-    now_ms, HandoffInput, MessageContent, RunHandoff, SessionEvent, TurnTrigger,
+    now_ms, HandoffInput, MessageContent, RunHandoff, SeedExecution, SessionEvent, TurnTrigger,
 };
 use crate::session::service::{SessionId, SessionService};
 
 #[derive(Clone)]
 struct SeedOrigin {
+    execution: Option<Box<SeedExecution>>,
     turn_id: uuid::Uuid,
     local_only: bool,
     telecom_provenance: PersistedTelecomMarker,
@@ -53,9 +54,9 @@ pub(super) async fn seed_session(
     session_id: &SessionId,
     input: FlowInput,
     origin: PersistedTelecomMarker,
-    source: Option<(&str, &crate::thinker::TurnEnvelope)>,
+    source: Option<(&SeedExecution, &crate::thinker::TurnEnvelope)>,
 ) -> Result<SeededTurn, FlowError> {
-    let source_run_id = source.map(|(run, _)| run);
+    let source_run_id = source.map(|(execution, _)| execution.run_id.as_str());
     let admitted = source_run_id.and_then(|run| AdmittedTurn::capture(run, session_id));
     let mut handoff = admitted.as_ref().map(AdmittedTurn::run_handoff);
     if let (FlowInput::Resume | FlowInput::ResumeWithAttachments(_), Some(run), Some(turn)) =
@@ -110,6 +111,7 @@ pub(super) async fn seed_session(
         }
     }
     let origin = SeedOrigin {
+        execution: source.map(|(execution, _)| Box::new(execution.clone())),
         turn_id,
         local_only: source.is_some_and(|(_, envelope)| envelope.local_only),
         telecom_provenance: origin,
@@ -157,6 +159,7 @@ async fn emit_seed_provenance(
         .emit_event(
             session_id,
             SessionEvent::SeedProvenance {
+                execution: origin.execution,
                 turn_id: origin.turn_id,
                 local_only: origin.local_only,
                 handoff: origin.handoff,
@@ -451,15 +454,27 @@ mod tests {
             &sid,
             FlowInput::Prompt("hello".into()),
             PersistedTelecomMarker::Ordinary,
-            Some(("run", &envelope)),
+            Some((
+                &SeedExecution {
+                    run_id: "run".into(),
+                    workspace: crate::session::events::WorkspaceEvidence::NoWorkspace,
+                    envelope: crate::session::events::RunEnvelopeSnapshot {
+                        local_only: true,
+                        model_provider: Some("prepared".into()),
+                        model: Some("first".into()),
+                        ..Default::default()
+                    },
+                },
+                &envelope,
+            )),
         )
         .await
         .unwrap();
         let emitted = service.emitted.lock().unwrap();
         assert!(matches!(
             emitted.as_slice(),
-            [SessionEvent::SeedProvenance { local_only: true, turn_id, .. },
-             SessionEvent::UserMessage { turn_id: user_turn, .. }] if turn_id == user_turn
+            [SessionEvent::SeedProvenance { local_only: true, turn_id, execution: Some(binding), .. },
+             SessionEvent::UserMessage { turn_id: user_turn, .. }] if turn_id == user_turn && binding.envelope.model.as_deref()==Some("first")
         ));
     }
 

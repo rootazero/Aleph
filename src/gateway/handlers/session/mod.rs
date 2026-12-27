@@ -3,6 +3,8 @@
 //! RPC handlers for session management using the SQLite-backed `SessionManager`.
 
 mod db_handlers;
+#[cfg(unix)]
+pub(crate) use db_handlers::create_main;
 pub(crate) use db_handlers::{
     checked_selection, commit_directory, directory_committed, is_room, personal_key,
     project_directory, read_directory, switch_model_directory,

@@ -18293,6 +18293,45 @@ async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<O
   return app;
 }
 
+for (const [format, revision] of [
+  ["legacy", 42],
+  ["incomplete", { visibility: "1", session: "42", task: "0", child: "0", process: "0", members: [] }],
+] as const) test(`chat history stays readable with ${format} recovery revision`, async () => {
+  const recovery = { incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision,
+    history_complete: true, authority_complete: true, protocol_ready: true,
+    actions: ["inspect", "continue", "rescue"], reason: null, run: null, children: [], tasks: [], lag: [] };
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: null, session: { session_key: "s-1", recovery },
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  for (const label of ["Inspect recovery", "Continue interrupted run", "Read rescue evidence"]) {
+    expect(app.shows(`label:${label}`)).toBe(false);
+  }
+  for (const method of ["agent.resume", "agent.rescue", "agent.rescue.create"]) expect(rpcParams(app, method)).toHaveLength(0);
+});
+
+test("chat history refreshes after a task is reassigned to a new member session", async () => {
+  let reassigned = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => {
+      const run_id = reassigned ? "new-run" : "old-run";
+      const revision = { visibility: "0", session: "42", task: reassigned ? "10" : "9", child: "0", queue: "0", process: "0",
+        members: [{ task_id: "27", head: reassigned ? "1" : "6", visibility: "0" }] };
+      const recovery = { incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15", revision,
+        history_complete: true, authority_complete: true, protocol_ready: true, actions: ["inspect"], reason: null,
+        run: null, children: [], tasks: [{ task_id: "27", status: "in_progress", dependencies: [], run: { run_id } }], lag: [] };
+      return { session_key: "s-1", active_run: null, session: { session_key: "s-1", recovery },
+        messages: [{ role: "assistant", content: reassigned ? "Reassigned answer" : "Earlier answer", timestamp: "t0" }] };
+    },
+  });
+  const app = await openChat(handlers);
+  reassigned = true;
+  await app.press("label:Inspect recovery");
+  await app.waitFor("Reassigned answer");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
 test("history tool detail budget counts assistant runs only", async () => {
   const assistantRuns = Array.from({ length: 12 }, (_, i) => `completed-${i}`);
   const { handlers } = chatGateway({
@@ -26587,3 +26626,49 @@ for (const width of [1180, 390]) {
     await app.waitFor("Spare / org/m · Rate limited");
   });
 }
+
+test("Project room rescue opens the confirmed independent conversation without sending", async () => {
+  const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const key = "agent:main:main:p-room";
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const destination = "agent:main:main:rescue-1";
+  const source = { session_key: key, incarnation: "54d28a90-62c1-40a4-81f2-7a32276a5e15",
+    revision: { visibility: "0", session: "42", task: "0", child: "0", queue: "0", process: "0", members: [] } };
+  const recovery = { ...source, history_complete: false, authority_complete: false, protocol_ready: false,
+    actions: ["inspect", "rescue"], reason: "incomplete", run: null, children: [], tasks: [], lag: [] };
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.room_session": () => ({ id: project.id, session_key: key }),
+    "chat.history": params => {
+      const session_key = (params as { session_key: string }).session_key;
+      return { session_key, active_run: null, messages: [],
+        session: session_key === key ? { session_key, project_id: project.id, recovery } : { session_key } };
+    },
+    "agent.rescue": () => ({ digest: "proof", evidence: { facts: ["Verified"], sources: ["receipt"],
+      inferences: [], conflicts: [], missing: [], next_steps: [] } }),
+    "agent.rescue.create": () => ({ session_key: destination, source: { ...source, digest: "proof" } }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor("Open project chat");
+  await app.press("Open project chat");
+  await app.waitFor("label:Inspect recovery");
+  await app.press("label:Inspect recovery");
+  await app.waitFor("label:Read rescue evidence");
+  await app.press("label:Read rescue evidence");
+  await app.waitFor("label:Confirm evidence and create conversation");
+  expect(rpcCalls(app, "agent.rescue.create")).toBe(0);
+  await app.press("label:Confirm evidence and create conversation");
+  expect(rpcParams(app, "agent.rescue.create")).toEqual([{ ...source, workspace: false, confirm_digest: "proof" }]);
+  await app.waitUntil(() => rpcParams(app, "chat.history").some(row => row.session_key === destination));
+  expect(rpcParams(app, "chat.history").at(-1)?.room_project_id).toBe(undefined);
+  expect(app.shows("Back to project")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "agent.resume")).toBe(0);
+});

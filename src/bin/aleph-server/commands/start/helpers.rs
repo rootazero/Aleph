@@ -222,6 +222,7 @@ pub(super) fn load_gateway_config(
 pub(super) async fn initialize_session_store(
     daemon: bool,
     backend: &str,
+    primary: &std::path::Path,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     raw_memory_writer: Option<Arc<dyn alephcore::memory::store::raw_memory::RawMemoryStore>>,
 ) -> Result<(Arc<dyn SessionStore>, Option<SessionManager>), Box<dyn std::error::Error>> {
@@ -300,7 +301,10 @@ pub(super) async fn initialize_session_store(
             Err(e) => Err(format!("Error: Failed to initialize file session store: {e}").into()),
         }
     } else if backend == "sqlite" {
-        let sm = match SessionManager::with_defaults() {
+        let sm = match SessionManager::new(alephcore::gateway::SessionManagerConfig {
+            db_path: primary.to_owned(),
+            ..Default::default()
+        }) {
             Ok(sm) => sm,
             Err(e) => {
                 return Err(format!(

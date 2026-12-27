@@ -5,13 +5,14 @@ import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from ".
 import { newIdempotencyKey } from "../chatIdempotency";
 import { taskStatusLabel } from "../teamTasks";
 
+import type { RecoveryView } from "./Recovery";
 import { readActivity, type Activity, type Question, type Target } from "./readActivity";
 
 type AnswerPayload = { message: string; request_id: string; reply_choice_index?: number; expected_revision?: number };
 
 export function RunActivity(props: {
   sdk: PanelSdk; session: string; team?: Target; receipt?: string; t: Translator; revision: number;
-  projectId?: string | null; agentRevision?(): number | undefined; onAnswered(): void;
+  projectId?: string | null; recovery?: RecoveryView | null; agentRevision?(): number | undefined; onAnswered(): void;
   onOpenTask(runId: string, taskId: string, team?: Target, trigger?: ViewRef): void;
 }) {
   const { sdk } = props;
@@ -285,6 +286,7 @@ export function RunActivity(props: {
             </View>}</If>
             <Each of={row().steps} key={step => `${step.task_id}:${step.review_id ?? ""}`}>{(step) => {
               let trigger: ViewRef | undefined;
+              const dependencies = () => props.recovery?.tasks.find(task => task.task_id === step().task_id)?.dependencies.join(", ");
               const evidence = signal({ kind: "", source: "", value: "" });
               const review = (approve: boolean) => write(row(), approve ? "approve_step" : "reject_step", {
                 task_id: step().task_id, review_id: step().review_id,
@@ -292,6 +294,7 @@ export function RunActivity(props: {
               });
               return <View class="gap-1">
                 <Text class="text-sm text-foreground">{step().step_id} · {step().subject} · {step().owner || t("chat.panel.run_unassigned")} · {taskStatusLabel(step().status, props.t)}</Text>
+                <If when={dependencies()}>{ids => <Text class="text-sm text-muted-foreground">{props.t.locale() === "zh-Hans" ? `依赖 ${ids()}` : `Depends on ${ids()}`}</Text>}</If>
                 <If when={row().kind === "workflow" && row().run_id && !row().parent_run && step().status === "paused" &&
                   step().owner === "__clarify__" && step().clarification?.room === !!props.team ? step().clarification : null}>{question => answerForm(question, row(), step().task_id)}</If>
                 <If when={step().result}>{(result) => <Text class="text-sm text-foreground">{result()}</Text>}</If>

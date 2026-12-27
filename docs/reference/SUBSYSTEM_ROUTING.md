@@ -1,5 +1,7 @@
 # Subsystem Routing (Read Before Editing)
 
+[工作连续性与恢复](WORK_CONTINUITY.md)覆盖 `src/session/continuity/`、`src/gateway/resume_coordinator/` 和 `qa/work_continuity/`。
+
 > **改动任何子系统前先查对应行。** Tier 1 只放指针；详情在这里。
 >
 > **FL** = [FEATURE_LOCATOR.md](FEATURE_LOCATOR.md)（`FL §x.y` 指它的正文章节）；**E.N** 指它的**附录 E** 判据分组。真机装置的**每个阶段在证明什么**见 [`qa/README.md`](../../qa/README.md)。

@@ -92,6 +92,9 @@ impl Proposal {
 }
 #[derive(Debug)]
 pub struct Snapshot {
+    pub(crate) model_binding: Option<(String, String)>,
+    pub(crate) interruptions: u32,
+    pub(crate) decision_started_at: Option<u64>,
     pub run_id: String,
     pub spec: RunSpec,
     pub version: u64,

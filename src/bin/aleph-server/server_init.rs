@@ -290,7 +290,7 @@ where
         }
     };
     let message_id = accepted.message_id();
-    accepted
+    if let Err(error) = accepted
         .scope(async {
             // Spawn onto the shared per-session busy wait lane (same queue the inbound
             // router uses for channel messages).
@@ -302,9 +302,12 @@ where
                 busy_cfg,
                 locale,
                 "Agent run",
-            );
+            )
         })
-        .await;
+        .await
+    {
+        return alephcore::gateway::JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+    }
 
     // Return immediate response
     let result = AgentRunResult {
@@ -686,7 +689,7 @@ where
                     );
                 }
             } else if run_only {
-                spawn_queued_chat_run(
+                if let Err(error) = spawn_queued_chat_run(
                     engine.clone(),
                     run_request,
                     agent,
@@ -697,20 +700,30 @@ where
                     &run_manager,
                     shell_owners,
                 )
-                .await;
-            } else {
-                spawn_panel_queued_run(
-                    engine.clone(),
-                    run_request,
-                    agent,
-                    emitter,
-                    busy_cfg,
-                    locale,
-                    "Chat run",
-                    shell_owners,
+                .await
+                {
+                    return alephcore::gateway::JsonRpcResponse::error(
+                        request.id,
+                        INTERNAL_ERROR,
+                        error,
+                    );
+                }
+            } else if let Err(error) = spawn_panel_queued_run(
+                engine.clone(),
+                run_request,
+                agent,
+                emitter,
+                busy_cfg,
+                locale,
+                "Chat run",
+                shell_owners,
+            ) {
+                return alephcore::gateway::JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    error,
                 );
             }
-
             // Auto-topic generation is now handled by ExecutionEngine on first message
 
             // Return immediate response
@@ -832,6 +845,7 @@ mod tests {
             );
             return;
         }
+        alephcore::gateway::busy_queue::durable::init(root.path().join("busy_queue"));
         struct NoTools;
         impl alephcore::executor::ToolRegistry for NoTools {
             fn get_tool(&self, _: &str) -> Option<&alephcore::tool_metadata::UnifiedTool> {

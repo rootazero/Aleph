@@ -52,6 +52,8 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         network_access::registration(),
         authorization::registration(),
         crate::builtin_tools::scratchpad::version::registration(),
+        #[cfg(unix)]
+        crate::capability::recovery::registration(),
         crate::capability::research::registration(),
         crate::capability::workbench::registration(),
         crate::gateway::thinking::registration(),

@@ -29,6 +29,7 @@
 //! [`purge_all`]: ToolResultStore::purge_all
 
 pub use aleph_slot_api::tool::RawRef;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -187,6 +188,8 @@ pub(crate) const fn global_tool_result_store_slot() -> &'static dyn SlotStatus {
 /// Filename of the FTS5 retrieval index inside the shared store root. One DB
 /// for the whole process; rows are separated by their `session_id` column.
 const INDEX_DB_NAME: &str = "index.db";
+const PENDING_CACHE_PREFIX: &str = ".pending-cache-";
+const RESTORE_CACHE_PREFIX: &str = ".restore-cache-";
 
 /// The physical storage every handle shares: the blob root and the lazily
 /// opened FTS5 index that lives inside it. Held behind an `Arc` so a
@@ -608,6 +611,38 @@ impl ToolResultStore {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    // A closed generation may share its raw directory with a reused key.
+    // Preserve all digests with surviving owners, including shared bodies.
+    pub(crate) fn delete_session_raw_except(
+        &self,
+        retained: &HashSet<String>,
+    ) -> std::io::Result<()> {
+        if retained.is_empty() {
+            return self.delete_session_raw();
+        }
+        let dir = self.raw_dir()?;
+        if !dir.try_exists()? {
+            return Ok(());
+        }
+        if dir.canonicalize()? != dir {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(digest) = name.to_str() else {
+                continue;
+            };
+            if digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                && !retained.contains(digest)
+            {
+                std::fs::remove_file(entry.path())?;
+            }
         }
         Ok(())
     }
@@ -1095,54 +1130,273 @@ impl ToolResultStore {
     /// actual filesystem + index delete.
     fn purge_all_sync(&self) {
         for key in self.read_scope_keys() {
-            self.purge_cache_for(&key);
+            if let Err(err) = self.purge_cache_for(&key, &[], &HashSet::new()) {
+                tracing::warn!(%err, "tool result cache purge incomplete");
+            }
         }
     }
 
     // An edit invalidates the derived cache only for this exact epoch.
-    pub(crate) fn invalidate_session_cache(&self) {
-        self.purge_cache_for(&self.session);
+    pub(crate) fn invalidate_session_cache(
+        &self,
+        newer_sources: &[(uuid::Uuid, RawRef)],
+        pending_calls: &HashSet<(uuid::Uuid, String)>,
+    ) -> std::io::Result<()> {
+        self.purge_cache_for(&self.session, newer_sources, pending_calls)
     }
 
-    fn purge_cache_for(&self, key: &str) {
+    // Keep only a digest while the call is unsettled. A filename can select
+    // a candidate, but only a committed, verified body can restore its bytes.
+    fn pending_cache_marker(name: &str) -> Option<(&str, &str)> {
+        let (key, digest) = name.strip_prefix(PENDING_CACHE_PREFIX)?.split_once('-')?;
+        [key, digest]
+            .iter()
+            .all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then_some((key, digest))
+    }
+
+    fn remember_pending_cache(
+        &self,
+        path: &Path,
+        name: &str,
+        pending_calls: &HashSet<(uuid::Uuid, String)>,
+    ) -> std::io::Result<()> {
+        for (turn, call) in pending_calls {
+            if !blob_belongs_to_call(path, call) || !std::fs::symlink_metadata(path)?.is_file() {
+                continue;
+            }
+            let body = self.read_call_blob(path, call)?;
+            self.remember_cache_digest(path, name, *turn, call, &body)?;
+        }
+        Ok(())
+    }
+
+    fn remember_cache_digest(
+        &self,
+        path: &Path,
+        name: &str,
+        turn: uuid::Uuid,
+        call: &str,
+        body: &str,
+    ) -> std::io::Result<()> {
+        let key = self.raw_digest(call, name, &turn.to_string());
+        let digest = self.raw_digest(call, name, body);
+        let marker = path.with_file_name(format!("{PENDING_CACHE_PREFIX}{key}-{digest}"));
+        #[cfg(feature = "test-helpers")]
+        if std::env::var_os("ALEPH_TEST_MARKER_FAILURE").is_some() {
+            return Err(std::io::Error::other("marker fault"));
+        }
+        if let Err(e) = std::fs::File::create_new(marker) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_pending_cache(
+        &self,
+        dir: &Path,
+        index: &ContentIndex,
+        pending: &HashMap<String, HashSet<String>>,
+        turn: uuid::Uuid,
+        source: &RawRef,
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        let name = blob_file_name(&source.call_id, &source.tool);
+        let key = self.raw_digest(&source.call_id, &name, &turn.to_string());
+        let Some(digests) = pending.get(&key) else {
+            return Ok(());
+        };
+        let matches = |body: &str| digests.contains(&self.raw_digest(&source.call_id, &name, body));
+        let raw = self.read_raw(source)?;
+        let rendered = crate::tool_output::render::line_preserving(&raw);
+        let body = if matches(&rendered.text) {
+            rendered.text.as_ref()
+        } else if matches(&raw) {
+            &raw
+        } else {
+            return Ok(());
+        };
+        let path = dir.join(&name);
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut tmp = tempfile::Builder::new()
+                    .prefix(RESTORE_CACHE_PREFIX)
+                    .tempfile_in(dir)?;
+                tmp.write_all(body.as_bytes())?;
+                #[cfg(feature = "test-helpers")]
+                if std::env::var("ALEPH_TEST_INVALIDATION_CUT").as_deref() == Ok("restore_body") {
+                    println!("INVALIDATION restore_body");
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+            }
+            Err(e) => return Err(e),
+            // Retry an interrupted reindex without clobbering a later writer.
+            Ok(meta) if meta.is_file() && self.read_call_blob(&path, &source.call_id)? == body => {
+                ()
+            }
+            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+        }
+        index
+            .index_tool_text(
+                &self.session,
+                &source_label(&source.tool, &source.call_id),
+                &source.tool,
+                body,
+                Some(&name),
+            )
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(())
+    }
+
+    fn purge_cache_for(
+        &self,
+        key: &str,
+        newer_sources: &[(uuid::Uuid, RawRef)],
+        pending_calls: &HashSet<(uuid::Uuid, String)>,
+    ) -> std::io::Result<()> {
+        use sha2::{Digest, Sha256};
         let mut index = self.index();
+        let mut keep = HashSet::new();
+        let mut pending = HashMap::<String, HashSet<String>>::new();
+        // The journal is in sequence order. Select before checking bytes so an
+        // unverifiable latest owner never falls back to a previous turn.
+        let mut owners = HashMap::new();
+        for (turn, source) in newer_sources {
+            let name = blob_file_name(&source.call_id, &source.tool);
+            owners.insert(name, (*turn, source));
+        }
+        let unsettled = |name: &str| {
+            pending_calls
+                .iter()
+                .any(|(_, call)| blob_belongs_to_call(Path::new(name), call))
+        };
         // 1. Remove this key's offloaded `.txt` blobs (the
         //    `read_file`-via-marker vector). Scoped by directory: each
         //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
         let dir = self.blob_dir_for(key);
-        if let Ok(entries) = std::fs::symlink_metadata(&dir).and_then(|meta| {
-            if meta.is_dir() {
-                std::fs::read_dir(&dir)
-            } else {
-                Err(std::io::ErrorKind::PermissionDenied.into())
+        let files = (|| -> std::io::Result<()> {
+            match std::fs::symlink_metadata(&dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+                Ok(meta) if !meta.is_dir() => {
+                    return Err(std::io::ErrorKind::PermissionDenied.into())
+                }
+                Ok(_) => (),
             }
-        }) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+            let mut result = Ok(());
+            // Call IDs and filenames can repeat. Verify the actual cache bytes
+            // against a surviving journal reference, then bind the FTS rows
+            // to those same bytes (a file rewrite may precede reindexing).
+            let mut files = HashSet::new();
+            for (name, (turn, source)) in &owners {
+                let path = dir.join(name);
+                if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                    continue;
+                }
+                let Ok(body) = self.read_call_blob(&path, &source.call_id) else {
+                    continue;
+                };
+                // Layer 2 may have rendered compact JSON into multiple lines.
+                // Verify the original first, then use the writer's renderer.
+                let exact = body.len() as u64 == source.bytes
+                    && self.raw_digest(&source.call_id, &source.tool, &body) == source.digest;
+                if exact
+                    || self.read_raw(source).is_ok_and(|raw| {
+                        crate::tool_output::render::line_preserving(&raw).text == body
+                    })
+                {
+                    if unsettled(name) {
+                        // The subsequent request may fail without writing a blob.
+                        // Keep proof for the committed owner while hiding its body.
+                        if let Err(e) =
+                            self.remember_cache_digest(&path, name, *turn, &source.call_id, &body)
+                        {
+                            result = Err(e);
+                        }
+                        continue;
+                    }
+                    keep.insert((
+                        name.clone(),
+                        source_label(&source.tool, &source.call_id),
+                        hex::encode(Sha256::digest(body.as_bytes())),
+                    ));
+                    files.insert(name.as_str());
+                }
+            }
+            for entry in std::fs::read_dir(&dir)? {
+                let path = match entry {
+                    Ok(entry) => entry.path(),
+                    Err(e) => {
+                        result = Err(e);
+                        continue;
+                    }
+                };
+                let name = path.file_name().and_then(|n| n.to_str());
+                if name.is_some_and(|name| files.contains(name)) {
+                    continue;
+                }
+                if let Some((key, digest)) = name.and_then(Self::pending_cache_marker) {
+                    pending
+                        .entry(key.to_owned())
+                        .or_default()
+                        .insert(digest.to_owned());
+                    continue;
+                }
+                let interrupted = name.is_some_and(|n| n.starts_with(RESTORE_CACHE_PREFIX));
+                if interrupted || path.extension().and_then(|e| e.to_str()) == Some("txt") {
+                    if let Some(name) = name.filter(|_| !interrupted) {
+                        // A failed recovery hint must never keep revoked bytes readable.
+                        if let Err(e) = self.remember_pending_cache(&path, name, pending_calls) {
+                            result = Err(e);
+                        }
+                    }
                     if let Err(e) = std::fs::remove_file(&path) {
-                        tracing::warn!(
-                            file = %path.display(),
-                            error = %e,
-                            "purge_all: failed to remove offloaded tool-result blob"
-                        );
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            result = Err(e);
+                        }
                     }
                 }
             }
-        }
+            result
+        })();
         // 2. Clear this key's FTS5 rows (the `ctx_search` vector). `index()`
         // opens it lazily, so this also catches an on-disk `index.db` left by
         // an earlier turn that was never reopened this run.
         if let Some(idx) = index.as_ref() {
-            if let Err(e) = idx.clear_tool_session(key) {
+            if let Err(e) = idx.clear_tool_session(key, &keep) {
                 *index = None;
-                tracing::warn!(
-                    session = %key,
-                    error = %e,
-                    "purge_all: failed to clear offloaded-output index"
-                );
+                return Err(std::io::Error::other(e.to_string()));
+            }
+        } else if self.inner.base_dir.join(INDEX_DB_NAME).try_exists()? {
+            return Err(std::io::Error::other("tool result index unavailable"));
+        }
+        files?;
+        if !pending.is_empty() {
+            for (name, (turn, source)) in &owners {
+                if unsettled(name) {
+                    continue;
+                }
+                let idx = index
+                    .as_ref()
+                    .ok_or_else(|| std::io::Error::other("tool result index unavailable"))?;
+                self.restore_pending_cache(&dir, idx, &pending, *turn, source)?;
+            }
+            if pending_calls.is_empty() {
+                for (key, digests) in pending {
+                    for digest in digests {
+                        std::fs::remove_file(
+                            dir.join(format!("{PENDING_CACHE_PREFIX}{key}-{digest}")),
+                        )?;
+                    }
+                }
             }
         }
+        Ok(())
     }
 
     /// Async front door — hands the blocking I/O to the runtime's blocking
@@ -3031,7 +3285,7 @@ mod tests {
         drop(root.inner.index.lock().unwrap().take());
         check(&b, "changedquartz", true);
         check(&b, "discardedquartz", false);
-        b.invalidate_session_cache();
+        b.invalidate_session_cache(&[], &HashSet::new()).unwrap();
         assert_eq!(
             db.query_row("SELECT count(*) FROM tool_cache_sources_v1", [], |row| row
                 .get::<_, i64>(
@@ -3105,7 +3359,7 @@ mod tests {
         let b_path = b.blob_path("same", "bash");
         assert_ne!(a_path, b_path);
         assert!(a.read_call_blob(&b_path, "same").is_err());
-        a.invalidate_session_cache();
+        a.invalidate_session_cache(&[], &HashSet::new()).unwrap();
         assert!(!a_path.exists());
         assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "unowned");
@@ -3125,7 +3379,9 @@ mod tests {
             child.read_call_blob(&parent_path, "same").unwrap(),
             "parent"
         );
-        child.invalidate_session_cache();
+        child
+            .invalidate_session_cache(&[], &HashSet::new())
+            .unwrap();
         assert!(!child.blob_path("same", "bash").exists());
         assert_eq!(
             parent.read_call_blob(&parent_path, "same").unwrap(),

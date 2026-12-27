@@ -2680,7 +2680,8 @@ mod tests {
                 .unwrap();
             runs.push(mat.task_ids);
         }
-        let db = Connection::open(path).unwrap();
+        let writer = SqliteCoordTaskStore::new(Connection::open(path).unwrap()).connection_handle();
+        let db = writer.lock().await;
         let rewrite = "UPDATE coord_task_dependencies SET depends_on=?1 WHERE task_id=?2";
         let edge = [&runs[1][0], &runs[0][1]];
         assert!(db.execute(rewrite, edge).is_err());
@@ -2692,6 +2693,7 @@ mod tests {
         db.execute("UPDATE coord_tasks SET metadata=json_set(metadata, '$.workflow_step', 'other') WHERE id=?1", [&runs[2][0]]).unwrap();
         db.execute("UPDATE coord_tasks SET metadata=json_set(metadata, '$.collect.collect_from', json_array('other')) WHERE id=?1", [&runs[2][1]]).unwrap();
         db.execute("UPDATE coord_tasks SET metadata=json_set(metadata, '$.workflow_step', 'other') WHERE id=?1", [&runs[3][1]]).unwrap();
+        drop(db);
         let (dispatcher, _) =
             crate::teams::dispatcher::lifecycle_tests::dispatcher(tmp.path(), store.clone()).await;
         dispatcher.dispatch_once().await;

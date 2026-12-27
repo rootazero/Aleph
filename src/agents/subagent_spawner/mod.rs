@@ -382,7 +382,7 @@ fn worktree_source(
 ///     elapsed before `AgentHarness::run` returned.
 ///   * `"sub-agent panicked: …"` — the harness task panicked.
 ///   * `"sub-agent failed: …"` — any other harness / session / tool error.
-pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, ()>;
+pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, Result<(), String>>;
 
 pub(crate) struct RemoteChild {
     pub(crate) lease: crate::gateway::subagents::Lease,
@@ -1172,6 +1172,10 @@ pub(crate) async fn spawn_with_provider(
                             .await
                         {
                             tracing::error!(%error, %parent_id, %child_id, "Subagent completion could not be written to the parent session");
+                            return Err(
+                                "EffectOutcomeUnknown: parent receipt could not be committed"
+                                    .into(),
+                            );
                         }
                     }
                     if let Some(writer) = writer {
@@ -1187,6 +1191,7 @@ pub(crate) async fn spawn_with_provider(
                         )
                         .await;
                     }
+                    Ok(())
                 });
                 return Ok((result, effects));
             }
@@ -1250,7 +1255,9 @@ pub(crate) async fn spawn_with_provider(
         ));
     }
     if let Some(target) = completion_target {
-        let _ = target.send(effects);
+        target
+            .send(effects)
+            .map_err(|_| "EffectOutcomeUnknown: parent receipt channel closed".to_owned())?;
     } else {
         if let Some(lease) = commit_lease {
             lease.commit_if_current(|| ()).ok_or_else(|| {
@@ -1258,7 +1265,7 @@ pub(crate) async fn spawn_with_provider(
                     .to_owned()
             })?;
         }
-        effects.await;
+        effects.await?;
     }
     Ok(result)
 }

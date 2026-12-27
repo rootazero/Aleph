@@ -82,19 +82,60 @@ struct GatedSessionService {
     steering_read: Arc<SteeringReadGate>,
 }
 
-#[async_trait]
-impl SessionService for GatedSessionService {
-    async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError> {
-        self.inner.attach(id).await
+impl GatedSessionService {
+    fn loses_ack(&self, event: &SessionEvent) -> bool {
+        match event {
+            SessionEvent::UserMessage {
+                content,
+                synthetic: false,
+                ..
+            } => {
+                self.steering_read
+                    .lose_append_ack_for
+                    .lock()
+                    .unwrap()
+                    .as_deref()
+                    == Some(content.text.as_str())
+            }
+            _ => false,
+        }
     }
 
-    async fn get_events(
-        &self,
-        id: &SessionId,
-        from: Option<EventSeq>,
-        to: Option<EventSeq>,
-    ) -> Result<Vec<SessionEventRecord>, SessionError> {
-        let events = self.inner.get_events(id, from, to).await?;
+    fn acknowledge(&self, lose_ack: bool) -> Result<(), SessionError> {
+        if lose_ack {
+            self.steering_read
+                .matching_appends
+                .fetch_add(1, Ordering::SeqCst);
+            return Err(SessionError::AppendOutcomeUnknown(
+                "fixture lost append acknowledgement".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn terminal(event: &SessionEvent) -> Option<(String, RunOutcome)> {
+        match event {
+            SessionEvent::RunFinished {
+                run_id, outcome, ..
+            } => Some((run_id.clone(), *outcome)),
+            _ => None,
+        }
+    }
+
+    async fn observe_terminal(&self, marker: Option<(String, RunOutcome)>) {
+        if let Some(marker) = marker {
+            self.gate.committed.send_replace(Some(marker));
+            // The row is durable, but the harness cannot produce its completion frame yet.
+            self.gate
+                .release
+                .subscribe()
+                .wait_for(|released| *released)
+                .await
+                .expect("fixture owns commit gate");
+        }
+    }
+
+    async fn observe_steering_read(&self, events: &[SessionEventRecord]) {
         if self.steering_read.armed.swap(false, Ordering::SeqCst) {
             let snapshot = events
                 .iter()
@@ -115,6 +156,39 @@ impl SessionService for GatedSessionService {
                 .await
                 .expect("fixture owns steering read gate");
         }
+    }
+}
+
+#[async_trait]
+impl SessionService for GatedSessionService {
+    async fn raw_snapshot(
+        &self,
+        id: &SessionId,
+    ) -> Result<alephcore::session::RawSnapshot, SessionError> {
+        let snapshot = self.inner.raw_snapshot(id).await?;
+        self.observe_steering_read(&snapshot.events).await;
+        Ok(snapshot)
+    }
+
+    fn raw_store(
+        &self,
+        access: alephcore::session::service::RawStoreAccess,
+    ) -> Option<Arc<dyn alephcore::session::SessionEventStore>> {
+        self.inner.raw_store(access)
+    }
+
+    async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.attach(id).await
+    }
+
+    async fn get_events(
+        &self,
+        id: &SessionId,
+        from: Option<EventSeq>,
+        to: Option<EventSeq>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        let events = self.inner.get_events(id, from, to).await?;
+        self.observe_steering_read(&events).await;
         Ok(events)
     }
 
@@ -123,46 +197,11 @@ impl SessionService for GatedSessionService {
         id: &SessionId,
         event: SessionEvent,
     ) -> Result<EventSeq, SessionError> {
-        let marker = match &event {
-            SessionEvent::RunFinished {
-                run_id, outcome, ..
-            } => Some((run_id.clone(), *outcome)),
-            _ => None,
-        };
-        let lose_ack = match &event {
-            SessionEvent::UserMessage {
-                content,
-                synthetic: false,
-                ..
-            } => {
-                self.steering_read
-                    .lose_append_ack_for
-                    .lock()
-                    .unwrap()
-                    .as_deref()
-                    == Some(content.text.as_str())
-            }
-            _ => false,
-        };
+        let marker = Self::terminal(&event);
+        let lose_ack = self.loses_ack(&event);
         let seq = self.inner.emit_event(id, event).await?;
-        if lose_ack {
-            self.steering_read
-                .matching_appends
-                .fetch_add(1, Ordering::SeqCst);
-            return Err(SessionError::AppendOutcomeUnknown(
-                "fixture lost append acknowledgement".into(),
-            ));
-        }
-        if let Some(marker) = marker {
-            self.gate.committed.send_replace(Some(marker));
-            // The row is durable, but the harness cannot produce its completion frame yet.
-            self.gate
-                .release
-                .subscribe()
-                .wait_for(|released| *released)
-                .await
-                .expect("fixture owns commit gate");
-        }
+        self.acknowledge(lose_ack)?;
+        self.observe_terminal(marker).await;
         Ok(seq)
     }
 
@@ -172,7 +211,12 @@ impl SessionService for GatedSessionService {
         events: Vec<SessionEvent>,
         retire: Option<Retire>,
     ) -> Result<Vec<EventSeq>, SessionError> {
-        self.inner.emit_batch(id, events, retire).await
+        let marker = events.iter().find_map(Self::terminal);
+        let lose_ack = events.iter().any(|event| self.loses_ack(event));
+        let seqs = self.inner.emit_batch(id, events, retire).await?;
+        self.acknowledge(lose_ack)?;
+        self.observe_terminal(marker).await;
+        Ok(seqs)
     }
 
     async fn subscribe(
@@ -377,6 +421,7 @@ pub struct ReadinessRig {
     stream_effects: AtomicUsize,
     keys: Arc<Mutex<HashSet<String>>>,
     _directory: tempfile::TempDir,
+    _journal: Arc<tempfile::TempDir>,
 }
 
 impl ReadinessRig {
@@ -389,6 +434,20 @@ impl ReadinessRig {
         FIXTURE_PROCESS_BOOT.call_once(|| {
             set_mcp_tool_registry(Arc::new(ToolHandlerRegistry::new()));
         });
+        // Queue admission uses a process-wide journal. Concurrent rigs must share its lifetime.
+        static JOURNAL: Mutex<std::sync::Weak<tempfile::TempDir>> =
+            Mutex::new(std::sync::Weak::new());
+        let journal = {
+            let mut current = JOURNAL.lock().unwrap();
+            if let Some(journal) = current.upgrade() {
+                journal
+            } else {
+                let journal = Arc::new(tempfile::tempdir()?);
+                alephcore::gateway::busy_queue::durable::init(journal.path().join("busy_queue"));
+                *current = Arc::downgrade(&journal);
+                journal
+            }
+        };
         let directory = tempfile::tempdir()?;
         let inner: Arc<dyn SessionStore> = Arc::new(SessionManager::new(SessionManagerConfig {
             db_path: directory.path().join("sessions.db"),
@@ -467,9 +526,11 @@ impl ReadinessRig {
             agents.clone(),
             engine.clone(),
         ));
-        let tasks = Arc::new(alephcore::tasks::coordination::store::SqliteCoordTaskStore::new(
-            rusqlite::Connection::open_in_memory()?,
-        ));
+        let tasks = Arc::new(
+            alephcore::tasks::coordination::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory()?,
+            ),
+        );
         tasks.migrate().await?;
         let context = Arc::new(HandlerContext {
             tasks,
@@ -544,6 +605,7 @@ impl ReadinessRig {
                 stream_effects: AtomicUsize::new(0),
                 keys,
                 _directory: directory,
+                _journal: journal,
             }),
             result => {
                 shutdown.cancel();

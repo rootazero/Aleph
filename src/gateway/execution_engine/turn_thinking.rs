@@ -1,6 +1,8 @@
 //! Resolve one turn's intent. Only explicit choices may stamp the session.
 use super::{engine::ExecutionEngine, turn_mode::is_human_turn, RunRequest};
-use crate::agents::thinking::{stored_level, ThinkLevel, THINK_LEVEL_SESSION_KEY};
+use crate::agents::thinking::{
+    stored_level, ThinkLevel, THINK_LEVEL_SESSION_KEY, THINK_LEVEL_VERSION_KEY,
+};
 use crate::executor::ToolRegistry;
 use crate::gateway::{router::SessionKey, session_store::thinking::session_level};
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
@@ -99,12 +101,21 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             },
             None => None,
         };
+        let snapshot_v2 = request.carries_run_settings()
+            && request
+                .metadata
+                .get(THINK_LEVEL_VERSION_KEY)
+                .is_some_and(|v| v == "2");
         let (requested, stored) = self
             .session_preference_from_snapshot(
                 request,
                 THINK_LEVEL_SESSION_KEY,
                 stored,
-                |raw| stored_level(raw, None),
+                if snapshot_v2 {
+                    |raw| stored_level(raw, Some(2))
+                } else {
+                    |raw| stored_level(raw, None)
+                },
                 |v| v.id(),
             )
             .await;
@@ -122,6 +133,145 @@ mod tests {
     };
     use super::*;
     use ThinkLevel::*;
+
+    #[tokio::test]
+    async fn redispatched_member_restores_the_recorded_settings_under_current_policy() {
+        use super::super::tests::gate_test_agent;
+        use crate::{config::types::policies::ExecTier, memory::session_memory_mode::MemoryMode};
+        let temp = tempfile::tempdir().unwrap();
+        let agent = gate_test_agent(&temp, "member").await;
+        let mut config = crate::Config::default();
+        config.policies.exec_tier = ExecTier::Full;
+        let config = Arc::new(tokio::sync::RwLock::new(config));
+        let engine = test_engine().with_app_config(config.clone());
+        let key = SessionKey::task(
+            "member",
+            crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+            "task",
+        );
+        let mut request = gate_test_request(&key, "new-claim");
+        for (key, value) in [
+            ("resume_tier_ceiling", "plan"),
+            ("think_level", "max"),
+            ("think_level_version", "2"),
+            ("memory_mode", "off"),
+        ] {
+            request.metadata.insert(key.into(), value.into());
+        }
+        assert_eq!(engine.resolve_turn_think_level(&request).await, Some(Max));
+        assert_eq!(
+            engine.resolve_turn_memory_mode(&request).await,
+            MemoryMode::Off
+        );
+        assert_eq!(
+            engine.resolve_turn_permissions(&request, &agent).await.tier,
+            ExecTier::Plan
+        );
+        config.write().await.policies.exec_tier = ExecTier::Ask;
+        request
+            .metadata
+            .insert("resume_tier_ceiling".into(), "full".into());
+        assert_eq!(
+            engine.resolve_turn_permissions(&request, &agent).await.tier,
+            ExecTier::Ask
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_reopens_dialed_model_with_max_thinking() {
+        use crate::gateway::resume_coordinator::{plan_resume, resume_metadata};
+        use crate::gateway::telecom::PersistedTelecomMarker;
+        use crate::providers::{
+            AiProvider, FailoverConfig, FailoverHealth, FailoverNode, FailoverProvider, MockError,
+            MockProvider, RequestPayload, StaticDefault,
+        };
+        use crate::session::{
+            continuity::binding::with_binding,
+            events::{now_ms, RunEnvelopeSnapshot},
+            reduction::reduce_recovery_run,
+            store::{migrate_add_session_events, SqliteEventStore},
+            InProcessActorSessionService, SessionEvent, SessionEventStore, SessionService,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let db = rusqlite::Connection::open(dir.path().join("events.sqlite")).unwrap();
+            migrate_add_session_events(&db).unwrap();
+            Arc::new(SqliteEventStore::new(db))
+        };
+        let key = SessionKey::main("max-recovery");
+        {
+            let service = Arc::new(InProcessActorSessionService::new(open()));
+            let _handle = service.attach(key.clone()).await.unwrap();
+            let mut envelope = RunEnvelopeSnapshot::from_knobs(None, None, Some(Max), None);
+            envelope.model_provider = Some("primary".into());
+            envelope.model = Some("first".into());
+            let seq = service
+                .emit_event(
+                    &key,
+                    SessionEvent::RunStarted {
+                        run_id: "run".into(),
+                        at: now_ms(),
+                        workspace_evidence: None,
+                        project_root: None,
+                        telecom_provenance: PersistedTelecomMarker::Ordinary,
+                        envelope: Some(envelope),
+                    },
+                )
+                .await
+                .unwrap();
+            let chain = FailoverProvider::new(
+                Arc::new(StaticDefault::new(Arc::new(
+                    MockProvider::new("unused")
+                        .with_name("primary")
+                        .with_error(MockError::RateLimit("HTTP 429".into())),
+                ))),
+                vec![FailoverNode::new(
+                    "backup".into(),
+                    vec!["gpt-4o".into()],
+                    Arc::new(MockProvider::new("fallback").with_name("backup")),
+                )],
+                Default::default(),
+                FailoverHealth::default(),
+                FailoverConfig {
+                    max_retries: 0,
+                    ..Default::default()
+                },
+            );
+            let payload = RequestPayload::new(&[])
+                .with_model(Some("first".into()))
+                .with_metadata(Some([("session_id".into(), key.to_string())].into()));
+            let response = with_binding(
+                service,
+                &key,
+                seq,
+                "run",
+                ("primary".into(), Some("first".into())),
+                chain.process(payload),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.text_content(), "fallback");
+        }
+        let events = open().load_recovery_events(&key).await.unwrap();
+        let reduction = reduce_recovery_run(&events).unwrap();
+        let plan = plan_resume(
+            reduction.open_run.as_ref(),
+            Some(&["backup".into()].into()),
+            &|_| true,
+        );
+        let pin = plan.model_override.unwrap();
+        assert_eq!((pin.provider(), pin.model()), (Some("backup"), "gpt-4o"));
+        let engine = test_engine();
+        let mut request = gate_test_request(&key, "resume");
+        request.metadata = resume_metadata(None, None);
+        request.metadata.extend(plan.knobs);
+        assert_eq!(engine.resolve_turn_think_level(&request).await, Some(Max));
+        request.metadata.remove("resume");
+        assert_eq!(engine.resolve_turn_think_level(&request).await, Some(High));
+        request.metadata.insert("resume".into(), "true".into());
+        request.metadata.remove(THINK_LEVEL_VERSION_KEY);
+        assert_eq!(engine.resolve_turn_think_level(&request).await, Some(High));
+    }
 
     #[tokio::test]
     async fn thinking_turn_origin_defaults_follow_the_verified_author_across_channels() {

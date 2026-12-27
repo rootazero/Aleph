@@ -1412,6 +1412,8 @@ pub async fn handle_history(
             // the default the session had overridden.
             let mut session_snapshot =
                 crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
+            session_snapshot.recovery =
+                crate::gateway::resume_coordinator::recovery_view(&meta).await;
             if let Some(manager) = &run_manager {
                 session_snapshot.default_mode = manager.default_session_mode().await;
                 if let Some(service) = manager.handoff() {

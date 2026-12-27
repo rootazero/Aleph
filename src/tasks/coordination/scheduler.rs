@@ -230,6 +230,8 @@ pub struct TaskScheduler {
     pub(crate) context: GatewayContext,
     pub(crate) projects: Arc<crate::projects::ProjectStore>,
     pub(crate) config: DispatcherConfig,
+    pub(crate) resume: crate::ResumeConfig,
+    pub(crate) recovery_slots: Arc<Semaphore>,
     pub(crate) signal: Arc<Notify>,
     pub(crate) semaphore: Arc<Semaphore>,
     /// In-flight attempts indexed by task for scheduling and recovery.
@@ -273,6 +275,10 @@ impl TaskScheduler {
             artifact_store,
             inbox_provider,
             swarm_models: None,
+            resume: crate::ResumeConfig::default(),
+            recovery_slots: Arc::new(Semaphore::new(
+                crate::ResumeConfig::default().max_concurrent,
+            )),
             context,
             projects,
             config,
@@ -296,11 +302,20 @@ impl TaskScheduler {
         self
     }
 
-    /// Wake the dispatch loop for one tick.
+    #[must_use]
+    pub fn with_resume_config(mut self, resume: crate::ResumeConfig) -> Self {
+        // Keep the single manual slot used by ResumeCoordinator when auto-resume is off.
+        self.recovery_slots = Arc::new(Semaphore::new(resume.max_concurrent.max(1)));
+        self.resume = resume;
+        self
+    }
+
+    #[must_use]
     pub fn with_swarm_models(mut self, models: Arc<crate::MultiProviderRegistry>) -> Self {
         self.swarm_models = Some(models);
         self
     }
+    /// Wake the dispatch loop for one tick.
     pub fn signal(&self) {
         self.signal.notify_one();
     }
@@ -450,12 +465,17 @@ impl TaskScheduler {
 }
 
 impl TaskScheduler {
-    fn available(&self, workflow: bool, personal: bool) -> bool {
+    pub(super) fn available(&self, workflow: bool, personal: bool) -> bool {
         self.runtime.get().is_none_or(|runtime| {
             runtime.upgrade().is_some_and(|r| {
                 (personal || r.member_dispatch_available()) && (!workflow || r.workflow_available())
             })
         })
+    }
+
+    #[cfg(feature = "test-helpers")]
+    pub async fn dispatch_once_for_test(self: &Arc<Self>) {
+        self.dispatch_once().await;
     }
 
     /// One scheduling tick: reconcile, select, claim, launch.
@@ -738,6 +758,19 @@ impl TaskScheduler {
             if !self.available(workflow, task.team_id.is_none()) {
                 continue;
             }
+            let recovery_slot = match self.coord_store.recovery_pending(&task.id).await {
+                Ok(true) => {
+                    let Ok(slot) = self.recovery_slots.clone().try_acquire_owned() else {
+                        continue;
+                    };
+                    Some(slot)
+                }
+                Ok(false) => None,
+                Err(error) => {
+                    tracing::warn!(%error, task_id = %task.id, "Could not check recovery admission");
+                    continue;
+                }
+            };
             let Ok(permit) = self.semaphore.clone().try_acquire_owned() else {
                 break;
             };
@@ -753,12 +786,15 @@ impl TaskScheduler {
                     continue;
                 }
             };
-            match self.coord_store.begin_dispatch(&task).await {
-                Ok(true) => (),
-                Ok(false) => continue,
-                Err(error) => {
-                    tracing::warn!(task_id=%task.id,%error,"dispatcher: could not mark dispatch");
-                    continue;
+            // Team members must resolve the previous run's binding before marking a send.
+            if prepared.is_none() {
+                match self.coord_store.begin_dispatch(&task).await {
+                    Ok(true) => (),
+                    Ok(false) => continue,
+                    Err(error) => {
+                        tracing::warn!(task_id=%task.id,%error,"dispatcher: could not mark dispatch");
+                        continue;
+                    }
                 }
             }
             queue.admit(&owner);
@@ -781,6 +817,7 @@ impl TaskScheduler {
             let child = launch.spawn(completion.track_future(async move {
                 let result = AssertUnwindSafe(async {
                     let _permit = permit;
+                    let _recovery_slot = recovery_slot;
                     let timeout =
                         effective_timeout_secs(&task.metadata, dispatcher.config.task_timeout_secs);
                     match (prepared, spec, token) {

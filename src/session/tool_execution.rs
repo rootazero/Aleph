@@ -290,6 +290,7 @@ impl<'a> ToolExecutionEvidence<'a> {
             request_seq,
             SessionEvent::ToolCallRequested {
                 name,
+                input: requested_input,
                 identity: Some(identity),
                 ..
             },
@@ -327,7 +328,9 @@ impl<'a> ToolExecutionEvidence<'a> {
             }
             ReplayAttestation::Unsupported => return None,
         };
-        if identity.replay_policy != ReplayPolicy::Safe
+        if requested_input != input
+            || identity.schema_version != crate::tools::descriptor::SCHEMA_VERSION
+            || identity.replay_policy != ReplayPolicy::Safe
             || identity.replay_contract_fingerprint != Some(*fingerprint)
             || attempt.target.namespace != crate::capability::backend::TOOL_NAMESPACE
             || attempt.target.name != *name

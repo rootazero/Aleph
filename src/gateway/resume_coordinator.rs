@@ -37,6 +37,10 @@ use crate::gateway::execution_engine::{RunRequest, UNATTENDED_KEY};
 use crate::gateway::handoff::{
     desktop_key, live_boundary, restore_turn, AdmittedTurn, HandoffError,
 };
+use crate::session::continuity::policy::{
+    automatic_stop, decide, effect_decision, Decision, Disposition, EffectEvidence, HoldReason,
+    Readiness, RecoveryInput, RecoveryKind,
+};
 use crate::session::events::{
     now_ms, EventSeq, HandoffInput, RunHandoff, RunOutcome, SessionEvent, SessionEventRecord,
 };
@@ -49,6 +53,7 @@ use crate::session::service::{SessionError, SessionId};
 use crate::session::store::{
     MarkerSlice, ReplayClaimResult, ReplayOutcomeResult, SessionEventStore,
 };
+use crate::session::ToolExecutionState;
 
 /// `FailsClosed`: `handlers/resume.rs` turns a missing handle into
 /// `ResumeOutcome::Unavailable`. Nothing resumes and nothing is harmed — but
@@ -114,10 +119,9 @@ pub struct ResumeReport {
     pub scanned: usize,
     /// Interrupted runs successfully re-triggered.
     pub resumed: usize,
-    /// Runs marked `Abandoned` (too old or crash-loop cap reached).
+    /// Runs closed as `Abandoned` due to a terminal refusal.
     pub abandoned: usize,
-    /// Sessions skipped (clean — newest marker is `RunFinished`, and the
-    /// message tail after it holds no user message left unanswered).
+    /// Clean sessions and candidates waiting for explicit continuation.
     pub skipped: usize,
     /// Interrupted sessions handed back to the scheduler that owns them
     /// (team dispatcher / cron / heartbeat) instead of being resumed here.
@@ -166,23 +170,9 @@ pub struct ResumeReport {
     /// reduced. A magnitude for the boot line — the kinds themselves are named
     /// per session by the `core/session-log` doctor check.
     pub contradictions: usize,
-    /// Resumed runs that had to give something up on the way back: a model the
-    /// catalog has retired since the crash, a `project_root` that no longer
-    /// exists. The model is told in-band by the boundary repair; this is the
-    /// operator's count of the same fact.
-    ///
-    /// The producer arrives with the ④ settings envelope; until a `RunStarted`
-    /// carries one there is nothing that can degrade, and this reads 0 for the
-    /// honest reason rather than because nobody looks.
+    /// Resumed runs that lost a legacy workspace binding.
     pub degraded: usize,
-    /// Resumed runs whose `RunStarted` carried no settings envelope, so the
-    /// re-triggered run follows today's session and global values instead of
-    /// the ones the crashed run was executing under.
-    ///
-    /// Counted rather than assumed away: the first real boot after the
-    /// envelope ships is what reports the true size of the pre-envelope
-    /// backlog, and a "no-op that reports success" is exactly what a silent 0
-    /// here would be.
+    /// Interrupted runs held because no settings envelope was recorded.
     pub unsnapshotted: usize,
     /// §8.2(b): lost-input notices written this pass — one per interrupted
     /// Main-lane task row whose seed never reached its session log, so the
@@ -201,6 +191,8 @@ pub struct ResumeReport {
     /// then, an on-disk `ToolCallRequested` carries no effective input, so
     /// every request is refused and the count stays 0.
     pub replayed: usize,
+    /// Receipt-only repairs. Their runs remain open and were not dispatched.
+    pub effects_confirmed: usize,
 }
 
 impl ResumeReport {
@@ -225,6 +217,7 @@ impl ResumeReport {
             unsnapshotted,
             notified,
             replayed,
+            effects_confirmed,
         } = other;
         self.scanned += scanned;
         self.resumed += resumed;
@@ -239,6 +232,7 @@ impl ResumeReport {
         self.unsnapshotted += unsnapshotted;
         self.notified += notified;
         self.replayed += replayed;
+        self.effects_confirmed += effects_confirmed;
     }
 }
 
@@ -276,6 +270,15 @@ pub struct ResumeLaunch {
 }
 
 impl ResumeLaunch {
+    fn spawn_candidate(
+        &mut self,
+        future: impl std::future::Future<Output = (usize, ResumeReport)> + Send + 'static,
+    ) -> tokio::task::AbortHandle {
+        #[cfg(test)]
+        let future = crate::providers::session_model_handle::carry_test_catalog(future);
+        self.tasks.spawn(future)
+    }
+
     /// Wait for every candidate task and fold its part into one report, then
     /// adjudicate the task rows the scan could not see (§8.2(b)).
     pub async fn settle(mut self) -> ResumeReport {
@@ -334,6 +337,7 @@ impl ResumeLaunch {
 /// only the cases where something was wrong enough to stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeRefusal {
+    Policy(HoldReason),
     /// The log was refused ([`LogContradiction::rejects`]) — by the reducer,
     /// or by the store's decoder before the reducer ever saw it
     /// (`UndecodableRecord`). "I do not know what state this run is in" —
@@ -395,6 +399,7 @@ impl ResumeRefusal {
     #[must_use]
     pub fn reason(&self) -> &'static str {
         match self {
+            Self::Policy(reason) => reason.as_str(),
             Self::LogInconsistent(_) => "log_inconsistent",
             Self::AgentMissing => "agent_missing",
             Self::BoundaryRepairFailed(_) => "boundary_repair_failed",
@@ -413,6 +418,8 @@ impl ResumeRefusal {
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
+            Self::Policy(HoldReason::Unverified) => "外部操作可能已经生效。请先核实原操作，继续不会重发。如需另发，请明确确认重复执行的风险。".into(),
+            Self::Policy(reason) => reason.as_str().to_string(),
             Self::LogInconsistent(c) => c.to_string(),
             Self::AgentMissing => "the session's agent is not registered".to_string(),
             Self::BoundaryRepairFailed(e)
@@ -459,43 +466,45 @@ const HEARTBEAT_TASK_TYPE: &str = "heartbeat";
 /// not a safety net — it is a second, uncoordinated driver, and the two
 /// disagree about *whether the run should happen again* rather than about how.
 ///
-/// So those sessions are handed back, and (this is the part that is easy to
-/// forget) their dangling `RunStarted` marker is closed on the way out. Left
-/// open it would classify as `Interrupted` on every subsequent boot forever:
-/// the scan would keep growing, and each pass would keep re-deciding the same
-/// thing.
+/// Team and timed sessions close abandoned markers on hand-back. Child and
+/// ephemeral logs remain intact for their own dispatcher or read-only inspection.
 ///
 /// Team membership is asked of the teams subsystem itself
 /// ([`crate::teams::run_mode::is_team_session`]) rather than re-derived — it
 /// already owns "which sessions are team runs" and covers both team task types.
 #[must_use]
 pub fn has_own_scheduler(key: &SessionId) -> bool {
-    if crate::teams::run_mode::is_team_session(key) {
-        return true;
-    }
-    matches!(
-        key,
-        SessionId::Task { task_type, .. }
-            if task_type == CRON_TASK_TYPE || task_type == HEARTBEAT_TASK_TYPE
-    )
+    session_owner(key) != RecoveryKind::Chat
 }
 
-/// Sessions the Unanswered arm may retrigger: not a scheduler-owned unit
-/// (they re-run by their own rule) and not a sub-agent child or an ephemeral
-/// side session (A7: children are reported, never re-driven; an ephemeral
-/// session has no user waiting on it).
-#[must_use]
-pub(crate) fn unanswered_eligible(key: &SessionId) -> bool {
-    // Exhaustive on purpose: a retrigger is an LLM run nobody asked for, so a
-    // new session kind must be classified here before it can be eligible —
-    // a `!matches!` would admit it by default.
+fn session_owner(key: &SessionId) -> RecoveryKind {
+    if crate::teams::run_mode::is_team_session(key) {
+        return RecoveryKind::Team;
+    }
     match key {
-        SessionId::Subagent { .. } | SessionId::Ephemeral { .. } => false,
+        SessionId::Subagent { .. } => RecoveryKind::Child,
+        SessionId::Ephemeral { ephemeral_id, .. }
+            if ephemeral_id
+                .starts_with(crate::agents::subagent_spawner::SUBAGENT_BG_CHILD_PREFIX) =>
+        {
+            RecoveryKind::Child
+        }
+        SessionId::Ephemeral { .. } => RecoveryKind::Unknown,
+        SessionId::Task { task_type, .. }
+            if task_type == CRON_TASK_TYPE || task_type == HEARTBEAT_TASK_TYPE =>
+        {
+            RecoveryKind::Wakeup
+        }
         SessionId::Main { .. }
         | SessionId::DirectMessage { .. }
         | SessionId::Group { .. }
-        | SessionId::Task { .. } => !has_own_scheduler(key),
+        | SessionId::Task { .. } => RecoveryKind::Chat,
     }
+}
+
+#[must_use]
+pub(crate) fn unanswered_eligible(key: &SessionId) -> bool {
+    session_owner(key) == RecoveryKind::Chat
 }
 
 /// What [`ResumeCoordinator::abandon`] is giving up on — the subject of the
@@ -538,95 +547,27 @@ impl Abandoned {
     }
 }
 
-/// What a resume can still do with the model the crashed run was bound to.
-///
-/// The pin is read off a `RunStarted` envelope that may be days old, so it is
-/// **validated before it is replayed**, never after: an id the vendor retired
-/// while the daemon was down would otherwise come back as an opaque provider
-/// 400 on the first Think step of every recovered run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SnapshotModel {
-    /// Replay the pair as recorded.
-    Keep {
-        provider: Option<String>,
-        model: String,
-    },
-    /// The vendor retired it and named what to use instead.
-    Successor {
-        from: String,
-        to: String,
-        why: String,
-    },
-    /// Nothing to replay: resume on the agent's own default chain — which is
-    /// exactly what this session did before the envelope existed.
-    Drop { from: String, why: String },
-}
-
-/// Decide the above.
-///
-/// `pinnable` is the published set of provider keys a pin can name
-/// ([`crate::providers::session_model_handle::pinnable_providers`]), passed in
-/// rather than read here so this stays a pure function with no global to
-/// install in a test. `None` preserves the legacy recovery policy for a
-/// previously recorded pair; it does not authorize a new selection.
-/// New selections use `session_model_handle::resolve_selectable_model`,
-/// which refuses a missing model publication before any pin write.
-///
-/// Lifecycle comes from [`crate::providers::model_catalog::lifecycle_for`] —
-/// the table `select_model`, the picker and the drift guard already read. A
-/// second retirement list here is the shape this round exists to delete.
-pub(crate) fn validate_snapshot_model(
+/// A recovered run must bind the recorded pair, even when a successor exists.
+pub(crate) fn snapshot_model(
     pinnable: Option<&std::collections::BTreeSet<String>>,
-    provider: Option<&str>,
-    model: &str,
-) -> SnapshotModel {
+    env: &crate::session::events::RunEnvelopeSnapshot,
+) -> Option<crate::gateway::model_override::ModelOverride> {
     use crate::providers::model_catalog::lifecycle::{lifecycle_for, ModelStatus};
-
-    let model = model.trim();
-    let provider = provider.map(str::trim).filter(|p| !p.is_empty());
-
-    // A pin naming a provider this server does not have cannot be honoured:
-    // the run would fall through to the default chain anyway, and the
-    // mis-attributed pair would be recorded as if it had served the run.
-    if let (Some(p), Some(known)) = (provider, pinnable) {
-        if !known.contains(p) {
-            return SnapshotModel::Drop {
-                from: model.to_string(),
-                why: format!("provider `{p}` is no longer configured on this server"),
-            };
-        }
+    let provider = env.model_provider.as_deref()?.trim();
+    let model = env.model.as_deref()?.trim();
+    if provider.is_empty()
+        || model.is_empty()
+        || pinnable.is_some_and(|known| !known.contains(provider))
+        || lifecycle_for(Some(provider), model).status == ModelStatus::Deprecated
+    {
+        return None;
     }
-
-    let life = lifecycle_for(provider, model);
-    if life.status != ModelStatus::Deprecated {
-        return SnapshotModel::Keep {
-            provider: provider.map(str::to_string),
-            model: model.to_string(),
-        };
-    }
-    let why = life.note.map_or_else(
-        || "it has been retired since this run started".to_string(),
-        |n| n.into_owned(),
-    );
-    match life.successor {
-        Some(to) => SnapshotModel::Successor {
-            from: model.to_string(),
-            to: to.into_owned(),
-            why,
-        },
-        None => SnapshotModel::Drop {
-            from: model.to_string(),
-            why,
-        },
-    }
+    Some(crate::gateway::model_override::ModelOverride::Qualified {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+    })
 }
 
-/// Everything a resume replays, derived once from the crashed run's
-/// `RunStarted` marker.
-///
-/// Built by [`plan_resume`] from the reduction's `open_run` — the single
-/// anchor, so the workspace, the knobs and the model cannot come from three
-/// different markers.
 #[derive(Debug, Default)]
 pub(crate) struct ResumePlan {
     local_only: bool,
@@ -731,7 +672,10 @@ impl ResumeDispatch {
 
 #[derive(Clone, Copy)]
 enum ReplayRunContext<'a> {
-    Production(&'a ResumePlan),
+    Production {
+        plan: &'a ResumePlan,
+        verification: Decision,
+    },
     #[cfg(test)]
     Fixture,
 }
@@ -772,17 +716,13 @@ pub const RUN_ENVELOPE_FACT_KEYS: [&str; 7] = [
 /// `dir_exists` is injected so the project-root arm is testable without
 /// touching a filesystem; production passes `|p| p.is_dir()`.
 ///
-/// A missing `open_run` is the ③-D2 writer-side shape: the `RunStarted` append
-/// failed and the run executed anyway. There is nothing to replay, and saying
-/// so (`unsnapshotted`) is the honest answer — the resume still happens, on
-/// today's values, exactly as it did before this field existed.
+/// Missing envelopes have no dispatchable model binding.
 pub(crate) fn plan_resume(
     open_run: Option<&crate::session::reduction::RunStartFacts>,
     pinnable: Option<&std::collections::BTreeSet<String>>,
     dir_exists: &dyn Fn(&std::path::Path) -> bool,
 ) -> ResumePlan {
     use crate::gateway::execution_engine::RESUME_TIER_CEILING_KEY;
-    use crate::gateway::model_override::ModelOverride;
 
     let mut plan = ResumePlan::default();
     let Some(facts) = open_run else {
@@ -847,6 +787,13 @@ pub(crate) fn plan_resume(
     ] {
         if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) {
             plan.knobs.insert(key.to_string(), v.to_string());
+            if key == crate::agents::thinking::THINK_LEVEL_SESSION_KEY {
+                // RunEnvelopeSnapshot::from_knobs records a resolved ThinkLevel.
+                plan.knobs.insert(
+                    crate::agents::thinking::THINK_LEVEL_VERSION_KEY.into(),
+                    "2".into(),
+                );
+            }
         }
     }
 
@@ -878,60 +825,77 @@ pub(crate) fn plan_resume(
         None => {}
     }
 
-    if let Some(model) = env
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
-        match validate_snapshot_model(pinnable, env.model_provider.as_deref(), model) {
-            SnapshotModel::Keep { provider, model } => {
-                plan.model_override =
-                    ModelOverride::from_voice(provider.as_deref().unwrap_or(""), &model);
-            }
-            SnapshotModel::Successor { from, to, why } => {
-                plan.model_override =
-                    ModelOverride::from_voice(env.model_provider.as_deref().unwrap_or(""), &to);
-                sentences.push(format!(
-                    "This run was served by `{from}`; it resumes on `{to}` because {why}."
-                ));
-                plan.degraded = true;
-            }
-            SnapshotModel::Drop { from, why } => {
-                sentences.push(format!(
-                    "This run was served by `{from}`; it resumes on this agent's default \
-                     model because {why}."
-                ));
-                plan.degraded = true;
-            }
-        }
-    } else {
-        // The envelope is here and the model half is not. Two origins, and
-        // the sentence has to be true for both: a full run whose writer could
-        // not name what served it (a dynamic route whose provider chain had
-        // no `serving_model_hint`, or a marker from before that fallback
-        // existed), and a slash-command fast path, which makes no LLM call and
-        // so served on no model at all. The resume proceeds on today's chain —
-        // but that chain is free to have moved, and this is the ONLY place
-        // that knows it might have.
-        //
-        // `unsnapshotted` cannot carry this: it means "no envelope was
-        // captured", and one was. `degraded` is the field whose definition
-        // already fits — "this resume gave something up" — so the fact travels
-        // on the existing wire instead of a new counter that four faces would
-        // then have to learn to render (判据 #9).
-        sentences.push(
-            "This run recorded no model — a slash-command fast path serves on none, and a \
-             full run may have failed to name what served it; it resumes on this session's \
-             current model."
-                .to_string(),
-        );
-        plan.degraded = true;
-    }
+    plan.model_override = snapshot_model(pinnable, env);
 
     plan.degrade = degrade_note(sentences);
 
     plan
+}
+
+fn unanswered_run(
+    events: &[SessionEventRecord],
+    user_seq: EventSeq,
+) -> Option<crate::session::reduction::RunStartFacts> {
+    let SessionEvent::SeedProvenance {
+        execution: Some(execution),
+        turn_id,
+        loop_wakeup: None,
+        local_only,
+        handoff,
+        telecom_provenance,
+        source_run_id,
+        ..
+    } = crate::session::reduction::unanswered_seed_marker(events, user_seq)?
+    else {
+        return None;
+    };
+    if execution.run_id.trim().is_empty() || source_run_id.as_ref().is_some_and(|id| id != &execution.run_id)
+        || handoff.as_ref().is_some_and(|proof| proof.input == HandoffInput::FastCommand)
+        || !execution.envelope.valid_settings() || execution.envelope.local_only != *local_only
+        || events.iter().filter(|row| row.seq < user_seq && matches!(&row.event, SessionEvent::SeedProvenance {turn_id:id,..} if id == turn_id)).count()!=1 {
+        return None;
+    }
+    let mut env = execution.envelope.clone();
+    env.handoff = handoff.clone();
+    env.human_turn_id = Some(*turn_id);
+    Some(crate::session::reduction::RunStartFacts {
+        seq: user_seq,
+        run_id: execution.run_id.clone(),
+        project_root: None,
+        workspace_evidence: Some(execution.workspace.clone()),
+        envelope: Some(env),
+        telecom_provenance: telecom_provenance.clone(),
+    })
+}
+
+fn recovery_budget_available(request: &RunRequest) -> bool {
+    crate::spend::recovery_allowed(&request.metadata, request.telecom_public.as_ref())
+}
+
+impl ResumePlan {
+    fn budget_available(
+        &self,
+        row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    ) -> bool {
+        gate_provenance(self.telecom_restore.as_ref()).is_ok_and(|public| {
+            crate::spend::recovery_allowed(&resume_metadata(None, row), public.as_ref())
+        })
+    }
+
+    fn model_available(&self) -> bool {
+        use crate::gateway::model_override::ModelOverride;
+        use crate::providers::session_model_handle::{validate_persisted_model, SessionModelPref};
+        match &self.model_override {
+            Some(ModelOverride::Qualified { provider, model }) => {
+                let pref = SessionModelPref {
+                    provider: Some(provider.clone()),
+                    model: model.clone(),
+                };
+                validate_persisted_model(&pref).is_ok_and(|resolved| resolved == pref)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// One note out of however many sentences the plan collected.
@@ -1126,6 +1090,17 @@ fn verified_fast_command(events: &[SessionEventRecord], index: usize) -> bool {
 
 // A durable switch request precedes the CAS. Its result can be missing after
 // a crash. Only a subsequent RunStarted supplies a new execution workspace.
+fn verify_workspace_history(
+    events: &[SessionEventRecord],
+    facts: &crate::session::reduction::RunStartFacts,
+) -> Result<(), &'static str> {
+    verify_directory_handoff(events, facts.seq)?;
+    let evidence = facts.workspace_evidence.clone().unwrap_or_else(|| {
+        crate::session::events::WorkspaceEvidence::legacy(facts.project_root.as_deref())
+    });
+    evidence.verified_path().map(|_| ())
+}
+
 fn verify_directory_handoff(
     events: &[SessionEventRecord],
     anchor: EventSeq,
@@ -1254,6 +1229,13 @@ where
     if plan.local_only {
         metadata.insert("local_only".into(), "true".into());
     }
+    if model_override.is_some() {
+        // Recheck the current catalog both at dispatch and at transport binding.
+        metadata.insert(
+            crate::gateway::model_override::USER_MODEL_OVERRIDE_METADATA.into(),
+            "true".into(),
+        );
+    }
     Ok(RunRequest {
         run_id: uuid::Uuid::new_v4().to_string(),
         // Empty input — `FlowInput::Resume` ignores it; the session log
@@ -1273,16 +1255,8 @@ where
     })
 }
 
-/// What a resume candidate does once its age is known, decided in ONE order:
-/// fire-time authority first, the crash-loop cap second, the intent stamp
-/// last (ruling a, §15).
-///
-/// Authority is asked BEFORE the cap because neither of its non-proceed
-/// answers is a crash. `Unknown` is "I do not know whose run this is": it
-/// must spend no attempt and must never reach the "it kept crashing" abandon,
-/// however many boots the store stays down for. `Refused` is a settled fact
-/// about a person, not about the run, so it closes the run under its own
-/// sentence rather than under the crash-loop one.
+/// Resolve current authority before automatic limits. A hold preserves the
+/// interrupted run, whereas a settled authority refusal closes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AttemptGate {
     /// Authority unknown: leave the candidate exactly as found — no stamp, no
@@ -1291,8 +1265,8 @@ enum AttemptGate {
     /// Authority refused: close the run once, with this reason, and spend no
     /// attempt.
     SettleRefused(String),
-    /// Authority granted, but the crash-loop cap is reached.
-    CrashLoopCap,
+    Observe,
+    Hold(HoldReason),
     /// Stamp this attempt ordinal, then retrigger.
     Stamp(u32),
 }
@@ -1302,14 +1276,25 @@ enum AttemptGate {
 fn attempt_gate(
     authority: crate::gateway::fire_gate::FireVerdict,
     attempts: u32,
-    max_attempts: u32,
+    config: &ResumeConfig,
+    manual: bool,
+    age_ms: i64,
 ) -> AttemptGate {
     use crate::gateway::fire_gate::FireVerdict;
     match authority {
         FireVerdict::Unknown(reason) => AttemptGate::HoldUnspent(reason),
         FireVerdict::Refused(reason) => AttemptGate::SettleRefused(reason),
-        FireVerdict::Proceed if attempts >= max_attempts => AttemptGate::CrashLoopCap,
-        FireVerdict::Proceed => AttemptGate::Stamp(attempts.saturating_add(1)),
+        FireVerdict::Proceed => match automatic_stop(
+            config,
+            config.mode(RecoveryKind::Chat),
+            manual,
+            age_ms.max(0) as u64 / 1000,
+            attempts,
+        ) {
+            Some(Decision::Hold(reason)) => AttemptGate::Hold(reason),
+            Some(_) => AttemptGate::Observe,
+            None => AttemptGate::Stamp(attempts.saturating_add(1)),
+        },
     }
 }
 
@@ -1487,6 +1472,16 @@ impl ResumeCoordinator {
         self
     }
 
+    /// Share boot and manual recovery capacity with native dispatchers.
+    #[must_use]
+    pub fn with_task_scheduler(
+        mut self,
+        scheduler: &crate::tasks::coordination::scheduler::TaskScheduler,
+    ) -> Self {
+        self.semaphore = scheduler.recovery_slots.clone();
+        self
+    }
+
     /// Hand the coordinator the bridge-side replay preparer (§S3). Without
     /// this the replay-dangling pass is inert and every dangling call falls
     /// through to the VerifyOnly boundary repair.
@@ -1614,11 +1609,12 @@ impl ResumeCoordinator {
             let me = Arc::clone(self);
             let semaphore = Arc::clone(&self.semaphore);
             let named = session_id.clone();
-            let task = launch.tasks.spawn(async move {
+            let task = launch.spawn_candidate(async move {
                 let mut part = ResumeReport::default();
                 match semaphore.acquire_owned().await {
                     Ok(_permit) => {
-                        me.resume_from_markers(&session_id, &slice, &mut part).await;
+                        me.resume_from_markers(&session_id, &slice, false, &mut part)
+                            .await;
                     }
                     Err(e) => part.refused.push((
                         session_id,
@@ -1676,7 +1672,7 @@ impl ResumeCoordinator {
                     // marker candidates first and window candidates after.
                     let ordinal = group_count + offset;
                     let named = id.clone();
-                    let task = launch.tasks.spawn(async move {
+                    let task = launch.spawn_candidate(async move {
                         let mut part = ResumeReport::default();
                         match semaphore.acquire_owned().await {
                             Ok(_permit) => {
@@ -1684,7 +1680,7 @@ impl ResumeCoordinator {
                                     part.busy += 1;
                                     return (ordinal, part);
                                 };
-                                if me.check_unanswered(&id, &[], &mut part).await {
+                                if me.check_unanswered(&id, &[], false, &mut part).await {
                                     part.scanned += 1;
                                 }
                             }
@@ -1757,15 +1753,13 @@ impl ResumeCoordinator {
 
     /// Classify one session's run markers and act on the verdict.
     ///
-    /// The single derivation shared by the boot scan and the on-demand
-    /// [`resume_session`](Self::resume_session). A verb with two faces has to
-    /// share its reasoning, not just its name: an on-demand resume that skipped
-    /// the recency filter, the crash-loop cap or the boundary repair would be a
-    /// second, weaker resume wearing the same word.
+    /// Explicit continuation bypasses automatic limits only. Both paths share
+    /// authorization, model validation, boundary repair and linked attempts.
     async fn resume_from_markers(
         &self,
         session_id: &SessionId,
         slice: &MarkerSlice,
+        manual: bool,
         report: &mut ResumeReport,
     ) {
         // Claimed before anything reads the log. `repair_boundary` is a
@@ -1810,7 +1804,10 @@ impl ResumeCoordinator {
             // slice, the answer is re-derived from the tail read and acted
             // on, so the word cannot be wrong in the confident direction.
             Ok(RunDisposition::Clean | RunDisposition::Unanswered { .. }) => {
-                if !self.check_unanswered(session_id, markers, report).await {
+                if !self
+                    .check_unanswered(session_id, markers, manual, report)
+                    .await
+                {
                     report.skipped += 1;
                 }
             }
@@ -1818,6 +1815,18 @@ impl ResumeCoordinator {
             // each recover their own interrupted work, and a second driver
             // on top of that is a duplicate run, not a safety net. Close
             // the dangling marker so the next boot does not re-decide this.
+            // Child transcripts belong to the native dispatcher. Closing them here
+            // destroys the very evidence it needs to reconcile its receipt.
+            Ok(RunDisposition::Interrupted { .. })
+                if session_owner(session_id) == RecoveryKind::Child =>
+            {
+                report.delegated += 1;
+            }
+            Ok(RunDisposition::Interrupted { .. })
+                if session_owner(session_id) == RecoveryKind::Unknown =>
+            {
+                report.skipped += 1;
+            }
             Ok(RunDisposition::Interrupted { .. }) if has_own_scheduler(session_id) => {
                 // Handing recovery back does not mean handing the log back:
                 // the marker close and the boundary repair are facts about
@@ -1853,7 +1862,8 @@ impl ResumeCoordinator {
                 report.delegated += 1;
             }
             Ok(RunDisposition::Interrupted { .. }) => {
-                self.handle_interrupted(session_id, report).await;
+                self.handle_interrupted(session_id, manual, None, report)
+                    .await;
             }
             Err(c) => self.refuse_log(session_id, c, report),
         }
@@ -1899,9 +1909,8 @@ impl ResumeCoordinator {
     /// exists to defer, and silently ignoring an explicit request is the kind of
     /// no-op that reads as a broken feature.
     ///
-    /// Everything else is shared with boot via
-    /// `resume_from_markers`: same recency filter,
-    /// same crash-loop cap, same boundary repair, same concurrency permit.
+    /// Manual requests share the boot boundary checks and permit pool,
+    /// bypassing only automatic age, mode and attempt limits.
     ///
     /// Reads the same cross-session marker query boot uses and picks this
     /// session out of it, rather than adding a narrower query. On-demand resume
@@ -1933,12 +1942,15 @@ impl ResumeCoordinator {
                 report.busy += 1;
                 return Ok(report);
             };
-            if self.check_unanswered(session_id, &[], &mut report).await {
+            if self
+                .check_unanswered(session_id, &[], true, &mut report)
+                .await
+            {
                 report.scanned += 1;
             }
             return Ok(report);
         };
-        self.resume_from_markers(session_id, &slice, &mut report)
+        self.resume_from_markers(session_id, &slice, true, &mut report)
             .await;
         tracing::info!(
             session = ?session_id,
@@ -1950,16 +1962,22 @@ impl ResumeCoordinator {
         Ok(report)
     }
 
-    /// Handle one interrupted candidate: **one** reduction over the log, then
-    /// the recency filter, fire-time authority and the cap check (in that
-    /// order — [`attempt_gate`]), the crash-boundary repair, the intent stamp
-    /// and the re-trigger — every one of them reading that same reduction.
+    /// One reduction supplies the authority and automatic checks, the model
+    /// binding, the crash-boundary repair and the linked attempt stamp.
     ///
     /// The repair used to re-read and re-reduce the log itself, so "what state
     /// is this candidate in" was answered twice per candidate, at two moments,
     /// with an append in between. Two derivations of one fact is the shape
     /// this round exists to remove.
-    async fn handle_interrupted(&self, session_id: &SessionId, report: &mut ResumeReport) {
+    ///
+    /// Read the current attempt count under the same cut as the run facts.
+    async fn handle_interrupted(
+        &self,
+        session_id: &SessionId,
+        manual: bool,
+        expected: Option<crate::session::replay::RecoveryCut>,
+        report: &mut ResumeReport,
+    ) {
         if self.defer_if_running(session_id, report) {
             return;
         }
@@ -1985,6 +2003,13 @@ impl ResumeCoordinator {
                 return;
             }
         };
+        if expected.is_some() && events.cut != expected {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Incomplete),
+            ));
+            return;
+        }
         let reduction = match reduce_recovery_run(&events) {
             Ok(reduction) => reduction,
             Err(c) => {
@@ -1992,14 +2017,28 @@ impl ResumeCoordinator {
                 return;
             }
         };
+        if events.history_gap {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Incomplete),
+            ));
+            return;
+        }
         report.contradictions += reduction.contradictions.len();
         // Another resume may have spent an attempt or closed the run while we waited.
         let attempts = match reduction.disposition {
             RunDisposition::Interrupted { attempts } => attempts,
             RunDisposition::Unanswered { user_seq, attempts } => {
                 if unanswered_eligible(session_id) {
-                    self.handle_unanswered(session_id, user_seq, &events.events, attempts, report)
-                        .await;
+                    self.handle_unanswered(
+                        session_id,
+                        user_seq,
+                        &events.events,
+                        attempts,
+                        manual,
+                        report,
+                    )
+                    .await;
                 }
                 return;
             }
@@ -2102,10 +2141,7 @@ impl ResumeCoordinator {
             }
         }
 
-        // A clock anomaly makes the age unknown, and BOTH remaining verdicts
-        // are decisions taken on an age: resuming says "recent enough",
-        // abandoning says "too old". Neither is derivable, so this candidate
-        // is left exactly as it is and counted under its own name.
+        // Leave an anomalous log untouched: its timeline cannot be verified.
         if reduction
             .contradictions
             .iter()
@@ -2119,14 +2155,56 @@ impl ResumeCoordinator {
             return;
         }
 
+        if let Err(refusal) = gate_provenance(plan.telecom_restore.as_ref()) {
+            tracing::warn!(
+                session = ?session_id,
+                reason = refusal.reason(),
+                "resume: telecom provenance not provable; leaving the candidate untouched"
+            );
+            report.refused.push((session_id.clone(), refusal));
+            return;
+        }
+
+        // Require the exact published binding before any boundary writes,
+        // tool preparation or attempt stamps, including terminal repairs.
+        if plan.unsnapshotted {
+            report.unsnapshotted += 1;
+        }
+        if !plan.model_available() {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::ModelUnavailable),
+            ));
+            return;
+        }
+
         // Workspace uncertainty is terminal before replay or spending an attempt.
+        let readiness = view::readiness(&events, &reduction);
+        if !readiness.protocol_ready {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::ProtocolUnavailable),
+            ));
+            return;
+        }
+        if expected.is_none() && !self.sources_available(session_id).await {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Incomplete),
+            ));
+            return;
+        }
+
         if let Some(facts) = reduction.open_run.as_ref() {
-            let evidence = facts.workspace_evidence.clone().unwrap_or_else(|| {
-                crate::session::events::WorkspaceEvidence::legacy(facts.project_root.as_deref())
-            });
-            if let Err(reason) = verify_directory_handoff(&events.events, run_started.seq)
-                .and_then(|()| evidence.verified_path())
-            {
+            if let Err(reason) = verify_workspace_history(&events.events, facts) {
+                // A manual request may not turn a failed preflight into abandonment.
+                if manual {
+                    report.refused.push((
+                        session_id.clone(),
+                        ResumeRefusal::WorkspaceUnverified(reason.into()),
+                    ));
+                    return;
+                }
                 match crate::session::boundary_repair::repair_boundary(
                     self.event_store.as_ref(),
                     session_id,
@@ -2159,52 +2237,10 @@ impl ResumeCoordinator {
             }
         }
 
-        // Recency filter — abandon runs interrupted too long ago. Dated by the
-        // run's own activity and its `RunStarted`; this boot's predecessors'
-        // stamps do not keep it young.
+        // Age limits hold automatic attempts. Earlier stamps do not refresh age.
         let age_ms = now_ms().saturating_sub(last_alive_at(&reduction, run_started));
-        if age_ms > (self.config.max_age_secs as i64).saturating_mul(1000) {
-            tracing::info!(
-                session = ?session_id,
-                age_ms,
-                "resume: candidate too old; abandoning"
-            );
-            self.abandon(
-                session_id,
-                Abandoned::InterruptedRun,
-                reduction.open_run.as_ref().map(|o| o.run_id.as_str()),
-                aleph_i18n::notifications::resume_interrupted_old,
-            )
-            .await;
-            report.abandoned += 1;
-            return;
-        }
-
-        // ④ Everything the resume replays, derived from the SAME `open_run`
-        // the repair is about to answer against: the project folder, the three
-        // replayable knobs, the tier ceiling and the validated model pin.
-        // Pure, so it runs BEFORE any gate or write: the telecom provenance
-        // marker it restores decides whether this run may resume at all.
-        // Provenance gate — before authority preflight, the attempt gate,
-        // boundary repair, the intent stamp and the retrigger. A Legacy /
-        // Unknown / Corrupt / missing marker is refused with NOTHING written:
-        // no stamp, no closer, no abandon, no attempt spent. (A too-old run
-        // was already abandoned above, which is how legacy records drain.)
-        if let Err(refusal) = gate_provenance(plan.telecom_restore.as_ref()) {
-            tracing::warn!(
-                session = ?session_id,
-                reason = refusal.reason(),
-                "resume: telecom provenance not provable; leaving the candidate untouched"
-            );
-            report.refused.push((session_id.clone(), refusal));
-            return;
-        }
-
-        // Authority, then the cap check (`attempt_gate`). The cap abandons
-        // crash-looped runs; it is counted off the intent stamps, so a resume
-        // that died before its run's own `RunStarted` still spent one of
-        // these. An authority that is unknown or refused spends none.
-        let Some(authority) = self
+        // Limits count intent stamps, including dispatches that never started.
+        let Some((authority, budget_available)) = self
             .authority_preflight(
                 session_id,
                 &plan,
@@ -2216,7 +2252,14 @@ impl ResumeCoordinator {
         else {
             return;
         };
-        let attempt = match attempt_gate(authority, attempts, self.config.max_attempts) {
+        if !budget_available {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::BudgetExhausted),
+            ));
+            return;
+        }
+        let attempt = match attempt_gate(authority, attempts, &self.config, manual, age_ms) {
             AttemptGate::HoldUnspent(reason) => {
                 self.hold_unspent(session_id, reason, report);
                 return;
@@ -2232,21 +2275,14 @@ impl ResumeCoordinator {
                 .await;
                 return;
             }
-            AttemptGate::CrashLoopCap => {
-                tracing::warn!(
-                    session = ?session_id,
-                    attempts,
-                    max_attempts = self.config.max_attempts,
-                    "resume: crash-loop cap reached; abandoning"
-                );
-                self.abandon(
-                    session_id,
-                    Abandoned::InterruptedRun,
-                    reduction.open_run.as_ref().map(|o| o.run_id.as_str()),
-                    aleph_i18n::notifications::resume_interrupted_crash,
-                )
-                .await;
-                report.abandoned += 1;
+            AttemptGate::Observe => {
+                report.skipped += 1;
+                return;
+            }
+            AttemptGate::Hold(reason) => {
+                report
+                    .refused
+                    .push((session_id.clone(), ResumeRefusal::Policy(reason)));
                 return;
             }
             AttemptGate::Stamp(attempt) => attempt,
@@ -2254,9 +2290,6 @@ impl ResumeCoordinator {
 
         if plan.degraded {
             report.degraded += 1;
-        }
-        if plan.unsnapshotted {
-            report.unsnapshotted += 1;
         }
 
         // A study owns its pending calls and requires an explicit continuation.
@@ -2298,6 +2331,38 @@ impl ResumeCoordinator {
         } else {
             reduction
         };
+        if reduction.unverified_tool_error
+            || reduction
+                .dangling
+                .iter()
+                .any(|call| call.denied || call.parked.is_some())
+        {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Unverified),
+            ));
+            return;
+        }
+        // This is the read-only verification gate for an admitted chat resume.
+        // No tool lease or budget is consumed. Each lookup also needs current tool authority.
+        let verification = decide(
+            &self.config,
+            &RecoveryInput {
+                kind: RecoveryKind::Chat,
+                parent_mode: None,
+                parent_paused: false,
+                readiness,
+                authorized: true,
+                capability_generation_current: true,
+                lease_valid: !self.is_running(session_id),
+                disposition: Disposition::NeedsVerification,
+                age_secs: age_ms.max(0) as u64 / 1000,
+                attempts,
+                manual,
+                paused: false,
+                budget_available,
+            },
+        );
         let reduction = if research {
             reduction
         } else {
@@ -2305,7 +2370,10 @@ impl ResumeCoordinator {
                 .replay_dangling_calls(
                     session_id,
                     reduction,
-                    ReplayRunContext::Production(&plan),
+                    ReplayRunContext::Production {
+                        plan: &plan,
+                        verification,
+                    },
                     report,
                 )
                 .await
@@ -2319,6 +2387,23 @@ impl ResumeCoordinator {
         // dangling call THIS reduction names, so the model sees each one
         // answered instead of silently dropped from the replay. The degrade
         // note rides on the first of them.
+        // Never synthesize a delivery that would let a model replace an uncertain key.
+        let mode = self.config.mode(RecoveryKind::Chat);
+        if !research
+            && (reduction.unverified_tool_error
+                || reduction.dangling.iter().any(|call| {
+                    matches!(
+                        effect_decision(call.execution, &EffectEvidence::Missing, mode),
+                        Decision::Hold(_)
+                    )
+                }))
+        {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Unverified),
+            ));
+            return;
+        }
         match crate::session::boundary_repair::repair_boundary(
             self.event_store.as_ref(),
             session_id,
@@ -2539,13 +2624,75 @@ impl ResumeCoordinator {
             let mut refresh = false;
             for candidate in &reduction.replay_candidates {
                 let prepared = async { preparer.prepare(session_id, candidate) };
+                let mut effect_valid_until_ms = None;
                 let prepared = match context {
-                    ReplayRunContext::Production(plan) => {
-                        let Some(dispatch) =
-                            self.authorize_replay(session_id, candidate, plan).await
+                    ReplayRunContext::Production { plan, verification } => {
+                        let Some(dispatch) = self.admit_replay(session_id, candidate, plan).await
                         else {
                             continue;
                         };
+                        let query = preparer.effect_query(session_id, candidate);
+                        if let Some(query) = query {
+                            let mode = self.config.mode(RecoveryKind::Chat);
+                            let decision = |evidence| {
+                                effect_decision(ToolExecutionState::Unknown, &evidence, mode)
+                            };
+                            if verification != Decision::Verify
+                                || decision(EffectEvidence::Queryable) != Decision::Verify
+                            {
+                                continue;
+                            }
+                            // Pin the publication across lookup. Recapturing a matching descriptor
+                            // after a replacement would silently authorize the old provider's proof.
+                            let lookup = async {
+                                let contract = preparer.capture_contract(candidate)?;
+                                if !contract.is_current() {
+                                    return None;
+                                }
+                                Some((contract, query.await))
+                            };
+                            let Some((contract, proof)) =
+                                dispatch.replay_scope(lookup).await.flatten()
+                            else {
+                                continue;
+                            };
+                            let Some(current) =
+                                self.authorize_replay(session_id, candidate, plan).await
+                            else {
+                                continue;
+                            };
+                            if !contract.is_current() {
+                                continue;
+                            }
+                            let evidence = proof.checked(session_id, candidate, now_ms());
+                            match decision(evidence) {
+                                Decision::Observe if evidence == EffectEvidence::Confirmed => {
+                                    // This pass only repairs the original receipt, never the tool or model.
+                                    match self
+                                        .event_store
+                                        .confirm_replay_effect(
+                                            session_id,
+                                            candidate,
+                                            contract.as_ref(),
+                                        )
+                                        .await
+                                    {
+                                        Ok(_) => report.effects_confirmed += 1,
+                                        Err(error) => {
+                                            self.handle_replay_error(session_id, error, report)
+                                                .await
+                                        }
+                                    }
+                                    return None;
+                                }
+                                Decision::Continue
+                                    if recovery_budget_available(&current.request) =>
+                                {
+                                    effect_valid_until_ms = proof.valid_until_ms
+                                }
+                                _ => continue,
+                            }
+                        }
                         let Some(prepared) = dispatch.replay_scope(prepared).await else {
                             continue;
                         };
@@ -2582,13 +2729,14 @@ impl ResumeCoordinator {
                         return None;
                     }
                 };
+                claim.effect_valid_until_ms = effect_valid_until_ms;
                 #[cfg(feature = "test-helpers")]
-                if matches!(context, ReplayRunContext::Production(_)) {
+                if matches!(context, ReplayRunContext::Production { .. }) {
                     crate::session::replay_qa::observe("replay-claim").await;
                 }
                 let invoked = match context {
-                    ReplayRunContext::Production(plan) => {
-                        match self.authorize_replay(session_id, candidate, plan).await {
+                    ReplayRunContext::Production { plan, .. } => {
+                        match self.admit_replay(session_id, candidate, plan).await {
                             Some(dispatch) => {
                                 let request = &dispatch.request;
                                 dispatch
@@ -2612,7 +2760,7 @@ impl ResumeCoordinator {
                 let outcome = match invoked {
                     Ok(ReplayInvocation::Outcome(outcome)) => {
                         let authorized = match context {
-                            ReplayRunContext::Production(plan) => self
+                            ReplayRunContext::Production { plan, .. } => self
                                 .authorize_replay(session_id, candidate, plan)
                                 .await
                                 .is_some(),
@@ -2654,6 +2802,18 @@ impl ResumeCoordinator {
         }
     }
 
+    async fn admit_replay(
+        &self,
+        session_id: &SessionId,
+        candidate: &crate::session::replay::ReplayCandidate,
+        plan: &ResumePlan,
+    ) -> Option<ResumeDispatch> {
+        self.authorize_replay(session_id, candidate, plan)
+            .await
+            .filter(|dispatch| recovery_budget_available(&dispatch.request))
+    }
+
+    // Settlement still requires current authority, but never a new spend admission.
     async fn authorize_replay(
         &self,
         session_id: &SessionId,
@@ -2767,6 +2927,7 @@ impl ResumeCoordinator {
         &self,
         session_id: &SessionId,
         markers: &[SessionEventRecord],
+        manual: bool,
         report: &mut ResumeReport,
     ) -> bool {
         if !unanswered_eligible(session_id) {
@@ -2833,7 +2994,7 @@ impl ResumeCoordinator {
         );
         match reduce_disposition(&bearing) {
             Ok(RunDisposition::Unanswered { user_seq, attempts }) => {
-                self.handle_unanswered(session_id, user_seq, &bearing, attempts, report)
+                self.handle_unanswered(session_id, user_seq, &bearing, attempts, manual, report)
                     .await;
                 true
             }
@@ -2864,15 +3025,15 @@ impl ResumeCoordinator {
     /// `unanswered_seed_provenance`): `Ordinary` resumes as before, `Public`
     /// is re-stamped on the request, and anything unproven (a seed written
     /// before the carrier existed, an unreadable one) is REFUSED before
-    /// authority, the attempt gate or the stamp, writing nothing. Recency
-    /// abandon still runs first so such tails drain. Past the gate: stamp
-    /// BEFORE retrigger, cap read off the stamps after the message.
+    /// authority, the attempt gate or the stamp, writing nothing. Automatic
+    /// age and attempt limits hold the seed for explicit continuation.
     async fn handle_unanswered(
         &self,
         session_id: &SessionId,
         user_seq: EventSeq,
         bearing: &[SessionEventRecord],
         attempts: u32,
+        manual: bool,
         report: &mut ResumeReport,
     ) {
         let marker = crate::session::reduction::unanswered_seed_marker(bearing, user_seq);
@@ -2882,20 +3043,7 @@ impl ResumeCoordinator {
             report.delegated += 1;
             return;
         }
-        let (local_only, handoff) = match marker {
-            Some(SessionEvent::SeedProvenance {
-                local_only,
-                handoff,
-                ..
-            }) => (*local_only, handoff.clone()),
-            _ => (false, None),
-        };
-        let plan = ResumePlan {
-            local_only,
-            handoff,
-            telecom_restore: Some(unanswered_seed_provenance(bearing, user_seq).restore()),
-            ..Default::default()
-        };
+        let provenance = unanswered_seed_provenance(bearing, user_seq).restore();
         if self.defer_if_running(session_id, report) {
             return;
         }
@@ -2917,29 +3065,7 @@ impl ResumeCoordinator {
             return;
         };
         let age_ms = now_ms().saturating_sub(user_at);
-        if age_ms > (self.config.max_age_secs as i64).saturating_mul(1000) {
-            tracing::info!(
-                session = ?session_id,
-                age_ms,
-                "resume: unanswered message too old; abandoning"
-            );
-            self.abandon(
-                session_id,
-                Abandoned::UnansweredMessage,
-                None,
-                aleph_i18n::notifications::resume_unanswered_old,
-            )
-            .await;
-            report.abandoned += 1;
-            return;
-        }
-        // Provenance gate — before authority preflight, the attempt gate, the
-        // intent stamp and the retrigger. `restore` is what the seed's
-        // `SeedProvenance` carrier proved: `Ordinary` resumes as before,
-        // `Public` re-stamps the context on the request, and no carrier / an
-        // unreadable one is refused with nothing written, exactly like a
-        // Legacy marker.
-        if let Err(refusal) = gate_provenance(plan.telecom_restore.as_ref()) {
+        if let Err(refusal) = gate_provenance(Some(&provenance)) {
             tracing::warn!(
                 session = ?session_id,
                 user_seq,
@@ -2949,13 +3075,65 @@ impl ResumeCoordinator {
             report.refused.push((session_id.clone(), refusal));
             return;
         }
-        let Some(authority) = self
+        let Some(facts) = unanswered_run(bearing, user_seq) else {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::SeedConfirmationRequired),
+            ));
+            return;
+        };
+        let plan = plan_resume(
+            Some(&facts),
+            crate::providers::session_model_handle::pinnable_providers().as_ref(),
+            &|path| path.is_dir(),
+        );
+        if !plan.model_available() {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::ModelUnavailable),
+            ));
+            return;
+        }
+        if plan.degraded || verify_workspace_history(bearing, &facts).is_err() {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::WorkspaceUnverified(
+                    "Verify the original submission directory.".into(),
+                ),
+            ));
+            return;
+        }
+        let Ok(events) = self.event_store.load_recovery_events(session_id).await else {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::Incomplete),
+            ));
+            return;
+        };
+        if !reduce_recovery_run(&events).is_ok_and(|r| {
+            matches!(r.disposition,RunDisposition::Unanswered {user_seq:seq,attempts:n} if seq==user_seq && n==attempts)
+            && unanswered_run(&events.events,user_seq).as_ref()==Some(&facts)
+            && verify_workspace_history(&events.events,&facts).is_ok()
+            && view::readiness(&events,&r).protocol_ready && r.contradictions.is_empty()
+            && !r.unverified_tool_error && r.dangling.is_empty()
+        }) || !self.sources_available(session_id).await {
+            report.refused.push((session_id.clone(),ResumeRefusal::Policy(HoldReason::Incomplete)));
+            return;
+        }
+        let Some((authority, budget_available)) = self
             .authority_preflight(session_id, &plan, bearing, user_seq..=user_seq, report)
             .await
         else {
             return;
         };
-        let attempt = match attempt_gate(authority, attempts, self.config.max_attempts) {
+        if !budget_available {
+            report.refused.push((
+                session_id.clone(),
+                ResumeRefusal::Policy(HoldReason::BudgetExhausted),
+            ));
+            return;
+        }
+        let attempt = match attempt_gate(authority, attempts, &self.config, manual, age_ms) {
             AttemptGate::HoldUnspent(reason) => {
                 self.hold_unspent(session_id, reason, report);
                 return;
@@ -2971,21 +3149,14 @@ impl ResumeCoordinator {
                 .await;
                 return;
             }
-            AttemptGate::CrashLoopCap => {
-                tracing::warn!(
-                    session = ?session_id,
-                    attempts,
-                    max_attempts = self.config.max_attempts,
-                    "resume: unanswered message hit the crash-loop cap; abandoning"
-                );
-                self.abandon(
-                    session_id,
-                    Abandoned::UnansweredMessage,
-                    None,
-                    aleph_i18n::notifications::resume_unanswered_crash,
-                )
-                .await;
-                report.abandoned += 1;
+            AttemptGate::Observe => {
+                report.skipped += 1;
+                return;
+            }
+            AttemptGate::Hold(reason) => {
+                report
+                    .refused
+                    .push((session_id.clone(), ResumeRefusal::Policy(reason)));
                 return;
             }
             AttemptGate::Stamp(attempt) => attempt,
@@ -3028,10 +3199,15 @@ impl ResumeCoordinator {
         events: &[SessionEventRecord],
         input_range: std::ops::RangeInclusive<EventSeq>,
         report: &mut ResumeReport,
-    ) -> Option<crate::gateway::fire_gate::FireVerdict> {
+    ) -> Option<(crate::gateway::fire_gate::FireVerdict, bool)> {
         use crate::gateway::fire_gate::FireVerdict;
         let row = match self.session_store.get_metadata(session_id).await {
-            Err(e) => return Some(FireVerdict::Unknown(format!("session row unreadable: {e}"))),
+            Err(e) => {
+                return Some((
+                    FireVerdict::Unknown(format!("session row unreadable: {e}")),
+                    true,
+                ))
+            }
             Ok(row) => row,
         };
         let verdict = crate::gateway::fire_gate::session_may_act(row.as_ref());
@@ -3054,7 +3230,9 @@ impl ResumeCoordinator {
                 return None;
             }
         }
-        Some(verdict)
+        let budget_available =
+            !matches!(verdict, FireVerdict::Proceed) || plan.budget_available(row.as_ref());
+        Some((verdict, budget_available))
     }
     /// [`AttemptGate::HoldUnspent`]: report it, write nothing.
     fn hold_unspent(&self, session_id: &SessionId, reason: String, report: &mut ResumeReport) {
@@ -3201,8 +3379,12 @@ impl ResumeCoordinator {
                         conversation,
                         render(crate::gateway::i18n::delivery_locale()),
                     );
+                    // Keep the nested channel delivery and hook stack out of
+                    // the resume handlers' Send checks.
+                    use futures::FutureExt;
                     if let Err(e) = reg
                         .send(&crate::gateway::channel::ChannelId::new(channel), msg)
+                        .boxed()
                         .await
                     {
                         tracing::warn!(session = ?session_id, error = %e, "resume: abandon notice delivery failed");
@@ -3606,6 +3788,9 @@ impl ResumeCoordinator {
         )
         .await;
 
+        if !recovery_budget_available(&request) {
+            return Err(ResumeRefusal::Policy(HoldReason::BudgetExhausted));
+        }
         tracing::info!(session = ?session_id, agent_id, "resume: re-triggering interrupted run");
 
         AdmittedTurn::scope(
@@ -3705,6 +3890,7 @@ mod tests {
             unsnapshotted: 1,
             notified: 1,
             replayed: 1,
+            effects_confirmed: 1,
         };
         let mut total = ResumeReport::default();
         total.absorb(one.clone());
@@ -3725,6 +3911,7 @@ mod tests {
             unsnapshotted,
             notified,
             replayed,
+            effects_confirmed,
         } = total;
         assert_eq!(
             [
@@ -3740,8 +3927,9 @@ mod tests {
                 unsnapshotted,
                 notified,
                 replayed,
+                effects_confirmed,
             ],
-            [2; 12],
+            [2; 13],
             "every counter is a sum, not the last part's value"
         );
         assert_eq!(refused, [one.refused[0].clone(), one.refused[0].clone()]);
@@ -4059,66 +4247,17 @@ mod tests {
         names.iter().map(|n| (*n).to_string()).collect()
     }
 
-    /// An envelope that never recorded which model served is a DEGRADE, not a
-    /// clean resume.
-    ///
-    /// This is the silent substitution the ruling closes: the resume walks
-    /// today's chain, and if the session was re-pinned while the crashed run
-    /// sat unresumed, that chain answers with a different model. `unsnapshotted`
-    /// cannot report it — the envelope is right here — so before this the fact
-    /// had no carrier at all and every face showed a clean recovery.
-    ///
-    /// The sentence has two origins and must be true for both: a full run
-    /// whose chain could not name what served it, and a slash-command fast
-    /// path that served on NO model at all. "The model … was not recorded"
-    /// asserted a model existed and was lost, which is false for the second
-    /// origin — so the wording is pinned here, positively and negatively.
     #[test]
-    fn an_envelope_that_never_named_the_model_resumes_degraded_and_says_so() {
+    fn a_missing_model_has_no_dispatchable_pin() {
         let plan = plan_resume(
             Some(&facts(None, Some(envelope_with(None, None, Some("full"))))),
             None,
             &|_| true,
         );
-        assert!(
-            !plan.unsnapshotted,
-            "the envelope is present; only its model half is missing"
-        );
-        assert!(
-            plan.degraded,
-            "an unrecoverable model is something given up"
-        );
-        let note = plan
-            .degrade
-            .as_ref()
-            .expect("a degrade must carry the sentence the model reads");
-        assert!(
-            note.sentence.contains("This run recorded no model")
-                && note.sentence.contains("fast path serves on none")
-                && note
-                    .sentence
-                    .contains("resumes on this session's current model"),
-            "the note must say no model was recorded, name both origins, and \
-             say what it resumes on: {}",
-            note.sentence
-        );
-        assert!(
-            !note.sentence.contains("was not recorded"),
-            "the old wording asserted a model existed and was lost, which is \
-             false for a fast-path run: {}",
-            note.sentence
-        );
-        assert!(
-            plan.model_override.is_none(),
-            "nothing was recorded, so there is nothing to pin"
-        );
+        assert!(!plan.unsnapshotted);
+        assert!(plan.model_override.is_none());
     }
 
-    /// §6.3 the tool restriction (a plugin command's) is a per-run FACT with
-    /// one rung: the snapshot.
-    /// Present ⇒ it reaches the resumed request under the same key the run
-    /// loop decodes; absent ⇒ nothing is stamped (full surface) and nothing
-    /// degrades — "declared nothing" is the normal case, not a loss.
     #[test]
     fn a_snapshot_scope_reaches_the_request_and_an_absent_one_stamps_nothing() {
         use crate::gateway::execution_engine::slash_skill_scope::from_metadata;
@@ -4314,15 +4453,8 @@ mod tests {
         );
     }
 
-    /// The other half of the same gate: a snapshot that DID name a model must
-    /// not collect that sentence. Without this, the branch above could be made
-    /// unconditional and every test here would stay green.
     #[test]
-    fn a_recorded_model_resumes_without_the_unknown_model_sentence() {
-        // A LIVE model, deliberately: `deepseek-chat` is deprecated in the
-        // catalog (the Successor test below depends on that), and a degrade
-        // from the lifecycle arm would have made this test pass for the wrong
-        // reason — it would no longer separate "recorded" from "not recorded".
+    fn a_recorded_model_resumes_without_degradation() {
         let plan = plan_resume(
             Some(&facts(
                 None,
@@ -4349,10 +4481,6 @@ mod tests {
     /// request rung and would let a resume raise a tightened conversation.
     #[test]
     fn the_snapshot_knobs_reach_the_request_and_the_tier_rides_the_ceiling_key() {
-        // The model half is filled in so this stays a test about KNOBS: an
-        // envelope with no model is now a degrade in its own right, and the
-        // `!plan.degraded` assertion at the bottom would be answering that
-        // question instead of this one.
         let plan = plan_resume(
             Some(&facts(
                 None,
@@ -4417,10 +4545,8 @@ mod tests {
         assert!(!plan.degraded);
     }
 
-    /// A model the catalog retired since the crash comes back on its
-    /// successor, and the model is told which and why.
     #[test]
-    fn a_retired_snapshot_model_resumes_on_its_successor_and_says_so() {
+    fn a_retired_snapshot_model_cannot_resume_on_its_successor() {
         let plan = plan_resume(
             Some(&facts(
                 None,
@@ -4429,19 +4555,9 @@ mod tests {
             Some(&pinnable(&["deepseek"])),
             &|_| true,
         );
-        let note = plan.degrade.expect("a degraded resume carries a sentence");
-        assert!(
-            note.sentence.contains("deepseek-chat") && note.sentence.contains("resumes on"),
-            "{}",
-            note.sentence
-        );
-        assert!(plan.degraded);
-        let over = plan.model_override.expect("a successor is still a pin");
-        assert_ne!(over.model(), "deepseek-chat");
+        assert!(plan.model_override.is_none());
     }
 
-    /// A pin naming a provider this server no longer has cannot be honoured:
-    /// the run falls back to the default chain, degraded and stated.
     #[test]
     fn a_pin_on_an_unconfigured_provider_is_dropped_not_replayed() {
         let plan = plan_resume(
@@ -4453,8 +4569,7 @@ mod tests {
             &|_| true,
         );
         assert_eq!(plan.model_override, None);
-        assert!(plan.degraded);
-        assert!(plan.degrade.expect("stated").sentence.contains("gone-inc"));
+        assert!(plan.degrade.is_none());
     }
 
     /// "No published pinnable set" is *unvalidated*, never "nothing is
@@ -4716,9 +4831,8 @@ mod tests {
         assert!(plan.degrade.is_none());
     }
 
-    /// Two degradations in one resume are one note, not one that wins.
     #[test]
-    fn a_resume_that_loses_two_things_says_both() {
+    fn a_legacy_workspace_degradation_never_licenses_a_substitute_model() {
         let plan = plan_resume(
             Some(&facts(
                 Some("/gone"),
@@ -4729,7 +4843,8 @@ mod tests {
         );
         let s = plan.degrade.expect("stated").sentence;
         assert!(s.contains("/gone"), "{s}");
-        assert!(s.contains("m-x"), "{s}");
+        assert!(plan.model_override.is_none());
+        assert!(!s.contains("m-x"), "{s}");
     }
 
     /// I2: a resumed run must carry the session's SCOPE, not just its folder.
@@ -4923,6 +5038,7 @@ mod tests {
             author_user_id: None,
         };
         let carrier = |turn_id, m| SessionEvent::SeedProvenance {
+            execution: None,
             local_only: false,
             handoff: None,
             turn_id,
@@ -5049,20 +5165,19 @@ mod tests {
         assert!(resume_authority(FireVerdict::Proceed).is_ok());
     }
 
-    /// Ruling (a) / §15 (T09 fix round 1, I1): "I do not know whose run this
-    /// is" spends no attempt and never reaches the crash-loop abandon —
-    /// asked more times than the cap allows, it is still held untouched, and
-    /// no attempt ordinal is ever produced for it.
     #[test]
     fn an_unknown_authority_never_spends_an_attempt_or_reaches_the_crash_loop_cap() {
         use crate::gateway::fire_gate::FireVerdict;
-        let max_attempts = 3;
+        let config = ResumeConfig::default();
+        let max_attempts = config.max_attempts;
         for attempts in 0..=max_attempts + 2 {
             assert_eq!(
                 attempt_gate(
                     FireVerdict::Unknown("authority unknown: disk I/O".into()),
                     attempts,
-                    max_attempts
+                    &config,
+                    false,
+                    0
                 ),
                 AttemptGate::HoldUnspent("authority unknown: disk I/O".into()),
                 "attempts = {attempts}: an unknown authority must neither stamp nor abandon"
@@ -5117,29 +5232,33 @@ mod tests {
         assert!(!rendered.contains("u-bob"), "{rendered}");
     }
 
-    /// I1: a refused authority settles the candidate under its own reason —
-    /// never under the crash-loop sentence, and with no attempt stamped —
-    /// whatever the attempt count; a granted one still meets the cap.
     #[test]
     fn a_refused_authority_settles_once_without_spending_an_attempt() {
         use crate::gateway::fire_gate::FireVerdict;
-        let max_attempts = 3;
+        let config = ResumeConfig::default();
+        let max_attempts = config.max_attempts;
         let reason = "principal deactivated — session owner `u-bob`";
         for attempts in [0, max_attempts, max_attempts + 1] {
             assert_eq!(
-                attempt_gate(FireVerdict::Refused(reason.into()), attempts, max_attempts),
+                attempt_gate(
+                    FireVerdict::Refused(reason.into()),
+                    attempts,
+                    &config,
+                    false,
+                    0
+                ),
                 AttemptGate::SettleRefused(reason.into()),
                 "attempts = {attempts}"
             );
         }
         assert_eq!(
-            attempt_gate(FireVerdict::Proceed, 1, max_attempts),
+            attempt_gate(FireVerdict::Proceed, 1, &config, false, 0),
             AttemptGate::Stamp(2),
             "a granted resume stamps the next ordinal"
         );
         assert_eq!(
-            attempt_gate(FireVerdict::Proceed, max_attempts, max_attempts),
-            AttemptGate::CrashLoopCap,
+            attempt_gate(FireVerdict::Proceed, max_attempts, &config, false, 0),
+            AttemptGate::Hold(HoldReason::AttemptLimit),
             "the crash-loop cap still applies to a granted resume"
         );
     }
@@ -5535,3 +5654,7 @@ mod tests {
 
 #[cfg(test)]
 mod handoff_tests;
+mod view;
+#[cfg(unix)]
+pub(crate) use view::visible_snapshot;
+pub(crate) use view::{recovery_view, ResumeSurface};

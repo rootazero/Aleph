@@ -464,6 +464,8 @@ mod tests {
 
         let run = RecoveredRun {
             record: PersistedRun {
+                binding: None,
+                pending_binding: None,
                 request_id: request_id.clone(),
                 root_session: "agent:main:peer:user".into(),
                 task: "check the migration".into(),

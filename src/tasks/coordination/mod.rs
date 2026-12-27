@@ -1074,7 +1074,17 @@ pub trait CoordTaskStore: Send + Sync {
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<ClaimedTask>>;
 
+    /// Whether the next native claim would continue an abandoned attempt.
+    async fn recovery_pending(&self, task_id: &str) -> crate::error::Result<bool>;
+
+    /// The interrupted native dispatch preceding this still-current claim.
+    async fn interrupted_dispatch(
+        &self,
+        claim: &ClaimedTask,
+    ) -> crate::error::Result<Option<String>>;
     async fn begin_dispatch(&self, claim: &ClaimedTask) -> crate::error::Result<bool>;
+    /// Record a confirmed pre-launch refusal without authorizing automatic replay.
+    async fn refuse_personal_dispatch(&self, claim: &ClaimedTask) -> crate::error::Result<bool>;
     async fn dispatch_evidence(
         &self,
         claim: &ClaimedTask,

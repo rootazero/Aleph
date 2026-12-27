@@ -392,7 +392,219 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     )
     .map_err(db_err)?;
 
-    super::workflow_settlement::migrate(conn)
+    super::workflow_settlement::migrate(conn)?;
+    migrate_recovery(conn)
+}
+
+// The store owns its connection. A savepoint can roll back individual changes,
+// but only the outermost commit/rollback ends this connection's batch.
+pub(super) fn install_recovery_functions(
+    conn: &Connection,
+    owner: std::sync::Weak<tokio::sync::Mutex<Connection>>,
+) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::{Arc, Mutex};
+    conn.create_scalar_function(
+        "coord_recovery_artifacts",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_INNOCUOUS
+            | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let raw: String = ctx.get(0)?;
+            serde_json::to_string(&super::journal::unavailable_artifacts(&raw))
+                .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
+        },
+    )?;
+    let tag = Arc::new(Mutex::new(None::<String>));
+    let current = tag.clone();
+    conn.create_scalar_function(
+        "coord_recovery_tag",
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+        move |_| {
+            let mut current = current.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(current
+                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone())
+        },
+    )?;
+    let committed = tag.clone();
+    #[cfg(unix)]
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    #[cfg(not(unix))]
+    drop(owner);
+    conn.commit_hook(Some(move || {
+        let tag = committed.lock().unwrap_or_else(|e| e.into_inner()).take();
+        #[cfg(unix)]
+        if let Some(tag) = tag {
+            // SQLite calls this hook before the commit is final. Wait for
+            // the writer to release its mutex, then check the durable tag.
+            if let (Some(conn), Some(runtime)) = (
+                owner.upgrade(),
+                tokio::runtime::Handle::try_current()
+                    .ok()
+                    .or_else(|| runtime.clone()),
+            ) {
+                runtime.spawn(async move {
+                    let conn = conn.lock().await;
+                    if let Err(error) = notify_committed_scopes(&conn, &tag) {
+                        tracing::warn!(%error, "coordination recovery notification deferred");
+                    }
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        drop(tag);
+        false
+    }))?;
+    conn.rollback_hook(Some(move || {
+        *tag.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }))
+}
+
+#[cfg(unix)]
+fn notify_committed_scopes(conn: &Connection, tag: &str) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT scope FROM coord_recovery_batches WHERE tag=?1")?;
+    let scopes = stmt.query_map([tag], |row| row.get::<_, String>(0))?;
+    for raw in scopes {
+        if let Ok(scope) = serde_json::from_str::<crate::session::continuity::ScopeKey>(&raw?) {
+            crate::session::continuity::catchup::notify(&scope.session);
+        }
+    }
+    Ok(())
+}
+
+fn migrate_recovery(conn: &Connection) -> crate::error::Result<()> {
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    add_column_if_missing(&tx, "coord_tasks", "recovery_scope", "TEXT")?;
+    tx.execute_batch(r#"
+        CREATE TRIGGER IF NOT EXISTS coord_recovery_immutable BEFORE UPDATE OF recovery_scope, id ON coord_tasks
+        WHEN OLD.recovery_scope IS NOT NEW.recovery_scope OR (OLD.recovery_scope IS NOT NULL AND OLD.id IS NOT NEW.id)
+        BEGIN SELECT RAISE(ABORT, 'immutable recovery binding'); END;
+        CREATE TABLE IF NOT EXISTS coord_recovery_batches (
+            scope TEXT NOT NULL, commit_id INTEGER NOT NULL, tag TEXT NOT NULL, records INTEGER NOT NULL,
+            PRIMARY KEY(scope,commit_id), UNIQUE(scope,tag)
+        );
+        CREATE INDEX IF NOT EXISTS coord_recovery_by_tag ON coord_recovery_batches(tag);
+        CREATE TABLE IF NOT EXISTS coord_recovery_changes (
+            revision INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, commit_id INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL, version INTEGER NOT NULL, task_id TEXT NOT NULL,
+            payload TEXT NOT NULL, UNIQUE(scope,commit_id,ordinal),
+            FOREIGN KEY(scope,commit_id) REFERENCES coord_recovery_batches(scope,commit_id)
+        );
+        CREATE VIEW IF NOT EXISTS coord_recovery_notice AS SELECT scope,task_id,payload FROM coord_recovery_changes;
+        CREATE TRIGGER IF NOT EXISTS coord_recovery_append INSTEAD OF INSERT ON coord_recovery_notice
+        WHEN NEW.scope IS NOT NULL BEGIN
+            INSERT INTO coord_recovery_batches(scope,commit_id,tag,records)
+            VALUES (NEW.scope, (SELECT COALESCE(MAX(commit_id),0)+1 FROM coord_recovery_batches WHERE scope=NEW.scope),
+                    coord_recovery_tag(), 1)
+            ON CONFLICT(scope,tag) DO UPDATE SET records=records+1;
+            INSERT INTO coord_recovery_changes(scope,commit_id,ordinal,version,task_id,payload)
+            SELECT scope,commit_id,records,1,NEW.task_id,NEW.payload FROM coord_recovery_batches
+            WHERE scope=NEW.scope AND tag=coord_recovery_tag();
+        END;
+
+        -- A foreign-key cascade runs after the parent has disappeared. Only
+        -- its BEFORE trigger can still prove the original incarnation.
+        CREATE TRIGGER IF NOT EXISTS coord_recovery_parent_edges BEFORE DELETE ON coord_tasks
+        WHEN OLD.recovery_scope IS NOT NULL BEGIN
+            INSERT INTO coord_recovery_notice
+            SELECT OLD.recovery_scope,child.id,
+                   json_object('kind','task_dependencies','deleted',json('true'),'parent',OLD.id)
+            FROM coord_task_dependencies edge JOIN coord_tasks child ON child.id=edge.task_id
+            WHERE edge.depends_on=OLD.id AND child.recovery_scope=OLD.recovery_scope
+            ORDER BY child.id;
+        END;
+    "#).map_err(db_err)?;
+    // Upgrade earlier journals once, keeping native inputs and positions intact.
+    let upgrade:bool = tx.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='coord_recovery_owned_rows_v2')",
+        [], |row| row.get(0),
+    ).map_err(db_err)?;
+    if upgrade {
+        tx.execute_batch("DROP TRIGGER IF EXISTS coord_recovery_owned_rows;
+            DROP TRIGGER IF EXISTS coord_recovery_task_journals_INSERT;
+            DROP TRIGGER IF EXISTS coord_recovery_task_journals_UPDATE;
+            DROP TRIGGER IF EXISTS coord_recovery_task_journals_DELETE;
+            UPDATE coord_recovery_changes
+            SET payload=json_set(payload, '$.artifacts',coord_recovery_artifacts(json_extract(payload,'$.artifacts')))
+            WHERE json_valid(payload) AND json_extract(payload,'$.kind')='task_journals';").map_err(db_err)?;
+    }
+    let mut owned_deletions = String::new();
+    // Keep a typed projection of each revision. No mutable metadata, claim ids,
+    // command inputs, descriptions, journal prose or tool output in the log.
+    for (table, task_id, fields) in [
+        (
+            "tasks",
+            "id",
+            "'status',ROW.status,'owner',ROW.owner,'run',ROW.scope_run,'step',ROW.scope_step",
+        ),
+        ("task_dependencies", "task_id", "'parent',ROW.depends_on"),
+        (
+            "task_journals",
+            "task_id",
+            "'artifacts',coord_recovery_artifacts(ROW.artifacts_ref)",
+        ),
+        ("task_runs", "task_id", "'run',ROW.id,'status',ROW.status"),
+        ("task_comments", "task_id", "'comment',ROW.id"),
+        ("run_pauses", "task_id", "'run',ROW.run_id"),
+    ] {
+        // FK cascades run after the owner disappears. Reuse the ordinary
+        // projection while the original scope can still be verified.
+        if matches!(
+            table,
+            "task_journals" | "task_runs" | "task_comments" | "task_dependencies"
+        ) {
+            let fields = fields.replace("ROW.", "owned.");
+            let (check, order) = match table {
+                "task_dependencies" => (
+                    "AND EXISTS (SELECT 1 FROM coord_tasks parent
+                    WHERE parent.id=owned.depends_on AND parent.recovery_scope=OLD.recovery_scope)",
+                    "owned.depends_on",
+                ),
+                "task_journals" => ("", "owned.task_id"),
+                _ => ("", "owned.id"),
+            };
+            owned_deletions.push_str(&format!(
+                "INSERT INTO coord_recovery_notice
+                 SELECT OLD.recovery_scope,OLD.id,
+                    json_object('kind','{table}','deleted',json('true'),{fields})
+                 FROM coord_{table} owned WHERE owned.task_id=OLD.id {check} ORDER BY {order};"
+            ));
+        }
+        for (event, row, deleted) in [
+            ("INSERT", "NEW", "false"),
+            ("UPDATE", "NEW", "false"),
+            ("DELETE", "OLD", "true"),
+        ] {
+            let fields = fields.replace("ROW.", &format!("{row}."));
+            let scope = if table == "tasks" {
+                format!("{row}.recovery_scope")
+            } else {
+                format!("(SELECT recovery_scope FROM coord_tasks WHERE id={row}.{task_id})")
+            };
+            let check = if table == "task_dependencies" {
+                format!("AND EXISTS (SELECT 1 FROM coord_tasks parent WHERE parent.id={row}.depends_on AND parent.recovery_scope={scope})")
+            } else {
+                String::new()
+            };
+            tx.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS coord_recovery_{table}_{event}
+                AFTER {event} ON coord_{table}
+                WHEN {scope} IS NOT NULL {check}
+                BEGIN INSERT INTO coord_recovery_notice VALUES ({scope},{row}.{task_id},
+                    json_object('kind','{table}','deleted',json('{deleted}'),{fields})); END;"
+            ))
+            .map_err(db_err)?;
+        }
+    }
+    tx.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS coord_recovery_owned_rows_v2 BEFORE DELETE ON coord_tasks
+         WHEN OLD.recovery_scope IS NOT NULL BEGIN {owned_deletions} END;"
+    ))
+    .map_err(db_err)?;
+    tx.commit().map_err(db_err)
 }
 
 /// Legacy team IDs are authoritative. Historical metadata (including
@@ -528,6 +740,7 @@ pub(super) fn add_column_if_missing(
 
 #[cfg(test)]
 mod tests {
+    use super::super::SqliteCoordTaskStore;
     use super::*;
 
     /// The whole schema has to apply to an empty database.
@@ -541,24 +754,28 @@ mod tests {
     /// because the SQL is just a string to it.
     ///
     /// Cheap enough to keep forever: an in-memory connection and one call.
-    #[test]
-    fn the_schema_applies_to_an_empty_database() {
+    #[tokio::test]
+    async fn the_schema_applies_to_an_empty_database() {
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        migrate(&conn).expect("the coord schema must apply cleanly");
+        SqliteCoordTaskStore::new(conn)
+            .migrate()
+            .await
+            .expect("the coord schema must apply cleanly");
     }
 
     /// Re-running it must be a no-op, not a second failure: `migrate` runs on
     /// every open, and the ALTER-based column additions below the batch are
     /// guarded by probes rather than by `IF NOT EXISTS`.
-    #[test]
-    fn the_schema_is_idempotent() {
+    #[tokio::test]
+    async fn the_schema_is_idempotent() {
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        migrate(&conn).expect("first apply");
-        migrate(&conn).expect("second apply must be a no-op");
+        let store = SqliteCoordTaskStore::new(conn);
+        store.migrate().await.expect("first apply");
+        store.migrate().await.expect("second apply must be a no-op");
     }
 
-    #[test]
-    fn launch_round1_migration_keeps_old_previews_unconfirmed() {
+    #[tokio::test]
+    async fn launch_round1_migration_keeps_old_previews_unconfirmed() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE coord_launch_requests (
@@ -567,8 +784,10 @@ mod tests {
             INSERT INTO coord_launch_requests VALUES ('a','s','r','d',0,'pending');",
         )
         .unwrap();
-        migrate(&conn).unwrap();
-        migrate(&conn).unwrap();
+        let store = SqliteCoordTaskStore::new(conn);
+        store.migrate().await.unwrap();
+        store.migrate().await.unwrap();
+        let conn = store.conn.lock().await;
         let confirmed: Option<u64> = conn
             .query_row(
                 "SELECT confirmed_at FROM coord_launch_requests WHERE state='pending'",

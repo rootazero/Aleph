@@ -236,6 +236,7 @@ pub(crate) fn is_prompt_bearing(event: &SessionEvent) -> bool {
         // with the parent's *plumbing* rather than the parent's conversation.
         SessionEvent::SessionWoken { .. }
         | SessionEvent::RunStarted { .. }
+        | SessionEvent::RunModelBound { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::SeedProvenance { .. }
         | SessionEvent::ScratchpadReconcile { .. }

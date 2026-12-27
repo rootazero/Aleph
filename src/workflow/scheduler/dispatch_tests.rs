@@ -10,7 +10,9 @@ use crate::gateway::{
     subagents::Lease,
 };
 use crate::session::events::{MessageContent, SessionEvent, TurnId};
-use crate::tasks::coordination::{CompiledLaunch, NewCoordTask, Priority, ScheduledClaim};
+use crate::tasks::coordination::{
+    CompiledLaunch, NewCoordTask, Priority, ScheduledClaim, TaskRunStatus,
+};
 use aleph_protocol::subagents_provider::{
     ChildHandle, ChildIdentity, ChildScope, ExecutionSettings, ModelTarget, StartChild,
 };
@@ -454,4 +456,78 @@ async fn restart_never_promotes_a_partial_or_unproven_answer() {
             })
             .await;
     }
+}
+
+#[tokio::test]
+async fn expired_unsent_workflow_obeys_disabled_recovery_before_retry() {
+    USERS
+        .scope(users(), async {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut scheduler, _, task) = fixture(dir.path()).await;
+            let mut config = crate::Config::default();
+            config.resume.enabled = false;
+            scheduler.resume = Some(Arc::new(tokio::sync::RwLock::new(config)));
+            scheduler.retries = 3;
+            let store = &scheduler.store;
+            store
+                .connection_handle()
+                .lock()
+                .await
+                .execute_batch(
+                    "DELETE FROM coord_workflow_dispatches; UPDATE coord_tasks SET started_at=1;",
+                )
+                .unwrap();
+            for _ in 0..2 {
+                assert_eq!(scheduler.tick().await.unwrap(), 0);
+                let current = store.get_task(&task.id).await.unwrap().unwrap();
+                assert_eq!(current.status, Status::Paused);
+                assert!(current.result.unwrap().contains("requires confirmation"));
+                assert_eq!(store.list_task_runs(&task.id).await.unwrap().len(), 1);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn unsent_timeout_retries_wait_for_shared_recovery_capacity() {
+    USERS.scope(users(), async {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let occupied = slots.clone().acquire_owned().await.unwrap();
+        let mut pending = Vec::new();
+        for _ in 0..2 {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut scheduler, _, task) = fixture(dir.path()).await;
+            scheduler.recovery_slots = slots.clone();
+            scheduler.capability.configure_provider(dir.path().join("aleph-server"), true, None, 1).await;
+            scheduler.timeout = 1;
+            scheduler.retries = 3;
+            let store = &scheduler.store;
+            store.connection_handle().lock().await.execute_batch(
+                "DELETE FROM coord_workflow_dispatches; UPDATE coord_tasks SET started_at=unixepoch()-5;"
+            ).unwrap();
+            assert_eq!(scheduler.tick().await.unwrap(), 0);
+            let retry = store.get_task(&task.id).await.unwrap().unwrap();
+            assert_eq!(retry.status, Status::Pending, "{:?}", retry.result);
+            assert_eq!(store.list_task_runs(&task.id).await.unwrap()[0].status, TaskRunStatus::Timeout);
+            assert!(retry.metadata["retry_not_before"].is_number());
+            store.connection_handle().lock().await.execute_batch(
+                "UPDATE coord_tasks SET metadata=json_set(metadata, '$.retry_not_before', unixepoch()-1)"
+            ).unwrap();
+            pending.push((dir, scheduler, task.id));
+        }
+        for (_, scheduler, id) in &pending {
+            assert_eq!(scheduler.tick().await.unwrap(), 0);
+            assert_eq!(scheduler.store.list_task_runs(id).await.unwrap().len(), 1, "a timed-out recovery took a claim without capacity");
+        }
+        drop(occupied);
+        for (_, scheduler, id) in &pending {
+            // The fixture has no parent agent. Admission must release its permit on refusal.
+            assert_eq!(scheduler.tick().await.unwrap(), 0);
+            assert_eq!(scheduler.store.list_task_runs(id).await.unwrap().len(), 2);
+            let row = scheduler.store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(row.status, Status::Paused);
+            assert!(row.result.unwrap().contains("parent agent unavailable"));
+            assert_eq!(slots.available_permits(), 1);
+        }
+    }).await;
 }

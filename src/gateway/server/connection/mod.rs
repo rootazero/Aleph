@@ -153,6 +153,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "pty.close",
     "sessions.list",
     "sessions.new",
+    "agent.resume",
+    "agent.rescue",
+    "agent.rescue.create",
     "sessions.acknowledge",
     "sessions.set_topic",
     "sessions.delete",
@@ -569,6 +572,17 @@ fn activity_stats_is_a_v1_operator_query() {
 fn v1_mounts_session_directory_controls() {
     use crate::gateway::protocol::JsonRpcRequest;
     for method in ["sessions.directory", "commands.list"] {
+        assert!(v1_request_mounted(&JsonRpcRequest::notification(
+            method, None
+        )));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_mounts_recovery_methods_on_desktop_and_web() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    for method in ["agent.resume", "agent.rescue", "agent.rescue.create"] {
         assert!(v1_request_mounted(&JsonRpcRequest::notification(
             method, None
         )));

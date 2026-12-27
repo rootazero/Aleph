@@ -2,6 +2,13 @@ name: Rust Core
 
 on:
   workflow_dispatch:
+    inputs:
+      recovery_report_run:
+        description: 'Run ID containing the externally collected recovery-release artifact'
+        required: false
+        type: string
+  schedule:
+    - cron: '37 3 * * 0'
   push:
     paths:
       - 'rust-toolchain.toml'
@@ -27,6 +34,8 @@ on:
       - 'interfaces/cli/**'
       - 'interfaces/tui/**'
       - 'qa/session_plan/**'
+      - 'qa/work_continuity/**'
+      - 'qa/session_order/**'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
@@ -131,6 +140,8 @@ on:
       - 'interfaces/cli/**'
       - 'interfaces/tui/**'
       - 'qa/session_plan/**'
+      - 'qa/work_continuity/**'
+      - 'qa/session_order/**'
       - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
@@ -216,6 +227,22 @@ env:
   NSH_VERSION: v0.11.0
 
 jobs:
+  recovery-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.recovery_report_run != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: recovery-release
+          run-id: ${{ inputs.recovery_report_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/recovery-release
+      - run: python3 qa/work_continuity/acceptance.py --release --report "$RUNNER_TEMP/recovery-release/report.json"
+
   test:
     name: Test (${{ matrix.os }})
     strategy:
@@ -432,6 +459,11 @@ jobs:
               desktop_ipc_get_and_update web_v1_admin_only; do
             grep -Fq "::model_policy_${test} ... ok" "$RUNNER_TEMP/core.log"
           done
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            for group in session::tool_execution tasks::coordination workflow:: swarm::; do
+              grep -Eq "^test .*${group}.* \.\.\. ok$" "$RUNNER_TEMP/core.log"
+            done
+          fi
           grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/core.log"
         env:
           PROPTEST_CASES: 1024
@@ -802,7 +834,65 @@ jobs:
 
       - name: Run integration tests
         shell: bash
-        run: bash scripts/ci_run_with_resource_log.sh cargo test -p alephcore --features test-helpers --test '*' --no-fail-fast
+        run: bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --features test-helpers --test '*' --no-fail-fast
+
+      - name: Verify work continuity on both stores
+        if: runner.os == 'Linux'
+        env:
+          RUST_MIN_STACK: 33554432
+          ALEPH_HOME: ${{ runner.temp }}/continuity-home
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$ALEPH_HOME"
+          for suite in work_continuity resume_coordinator_integration session_service_crash_recovery; do
+            cargo test --locked -p alephcore --features test-helpers --test "$suite" | tee "$RUNNER_TEMP/$suite.log"
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed' "$RUNNER_TEMP/$suite.log"
+          done
+          PYTHONPATH="$RUNNER_TEMP/shell-qa-deps" SKIP_BUILD=1 bash qa/session_order/run.sh
+          python3 qa/work_continuity/acceptance.py --self-test
+          python3 qa/work_continuity/probe.py --matrix
+
+      - name: Exercise the installed recovery routes and shared Panel
+        if: runner.os == 'Linux' && github.event_name == 'schedule'
+        env:
+          RUST_MIN_STACK: 33554432
+          ALEPH_HOME: ${{ runner.temp }}/continuity-home
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --target "$RUNNER_TEMP/recovery-deps" 'websockets>=15,<17' playwright
+          export PYTHONPATH="$RUNNER_TEMP/recovery-deps"
+          python -m playwright install chromium
+          cargo build --locked -p aleph-subagents-provider --bin aleph-subagents-provider
+          rustup target add wasm32-unknown-unknown
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" -o "$RUNNER_TEMP/recovery-nsh.sh"
+          bash "$RUNNER_TEMP/recovery-nsh.sh"
+          export PATH="$HOME/.nsh/bin:$PATH"
+          python3 qa/work_continuity/acceptance.py --live
+
+      - name: Measure work continuity and repeat randomized fault order
+        if: runner.os == 'Linux' && github.event_name == 'schedule'
+        env:
+          RUST_MIN_STACK: 33554432
+          ALEPH_HOME: ${{ runner.temp }}/continuity-home
+        run: |
+          python3 qa/work_continuity/probe.py --matrix --rounds 5 --seed "$GITHUB_RUN_ID"
+          python3 qa/work_continuity/bench.py --compare
+
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Linux'
+        with:
+          name: work-continuity-observations
+          path: |
+            target/work-continuity/live-*/file/*.png
+            target/work-continuity/live-*/file.json
+            target/work-continuity/live-*/sqlite.json
+            target/work-continuity/live-*/*-providerless.json
+            target/work-continuity/live-*/remote-switch.json
+            target/work-continuity/matrix-*/observations.jsonl
+            target/work-continuity/compare-*/**/*.json
+          if-no-files-found: warn
 
       # Integration tests already build aleph-server. Exercise both transports on the same Core.
       - name: Verify Desktop IPC and paired Gateway mode routing

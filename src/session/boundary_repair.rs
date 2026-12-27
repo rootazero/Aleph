@@ -66,7 +66,7 @@ pub struct RepairReport {
 
 /// The instruction every arm ends with. Shared so the arms cannot drift apart
 /// on the one point that tells the model what to *do*.
-const VERIFY_CLOSE: &str = "Verify the current state before deciding whether to repeat it.";
+const VERIFY_CLOSE: &str = "Verify the current state. Never retry an uncertain operation under a new key. A new operation requires the user's explicit acknowledgement of duplicate effects.";
 
 /// The sentence a dangling call is answered with.
 ///

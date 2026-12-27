@@ -342,6 +342,7 @@ pub(crate) async fn switched_session(
         };
         events.extend([
             SessionEvent::SeedProvenance {
+                execution: None,
                 local_only: false,
                 turn_id,
                 source_run_id: Some(run.clone()),

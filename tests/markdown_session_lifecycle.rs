@@ -86,13 +86,23 @@ async fn test_markdown_session_lifecycle() {
     );
     projector.on_appended(&session_id, &turn_1_started);
 
-    // 3. User message 1
+    // 3. The inbound marker takes precedence over its image preview.
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    let original = b"private-bytes";
+    let mut first = make_content("Hello, can you help me with a task?");
+    first.blocks = vec![
+        serde_json::json!({"Image":{"mime_type":"image/png","data":STANDARD.encode(b"preview")}}),
+        serde_json::json!({"Json":{"value":{"aleph_attachment":{
+            "mime_type":"image/png","data":STANDARD.encode(original)
+        }}}}),
+    ];
     seq += 1;
     let user_msg_1 = make_record(
         seq,
         SessionEvent::UserMessage {
             turn_id: turn_id_1,
-            content: make_content("Hello, can you help me with a task?"),
+            content: first,
             at: chrono::Utc::now().timestamp(),
             synthetic: false,
             author_user_id: None,
@@ -237,6 +247,16 @@ async fn test_markdown_session_lifecycle() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+
+    let attachments = store
+        .list_attachments(&session_id.to_string())
+        .await
+        .unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(
+        attachments[0].content_hash,
+        hex::encode(Sha256::digest(original))
+    );
 
     // Verify: Check session directory exists
     // The store keys a session's directory by the hash of its id, not by the

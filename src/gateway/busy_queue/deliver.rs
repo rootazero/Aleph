@@ -335,7 +335,7 @@ mod tests {
                 let admitted = Arc::clone(&admitted);
                 let hold = Arc::clone(&hold);
                 async move {
-                    mark_admitted(s, "run-a");
+                    mark_admitted(s, "run-a").unwrap();
                     admitted.fetch_add(1, Ordering::SeqCst);
                     // Stand in for the run's execution: the ticket is still
                     // held here, which is the whole point.
@@ -385,7 +385,7 @@ mod tests {
     async fn waiting_followups_keep_arrival_order_after_admission() {
         let s = "bqd-admitted-fifo";
         let front = register(s, 8, "run-a").expect("lane accepts the first message");
-        mark_admitted(s, "run-a"); // the engine took the slot for run-a
+        mark_admitted(s, "run-a").unwrap(); // the engine took the slot for run-a
 
         let b = register(s, 8, "run-b").expect("lane accepts the follow-up");
         let c = register(s, 8, "run-c").expect("lane accepts the second follow-up");

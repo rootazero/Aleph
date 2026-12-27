@@ -343,7 +343,15 @@ pub fn get_data_dir() -> Result<PathBuf> {
             "Failed to determine home directory. Set HOME or USERPROFILE environment variable.",
         )
     })?;
-    std::fs::create_dir_all(&data_dir)
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&data_dir)
         .map_err(|e| AlephError::config(format!("Failed to create data directory: {e}")))?;
     Ok(data_dir)
 }
@@ -726,7 +734,6 @@ pub(crate) fn collect_project_skills_dirs(
                 dirs.push(skills);
             }
         }
-
     }
     dirs
 }

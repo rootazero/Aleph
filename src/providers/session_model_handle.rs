@@ -653,6 +653,19 @@ tokio::task_local! {
     static TEST_SELECTABLE_MODELS: Option<std::sync::Arc<Catalog>>;
 }
 
+#[cfg(test)]
+pub(crate) fn carry_test_catalog<F: std::future::Future>(
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let catalog = ModelCatalog::current();
+    async move {
+        match catalog {
+            ModelCatalog::Scoped(slot) => TEST_SELECTABLE_MODELS.scope(slot, future).await,
+            ModelCatalog::Live => future.await,
+        }
+    }
+}
+
 /// Explicit task-scoped installation avoids global-test races, including
 /// tests for missing publication. The production path has no bypass.
 #[cfg(test)]

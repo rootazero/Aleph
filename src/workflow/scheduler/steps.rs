@@ -91,6 +91,17 @@ impl WorkflowScheduler {
             self.clarify(task, binding, step, prompt).await?;
             return Ok(0);
         }
+        let pending_recovery = task.status != Status::InProgress
+            && !step.kind.is_collect()
+            && self.store.recovery_pending(&task.id).await?;
+        let mut recovery_slot = if pending_recovery {
+            let Ok(slot) = self.recovery_slots.clone().try_acquire_owned() else {
+                return Ok(0);
+            };
+            Some(slot)
+        } else {
+            None
+        };
         let claim = if task.status == Status::InProgress {
             SqliteCoordTaskStore::workflow_claim(task.clone())
         } else {
@@ -151,18 +162,50 @@ impl WorkflowScheduler {
                 )
                 .await?;
             }
-            DispatchState::Unsent if expired => {
-                Self::finish(
-                    &self.store,
-                    self.retries,
-                    &claim,
-                    &dispatch,
-                    step.review,
-                    Outcome::TimedOut,
-                )
-                .await?
-            }
             DispatchState::Unsent => {
+                if task.status == Status::InProgress {
+                    use crate::session::continuity::policy::RecoveryKind;
+                    let config = match &self.resume {
+                        Some(config) => config.read().await.resume.clone(),
+                        None => crate::ResumeConfig::default(),
+                    };
+                    if !crate::tasks::coordination::recovery::may_requeue(
+                        &config,
+                        RecoveryKind::Workflow,
+                        Some(config.mode(RecoveryKind::Child)),
+                        &claim,
+                        dispatch.attempt.saturating_sub(1),
+                        self.capability.configured_admission(),
+                    ) {
+                        self.pause(
+                            &claim,
+                            &dispatch,
+                            "Workflow recovery requires confirmation",
+                            false,
+                        )
+                        .await?;
+                        return Ok(0);
+                    }
+                }
+                if expired {
+                    Self::finish(
+                        &self.store,
+                        self.retries,
+                        &claim,
+                        &dispatch,
+                        step.review,
+                        Outcome::TimedOut,
+                    )
+                    .await?;
+                    active.remove(id);
+                    return Ok(0);
+                }
+                if task.status == Status::InProgress {
+                    let Ok(slot) = self.recovery_slots.clone().try_acquire_owned() else {
+                        return Ok(0);
+                    };
+                    recovery_slot = Some(slot);
+                }
                 let Some(agent) = self.agents.get(binding.key.agent_id()).await else {
                     self.pause(
                         &claim,
@@ -232,6 +275,7 @@ impl WorkflowScheduler {
                     grant: grant.clone(),
                 };
                 let cancel = CancellationToken::new();
+                let prior = self.store.interrupted_dispatch(&claim).await?;
                 let launch = self.capability.dispatch_workflow(
                     self.adapter.as_ref(),
                     request,
@@ -239,6 +283,9 @@ impl WorkflowScheduler {
                     guard,
                     input,
                     cancel.clone(),
+                );
+                let launch = crate::agents::background_persistence::with_interrupted_dispatch(
+                    id, prior, launch,
                 );
                 tokio::pin!(launch);
                 let result = loop {
@@ -258,6 +305,7 @@ impl WorkflowScheduler {
                         active.insert(
                             id.clone(),
                             Active {
+                                _recovery_slot: recovery_slot,
                                 dispatch: dispatch.clone(),
                                 cancel,
                             },

@@ -369,6 +369,9 @@ impl AlephTool for TeamDelegateTool {
         // 2. Create the task record. No `managed_by` flag is set — the
         //    autonomous dispatcher must not pick up a task that `team_delegate`
         //    runs itself.
+        // Synchronous delegation has no scheduler claim. Save the real dispatch
+        // id before entry so the parent can verify it against the member log.
+        let member_run_id = uuid::Uuid::new_v4().to_string();
         let task = self
             .coord_store
             .create_task(NewCoordTask {
@@ -378,7 +381,9 @@ impl AlephTool for TeamDelegateTool {
                 owner: Some(args.agent_id.clone()),
                 priority: Priority::Normal,
                 blocked_by: Vec::new(),
-                metadata: serde_json::json!({}),
+                metadata: crate::gateway::goal_budget::with_origin_session(serde_json::json!({
+                    "direct_member_run_id": member_run_id,
+                })),
             })
             .await?;
 
@@ -444,7 +449,6 @@ impl AlephTool for TeamDelegateTool {
         // running_runs_of_session and fire the engine per-run token. RAII
         // delists on settle. Skipped when no caller session is wired
         // (nothing to guard).
-        let member_run_id = uuid::Uuid::new_v4().to_string();
         let running_reg = caller_session.as_deref().map(|caller| {
             crate::agents::background_tracker::RunningRegistration::register(
                 context.subagents().tracker().clone(),

@@ -14,6 +14,43 @@ pub enum DispatchEvidence {
     Unknown,
 }
 
+/// A withdrawn intent can return to the scheduler, which must still acquire a
+/// new lease, grant, membership, workspace and budget before sending anything.
+pub(crate) fn may_requeue(
+    config: &crate::ResumeConfig,
+    kind: crate::session::continuity::policy::RecoveryKind,
+    parent_mode: Option<crate::session::continuity::policy::ResumeMode>,
+    claim: &ClaimedTask,
+    attempts: u32,
+    available: bool,
+) -> bool {
+    use crate::session::continuity::policy::*;
+    let now = TaskScheduler::now_epoch();
+    let Some(start) = claim.started_at.filter(|start| *start <= now) else {
+        return false;
+    };
+    let input = RecoveryInput {
+        kind,
+        parent_mode,
+        parent_paused: super::paused_from(&claim.metadata).is_some(),
+        readiness: Readiness {
+            history_complete: true,
+            authority_complete: true,
+            protocol_ready: true,
+        },
+        authorized: claim.owner.is_some(),
+        capability_generation_current: available,
+        lease_valid: claim.locked_by == claim.owner && claim.locked_at.is_some(),
+        disposition: Disposition::Safe,
+        age_secs: now - start,
+        attempts,
+        manual: false,
+        paused: claim.status != CoordTaskStatus::InProgress,
+        budget_available: config.max_concurrent > 0,
+    };
+    owner_for(&input) == Some(kind) && decide(config, &input) == Decision::Continue
+}
+
 impl TaskScheduler {
     pub(super) async fn reconcile(
         &self,
@@ -22,15 +59,48 @@ impl TaskScheduler {
     ) -> Result<SettlementDisposition> {
         let outcome = match evidence {
             DispatchEvidence::Finished(outcome) => outcome,
-            DispatchEvidence::NeverSent => ScheduledRunOutcome {
-                status: TaskRunStatus::Abandoned,
-                summary: None,
-                error: Some("Dispatcher stopped before send".into()),
-                update: CoordTaskUpdate {
-                    status: Some(orphan_reset_status(claim)),
-                    ..Default::default()
-                },
-            },
+            DispatchEvidence::NeverSent => {
+                use crate::session::continuity::policy::RecoveryKind;
+                let spec = self.coord_store.task_run(&claim.id).await?;
+                let parent = spec.as_ref().map(|spec| {
+                    self.resume.mode(match spec.kind {
+                        super::run::RunKind::Workflow => RecoveryKind::Workflow,
+                        super::run::RunKind::Swarm => RecoveryKind::Swarm,
+                    })
+                });
+                let kind = if claim.team_id.is_some() {
+                    RecoveryKind::Team
+                } else {
+                    RecoveryKind::Task
+                };
+                let history = self.coord_store.list_prior_task_runs(claim).await?;
+                let attempts = history
+                    .iter()
+                    .rev()
+                    .take_while(|run| run.status == TaskRunStatus::Abandoned)
+                    .count() as u32;
+                let allow = may_requeue(
+                    &self.resume,
+                    kind,
+                    parent,
+                    claim,
+                    attempts,
+                    self.available(spec.is_some(), claim.team_id.is_none()),
+                );
+                ScheduledRunOutcome {
+                    status: TaskRunStatus::Abandoned,
+                    summary: None,
+                    error: Some("Dispatcher stopped before send".into()),
+                    update: CoordTaskUpdate {
+                        status: Some(if allow {
+                            orphan_reset_status(claim)
+                        } else {
+                            CoordTaskStatus::Paused
+                        }),
+                        ..Default::default()
+                    },
+                }
+            }
             DispatchEvidence::Unknown => {
                 unconfirmed(claim, "execution outcome unknown after interruption")
             }
@@ -206,6 +276,38 @@ pub(crate) mod tests {
                 result: Some(text.into()),
                 ..Default::default()
             },
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_dispatch_is_scoped_to_current_claim_and_excludes_unsent_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.sqlite");
+        let before = reopen(&path).await;
+        let sent = claim(&before).await;
+        let unsent = claim(&before).await;
+        assert!(before.begin_dispatch(&sent).await.unwrap());
+        drop(before);
+        let db = reopen(&path).await;
+        let (scheduler, _) =
+            crate::teams::dispatcher::lifecycle_tests::dispatcher(dir.path(), db.clone()).await;
+        for prior in [&sent, &unsent] {
+            let evidence = db.dispatch_evidence(prior).await.unwrap();
+            scheduler.reconcile(prior, evidence).await.unwrap();
+            if prior.id == sent.id {
+                db.control_task(&prior.id, TaskControl::Resume)
+                    .await
+                    .unwrap();
+            }
+            let task = db.get_task(&prior.id).await.unwrap().unwrap();
+            let next = db
+                .claim_scheduled_task(&task, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .unwrap();
+            let expected = (prior.id == sent.id).then(|| sent.claim_id().as_str().to_owned());
+            assert_eq!(db.interrupted_dispatch(&next).await.unwrap(), expected);
+            assert!(db.interrupted_dispatch(prior).await.is_err());
         }
     }
 

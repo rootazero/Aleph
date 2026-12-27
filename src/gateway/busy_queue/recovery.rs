@@ -239,6 +239,18 @@ pub fn ack(session: &str, owner: &str, recovery: &str, key: &str) -> Result<Valu
     Ok(result)
 }
 
+pub(super) fn claim_waiter(
+    lane: &str,
+    max_per_session: usize,
+    payload: &super::durable::QueuedRunPayload,
+) -> Option<super::TicketGuard> {
+    let mut lanes = super::lock();
+    if !super::durable::still_queued(payload) {
+        return None;
+    }
+    super::register_locked(&mut lanes, lane, max_per_session, &payload.run_id, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

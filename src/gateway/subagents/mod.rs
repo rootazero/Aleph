@@ -77,6 +77,24 @@ impl Default for SubagentsCapability {
 }
 
 impl SubagentsCapability {
+    /// Read-only history is available before a model or execution adapter exists.
+    pub fn bind_recovery_store(&self, store: &dyn crate::session::store::SessionEventStore) {
+        if let Some(db) = store.recovery_store() {
+            let instance = db
+                .subagents_instance
+                .get_or_init(|| self.supervisor.instance);
+            assert_eq!(
+                *instance, self.supervisor.instance,
+                "event store belongs to another Core"
+            );
+        }
+    }
+
+    #[cfg(feature = "test-helpers")]
+    pub fn core_instance(&self) -> uuid::Uuid {
+        self.supervisor.instance
+    }
+
     pub fn view(&self) -> &SubagentRunView {
         &self.view
     }

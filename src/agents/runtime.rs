@@ -230,6 +230,7 @@ pub(crate) struct TraceContext {
 ///   * `budget_inheritance` — iteration / parallel / context-budget / verifier
 ///   * `trace` — trace sink
 pub struct AgentRuntime {
+    pub(crate) dispatch: Option<crate::agents::background_persistence::BackgroundDispatch>,
     child_chain: ChainContext,
     cancel_token: CancellationToken,
     /// Shared session actor used by the Harness spawner for the child's
@@ -268,6 +269,7 @@ impl AgentRuntime {
         Self {
             child_chain,
             cancel_token,
+            dispatch: None,
             workflow: None,
             archive_parent: crate::workflow::archive::WorkflowArchive::get(session.as_ref())
                 .and_then(|archive| archive.caller()),
@@ -665,18 +667,115 @@ impl AgentRuntime {
             depth: self.child_chain.depth.saturating_sub(1),
             max_depth: self.child_chain.max_depth,
         };
-        // Resolve only the caller's explicit model. Agent definitions carry
-        // role/tool policy and never provide an implicit model or provider.
-        let (provider, routed_model) = resolve_spawn_route(
-            &self.provider_routing.provider,
-            &self.provider_routing.provider_routes,
-            config.spawn_override.model.as_deref(),
-        );
-        let provider: Arc<dyn AiProvider> =
-            match self.workflow.as_ref().and_then(|guard| guard.effort) {
-                Some(level) => Arc::new(crate::providers::ThinkLevelProvider::new(provider, level)),
-                None => provider,
+        use crate::agents::background_persistence::{ActiveChild, ChildBinding, ACTIVE_CHILD};
+        let saved = self
+            .dispatch
+            .as_ref()
+            .and_then(|dispatch| dispatch.restored.as_ref());
+        let parent = &self.provider_routing.provider;
+        let routes = &self.provider_routing.provider_routes;
+        let mut effort = self.workflow.as_ref().and_then(|guard| guard.effort);
+        let mut mode = self.policy_inheritance.session_mode;
+        let mut timeout = config.lifecycle.timeout_secs;
+        let (provider, routed_model) = if let Some(saved) = saved {
+            use crate::providers::session_model_handle::{
+                validate_persisted_model, SessionModelPref,
             };
+            let unavailable = || {
+                "EffectOutcomeUnknown: interrupted child provider, model or role unavailable"
+                    .to_owned()
+            };
+            let model = saved.model.clone().ok_or_else(unavailable)?;
+            let pref = SessionModelPref {
+                provider: Some(saved.provider.clone()),
+                model: model.clone(),
+            };
+            if crate::agents::RolePin::new(&config.identity.agent_def) != saved.role
+                || validate_persisted_model(&pref).as_ref().ok() != Some(&pref)
+                || saved.session_mode != mode
+            {
+                return Err(unavailable());
+            }
+            let exact = routes
+                .get(&saved.provider)
+                .cloned()
+                .or_else(|| {
+                    if let Some(chain) = parent.as_failover_provider() {
+                        chain.exact_transport(&saved.provider)
+                    } else {
+                        (parent
+                            .serving_provider_hint()
+                            .as_deref()
+                            .unwrap_or(parent.name())
+                            == saved.provider)
+                            .then(|| parent.clone())
+                    }
+                })
+                .ok_or_else(unavailable)?;
+            effort = saved.effort;
+            mode = saved.session_mode;
+            timeout = timeout.min(saved.timeout_secs);
+            (exact, Some(model))
+        } else {
+            resolve_spawn_route(parent, routes, config.spawn_override.model.as_deref())
+        };
+        let model = routed_model
+            .as_deref()
+            .or(config.spawn_override.model.as_deref());
+        let active = if let (Some(dispatch), Some(id)) =
+            (&self.dispatch, config.spawn_override.request_id.as_deref())
+        {
+            let provider_id = saved
+                .map(|s| s.provider.clone())
+                .or_else(|| {
+                    routes
+                        .iter()
+                        .filter(|(_, candidate)| Arc::ptr_eq(candidate, &provider))
+                        .map(|(name, _)| name)
+                        .min()
+                        .cloned()
+                })
+                .unwrap_or_else(|| {
+                    provider
+                        .serving_provider_hint()
+                        .map(|name| name.into_owned())
+                        .unwrap_or_else(|| provider.name().to_owned())
+                });
+            let role = crate::agents::RolePin::new(&config.identity.agent_def);
+            let session =
+                crate::agents::subagent_spawner::background_child_session_key(&role.id, id);
+            dispatch
+                .tracker
+                .store()
+                .bind_child(
+                    id,
+                    self.memory.parent_session_id.as_deref().unwrap_or_default(),
+                    ChildBinding {
+                        parent_run_id: dispatch.parent_run_id.clone(),
+                        provider: provider_id,
+                        model: model
+                            .map(str::to_owned)
+                            .or_else(|| provider.serving_model_hint().map(|m| m.into_owned())),
+                        session_mode: mode,
+                        effort,
+                        role,
+                        timeout_secs: timeout,
+                    },
+                )
+                .map_err(|e| format!("EffectOutcomeUnknown: could not persist child model: {e}"))?;
+            Some(ActiveChild {
+                tracker: dispatch.tracker.clone(),
+                request_id: id.to_owned(),
+                session: session.to_string(),
+                strict: saved.is_some(),
+            })
+        } else {
+            None
+        };
+        let provider: Arc<dyn AiProvider> = match effort {
+            Some(level) => Arc::new(crate::providers::ThinkLevelProvider::new(provider, level)),
+            None => provider,
+        };
         let base = SpawnerBase {
             sandbox_factory: self.sandbox_factory.clone(),
             session: self.session.clone(),
@@ -719,18 +818,14 @@ impl AgentRuntime {
             agent_def: &config.identity.agent_def,
             task: &config.identity.task,
             context_summary: config.identity.context_summary.as_deref(),
-            // A rewritten (de-qualified) id wins; otherwise pass the caller's
-            // explicit model through untouched.
-            model: routed_model
-                .as_deref()
-                .or(config.spawn_override.model.as_deref()),
-            timeout_secs: config.lifecycle.timeout_secs,
+            model,
+            timeout_secs: timeout,
             cancel: self.cancel_token.clone(),
             spawn_context: config.spawn_override.spawn_context,
             fork_source: config.spawn_override.fork_source.clone(),
             isolation: config.identity.agent_def.isolation.clone(),
             strategy: self.policy_inheritance.strategy.as_deref(),
-            session_mode: self.policy_inheritance.session_mode,
+            session_mode: mode,
             request_id: config.spawn_override.request_id.as_deref(),
         };
         let _scope = if let Some(child) = &remote {
@@ -755,7 +850,11 @@ impl AgentRuntime {
         } else {
             None
         };
-        spawn_with_provider(&base, req, remote, self.archive_parent.as_deref()).await
+        let run = spawn_with_provider(&base, req, remote, self.archive_parent.as_deref());
+        match active {
+            Some(child) => ACTIVE_CHILD.scope(child, run).await,
+            None => run.await,
+        }
     }
 }
 

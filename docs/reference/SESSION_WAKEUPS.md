@@ -23,6 +23,8 @@
 
 ## 状态与重启 / State and restart
 
+[恢复设置](WORK_CONTINUITY.md)中的 `wakeup` 控制唤醒接续。查看历史不会重新创建触发器，原循环保留调度权。
+
 Gateway 的 `loops.db` 保存实例、到期时间、待唤醒记录和关联 ID。运行准入先取得现有会话运行位和并发名额，再原子记账。会话忙时，匹配事件合并为一个待唤醒，排队用户消息仍走原入口。 / The SQLite row stores the instance, deadlines, pending wake and correlation IDs. Admission acquires the existing session slot and concurrency permit before recording the wake. Busy sessions coalesce matching signals while human inputs continue through the ordinary queue.
 
 在线与重启结算均按唤醒 run ID 读取会话日志。每次准入的唤醒只累计一次可核实的输入和输出令牌，同会话的手动回合用量独立。缺少结算证据的唤醒标记中断，令牌计量不完整的限额实例保持暂停，直到创建者明确确认预算。原生任务库和子 Agent 记录用于核对已启动的工作，无法确认是否派发的子项标记中断。 / Live and restart settlement read the session log by wake run ID. Each admitted wake adds its verified input and output tokens once. Manual turns in the same conversation are accounted for separately. A wake with inconclusive settlement is marked interrupted. A token-bounded loop with incomplete usage remains paused until its creator confirms a budget. Native task and subagent records reconcile work already started. An unconfirmed batch dispatch becomes interrupted.

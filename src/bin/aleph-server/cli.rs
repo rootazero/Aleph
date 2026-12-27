@@ -104,9 +104,42 @@ pub struct Args {
     pub max_connections: Option<usize>,
 }
 
+#[cfg(unix)]
+#[derive(Subcommand, Debug)]
+pub enum RecoveryAction {
+    /// List authorized sessions without message content.
+    List(RecoveryFilter),
+    /// Show verified positions, gaps and isolated ranges.
+    Inspect(RecoveryFilter),
+    /// Write verified, redacted public evidence to stdout as JSON.
+    Export(RecoveryFilter),
+}
+
+#[cfg(unix)]
+#[derive(clap::Args, Debug)]
+pub struct RecoveryFilter {
+    /// Absolute path to the protected replica root.
+    #[arg(long)]
+    pub root: PathBuf,
+    /// Match the full session key exactly.
+    #[arg(long)]
+    pub id: Option<String>,
+    #[arg(long)]
+    pub workspace: Option<String>,
+    /// Search verified message text, ignoring case.
+    #[arg(long)]
+    pub keyword: Option<String>,
+}
+
 /// Gateway subcommands
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Read local continuity evidence offline without starting the Gateway.
+    #[cfg(unix)]
+    Recovery {
+        #[command(subcommand)]
+        action: RecoveryAction,
+    },
     /// Verify one local key use (macOS) or disposable data installation (Debian).
     #[cfg(all(
         any(target_os = "macos", target_os = "linux"),

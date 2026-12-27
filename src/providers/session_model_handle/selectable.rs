@@ -13,7 +13,9 @@ use serde::Serialize;
 
 use super::SessionModelPref;
 use crate::config::Config;
-use crate::providers::{model_catalog, presets};
+use crate::providers::{
+    model_catalog, presets, protocols::ProtocolRegistry, reasoning_replay::ReasoningReplay,
+};
 
 #[cfg(test)]
 mod tests;
@@ -53,6 +55,7 @@ impl std::fmt::Display for ModelSelectionError {
 
 #[derive(Clone, Debug)]
 struct SelectableProvider {
+    replay: ReasoningReplay,
     ladder: Vec<String>,
     models: BTreeMap<String, ModelRecord>,
     discovered: BTreeMap<String, ModelRecord>,
@@ -158,6 +161,14 @@ impl SelectableModelsSnapshot {
                     name.clone(),
                     SelectableProvider {
                         ladder,
+                        replay: ReasoningReplay::for_target(
+                            protocol
+                                .and_then(ProtocolRegistry::registered_wire_family)
+                                .or(protocol)
+                                .unwrap_or_default(),
+                            base_url,
+                            pc.default_model(),
+                        ),
                         models,
                         discovered: BTreeMap::new(),
                         mount: ModelMount::new(
@@ -247,6 +258,7 @@ impl SelectableModelsSnapshot {
                 entry.mounted = prior.mounted;
                 entry.set_mount(prior.mount.clone());
                 entry.wire_family.clone_from(&prior.wire_family);
+                entry.replay = prior.replay;
                 entry.authenticated = prior.authenticated;
                 entry.discovery_vault_backed = prior.discovery_vault_backed;
                 entry.discovery_transport_current = prior.discovery_transport_current;
@@ -537,6 +549,22 @@ impl SelectableModelsSnapshot {
         live.fallback_provider.get_or_insert_default().manual_grants = Some(grants.clone());
         self.policy.manual = grants;
         Ok(())
+    }
+
+    pub(crate) fn replay_policy(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Option<ReasoningReplay> {
+        let policy = self.providers.get(provider)?.replay;
+        // The transport is fixed at publication. Anthropic's prior-turn
+        // behavior depends on the per-call model, including failover.
+        Some(match (policy, model) {
+            (ReasoningReplay::AnthropicSigned { .. }, Some(model)) => {
+                ReasoningReplay::for_target("anthropic", None, model)
+            }
+            _ => policy,
+        })
     }
 
     /// Runtime readiness in this publication, used when another provider reloads.

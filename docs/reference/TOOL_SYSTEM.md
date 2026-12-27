@@ -159,6 +159,8 @@ and [the scoped capability dispatch](../../src/tools/scoped/ephemeral.rs).
 
 The slash fast path opens and closes its run through atomic batches. Standalone `tools.invoke`, MCP `tools/call`, and Gateway Terminal calls use server-generated operation keys in the same store. A verified user can read their own status through the internal read API. Unbound operations are server-only. Operation records stay outside chat, prompt and automatic chat resumption, and their raw arguments and results stay out of the operation journal. Terminal retains the existing handler lease and `PtyManager` ownership. The paired shell launch records a child attempt around its sandbox launch, and background shell processes keep their own process journal. [Standalone status reader](../../src/session/tool_execution.rs) · [Terminal runtime](TERMINAL_RUNTIME.md)
 
+[中断工具的效果核对](WORK_CONTINUITY.md)沿用原操作键和审批。已确认效果只补回执，未知效果保持暂停。只有证实未生效或有效的同键幂等保证才允许在当前授权内重试。
+
 Slash 快速路径以原子批处理开启和关闭运行。独立 `tools.invoke`、MCP `tools/call` 与 Gateway Terminal 调用在同一个存储内使用服务端分配的操作键。已验证用户可通过内部读取接口获取自己的状态。无绑定主体的操作只允许服务器读取。操作记录避开聊天、模型 prompt 和聊天自动续跑，操作日志也避开原始参数和结果。Terminal 继续使用现有 handler 租约和 `PtyManager` 所有权。配对 Shell 在 sandbox 启动前后记录子尝试，后台 Shell 进程继续用自身的进程日志。 [独立状态读取](../../src/session/tool_execution.rs) · [Terminal 运行时](TERMINAL_RUNTIME.md)
 
 `aleph-server doctor --tool-operation <key> --json` reads status from the local sessions database using server authority. The debug trace at operation creation records the key for correlation. / `aleph-server doctor --tool-operation <key> --json` 使用服务器权限从本地会话数据库读取状态。创建操作时输出的 debug 日志可用于取得关联键。
