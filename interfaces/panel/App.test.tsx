@@ -11776,11 +11776,9 @@ test("Teams plan discards late team reads and clears denied content before retry
   try {
     await oldTasks.started;
     await app.waitFor("Loading plan…");
-    const other = openTeamsPage(app, "Select team Other");
+    await openTeamsPage(app, "Select team Other");
+    await app.waitFor("Plan · Other");
     await app.waitFor("No tasks");
-    held = false;
-    oldTasks.resolve({ tasks });
-    await other;
   } finally {
     held = false;
     oldTasks.resolve({ tasks });
