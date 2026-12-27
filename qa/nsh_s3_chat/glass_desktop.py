@@ -59,16 +59,20 @@ def audit(folder):
 
 
 def model_trigger(rows: list, size=None) -> dict:
-    matches = [r for r in rows if isinstance(r, dict) and r.get('name') == '选择对话模型'
+    return picker_button(rows, '选择对话模型', size)
+
+
+def picker_button(rows, label, size):
+    matches = [r for r in rows if isinstance(r, dict) and r.get('name') == label
                and r.get('role', '').lower() == 'button']
     if len(matches) != 1:
-        raise ValueError(f'Expected one model trigger, got {len(matches)}')
+        raise ValueError(f'Expected one {label} button, got {len(matches)}')
     box = matches[0].get('extents')
     if (not isinstance(box, (list, tuple)) or len(box) != 4 or any(type(i) is not int for i in box)
             or min(box[:2]) < 0 or min(box[2:]) <= 0):
-        raise ValueError(f'Invalid model trigger: {box!r}')
+        raise ValueError(f'Invalid {label} bounds: {box!r}')
     if size is not None and (box[0] + box[2] > size[0] or box[1] + box[3] > size[1]):
-        raise ValueError('Model trigger outside window')
+        raise ValueError(f'{label} outside window')
     return matches[0]
 
 
@@ -310,11 +314,15 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
             response('popup_ms', 250, (x, y // 3, width, ty), lambda: click(tx + tw // 2, ty + th // 2))
             opened = snap('open' if not trial else f'open-{trial}')
             report['popup_states'].append(popup_outcome(opened))
-            click(x + w // 2, y // 3)
-            time.sleep(.55)
+            close = picker_button(opened, '关闭模型选择', (width, height))
+            cx, cy, cw, ch = close['extents']
+            click(cx + cw // 2, cy + ch // 2)
+            closed = snap('closed' if trial == 2 else f'closed-{trial}')
+            if any(r['name'] == '关闭模型选择' for r in closed):
+                raise ValueError('Model popup did not close')
+            if model_trigger(closed, (width, height))['extents'] != trigger['extents']:
+                raise ValueError('Model trigger moved between trials')
         report['popup_outcome'] = report['popup_states'][0]
-        if any(r['name'] == '关闭模型选择' for r in snap('closed')):
-            raise ValueError('Model popup did not close')
         narrow()
         time.sleep(.7)
         rows = snap('narrow')
@@ -366,8 +374,9 @@ def linux(server, shell, out, scene, theme, translucency, renderer, record, *, m
             # Observe Core after the timing series to avoid warming up the picker.
             with qa.s2.desktop_rpc(gateway.endpoint, name='glass-model-qa') as call:
                 state = model_catalog(call)
-            save(out / 'catalog.json', {'state': state, 'fixture': model_fixture})
             observed = json.loads((out / 'response.json').read_text())['popup_outcome']
+            save(out / 'catalog.json', {'state': state, 'fixture': model_fixture, 'observed': observed})
+            # Loading is a diagnostic outcome, never a completed picker sample.
             if state != observed or (model_fixture and state != 'choices'):
                 raise ValueError(f'Model picker showed {observed}, Core returned {state}, fixture={model_fixture}')
 

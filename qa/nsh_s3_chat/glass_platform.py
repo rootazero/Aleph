@@ -11,8 +11,10 @@ from PIL import Image
 def profile_bounds(rect: dict, width: float, shape: tuple) -> tuple[slice, slice]:
     """Reject clipped captures before NumPy can silently shorten the sample."""
     height, pixels = shape[:2]
-    left, top, span, depth = (rect[key] for key in ('x', 'y', 'width', 'height'))
-    if (rect.get('hidden') or rect.get('clipped') or not np.isfinite([width, left, top, span, depth]).all()
+    left, top, span, depth = (rect.get(key) for key in ('x', 'y', 'width', 'height'))
+    values = (width, left, top, span, depth)
+    if (rect.get('hidden') or rect.get('clipped')
+            or any(type(n) not in (int, float) for n in values) or not np.isfinite(values).all()
             or width <= 0 or min(left, top) < 0 or span <= 0):
         raise ValueError('Invalid or clipped lens')
     scale = pixels / width

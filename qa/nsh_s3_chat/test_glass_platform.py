@@ -148,6 +148,25 @@ class DesktopInput(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 model_trigger(rows)
 
+    def test_close_requires_a_unique_visible_button_even_above_the_options(self):
+        from glass_desktop import picker_button
+        close = dict(role='Button', name='关闭模型选择', extents=[693, 650, 88, 28])
+        option = dict(role='Button', name='选择qa-s3 qa-s3-alt', extents=[479, 210, 302, 60])
+        label = dict(close, role='text')
+        self.assertEqual(picker_button([label, close, option], close['name'], (1200, 815)), close)
+        for rows in ([option, label], [close, close], [dict(close, extents=[693, 890, 88, 28])]):
+            with self.assertRaises(ValueError):
+                picker_button(rows, close['name'], (1200, 815))
+
+    def test_incomplete_lens_is_a_capture_error(self):
+        from glass_platform import profile_bounds
+        for depth in (None, '96', True):
+            rect = dict(x=24, y=176, width=360)
+            if depth is not None:
+                rect['height'] = depth
+            with self.assertRaises(ValueError):
+                profile_bounds(rect, 411, (2280, 1080, 3))
+
     def test_popup_outcomes_stay_separate(self):
         from glass_desktop import summarize
         run = dict(typed=True, draft=True, resources=[dict(stage='idle', rss_mib=10)],
