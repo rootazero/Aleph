@@ -34,6 +34,10 @@ async def relay(client, downstream, endpoint, wire, loss):
                     result = frame.get('result') or {}
                     wire.append(dict(pending.pop(key), reply=key, subject=bool(result.get('subject')),
                                      result=result.get('result'), reason=result.get('reason')))
+                    if wire[-1]['method'] == 'panel.capabilities.snapshot':
+                        assert isinstance(result['declarations'], list)
+                        wire[-1]['capability'] = result.get('pr_delegation_available', False)
+                        assert isinstance(wire[-1]['capability'], bool)
                     if wire[-1]['method'] == 'system.hello':
                         first = loss.setdefault('first_subject', result.get('subject'))
                         wire[-1]['sameSubject'] = first == result.get('subject')
@@ -131,8 +135,10 @@ async def native(rt, shell):
         else:
             raise AssertionError(action)
 
-    async def ui(*args):
-        return await asyncio.to_thread(command, *args)
+    async def ui(action, *args):
+        if action == 'capability':
+            return next((row['capability'] for row in wire if 'capability' in row), None)
+        return await asyncio.to_thread(command, action, *args)
 
     fd = os.open(rt.root / 'home/run', os.O_DIRECTORY)
     try:

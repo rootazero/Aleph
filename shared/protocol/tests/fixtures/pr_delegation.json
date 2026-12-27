@@ -172,7 +172,7 @@
             "source_instance": "fixture-source",
             "recipient": "alice",
             "interval_ms": 240000,
-            "last_planned_read": 480000,
+            "last_planned_read": null,
             "reads_remaining": 2,
             "notifications_remaining": 1
           },
@@ -276,7 +276,7 @@
           "source_instance": "fixture-source",
           "recipient": "alice",
           "interval_ms": 240000,
-          "last_planned_read": 480000,
+          "last_planned_read": null,
           "reads_remaining": 2,
           "notifications_remaining": 1
         },
@@ -341,7 +341,7 @@
           "source_instance": "fixture-source",
           "recipient": "alice",
           "interval_ms": 240000,
-          "last_planned_read": 480000,
+          "last_planned_read": null,
           "reads_remaining": 1,
           "notifications_remaining": 0
         },

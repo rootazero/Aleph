@@ -200,6 +200,16 @@ test("pr_delegation detail reloads on changes and hides revoked evidence", async
 test("pr_delegation shared Rust samples and invalid replies", () => {
   for (const reply of fixtures) expect(parseDelegationReply(reply)).toEqual(reply);
   expect(fixtures[7].views?.length).toBe(1);
+  for (const reply of fixtures) {
+    for (const row of reply.views ?? [reply.view]) {
+      if (!row?.details || row.phase === "waiting") continue;
+      expect(row.details.next_read).toBe(null);
+      expect(row.details.terms.last_planned_read).toBe(null);
+    }
+  }
+  expect(waiting.details.next_read).toBe(0);
+  expect(waiting.details.terms.last_planned_read).toBe(480000);
+  expect(fixtures[8].terms?.last_planned_read).toBe(480000);
   for (const invalid of [null, { ...list, version: 2 }, { ...list, views: [{}] }, { ...list, presets: [{ account: "A" }] },
     { ...fixtures[3], handle: "" }, { ...fixtures[3], previous_agent: undefined }, { ...fixtures[4], view: { ...waiting, control_version: 2 ** 53 } },
     { ...fixtures[4], view: { ...waiting, available_actions: ["retry"] } }, { ...list, extra: "ignored" },

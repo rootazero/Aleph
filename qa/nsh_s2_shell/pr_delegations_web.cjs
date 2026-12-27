@@ -73,8 +73,13 @@ async function main() {
         firstSubject ??= result?.subject;
         request.sameSubject = !!result?.subject && firstSubject === result.subject;
       }
+      if (request.method === 'panel.capabilities.snapshot') {
+        assert.ok(Array.isArray(result?.declarations));
+        request.capability = result.pr_delegation_available === undefined ? false : result.pr_delegation_available;
+        assert.equal(typeof request.capability, 'boolean');
+      }
       wire.push({reply: id, ...request, subject: !!result?.subject, result: result?.result,
-        reason: result?.reason, code: error?.code, capability: result?.pr_delegation_available});
+        reason: result?.reason, code: error?.code});
     });
   });
   let mark;
@@ -92,6 +97,7 @@ async function main() {
       await text('Pair with ticket').click();
     },
     shot,
+    capability() { return wire.find(row => 'capability' in row)?.capability; },
     async press(name) { await element(name).click(); },
     async wait(name) { await element(name).waitFor(); },
     async absent(name) { assert.equal(await element(name).count(), 0); },

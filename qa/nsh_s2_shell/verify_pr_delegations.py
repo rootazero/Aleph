@@ -60,9 +60,18 @@ async def member_observer(rt):
     async with web_peer(rt.owner, rt.port, rt.context, user, notifications=topics) as member:
         assert not (await rt.manage('list', 'list', peer=member))['views']
         yield
-        assert not (await rt.manage('list', 'list', peer=member))['views']
+        # Send a member-owned update after the owner's activity, then drain this same socket.
+        offset = len(topics)
+        await member('session.create', dict(independent_chat=True, idempotency_key='member-observer'))
+        async with asyncio.timeout(10):
+            while True:
+                assert not (await rt.manage('list', 'list', peer=member))['views']
+                if 'stream.session_updated' in topics[offset:]:
+                    break
+                await asyncio.sleep(.1)
         denial = await rt.manage('get', 'error', peer=member, delegation_id=rt.id)
-        rt.event('member', reason=denial['reason'], changes=topics.count('pr.delegation.changed'))
+        rt.event('member', reason=denial['reason'], changes=topics.count('pr.delegation.changed'),
+                 session_updates=topics.count('stream.session_updated'))
         assert denial['reason'] == 'forbidden' and 'pr.delegation.changed' not in topics
 
 
@@ -106,6 +115,17 @@ async def overlap(rt, do, draft):
     await do('shot', 'retired')
 
 
+def check_read_plan(view, next_read=None):
+    details = view['details']
+    plan = details['next_read'], details['terms']['last_planned_read']
+    assert plan == (next_read, START + 900_000 if next_read is not None else None), (view['phase'], plan)
+    if view['phase'] in ('paused', 'revoked'):
+        end = START if view['phase'] == 'revoked' else None
+        assert details['gap'] == dict(start=START, end=end, reason='paused'), details['gap']
+    elif view['phase'] == 'completed':
+        assert details['gap'] is None
+
+
 async def exercise(rt, ui, scenario):
     async def do(action, *args):
         print(action, *args, flush=True)
@@ -122,7 +142,15 @@ async def exercise(rt, ui, scenario):
         assert view['details']['terms']['draft'] == draft
         return view
 
+    async def displayed_plan(*, tracking=False):
+        await do('wait', 'Next read · ' + ('1970-01-01 00:21:40.000 UTC' if tracking else '—'))
+        await do('wait', 'Last planned read · ' + ('1970-01-01 00:31:40.000 UTC' if tracking else '—'))
+
     await do('wait', 'Session wakeups tab')
+    async with asyncio.timeout(12):
+        while (capability := await do('capability')) is None:
+            await asyncio.sleep(.1)
+    assert capability is (scenario not in ('default', 'no-manifest'))
     await do('shot', 'tasks')
     if scenario in ('default', 'no-manifest'):
         await do('absent', 'PR delegations tab')
@@ -187,7 +215,7 @@ async def exercise(rt, ui, scenario):
     row, = rows
     rt.id = row['delegation_id']
     await barrier(rt, 'BeforeRead')
-    await expect('waiting')
+    check_read_plan(await expect('waiting'), START)
     await advance(rt.ledger)
     if scenario not in ('lost', 'member'):
         await do('wait', 'Pause delegation')
@@ -220,6 +248,8 @@ async def exercise(rt, ui, scenario):
     await do('wait', 'head · h2 · Run · r2' if hit else 'head · h1 · Run · r1')
     if scenario != 'lost':
         await do('changed')
+    check_read_plan(view, None if hit else START + 300_000)
+    await displayed_plan(tracking=not hit)
     await do('shot', 'background')
     assert rt.service_calls() == 1
     assert view['details']['terms']['reads_remaining'] == 3 and view['delivery'] == step.delivery
@@ -230,6 +260,10 @@ async def exercise(rt, ui, scenario):
     await do('press', 'Pause delegation')
     await do('wait', 'Paused · Notification unused')
     paused = await expect('paused')
+    check_read_plan(paused)
+    await displayed_plan()
+    await do('wait', 'Gap · 1970-01-01 00:16:40.000 UTC → ongoing · Paused')
+    await do('shot', 'paused')
     if scenario == 'main':
         binding = await rt.peer('chat.switch_agent', dict(session_key=rt.session, agent_id='other',
                                 expected_revision=0, request_id=str(uuid4())))
@@ -239,17 +273,22 @@ async def exercise(rt, ui, scenario):
     await do('wait', 'Session · ' + rt.session)
     await do('wait', 'Previous agent · main · v0')
     await do('wait', 'New agent · other · v1' if scenario == 'main' else 'New agent · main · v0')
+    await do('wait', 'Last planned read · 1970-01-01 00:31:40.000 UTC')
     await do('shot', 'resume')
     await do('press', 'Confirm resume')
     await do('wait', 'Tracking · Notification unused')
     resumed = await expect('waiting')
     assert resumed['control_version'] > paused['control_version']
     expected_agent = dict(agent_id='other', revision=1) if scenario == 'main' else dict(agent_id='main', revision=0)
-    assert resumed['details']['terms'] == dict(paused['details']['terms'], agent=expected_agent)
+    check_read_plan(resumed, START + 300_000)
+    await displayed_plan(tracking=True)
+    assert resumed['details']['terms'] == dict(view['details']['terms'], agent=expected_agent)
     assert resumed['details']['terms']['reads_remaining'] == 3
     await do('press', 'Revoke delegation')
-    await expect('revoked')
+    check_read_plan(await expect('revoked'))
     await do('wait', 'Revoked · Notification unused')
+    await displayed_plan()
+    await do('wait', 'Gap · 1970-01-01 00:16:40.000 UTC → 1970-01-01 00:16:40.000 UTC · Paused')
     await do('shot', 'revoked')
     if rt.case.web:
         await do('focus', rt.id)
@@ -274,6 +313,8 @@ def verify_wire(root, scenario, web):
                 hellos.append(row['sameSubject'])
     assert not pending, pending
     assert hellos == {'lost': [True, True], 'member': [True, False]}.get(scenario, [True]), hellos
+    capabilities = [r['capability'] for r in wire if r.get('method') == 'panel.capabilities.snapshot' and 'reply' in r]
+    assert capabilities and all(value is (scenario not in ('default', 'no-manifest')) for value in capabilities)
     if scenario in ('default', 'no-manifest'):
         assert not calls
         return
@@ -321,6 +362,8 @@ async def run(rt, root, args, scenario):
             rt.ledger.record(restored)
             assert restored['phase'] == ('revoked' if scenario == 'main' else 'completed')
             assert restored['delivery'] == ('unused' if scenario == 'main' else 'unknown')
+            assert restored['as_of'] == START + 300_000 and not restored['available_actions']
+            check_read_plan(restored)
             await rt.stop()
         while rt.ledger.phases:
             await advance(rt.ledger)
