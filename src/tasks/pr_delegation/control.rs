@@ -464,12 +464,34 @@ impl Control {
                 }
             }
             if permit.validate().is_ok() {
+                let mut terms = terms(&row.grant, &row.binding, Some(&row), now);
+                // Only a waiting row has a live plan. Resume previews still use the stored backoff.
+                if view.phase != Phase::Waiting {
+                    terms.last_planned_read = None;
+                }
+                let next_read = terms.last_planned_read.and(row.progress.next_read);
+                let deadline = row.grant.draft().deadline;
+                let stopped_at = row
+                    .progress
+                    .terminal_at
+                    .map(|at| at.min(deadline))
+                    .or((now >= deadline).then_some(deadline));
+                // Bound the gap to the delegation's lifetime without claiming a new observation.
+                let gap = row.progress.gap.and_then(|mut gap| {
+                    if gap.end.is_none() {
+                        gap.end = stopped_at;
+                        if gap.end.is_some_and(|end| end < gap.start) {
+                            return None;
+                        }
+                    }
+                    Some(gap)
+                });
                 view.details = Some(Details {
-                    terms: terms(&row.grant, &row.binding, Some(&row), now),
+                    terms,
                     confirmed_at: row.confirmed_at,
-                    next_read: row.progress.next_read,
+                    next_read,
                     observation: row.progress.observation,
-                    gap: row.progress.gap,
+                    gap,
                     attempts,
                 });
             }

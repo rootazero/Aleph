@@ -1,7 +1,8 @@
 use super::{
     control::{self, Control, Request, ToolOperation, MANAGEMENT_CONNECTION},
+    domain::Snapshot,
     identity_tests::{connect, Fixture},
-    transition::{Change, Command, Outcome, Settlement},
+    transition::{Change, Command, Outcome, SendResult, Settlement},
 };
 use crate::{
     capability::{
@@ -130,6 +131,30 @@ impl Rig {
             .unwrap()
     }
 
+    async fn assert_read_plan(&self, id: &Value, phase: &str, next: Option<i64>) -> Value {
+        let list = self.call(json!({"version":1,"action":"list"})).await;
+        let get = self
+            .call(json!({"version":1,"action":"get","delegation_id":id}))
+            .await;
+        let lookup = self
+            .call(json!({"version":1,"action":"lookup","operation_id":"create"}))
+            .await;
+        for view in [&list["views"][0], &get["view"], &lookup["view"]] {
+            assert_eq!(view["phase"], phase);
+            let details = &view["details"];
+            assert_eq!(details.get("next_read"), Some(&json!(next)), "{phase}");
+            if next.is_none() {
+                assert_eq!(
+                    details["terms"]["last_planned_read"],
+                    Value::Null,
+                    "{phase}"
+                );
+            }
+            assert_eq!(details["gap"], get["view"]["details"]["gap"]);
+        }
+        get["view"]["details"].clone()
+    }
+
     async fn confirmation(&self) -> Value {
         let preview = self.call(self.preview()).await;
         assert_eq!(preview["result"], "preview");
@@ -238,6 +263,136 @@ async fn control_after_loss_of_access() {
 }
 
 #[tokio::test]
+async fn read_plan_only_returns_after_candidate_recovery_and_stops_on_send() {
+    let r = Rig::new().await;
+    let id = r.create().await;
+    let key = DelegationId(id.as_str().unwrap().into());
+    let store = &r.fixture.store;
+    for now in [0, 240_000] {
+        r.now.store(now, Ordering::SeqCst);
+        r.assert_read_plan(&id, "waiting", Some(now)).await;
+        let row = store.get(&key).unwrap();
+        let Outcome::Attempt(read) = store.apply(Change::ClaimRead(row.due()), now).unwrap() else {
+            panic!()
+        };
+        store.apply(Change::Dispatched(read.clone()), now).unwrap();
+        r.assert_read_plan(&id, "reading", None).await;
+        let hit = Snapshot::parse(
+            &row.grant,
+            json!({
+                "account":"A", "repository":"example/app", "pr":412, "head":"h2",
+                "run":"r2", "status":"failed", "failed_step":"unit-test"
+            }),
+        )
+        .unwrap();
+        store
+            .apply(
+                Change::Settle {
+                    id: key.clone(),
+                    attempt: read.id,
+                    result: Settlement::Observed(hit),
+                },
+                now + 1,
+            )
+            .unwrap();
+        r.now.store(now + 1, Ordering::SeqCst);
+        r.assert_read_plan(&id, "candidate", None).await;
+        if now == 0 {
+            store
+                .apply(Change::Recover(store.get(&key).unwrap().due()), 10)
+                .unwrap();
+            r.now.store(10, Ordering::SeqCst);
+            let restored = r.assert_read_plan(&id, "waiting", Some(240_000)).await;
+            assert_eq!(restored["observation"]["observed_at"], 1);
+            assert_eq!(restored["gap"]["end"], Value::Null);
+        }
+    }
+    let Outcome::Attempt(send) = store
+        .apply(Change::ClaimSend(store.get(&key).unwrap().due()), 240_002)
+        .unwrap()
+    else {
+        panic!()
+    };
+    store
+        .apply(Change::Dispatched(send.clone()), 240_002)
+        .unwrap();
+    r.now.store(240_002, Ordering::SeqCst);
+    r.assert_read_plan(&id, "sending", None).await;
+    store
+        .apply(
+            Change::Settle {
+                id: key.clone(),
+                attempt: send.id,
+                result: Settlement::Send(SendResult::Unknown),
+            },
+            240_003,
+        )
+        .unwrap();
+    r.now.store(240_003, Ordering::SeqCst);
+    let done = r.assert_read_plan(&id, "completed", None).await;
+    assert_eq!(
+        done["gap"],
+        json!({"start":10,"end":240_001,"reason":"restarted"})
+    );
+    assert_eq!(done["observation"]["observed_at"], 240_001);
+    assert_eq!(done["terms"]["reads_remaining"], 1);
+    r.host.close_and_await().await;
+}
+
+#[tokio::test]
+async fn read_plan_expires_before_retirement_and_bounds_the_gap_at_the_deadline() {
+    let r = Rig::new().await;
+    let id = r.create().await;
+    let key = DelegationId(id.as_str().unwrap().into());
+    let store = &r.fixture.store;
+    store
+        .apply(
+            Change::Blocked(store.get(&key).unwrap().due(), Reason::RateLimited),
+            10,
+        )
+        .unwrap();
+    r.now.store(10, Ordering::SeqCst);
+    r.assert_read_plan(&id, "waiting", Some(480_010)).await;
+    r.now.store(720_000, Ordering::SeqCst);
+    let due = r.assert_read_plan(&id, "waiting", None).await;
+    assert_eq!(
+        due["gap"],
+        json!({"start":10,"end":720_000,"reason":"rate_limited"})
+    );
+    store
+        .apply(Change::Retire(store.get(&key).unwrap().due()), 800_000)
+        .unwrap();
+    r.now.store(810_000, Ordering::SeqCst);
+    let expired = r.assert_read_plan(&id, "expired", None).await;
+    assert_eq!(expired["gap"], due["gap"]);
+    assert_eq!(expired["observation"], Value::Null);
+    assert_eq!(store.get(&key).unwrap().progress.gap.unwrap().end, None);
+    r.host.close_and_await().await;
+}
+
+#[tokio::test]
+async fn read_plan_ends_an_open_gap_at_revocation_without_an_observation() {
+    let r = Rig::new().await;
+    let id = r.create().await;
+    r.now.store(20, Ordering::SeqCst);
+    r.call(json!({
+        "version":1, "action":"pause", "delegation_id":id, "control_version":1, "operation_id":"pause"
+    })).await;
+    r.now.store(30, Ordering::SeqCst);
+    r.call(json!({
+        "version":1, "action":"revoke", "delegation_id":id, "control_version":2, "operation_id":"stop"
+    })).await;
+    r.now.store(40, Ordering::SeqCst);
+    let stopped = r.assert_read_plan(&id, "revoked", None).await;
+    assert_eq!(
+        stopped["gap"],
+        json!({"start":20,"end":30,"reason":"paused"})
+    );
+    assert_eq!(stopped["observation"], Value::Null);
+    r.host.close_and_await().await;
+}
+
+#[tokio::test]
 async fn progress_does_not_conflict_with_owner_revoke() {
     let r = Rig::new().await;
     let id = r.create().await;
@@ -276,11 +431,13 @@ async fn progress_does_not_conflict_with_owner_revoke() {
 
 #[tokio::test]
 async fn budget_pause_and_revoke_are_stable_under_repeated_controls() {
-    let f = Fixture::new().await;
-    let manager = ManagerFixture::from_config(f.config.clone());
-    let _live = connect(&manager);
-    let authority = f.authority(&manager).await.unwrap();
-    let mut row = f.confirm(&authority).await;
+    let r = Rig::new().await;
+    let id = r.create().await;
+    let f = &r.fixture;
+    let mut row = f
+        .store
+        .get(&DelegationId(id.as_str().unwrap().into()))
+        .unwrap();
     for now in [0, 240_000, 480_000] {
         let Outcome::Attempt(read) = f.store.apply(Change::ClaimRead(row.due()), now).unwrap()
         else {
@@ -299,6 +456,9 @@ async fn budget_pause_and_revoke_are_stable_under_repeated_controls() {
         row = f.store.get(&row.id).unwrap();
     }
     assert_eq!(row.reason(), Some(Reason::BudgetExhausted));
+    r.now.store(480_000, Ordering::SeqCst);
+    let paused = r.assert_read_plan(&id, "paused", None).await;
+    assert_eq!(paused["terms"]["reads_remaining"], 0);
     for (op, command, reason) in [
         (
             "pause",
@@ -323,6 +483,7 @@ async fn budget_pause_and_revoke_are_stable_under_repeated_controls() {
         row = f.store.get(&row.id).unwrap();
         assert_eq!(row.reason(), Some(reason));
     }
+    r.host.close_and_await().await;
 }
 
 async fn owner<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -395,6 +556,8 @@ async fn resume_keeps_budget_deadline_and_rate_limit_and_cannot_undo_newer_stop(
     let pause = json!({"version":1,"action":"pause","delegation_id":id,"control_version":1,"operation_id":"pause"});
     let paused = r.call(pause).await;
     assert_eq!(paused["view"]["control_version"], 2);
+    let details = r.assert_read_plan(&id, "paused", None).await;
+    assert_eq!(details["gap"]["end"], Value::Null);
     assert_eq!(
         paused["view"]["details"]["attempts"][0]["reason"],
         "rate_limited"
