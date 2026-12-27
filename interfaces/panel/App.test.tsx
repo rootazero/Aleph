@@ -2791,6 +2791,29 @@ test("workspace title controls restore keyboard focus after animated opening and
   expect(app.shows("label:Open workspace")).toBe(true);
 });
 
+test("workspace toggle clears open actions so one Escape closes the reopened workspace", async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "web", width: 1320, reducedMotion: true });
+  const toggle = "id:panel-workspace-toggle";
+  const more = "label:More workspace actions";
+  const reset = "label:Reset workspace width";
+  await app.type("label:Message", "local-draft-dismissal");
+  await openChatView(app, "Context");
+  await app.waitFor("text:Context occupancy unknown");
+  await app.press(more);
+  await app.waitFor(reset);
+  await app.press(toggle);
+  await app.waitFor("label:Open workspace");
+  await app.press(toggle);
+  await app.waitFor(more);
+  expect(app.shows(reset)).toBe(false);
+  expect(app.accessibility(more)?.expanded).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(app.value("label:Message")).toBe("local-draft-dismissal");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:workspace-close");
+});
+
 test("workspace title controls keep focus on the chosen control through the remaining frames", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "linux", width: 1200, height: 815, clock: {}, reducedMotion: false });
   app.clock!.pause();

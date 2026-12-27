@@ -105,7 +105,10 @@ export function WorkspacePane(props: {
     });
   });
 
-  const more = signal(false);
+  // The pane stays mounted across closes and external hides.
+  const transientFlag = () => linkedSignal(() => { props.open; props.hidden; return false; });
+  const more = transientFlag();
+  const adjusting = transientFlag();
   let resizer: ViewRef | undefined;
   function pick() {
     more.set(false);
@@ -125,7 +128,6 @@ export function WorkspacePane(props: {
     if (!props.open || props.hidden || !props.pick || props.focusOnOpen === false) return;
     cleanup(keymap.bind("escape", escape, { when: "always", overFocused: true }));
   });
-  const adjusting = signal(false);
   effect(() => {
     if (!props.open || props.hidden || compact() || !adjusting()) return;
     cleanup(keymap.bind({
@@ -195,7 +197,7 @@ export function WorkspacePane(props: {
                 </If>
                 <PanelAction ref={(node) => { closeButton = node; }} testID="workspace-close"
                   accessibilityLabel={compact() && props.pick ? props.t("workbench.panel.back_to_chat") : props.closeLabel}
-                  onPress={() => { more.set(false); props.close(); }}>
+                  onPress={() => props.close()}>
                   <Text class="text-foreground">{compact() ? props.t("workbench.panel.back") : props.t("workbench.panel.close")}</Text>
                 </PanelAction>
               </View>
