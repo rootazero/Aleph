@@ -150,11 +150,11 @@
 
 **接口**　`PrDelegations` 沿用 `SessionWakeups` 的 `sdk` 和 `chinese` 属性。`prDelegationFields.ts` 的 `DelegationReply` 对应任务 1 的 `Reply`，覆盖成功和错误分支。`parseDelegationReply(value: unknown): DelegationReply` 对照协议 1 验证响应，加入 Rust 序列化样本和 TSX 消费一致性检查。运行 `python qa/nsh_s2_shell/verify_pr_delegations.py --gateway "$G" --provider "$P" --work-dir "$W"`。
 
-- [ ] 写 `hidden_when_unavailable`、`preview_before_confirm`、`resume_shows_binding_change`、`lost_reply_looks_up_operation`。本人确认前断言 `expect(confirmCalls).toBe(0)`，超时重连后断言 `expect(createCalls).toBe(1)`。覆盖错误版本、失去权限和未知送达不可重发。
-- [ ] 跑 `just panel-tsx-test`，确认入口、动作或投影断言先失败。
-- [ ] 按已发布能力显示独立标签。创建页选择本人会话和预置来源、账户、PR、步骤、期限、预算及位置，展示时区、预计节奏、最晚读取与漏报提示。详情完整展示授权、证据、缺口、下一动作和结算。切换 Agent 前后并列展示，控制按 Core 权限启用。断线标过期，重连、通知和冲突后重查。宽窄屏保留选中与返回焦点，兼顾中英文、键盘和无障碍名称。禁止客户端推断授权或自行轮询业务。
-- [ ] 重跑 `just panel-tsx-test`、`just panel-tsx-web`、`cargo test --locked -p aleph-panel-ui --lib`、`cargo test --locked -p aleph-nsh-shell --features tsx-panel` 及上述实服入口。沿用 `verify_loop_wakeups.py` 的 `panel_web_dir` 指向本轮构建，排除旧包。实际检查桌面和窄屏截图、选择会话、取消预览、确认、暂停、恢复、撤销、超时、断线与未知状态。验证适用的原生 IPC 和 Web Gateway，核对界面与服务端证据一致。
-- [ ] 提交 `feat: 在共享计划任务页管理 PR 委托`。
+- [x] 写 `hidden_when_unavailable`、`preview_before_confirm`、`resume_shows_binding_change`、`lost_reply_looks_up_operation`。本人确认前断言 `expect(confirmCalls).toBe(0)`，超时重连后断言 `expect(createCalls).toBe(1)`。覆盖错误版本、失去权限和未知送达不可重发。
+- [x] 跑 `just panel-tsx-test`，确认入口、动作或投影断言先失败。
+- [x] 按已发布能力显示独立标签。创建页选择本人会话和预置来源、账户、PR、步骤、期限、预算及位置，展示时区、预计节奏、最晚读取与漏报提示。详情完整展示授权、证据、缺口、下一动作和结算。切换 Agent 前后并列展示，控制按 Core 权限启用。断线标过期，重连、通知和冲突后重查。宽窄屏保留选中与返回焦点，兼顾中英文、键盘和无障碍名称。禁止客户端推断授权或自行轮询业务。
+- [x] 重跑 `just panel-tsx-test`、`just panel-tsx-web`、`cargo test --locked -p aleph-panel-ui --lib`、`cargo test --locked -p aleph-nsh-shell --features tsx-panel` 及上述实服入口。沿用 `verify_loop_wakeups.py` 的 `panel_web_dir` 指向本轮构建，排除旧包。实际检查桌面和窄屏截图、选择会话、取消预览、确认、暂停、恢复、撤销、超时、断线与未知状态。验证适用的原生 IPC 和 Web Gateway，核对界面与服务端证据一致。
+- [x] 提交 `feat: 在共享计划任务页管理 PR 委托`。
 
 ### 任务 11　验证整个分支并同步文档
 
