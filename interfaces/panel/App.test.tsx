@@ -5842,6 +5842,36 @@ test("legacy glass prefs open as Pleiades", async () => {
   expect(reset.diffViewMode).toBe("unified");
 });
 
+test("window scheme keeps the shell opaque until the matching reply", async () => {
+  const first = deferredReply<null>();
+  const latest = deferredReply<null>();
+  let requests = 0;
+  const app = await openPanel({ platform: "macos", colorScheme: "light",
+    host: { handlers: { ...gateway(), "aleph.windowScheme": () => {
+      requests++;
+      if (requests === 1) return first.wait();
+      if (requests === 2) throw new Error("Window unavailable");
+      return latest.wait();
+    } } } });
+  const root = () => app.viewStyle("id:panel-shell-root");
+  await app.waitFor("id:panel-main-pane");
+  await app.waitUntil(first.hasStarted);
+  expect(root()?.backgroundColor).toBeDefined();
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => requests === 2);
+  await app.wait(0);
+  expect(root()?.backgroundColor).toBeDefined();
+  await app.setColorScheme("light");
+  await app.waitUntil(latest.hasStarted);
+  // The old reply matches the current colour, but belongs to a previous request.
+  first.resolve(null);
+  await app.wait(0);
+  expect(root()?.backgroundColor).toBeDefined();
+  latest.resolve(null);
+  await app.waitUntil(() => root() != null && root()?.backgroundColor == null);
+  expect(root()?.backgroundImage).toBeUndefined();
+});
+
 test("system scheme follows the system appearance without rewriting prefs", async () => {
   const app = await openPanel({ platform: "macos", colorScheme: "light",
     host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } } });
