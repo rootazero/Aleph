@@ -152,6 +152,22 @@ class ReleaseTests(unittest.TestCase):
             "duplicate effect", self.release(report, "--platform", "Linux")[0]
         )
 
+    def test_new_effect_after_fault(self):
+        report = self.package()
+        row = report["observations"][0]
+        records = events(row, self.commit)
+        records[-1:-1] = [
+            dict(event="effect", id="e2"),
+            dict(event="receipt", id="e2"),
+        ]
+        row["effects"].append("e2")
+        row["receipts"].append("e2")
+        write_events(self.root / row["log"], records)
+        self.assertEqual(
+            self.release(report, "--platform", "Linux"),
+            ["invalid observation 0: unexpected effect after fault"],
+        )
+
     def test_record_each_event_in_separate_processes(self):
         report = self.package()
         row = report["observations"][0]
