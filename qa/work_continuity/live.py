@@ -553,7 +553,11 @@ def exercise(binary, backend, root, model):
                         child = {"provider": "qa-child", "model": CHILD_MODEL}
                         granted = rpc(
                             "providers.model_policy.update",
-                            dict(policy, delegation_grants=[child], idempotency_key=str(uuid4())),
+                            dict(
+                                policy,
+                                delegation_grants=[child],
+                                idempotency_key=str(uuid4()),
+                            ),
                         )
                         assert granted["delegation_grants"] == [child], granted
                         key = rpc(
@@ -653,7 +657,10 @@ def exercise(binary, backend, root, model):
                     assert view["run"]["session_mode"] == "work"
                     assert view["children"][0]["session_mode"] == "work"
                     assert model.models[3:] == ["parent-model"]
-                    expected_providers = {"parent-model": "qa-parent", CHILD_MODEL: "qa-child"}
+                    expected_providers = {
+                        "parent-model": "qa-parent",
+                        CHILD_MODEL: "qa-child",
+                    }
                     assert [r["provider"] for r in model.requests] == [
                         expected_providers[name] for name in model.models
                     ], model.requests
