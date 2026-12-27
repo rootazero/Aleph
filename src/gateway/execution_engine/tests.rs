@@ -1093,7 +1093,9 @@ async fn clear_during_steering_read_refuses_the_late_append() {
 
 #[tokio::test]
 async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_permit() {
-    use crate::gateway::{busy_queue, ExecutionAdapter};
+    use crate::gateway::busy_queue::{self, durable};
+    use crate::gateway::i18n::Locale;
+    use crate::gateway::ExecutionAdapter;
 
     let temp = tempfile::tempdir().unwrap();
     let agent_id = "exact-capped-agent";
@@ -1113,6 +1115,8 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
         let request = gate_test_request(&session, run_id);
         let _ticket =
             busy_queue::register_run(&request.session_key, &request.metadata, 8, run_id).unwrap();
+        let payload = durable::QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+        assert!(durable::record_enqueued(payload));
         let registration_lock = if block_registration {
             Some(engine.active_runs.write().await)
         } else {
@@ -1120,7 +1124,7 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
         };
         let cancellation = engine.chat_run_cancellation().unwrap();
         let emitter = Arc::new(TestEmitter::new());
-        let parked = tokio::spawn({
+        let mut parked = tokio::spawn({
             let engine = engine.clone();
             let agent = agent.clone();
             let emitter = emitter.clone();
@@ -1139,6 +1143,10 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
                 } else {
                     engine.get_status(run_id).await.is_some()
                 };
+                if parked.is_finished() {
+                    let outcome = (&mut parked).await;
+                    panic!("{run_id} ended before cancellation: {outcome:?}");
+                }
                 if reached_boundary {
                     break;
                 }

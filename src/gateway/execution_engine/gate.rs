@@ -942,6 +942,8 @@ mod tests {
         assert_eq!(force.attachments[0].id, "current.txt");
         drop(file_only);
 
+        // Dropping the ticket leaves its run ID reserved in the queue journal.
+        force.run_id = "merged-replacement".into();
         let mut first = draft(&session, "first", "alice", "first body");
         first.attachments = (0..10).map(|i| attachment(&i.to_string())).collect();
         let first_ticket = engine
@@ -955,6 +957,7 @@ mod tests {
         assert!(!first_ticket.is_cancelled());
         assert_eq!(busy_queue::pending_for(&key)[0].run_id, "first");
         drop(first_ticket);
+        first.run_id = "first-without-attachments".into();
         first.attachments.clear();
         let first = engine
             .register_panel_draft(&mut first, "alice".into(), 3, Queue, None)
