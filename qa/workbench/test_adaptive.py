@@ -131,7 +131,7 @@ class AdaptiveTests(unittest.TestCase):
         import os
         from unittest.mock import Mock
 
-        from adaptive import LOAD, SHEET, WebPanel
+        from adaptive import LOAD, SHEET, WebPanel, validate_open_frame
         chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
         if sys.platform != 'win32' or not Path(chrome).is_file():
             self.skipTest('requires Windows Chrome and OCR')
@@ -154,9 +154,12 @@ class AdaptiveTests(unittest.TestCase):
                     <div hidden id="content"><span>No files in this conversation.</span></div>
                     <button hidden id="catalog" aria-label="sample-sheet" onclick="grid.hidden=false;catalog.hidden=true;
                       heading.textContent='sample-sheet';heading.setAttribute('aria-label','sample-sheet')">sample-sheet</button>
-                    <div hidden id="grid" style="font:14px/20px Arial"><div style="margin-left:44px">A</div>
-                    <div style="display:flex;align-items:center;margin-top:4px"><span style="width:44px">1</span>
-                    <input style="box-sizing:border-box;height:28px" id="cell" aria-label="A 1"></div></div></section>''')
+                    <div hidden id="grid" style="font:14px/19px Arial">
+                    <div style="display:flex;gap:4px"><span style="width:40px"></span><span style="width:128px">A</span></div>
+                    <div style="display:flex;gap:4px;align-items:center;margin-top:4px"><span style="width:40px">1</span>
+                    <div id="outer" style="box-sizing:border-box;width:128px;height:28px;padding:5px 9px">
+                    <input style="display:block;box-sizing:border-box;width:110px;height:18px" id="cell" aria-label="A 1">
+                    </div></div></div></section>''')
                 gateway = Mock()
                 gateway.poll.return_value = None
                 run = {'run': 'probe', 'revision': 'sample', 'conditions': {'device': 'test'}, 'rows': []}
@@ -173,10 +176,28 @@ class AdaptiveTests(unittest.TestCase):
                 panel.open_sheet(SHEET)
                 self.assertEqual(run['sheet_actions'], ['picker', 'sheets', 'sample-sheet'])
                 self.assertTrue(page.locator('#cell').is_visible())
+                cell = page.locator('#outer').bounding_box()
+                self.assertEqual(page.locator('#cell').bounding_box()['x'], cell['x'] + 9)
+                self.assertEqual(panel.grid_bounds(), [round(cell['x'])-44, round(cell['y'])-24, 58, 48])
                 panel.collapse()
                 panel.expand('warm', 1)
                 self.assertEqual(run['rows'][-1]['first_workspace'], 'recent')
                 self.assertIn('sample-sheet', run['rows'][-1]['observed'])
+                row = run['rows'][-1]
+                from PIL import Image
+                with Image.open(Path(tmp) / 'warm-1.png') as image:
+                    x, y, w, h = row['bounds']
+                    title = image.crop((x, y, x+w, y+h))
+                    cache = {}
+                    validate_open_frame(row, image, title, 'web', cache)
+                    x, y, w, h = row['content_bounds']
+                    for label, mask in [('A', (x+44, y, x+58, y+20)), ('1', (x, y+28, x+14, y+48))]:
+                        covered = image.copy()
+                        covered.paste('white', mask)
+                        with self.subTest(covered=label), self.assertRaises(ValueError):
+                            validate_open_frame(row, covered, title, 'web', cache)
+                    with self.assertRaises(ValueError):
+                        validate_open_frame(row | {'content_bounds': [x+9, y+5, w, h]}, image, title, 'web', cache)
             finally:
                 browser.close()
 

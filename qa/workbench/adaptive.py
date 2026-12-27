@@ -1667,10 +1667,11 @@ class WebPanel(Panel):
             self.page.wait_for_timeout(50)
 
     def grid_bounds(self):
-        # A narrow pane can clip the right edge of A1 while both headers remain visible.
-        box = self.page.get_by_label('A 1', exact=True).bounding_box()
+        # PanelInput labels the inset input. SheetEditor aligns the headers with
+        # its outer box, whose right edge may be clipped in a narrow pane.
+        box = self.page.get_by_label('A 1', exact=True).locator('..').bounding_box()
         if not box:
-            raise RuntimeError('最近表格缺少 A 1')
+            raise RuntimeError('最近表格缺少 A 1 外框')
         return [round(box['x'])-44, round(box['y'])-24, 58, 48]
 
     def open_sessions(self):
