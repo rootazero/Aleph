@@ -12,9 +12,15 @@ SCRIPT = ROOT / "scripts/check_nsh_selectors.py"
 
 
 class SelectorInventory(unittest.TestCase):
+    def test_agent_settings_selectors(self):
+        rows = inventory(ROOT / 'interfaces/panel')
+        self.assertEqual([(row['kind'], row['purpose']) for row in rows
+                          if row['path'] == 'modules/AgentSettings.tsx' and row['component'] == 'PanelSelect'],
+                         [('selector', 'primary model'), ('selector', 'recovery mode')])
+
     def test_live_inventory(self):
         rows = inventory(ROOT / "interfaces/panel")
-        for component, total in [('PanelSelect', 22), ('PanelDatePicker', 3),
+        for component, total in [('PanelSelect', 23), ('PanelDatePicker', 3),
                                  ('PanelPopover', 5), ('ComposerPopover', 6)]:
             self.assertEqual(sum(row['component'] == component for row in rows), total)
         self.assertTrue(all(row['purpose'] for row in rows))

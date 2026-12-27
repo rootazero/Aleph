@@ -14,7 +14,7 @@ CANDIDATE = re.compile(
 # Paths are relative to the Panel. Repeated calls are listed in source order.
 GROUPS = {
     ('PanelSelect', 'selector'): {
-        'modules/AgentManage': 'template', 'modules/AgentSettings': 'primary model',
+        'modules/AgentManage': 'template', 'modules/AgentSettings': 'primary model,recovery mode',
         'modules/Agents': 'category,default agent', 'modules/GatewayLogs': 'level,line count',
         'modules/ScheduledJobEditor': 'agent', 'modules/TeamDirectory': 'template',
         'modules/Teams': 'evidence', 'modules/UsageMetrics': 'team,scope,time range',
