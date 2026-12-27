@@ -1687,6 +1687,23 @@ class WebPanel(Panel):
 
     def activate(self, rect, names):
         self.check()
+        if names in (FILES, SHEETS, (SHEET['id'],)):
+            label = re.compile('^(?:' + '|'.join(map(re.escape, names)) + ')$')
+            button = self.page.get_by_role('button', name=label)
+            # The pane may still be resizing when the button first becomes
+            # actionable. Never repeat the actual mouse input below.
+            deadline = now() + 12000
+            previous = None
+            while now() < deadline:
+                self.check()
+                button.click(trial=True, timeout=max(1, deadline - now()))
+                box = button.bounding_box(timeout=max(1, deadline - now()))
+                if box and box == previous:
+                    rect = [box[k] for k in ('x', 'y', 'width', 'height')]
+                    break
+                previous = box
+            else:
+                raise RuntimeError('目标按钮未稳定')
         if not self.page.evaluate("""([names, [x,y,w,h]]) => {
             const node = document.elementFromPoint(x+w/2,y+h/2)?.closest('button,[role=button]');
             return node && !node.matches(':disabled,[aria-disabled=true]') &&

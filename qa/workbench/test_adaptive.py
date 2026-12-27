@@ -127,6 +127,41 @@ class AdaptiveTests(unittest.TestCase):
         self.assertEqual(workspace_state([close, title | {'name': 'sample-sheet'},
                                           {'name': 'A 1', 'id': '', 'role': 'Edit'}]), ('recent', 'sample-sheet'))
 
+    def test_picker_activate_waits_for_moving_button_and_clicks_once(self):
+        import os
+        from unittest.mock import Mock
+
+        from adaptive import FILES, SHEETS, WebPanel
+        chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
+        if sys.platform != 'win32' or not Path(chrome).is_file():
+            self.skipTest('requires Windows Chrome')
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=chrome)
+            try:
+                panel = WebPanel.__new__(WebPanel)
+                panel.gateway = Mock()
+                panel.gateway.poll.return_value = None
+                page = panel.page = browser.new_page()
+                for names in (FILES, SHEETS):
+                    label = names[0]
+                    page.set_content(f'''<style>button{{display:block;width:352px;height:29px}}</style>
+                        <div id="picker" style="transform:translateY(29px)">
+                        <button aria-label="{label}"><span aria-label="{label}">{label}</span></button>
+                        <button aria-label="画布">画布</button></div>''')
+                    rect = panel.locate(*names)
+                    page.evaluate("""() => {
+                        window.hits = [];
+                        document.onpointerdown = e => hits.push([e.target.closest('button').ariaLabel,
+                            picker.getBoundingClientRect().top]);
+                        picker.animate([{transform:'translateY(29px)'}, {transform:'translateY(0)'}],
+                            {duration:250, fill:'forwards'});
+                    }""")
+                    panel.activate(rect, names)
+                    self.assertEqual(page.evaluate('hits'), [[label, 8]])
+            finally:
+                browser.close()
+
     def test_picker_open_close_drag_setup_and_manual_sheet_in_browser(self):
         import os
         from unittest.mock import Mock
