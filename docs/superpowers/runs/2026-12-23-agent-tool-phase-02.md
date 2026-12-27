@@ -116,7 +116,7 @@ python -B qa/mcp_provider/delegation_mutations.py --work-dir "$W/phase2" --copy-
 
 ## 交付与证据保留
 
-产品验收完成时，本地 `main` 和 `origin/main` 都已指向 `38db37688912e8d04fdfbb97f6933db9fdcbb1da`，该提交不包含原起点。以私有对象目录执行 `git merge-tree --write-tree --name-only main bdcb713fb6` 预演，报告 87 个冲突路径，见 `F/merge-preview-product.log`。上述结果只适用于独立分支，未实测整合后的代码。保留分支和工作树，未合并、推送或部署。
+产品验收完成时，本地 `main` 和 `origin/main` 都已指向 `38db37688912e8d04fdfbb97f6933db9fdcbb1da`，该提交不包含原起点。以私有对象目录执行 `git merge-tree --write-tree --name-only main bdcb713fb6` 预演，报告 87 个冲突路径，见 `F/merge-preview-product.log`。补齐文档后再预演 `main` 与 `c5c2e3d0a0`，冲突增至 90 个路径。新增三项是 `docs/reference/MCP_CAPABILITY.md`、研究文档与路线图，见 `F/merge-preview-final.log`。上述结果只适用于独立分支，未实测整合后的代码。保留分支和工作树，未合并、推送或部署。
 
 清理仅涉及本次工作树。退出编译进程并复核摘要后，移除编译目录、私有缓存、虚拟交换盘和测试应用副本。`target/p2/` 实占由 197.09 GiB 降至 1.21 GiB，分区可用空间从 61.95 GiB 增至 257.78 GiB。`F/cleanup-*.json` 记录清单。22,432 个早期测试数据库及伴随文件按原相对路径打包为 `F/staged-sqlite.tar.zst`，逐文件比较通过。最终实服日志、截图、账本及图谱保留在本机。清理后一期重计和二期重放与原结果完全一致。重新运行实服或核对可执行文件时须先重建。
 
