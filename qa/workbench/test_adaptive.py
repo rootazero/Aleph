@@ -176,6 +176,97 @@ class AdaptiveTests(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_native_prepare_retries_ocr_on_same_frame_without_moving_drag_marker(self):
+        from unittest.mock import Mock, patch
+
+        from adaptive import Panel
+        from PIL import Image, ImageDraw
+        with temporary() as tmp:
+            panel = Panel.__new__(Panel)
+            panel.pid, panel.folder = 7, Path(tmp)
+            panel.run = {'run': 'test', 'revision': 'sample', 'conditions': {'device': 'd'}}
+            image = Image.new('RGB', (800, 440), 'white')
+            ImageDraw.Draw(image).text((24, 24), 'files', fill='black')
+            ImageDraw.Draw(image).text((292, 304), 'empty', fill='black')
+            panel.screen = Mock(side_effect=[image])
+            panel.tree = Mock(return_value=[{'name': '关闭工作区', 'role': 'Button', 'id': 'workspace-close'},
+                                            {'name': '会话文件', 'role': 'Button', 'id': 'workspace-title'}])
+            panel.title = [0, 0, 800, 145]
+
+            def recognize(crop, scale):
+                return {(800, 145): '关闭', (820, 165): '会话文件关闭', (216, 32): '',
+                        (236, 52): '当前会话暂无文件。'}[crop.size]
+
+            with patch('adaptive.recognize_crop', recognize), patch('adaptive.now', side_effect=[1, 2, 13000]):
+                panel.visible('prepare', 11, 1, panel.title, '会话文件', content_bounds=[292, 304, 216, 32])
+            row = panel.run['preparation'][0]
+            self.assertEqual(row['visible_ms'], 2)
+            self.assertEqual(row['bounds'], [0, 0, 800, 145])
+            self.assertEqual(row['observed'], '会话文件关闭')
+            self.assertEqual(row['content_observed'], '当前会话暂无文件。')
+
+    def test_chinese_web_reference_rejects_substitution_occlusion_and_tampered_evidence(self):
+        import os
+        from unittest.mock import Mock, patch
+
+        from adaptive import WebPanel, validate_operation
+        from PIL import Image
+        chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
+        if sys.platform != 'win32' or not Path(chrome).is_file():
+            self.skipTest('requires Windows Chrome and Noto Sans SC')
+        from playwright.sync_api import sync_playwright
+        with temporary() as tmp, sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=chrome)
+            page = browser.new_page(locale='zh-Hans')
+            gateway = Mock()
+            gateway.poll.return_value = None
+            run = {'run': 'test', 'revision': 'sample', 'conditions': {'device': 'd'}}
+            panel = WebPanel(gateway, browser, page, Path(tmp), run)
+            panel.tree = Mock(return_value=[{'name': '关闭工作区', 'role': 'Button', 'id': 'workspace-close'},
+                                            {'name': '会话文件', 'role': 'Button', 'id': 'workspace-title'}])
+
+            def sample(text):
+                pixels = page.evaluate('''text => {
+                    const c = document.createElement('canvas'); c.width = 120; c.height = 28;
+                    const ctx = c.getContext('2d');
+                    ctx.fillStyle = '#f7fdff'; ctx.fillRect(0,0,120,28);
+                    ctx.fillStyle = '#636978'; ctx.font = '12px Noto Sans SC'; ctx.fillText(text,6,18);
+                    return [...ctx.getImageData(0,0,120,28).data];
+                }''', text)
+                return Image.frombytes('RGBA', (120, 28), bytes(pixels)).convert('RGB')
+
+            def attempt(image):
+                panel.screen = Mock(side_effect=[image])
+                with patch('adaptive.recognize_crop', side_effect=['会话文件', '当前会话无文件。']), patch(
+                        'adaptive.now', side_effect=[1, 2, 13000]):
+                    panel.visible('prepare', 11, 1, [0, 0, 120, 28], '会话文件', content_bounds=[0, 0, 120, 28],
+                                  first_workspace='picker', picker_available=True, actions=['open', 'files'])
+
+            for text in ('当前会话无文件。', '当前会话皙无文件。', ''):
+                with self.assertRaises(RuntimeError):
+                    attempt(sample(text))
+            image = sample('当前会话暂无文件。')
+            for color in ((245, 253, 255), (247, 251, 255), (247, 253, 254), (0, 0, 0)):
+                image.putpixel((0, 0), color)
+                with self.assertRaises(RuntimeError):
+                    attempt(image)
+            image.putpixel((0, 0), (246, 254, 255))
+            attempt(image)
+            row = run['preparation'][0]
+            self.assertEqual(row['content_observed'], '当前会话无文件。')
+            proof = row['content_reference']
+            self.assertEqual(proof['max_delta'], [1, 1, 0])
+            validate_operation(row, Path(tmp), 'web')
+            for field in ('reference_sha256', 'crop_sha256', 'max_delta', 'png'):
+                with self.assertRaises(ValueError):
+                    validate_operation(row | {'content_reference': proof | {field: ''}}, Path(tmp), 'web')
+            with self.assertRaises(ValueError):
+                validate_operation(row, Path(tmp), 'windows')
+            sample('当前会话无文件。').save(Path(tmp) / 'prepare-11.png')
+            with self.assertRaises(ValueError):
+                validate_operation(row, Path(tmp), 'web')
+            browser.close()
+
     def test_drag_preparation_rejects_picker_only_and_missing_file_content(self):
         from adaptive import LOAD, validate_operation
         row = {'scenario': 'prepare', 'seq': LOAD['cold']+1, 'start_ms': 10, 'first_workspace': 'picker', 'picker_available': True,

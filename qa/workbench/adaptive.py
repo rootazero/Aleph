@@ -493,7 +493,19 @@ def validate_operation(row, folder, host):
         expected = row['expected']
         if preparing_drag:
             empty = EMPTY_FILES[OPEN_TEXT['files'].index(expected)].replace(' ', '').rstrip('。.')
-            if not matches_text(empty.casefold(), row['content_observed'].casefold()):
+            if 'content_reference' in row:
+                from PIL import Image
+                if host != 'web' or expected != '会话文件' or not isinstance(row['content_observed'], str):
+                    raise ValueError('文件正文参考图不适用于此样本')
+                proof = row['content_reference']
+                x, y, w, h = row['content_bounds']
+                with Image.open(folder / f"prepare-{row['seq']}.png") as image:
+                    if (w, h) != (120, 28) or not (0 <= x <= image.width-w and 0 <= y <= image.height-h):
+                        raise ValueError('文件正文截图位置不符')
+                    actual = file_reference(image.crop((x, y, x+w, y+h)), proof['png'])
+                if actual != proof or not matches_reference(actual):
+                    raise ValueError('拖拽前文件正文像素不符')
+            elif not matches_text(empty.casefold(), row['content_observed'].casefold()):
                 raise ValueError('拖拽前文件内容不符')
     elif scenario == 'switch':
         expected = '独立会话内容'
@@ -738,6 +750,35 @@ def recognize_crop(crop, scale):
         return pool.submit(asyncio.run, recognize(crop)).result()
 
 
+# Pin the independently rendered Noto Sans SC glyphs, not the observed screenshot.
+EMPTY_ZH_REFERENCE = 'e31ddc590fc932691e7046610b661f208704c691a73000edb422391a980c0ea2'
+
+
+def file_reference(crop, png):
+    from base64 import b64decode
+    from io import BytesIO
+
+    from PIL import Image, ImageChops
+    if not isinstance(png, str) or not png or len(png) > 32768:
+        raise ValueError('文件正文参考图无效')
+    raw = b64decode(png, validate=True)
+    with Image.open(BytesIO(raw)) as im:
+        if im.format != 'PNG' or im.size != (120, 28) or crop.size != im.size:
+            raise ValueError('文件正文参考图格式或大小不符')
+        reference = im.convert('RGB')
+    digest = sha256(reference.tobytes()).hexdigest()
+    crop = crop.convert('RGB')
+    delta = [high for _, high in ImageChops.difference(crop, reference).getextrema()]
+    return {'png': png, 'reference_sha256': digest, 'crop_sha256': sha256(crop.tobytes()).hexdigest(),
+            'max_delta': delta}
+
+
+def matches_reference(proof):
+    # Chromium's compositor rounds red and green differently from the canvas.
+    r, g, b = proof['max_delta']
+    return proof['reference_sha256'] == EMPTY_ZH_REFERENCE and r <= 1 and g <= 1 and b == 0
+
+
 class Panel:
 
     def __init__(self, gateway, child, folder, run):
@@ -912,10 +953,25 @@ class Panel:
             text = recognize_crop(crop, scale)
             correct = matches_text(expected, text)
             if 'content_bounds' in fields:
+                from PIL import ImageOps
+                fields.pop('content_reference', None)
+                if not correct and not isinstance(self, WebPanel):
+                    text = recognize_crop(ImageOps.expand(crop, 10, 'white'), scale)
+                    correct = matches_text(expected, text)
                 empty = EMPTY_FILES[OPEN_TEXT['files'].index(expected)].replace(' ', '').rstrip('。.')
                 cx, cy, cw, ch = fields['content_bounds']
-                fields['content_observed'] = recognize_crop(image.crop((cx, cy, cx+cw, cy+ch)), scale)
-                correct = correct and matches_text(empty.casefold(), fields['content_observed'].casefold())
+                content = image.crop((cx, cy, cx+cw, cy+ch))
+                observed = recognize_crop(content, scale)
+                body_ok = matches_text(empty.casefold(), observed.casefold())
+                if not body_ok and not isinstance(self, WebPanel):
+                    observed = recognize_crop(ImageOps.expand(content, 10, 'white'), scale)
+                    body_ok = matches_text(empty.casefold(), observed.casefold())
+                elif not body_ok and expected == '会话文件' and content.size == (120, 28):
+                    proof = file_reference(content, self.empty_files_reference())
+                    fields['content_reference'] = proof
+                    body_ok = matches_reference(proof)
+                fields['content_observed'] = observed
+                correct = correct and body_ok
             if correct:
                 if scenario in ('cold', 'warm', 'prepare'):
                     try:
@@ -929,7 +985,8 @@ class Panel:
             if now() > deadline:
                 image.save(self.folder / f'{scenario}-failed.png')
                 save(self.folder / f'{scenario}-failed.json', {'bounds': rect, 'text': text, **fields})
-                raise RuntimeError(f'{scenario} 未显示 {expected}，识别为 {text}')
+                body = f"，文件正文识别为 {fields['content_observed']}" if 'content_bounds' in fields else ''
+                raise RuntimeError(f'{scenario} 未显示 {expected}，识别为 {text}{body}')
             if scenario in ("cold", "warm", "prepare"):
                 rect = self.open_bounds(expected)
                 x, y, w, h = rect
@@ -1505,6 +1562,17 @@ class WebPanel(Panel):
         # Capture the full surface losslessly without waiting for Playwright's font/layout checks.
         result = self.capture_session.send('Page.captureScreenshot', {'format': 'png', 'optimizeForSpeed': True})
         return Image.open(BytesIO(b64decode(result['data']))).convert('RGB')
+
+    def empty_files_reference(self):
+        return self.page.evaluate("""text => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 120; canvas.height = 28;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#f7fdff'; ctx.fillRect(0, 0, 120, 28);
+            ctx.fillStyle = '#636978'; ctx.font = '12px Noto Sans SC';
+            ctx.fillText(text, 6, 18);
+            return canvas.toDataURL().split(',')[1];
+        }""", EMPTY_FILES[0])
 
     def tree(self):
         self.check()
