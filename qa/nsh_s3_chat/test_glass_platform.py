@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -17,15 +19,20 @@ class AndroidDevice(unittest.TestCase):
         self.image.touch()
         self.avds = root / 'avds'
         (self.avds / 'Test.avd').mkdir(parents=True)
-        (self.avds / 'Test.ini').write_text(f'path={self.avds}/Test.avd\n')
+        (self.avds / 'Test.ini').write_text(f"path={self.avds / 'Test.avd'}\n")
         self.env = dict(ANDROID_HOME=str(self.sdk), ANDROID_AVD_HOME=str(self.avds),
                         ANDROID_SERIAL='emulator-5584', ADB_SERVER_SOCKET='tcp:5049',
-                        PATH=f'{self.sdk}/platform-tools:{self.sdk}/emulator')
+                        PATH=os.pathsep.join(str(self.sdk / folder) for folder in ('platform-tools', 'emulator')))
+        suffix = '.exe' if os.name == 'nt' else ''
         for tool in ['platform-tools/adb', 'emulator/emulator']:
-            path = self.sdk / tool
+            path = self.sdk / (tool + suffix)
             path.parent.mkdir()
-            path.write_text('#!/bin/sh\necho Test\necho OK\n')
-            path.chmod(0o700)
+            path.touch(mode=0o700)
+        self.adb = self.sdk / ('platform-tools/adb' + suffix)
+        runner = patch('glass_android.subprocess.run')
+        self.run_adb = runner.start()
+        self.addCleanup(runner.stop)
+        self.run_adb.return_value.stdout = 'Test\nOK\n'
         self.check = lambda: preflight(self.env, 'Test', 'emulator-5584')
 
     def test_missing_sdk(self):
@@ -49,7 +56,7 @@ class AndroidDevice(unittest.TestCase):
             self.check()
 
     def test_wrong_running_device(self):
-        (self.sdk / 'platform-tools/adb').write_text('#!/bin/sh\necho Other\necho OK\n')
+        self.run_adb.return_value.stdout = 'Other\nOK\n'
         with self.assertRaisesRegex(ValueError, 'Running AVD'):
             self.check()
 
@@ -61,6 +68,9 @@ class AndroidDevice(unittest.TestCase):
 
     def test_avd(self):
         self.check()
+        self.run_adb.assert_called_once_with(
+            [self.adb, '-s', 'emulator-5584', 'emu', 'avd', 'name'], env=self.env,
+            capture_output=True, text=True, timeout=10, check=True)
         (self.avds / 'Test.ini').write_text('path=/elsewhere\n')
         with self.assertRaisesRegex(ValueError, 'AVD'):
             self.check()
