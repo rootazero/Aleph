@@ -469,7 +469,8 @@ def main():
         return
     if sys.argv[1:2] == ['--summary']:
         parser.add_argument('--summary', nargs='+', type=Path)
-        print(json.dumps(summarize([json.loads(path.read_text()) for path in parser.parse_args().summary]), indent=2))
+        runs = [json.loads(path.read_text(encoding='utf-8')) for path in parser.parse_args().summary]
+        print(json.dumps(summarize(runs), indent=2))
         return
     for flag in ('server', 'shell', 'out'):
         parser.add_argument('--' + flag, type=Path, required=True)
@@ -491,7 +492,7 @@ def main():
     options = {'model_fixture': True} if args.model_fixture else {}
     target(args.server.resolve(), args.shell.resolve(), args.out.resolve(), scene, args.theme, args.material,
            args.gsk_renderer, args.record, **options)
-    if args.expect_floating and not json.loads((args.out / 'response.json').read_text())['floating_action']:
+    if args.expect_floating and not json.loads((args.out / 'response.json').read_text(encoding='utf-8'))['floating_action']:
         raise ValueError('The floating composer was not active. Check the host shader feature and device.')
 
 

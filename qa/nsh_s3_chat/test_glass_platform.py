@@ -277,6 +277,29 @@ class DesktopInput(unittest.TestCase):
             with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
                 require_complete_run({**run, **mismatch})
 
+    def test_windows_cli_reads_utf8_response_with_legacy_code_page(self):
+        import tempfile
+        from pathlib import Path
+        import glass_desktop as cli
+
+        read = Path.read_text
+        def legacy_read(path, encoding=None):
+            return read(path, encoding=encoding or 'cp1252')
+
+        run = dict(trigger={'name': '选择对话模型'}, floating_action=True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'read_text', legacy_read):
+            out = Path(tmp) / 'capture'
+            path = out / 'response.json'
+            argv = ['glass_desktop', '--server', 'server', '--shell', 'shell', '--out', str(out),
+                    '--model-fixture', '--expect-floating']
+            with self.subTest(flag='--expect-floating'), patch('sys.argv', argv), patch('sys.platform', 'win32'), \
+                    patch.object(cli, 'windows', side_effect=lambda *a, **kw: cli.save(path, run)):
+                cli.main()
+            with self.subTest(flag='--summary'), patch('sys.argv', ['glass_desktop', '--summary', str(path)]), \
+                    patch.object(cli, 'summarize', return_value={}) as summary, patch('builtins.print'):
+                cli.main()
+                summary.assert_called_once_with([run])
+
     def test_offline_summary_rechecks_catalog_after_collection(self):
         import json
         import tempfile
