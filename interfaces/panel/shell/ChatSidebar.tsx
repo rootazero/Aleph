@@ -99,7 +99,7 @@ export function ChatSidebar(props: MoreModulesProps & {
       </PanelRailHeader>
       <If when={props.chat()} else={props.children}>
         {(chat) => <View class="flex-1 gap-3">
-          <View class="gap-0.5">
+          <View>
             <NavigationRow label={props.t("shell.panel.start_new_conversation")} density={props.density()}
               disabled={chat().disabled()} onPress={() => chat().newConversation()}>
               <WorkbenchIcon name="compose" color="muted-foreground" />
