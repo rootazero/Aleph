@@ -690,6 +690,32 @@ class LiveTests(unittest.TestCase):
                 self.assertEqual([(row['role'], row['content']) for row in page['messages']],
                                  [('user', 'fresh message'), ('assistant', 'main reply 2')])
 
+    def test_clear_preserves_other_session(self):
+        from session_plan.run import session, rpc
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), self.session(backend, classic=True):
+                self.turn('keep this conversation')
+                other = self.key
+                before = self.history(scrollback={})['messages']
+                self.assertEqual(len(before), 2)
+
+                self.key = self.revision = None
+                self.turns, self.ids = [], []
+                self.turn('clear this conversation', independent=False)
+                self.assertNotEqual(self.key, other)
+                with session(f'ws://127.0.0.1:{self.gateway.port}/ws') as ws:
+                    for request_id, changed in ((2, True), (3, False)):
+                        cleared = rpc(ws, 'chat.clear', {'session_key': self.key}, request_id)
+                        self.assertIs(cleared['cleared'], changed)
+                        if changed:
+                            self.assertGreater(cleared['events_retired'], 0)
+                        else:
+                            self.assertEqual(cleared['events_retired'], 0)
+                        self.assertEqual(cleared['session_key'], self.key)
+                        self.assertEqual(self.history(scrollback={})['messages'], [])
+                        page = self.call('chat.history', dict(session_key=other, scrollback={}))
+                        self.assertTrue(page['messages'] == before, 'unrelated history changed')
+
     def test_clear_after_handoff(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), self.session(backend, classic=True):
