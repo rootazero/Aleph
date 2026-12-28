@@ -6577,6 +6577,164 @@ mod a3 {
         assert!(invoked.lock().unwrap().is_empty());
     }
 
+    mod shell_native {
+        use super::*;
+        use crate::approval::OperatorApprovalRequester;
+        use crate::session::events::SessionEvent;
+        use crate::session::tool_execution::{
+            ToolExecutionInputEvidence, ToolExecutionKey, ToolExecutionSettlement,
+        };
+        use crate::session::{SessionId, SessionService};
+        use crate::tools::execution_journal::ExecutionJournal;
+
+        fn unbound_bash() -> ScopedToolService {
+            let registry = StdArc::new(ToolHandlerRegistry::new());
+            register(
+                &registry,
+                crate::tools::handlers::builtin::BuiltinHandler::new(
+                    "bash".into(),
+                    StdArc::new(crate::builtin_tools::BashExecTool::new()),
+                ),
+            );
+            service(&registry).with_operator_approval(StdArc::new(
+                OperatorApprovalRequester::for_config_tier(
+                    StdArc::new(crate::exec::ExecApprovalManager::new()),
+                    StdArc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+                ),
+            ))
+        }
+
+        async fn open_bash(sessions: &StdArc<dyn SessionService>, call: &str) -> ExecutionJournal {
+            let key = ToolExecutionKey {
+                turn_id: uuid::Uuid::new_v4(),
+                call_id: call.into(),
+            };
+            let journal =
+                ExecutionJournal::new(sessions.clone(), SessionId::main("native"), key.clone());
+            journal
+                .open(SessionEvent::tool_call_requested(
+                    key.turn_id,
+                    key.call_id,
+                    "bash".into(),
+                    Value::Null,
+                    None,
+                ))
+                .await
+                .unwrap();
+            journal
+        }
+
+        #[tokio::test]
+        async fn unbound_native_actions_are_refused_on_consecutive_turns() {
+            let sessions = in_mem_session();
+            let svc = unbound_bash().with_turn_context(turn_ctx("native"));
+            for input in [
+                json!({"native_action":"github_login", "host":"github.com", "account":"CANARY"}),
+                json!({"native_action":"install", "source":"qa", "package":"CANARY", "version":"1"}),
+                json!({"native_action":"unlock", "purpose":"CANARY"}),
+            ] {
+                let call = input["native_action"].as_str().unwrap().to_owned();
+                let result = ExecutionJournal::scope(
+                    Some(open_bash(&sessions, &call).await),
+                    svc.execute("bash", input),
+                )
+                .await
+                .unwrap();
+                assert!(
+                    matches!(&result, Err(ToolError::PermissionDenied { name, reason })
+                        if name == "bash" && reason == "Protected Shell action refused (UnverifiedPolicy)"),
+                    "{call}: {result:?}"
+                );
+            }
+            let events = sessions
+                .get_events(&SessionId::main("native"), None, None)
+                .await
+                .unwrap();
+            assert_eq!(events.len(), 12);
+            for turn in events.chunks_exact(4) {
+                let SessionEvent::ToolExecutionAdmitted { attempt, .. } = &turn[2].event else {
+                    panic!("missing bash admission");
+                };
+                assert_eq!(attempt.input, ToolExecutionInputEvidence::Withheld);
+                let SessionEvent::ToolExecutionSettled {
+                    attempt_id,
+                    settlement,
+                    ..
+                } = &turn[3].event
+                else {
+                    panic!("missing bash settlement");
+                };
+                assert_eq!(*attempt_id, attempt.attempt_id);
+                assert_eq!(
+                    *settlement,
+                    ToolExecutionSettlement::AuthorizationRefusedBeforeEntry
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn failed_bash_after_entry_still_blocks_unbound_native_action() {
+            let sessions = in_mem_session();
+            let svc = unbound_bash().with_turn_context(turn_ctx("native"));
+            let failure = ExecutionJournal::invoke(
+                Some(open_bash(&sessions, "entered").await),
+                crate::capability::descriptor::CapabilityId {
+                    namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                    name: "bash".into(),
+                },
+                ToolExecutionInputEvidence::Withheld,
+                None,
+                || Ok(()),
+                async {
+                    Err::<(), _>(ToolError::PermissionDenied {
+                        name: "bash".into(),
+                        reason: "Protected Shell action refused (UnverifiedPolicy)".into(),
+                    })
+                },
+            )
+            .await;
+            assert!(matches!(failure, Err(ToolError::PermissionDenied { .. })));
+            let install = json!({"native_action":"install", "source":"qa", "package":"CANARY", "version":"1"});
+            let result = ExecutionJournal::scope(
+                Some(open_bash(&sessions, "install").await),
+                svc.execute("bash", install),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result, Err(ToolError::OutcomeUnknown { .. })));
+            let events = sessions
+                .get_events(&SessionId::main("native"), None, None)
+                .await
+                .unwrap();
+            assert!(matches!(
+                events[3].event,
+                SessionEvent::ToolExecutionSettled {
+                    settlement: ToolExecutionSettlement::Failed,
+                    ..
+                }
+            ));
+        }
+
+        #[tokio::test]
+        async fn missing_turn_and_cancellation_precede_native_offer_checks() {
+            let svc = unbound_bash();
+            let input = json!({"native_action":"unlock", "purpose":"CANARY"});
+            let ineligible = svc.execute("bash", input.clone()).await;
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            let cancelled = svc
+                .with_turn_context(turn_ctx("native"))
+                .execute_with_cancel("bash", input, cancel)
+                .await;
+            for result in [ineligible, cancelled] {
+                assert!(
+                    matches!(result, Err(ToolError::PermissionDenied { reason, .. })
+                    if reason == "This session has no eligible route for this protected Shell operation.")
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn canonical_file_ops_is_scheduled_with_its_handler_claim() {
         use crate::tools::concurrency::ConcurrencyClaim;

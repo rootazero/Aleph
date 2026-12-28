@@ -192,9 +192,11 @@ fn device_candidates(targets: Vec<NativeTarget>) -> Vec<(Value, NativeTarget)> {
         .collect()
 }
 
+type OfferedTarget = (Value, NativeTarget, Option<Binding>);
+
 pub(super) struct NativeOffer {
     source: crate::gateway::desktop_capability::NativePublication,
-    targets: Vec<(Value, NativeTarget, Option<Binding>)>,
+    targets: Vec<OfferedTarget>,
 }
 
 fn advertise_selector(fields: &mut serde_json::Map<String, Value>, selector: &Value) {
@@ -280,12 +282,9 @@ pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefini
     }
 }
 
-pub(crate) async fn execute(
+fn current_offer(
     service: &ScopedToolService,
-    approval: &OperatorApprovalRequester,
-    cancel: &CancellationToken,
-    action: &Interaction,
-) -> Result<Value, Denied> {
+) -> Result<(ReadyShellHost, &PairedShellRoute, &NativeOffer), Denied> {
     let host = shell_host().ok_or(Denied::UnverifiedPolicy)?;
     let route = service.shell_route()?;
     let offer = route
@@ -293,16 +292,41 @@ pub(crate) async fn execute(
         .get()
         .filter(|offer| host.matches(&offer.source))
         .ok_or(Denied::UnverifiedPolicy)?;
+    Ok((host, route, offer))
+}
+
+impl NativeOffer {
+    fn candidates(&self, action: &Interaction) -> Result<Vec<&OfferedTarget>, Denied> {
+        let candidates: Vec<_> = self
+            .targets
+            .iter()
+            .filter(|(s, _, _)| Interaction::parse(s.clone()).as_ref() == Ok(action))
+            .collect();
+        if candidates.is_empty() {
+            return Err(Denied::UnverifiedPolicy);
+        }
+        Ok(candidates)
+    }
+}
+
+pub(crate) fn validate(service: &ScopedToolService, action: &Interaction) -> Result<(), Denied> {
+    // Never retain a ready host or an offer across journal entry.
+    let (_host, _, offer) = current_offer(service)?;
+    offer.candidates(action).map(drop)
+}
+
+pub(crate) async fn execute(
+    service: &ScopedToolService,
+    approval: &OperatorApprovalRequester,
+    cancel: &CancellationToken,
+    action: &Interaction,
+) -> Result<Value, Denied> {
+    let (host, route, offer) = current_offer(service)?;
     let deadline = Instant::now() + Duration::from_secs(180);
-    let candidates: Vec<_> = offer
-        .targets
-        .iter()
-        .filter(|(s, _, _)| Interaction::parse(s.clone()).as_ref() == Ok(action))
-        .collect();
+    let candidates = offer.candidates(action)?;
     let (target, binding) = match candidates.as_slice() {
-        [] => return Err(Denied::UnverifiedPolicy),
         [(_, target, Some(binding))] => (target.clone(), binding.clone()),
-        _ => select_device(&route, approval, cancel, deadline, offer, &candidates).await?,
+        _ => select_device(route, approval, cancel, deadline, offer, &candidates).await?,
     };
     if !device_candidates(host.targets(route.origin.user_id()))
         .iter()
@@ -355,7 +379,7 @@ async fn select_device(
     cancel: &CancellationToken,
     deadline: Instant,
     offer: &NativeOffer,
-    candidates: &[&(Value, NativeTarget, Option<Binding>)],
+    candidates: &[&OfferedTarget],
 ) -> Result<(NativeTarget, Binding), Denied> {
     let UsersAuthority::Durable(store) = users_authority() else {
         return Err(Denied::Stale);
