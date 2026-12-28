@@ -74,8 +74,41 @@ impl State {
     }
 }
 
+/// Closing our descriptor alone can leave a flock alive in an unrelated
+/// child between fork and exec. Only the acquiring process may unlock it.
+pub(super) struct OwnedLock {
+    file: File,
+    owner: u32,
+}
+
+impl OwnedLock {
+    fn exclusive(file: File) -> std::io::Result<Self> {
+        FileExt::lock_exclusive(&file)?;
+        Ok(Self {
+            file,
+            owner: std::process::id(),
+        })
+    }
+
+    pub(super) fn try_exclusive(file: File) -> std::io::Result<Self> {
+        FileExt::try_lock_exclusive(&file)?;
+        Ok(Self {
+            file,
+            owner: std::process::id(),
+        })
+    }
+}
+
+impl Drop for OwnedLock {
+    fn drop(&mut self) {
+        if self.owner == std::process::id() {
+            let _ = FileExt::unlock(&self.file);
+        }
+    }
+}
+
 pub(super) struct Locked {
-    _lock: File,
+    _lock: OwnedLock,
     pub state: State,
     path: PathBuf,
 }
@@ -108,7 +141,7 @@ impl Locked {
 }
 
 impl CommunityRegistry {
-    pub(super) fn lock(&self) -> Result<Locked> {
+    fn lock_file(&self) -> Result<File> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -134,8 +167,55 @@ impl CommunityRegistry {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
         }
-        let lock = options.open(self.root.join("registry.lock"))?;
-        FileExt::lock_exclusive(&lock)?;
+        Ok(options.open(self.root.join("registry.lock"))?)
+    }
+
+    pub(super) fn lock(&self) -> Result<Locked> {
+        self.read_locked(OwnedLock::exclusive(self.lock_file()?)?)
+    }
+
+    /// Never return a held lock to Tokio. A synchronous plugin save on the
+    /// same executor can need that lock before it polls the result again.
+    pub(super) async fn with_lock<T, F>(
+        &self,
+        active: impl Fn() -> bool + Clone + Send + 'static,
+        mut operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Self, Locked) -> Result<T> + Send + 'static,
+    {
+        use std::ops::ControlFlow::{Break, Continue};
+        loop {
+            ensure!(active(), "sandbox registry wait interrupted");
+            let registry = self.clone();
+            let permitted = active.clone();
+            // Each blocking task makes one attempt. Only a failed try-lock
+            // returns the unstarted operation for a later retry.
+            let attempt = tokio::task::spawn_blocking(move || {
+                let lock = registry.lock_file()?;
+                match OwnedLock::try_exclusive(lock) {
+                    Ok(lock) => {
+                        let locked = registry.read_locked(lock)?;
+                        ensure!(permitted(), "sandbox registry wait interrupted");
+                        operation(&registry, locked).map(Break)
+                    }
+                    Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                        Ok(Continue(operation))
+                    }
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .await??;
+            match attempt {
+                Break(result) => return Ok(result),
+                Continue(pending) => operation = pending,
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    fn read_locked(&self, lock: OwnedLock) -> Result<Locked> {
         let path = self.root.join("registry.json");
         let state = match fs::symlink_metadata(&path) {
             Ok(meta) => {
@@ -199,10 +279,32 @@ impl CommunityRegistry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
         };
-        match FileExt::try_lock_exclusive(&file) {
-            Ok(()) => Ok(false),
+        match OwnedLock::try_exclusive(file) {
+            Ok(_probe) => Ok(false),
             Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(true),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn owned_lock_releases_even_while_an_inherited_descriptor_is_open() {
+    let qa = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
+    fs::create_dir_all(&qa).unwrap();
+    let file = tempfile::NamedTempFile::new_in(qa).unwrap();
+    for blocking in [true, false] {
+        let descriptor = file.reopen().unwrap();
+        // A duplicate has the same open file description as a forked copy.
+        let inherited = descriptor.try_clone().unwrap();
+        let owner = if blocking {
+            OwnedLock::exclusive(descriptor).unwrap()
+        } else {
+            OwnedLock::try_exclusive(descriptor).unwrap()
+        };
+        assert!(OwnedLock::try_exclusive(file.reopen().unwrap()).is_err());
+        drop(owner);
+        let _next = OwnedLock::try_exclusive(file.reopen().unwrap()).unwrap();
+        drop(inherited);
     }
 }

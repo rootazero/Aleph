@@ -43,6 +43,12 @@ fn main() {
     if case == "handshake" {
         return stall();
     }
+    if case == "before-send" {
+        fs::write(directory.join("hello"), "").unwrap();
+        while !directory.join("continue").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
     let manifest = fs::read_to_string("adapter.json").unwrap();
     let ready = manifest.replace("\"entry\":\"program.exe\"", "\"type\":\"ready\"");
     println!(
@@ -53,6 +59,10 @@ fn main() {
             ready
         }
     );
+    if case == "before-send" {
+        io::stdout().flush().unwrap();
+        fs::write(directory.join("ready"), "").unwrap();
+    }
     let execution = receive();
     fs::write(directory.join("request"), &execution).unwrap();
     let id = execution

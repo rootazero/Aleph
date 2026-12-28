@@ -1,6 +1,5 @@
 use super::*;
 use aleph_slot_api::sandbox::Cleanup;
-use fs2::FileExt;
 use std::fs::File;
 
 /// Captured before approval. Only the registry can issue this ticket.
@@ -26,7 +25,7 @@ pub struct Dispatch {
     selection: Selection,
     snapshot: Snapshot,
     job: Uuid,
-    _owner: File,
+    _owner: state::OwnedLock,
 }
 
 impl CommunityRegistry {
@@ -87,7 +86,14 @@ impl CommunityRegistry {
     /// Recheck after approval, just before dispatch. A newer authorization
     /// cannot be substituted, even if its content digest happens to match.
     pub fn begin(&self, selection: &Selection) -> Result<Dispatch> {
-        let mut locked = self.lock()?;
+        self.begin_locked(selection, self.lock()?)
+    }
+
+    pub(super) fn begin_locked(
+        &self,
+        selection: &Selection,
+        mut locked: state::Locked,
+    ) -> Result<Dispatch> {
         let state = &mut locked.state;
         let workspace = Directory::read(selection.workspace())?;
         ensure!(
@@ -96,8 +102,7 @@ impl CommunityRegistry {
         );
         let snapshot = self.authorized(state, &selection.binding)?;
         let job = Uuid::new_v4();
-        let owner = File::create_new(self.job_path(job))?;
-        FileExt::lock_exclusive(&owner)?;
+        let owner = state::OwnedLock::try_exclusive(File::create_new(self.job_path(job))?)?;
         state.jobs.insert(job, selection.binding.id.clone());
         state.record(&selection.binding.id, "begin")?;
         locked.save()?;
@@ -123,19 +128,43 @@ impl Dispatch {
     }
 
     pub fn check_current(&self) -> Result<()> {
-        let locked = self.registry.lock()?;
+        Self::check_locked(
+            &self.registry,
+            &self.selection,
+            self.job,
+            self.registry.lock()?,
+        )
+    }
+
+    pub(super) async fn check_current_async(&self) -> Result<()> {
+        let selection = self.selection.clone();
+        let job = self.job;
+        self.registry
+            .with_lock(
+                || true,
+                move |registry, locked| Self::check_locked(registry, &selection, job, locked),
+            )
+            .await
+    }
+
+    fn check_locked(
+        registry: &CommunityRegistry,
+        selection: &Selection,
+        job: Uuid,
+        locked: state::Locked,
+    ) -> Result<()> {
         let state = &locked.state;
-        let binding = &self.selection.binding;
+        let binding = &selection.binding;
         ensure!(
-            state.jobs.get(&self.job) == Some(&binding.id)
-                && state.binding(&Directory::read(self.selection.workspace())?)? == Some(binding),
+            state.jobs.get(&job) == Some(&binding.id)
+                && state.binding(&Directory::read(selection.workspace())?)? == Some(binding),
             "sandbox dispatch withdrawn"
         );
         let source = state
             .sources
             .get(&binding.id)
             .context("sandbox source unavailable")?;
-        self.registry.require_enabled(source)?;
+        registry.require_enabled(source)?;
         ensure!(
             Directory::read(&source.root.path)? == source.root,
             "sandbox source changed"
@@ -145,13 +174,17 @@ impl Dispatch {
 
     /// File-backed so an offline CLI or another Core process can cancel us.
     pub async fn revoked(&self) {
-        while self.check_current().is_ok() {
+        while self.check_current_async().await.is_ok() {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
 
     pub fn finish(self, cleanup: Cleanup) -> Result<()> {
-        let mut locked = self.registry.lock()?;
+        let locked = self.registry.lock()?;
+        self.finish_locked(cleanup, locked)
+    }
+
+    pub(super) fn finish_locked(self, cleanup: Cleanup, mut locked: state::Locked) -> Result<()> {
         let state = &mut locked.state;
         let id = state
             .jobs

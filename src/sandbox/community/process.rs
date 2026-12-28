@@ -7,7 +7,7 @@ use super::{
 };
 use crate::sandbox::{SandboxError, SandboxOutput};
 use aleph_slot_api::sandbox::{Cleanup, CoreFrame, FailureReason, RejectionReason, Status};
-use std::{num::NonZeroU64, process::Stdio, time::Duration};
+use std::{future::Future, num::NonZeroU64, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, BufReader},
     process::{Child, Command},
@@ -54,6 +54,80 @@ pub enum CommunityError {
 use CommunityError::*;
 type Result<T> = std::result::Result<T, CommunityError>;
 
+#[derive(Clone)]
+struct Control {
+    cancel: CancellationToken,
+    shutdown: CancellationToken,
+    deadline: Instant,
+}
+
+impl Control {
+    fn check(&self) -> Result<()> {
+        if self.cancel.is_cancelled() || self.shutdown.is_cancelled() {
+            return Err(Cancelled);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(TimedOut);
+        }
+        Ok(())
+    }
+
+    async fn interrupted(&self) -> CommunityError {
+        tokio::select! {
+            _ = self.cancel.cancelled() => Cancelled,
+            _ = self.shutdown.cancelled() => Cancelled,
+            _ = sleep_until(self.deadline) => TimedOut,
+        }
+    }
+
+    async fn stopped(&self, job: &Dispatch) -> CommunityError {
+        tokio::select! {
+            biased;
+            error = self.interrupted() => error,
+            _ = job.revoked() => Unavailable,
+        }
+    }
+
+    async fn active<T>(&self, operation: impl Future<Output = anyhow::Result<T>>) -> Result<T> {
+        tokio::select! {
+            biased;
+            error = self.interrupted() => Err(error),
+            result = operation => {
+                self.check()?;
+                result.map_err(|_| Unavailable)
+            }
+        }
+    }
+}
+
+struct Finalization {
+    cleanup: Cleanup,
+    until: Option<Instant>,
+}
+
+impl Finalization {
+    async fn send_execution(
+        &mut self,
+        stopped: impl Future<Output = CommunityError>,
+        write: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        tokio::select! {
+            biased;
+            error = stopped => Err(error),
+            sent = async {
+                // A polled write might have delivered the request even if it
+                // never reports success. An unpolled one cannot have done so.
+                self.cleanup = Cleanup::Unconfirmed;
+                write.await
+            } => sent,
+        }
+    }
+
+    fn deadline(&mut self) -> Instant {
+        *self.until.get_or_insert_with(|| Instant::now() + STOP_WAIT)
+    }
+}
+
 impl CommunityRegistry {
     /// Call only after normal workspace admission and approval, with the
     /// original selection. Any error terminates this attempt without fallback.
@@ -83,32 +157,56 @@ impl CommunityRegistry {
         let registry = self.clone();
         let selection = selection.clone();
         tokio::spawn(async move {
-            let (job, prepared, req) = tokio::task::spawn_blocking(move || {
+            let control = Control {
+                cancel,
+                shutdown,
+                deadline: req.deadline,
+            };
+            let (selection, prepared, req) = tokio::task::spawn_blocking(move || {
                 let prepared = selection.prepare(&req)?;
-                let job = registry.begin(&selection).map_err(|_| Unavailable)?;
-                Ok::<_, CommunityError>((job, prepared, req))
+                Ok::<_, CommunityError>((selection, prepared, req))
             })
             .await
             .map_err(|_| Unavailable)??;
-            let mut cleanup = Cleanup::Confirmed;
-            let result = run(
-                &job,
-                prepared,
-                &req,
-                started,
-                cancel,
-                shutdown,
-                &mut cleanup,
-            )
-            .await;
-            tokio::task::spawn_blocking(move || job.finish(cleanup))
+            // Once an authorized mutation starts it must yield its owner to us,
+            // even if cancellation arrives while the snapshot is being copied.
+            let guard = control.clone();
+            let job = registry
+                .with_lock(
+                    move || guard.check().is_ok(),
+                    move |store, locked| store.begin_locked(&selection, locked),
+                )
                 .await
-                .map_err(|_| CleanupUnconfirmed)?
+                .map_err(|_| control.check().err().unwrap_or(Unavailable))?;
+            let mut finish = Finalization {
+                cleanup: Cleanup::Confirmed,
+                until: None,
+            };
+            let result = run(&job, prepared, &req, started, control, &mut finish).await;
+            // On expiry, dropping the owner preserves the durable lost-job
+            // record. Recovery and acknowledgement stay with the registry.
+            let until = finish.deadline();
+            registry
+                .with_lock(
+                    move || Instant::now() < until,
+                    move |_, locked| job.finish_locked(finish.cleanup, locked),
+                )
+                .await
                 .map_err(|_| CleanupUnconfirmed)?;
             result
         })
         .await
         .map_err(|_| CleanupUnconfirmed)?
+        .map_err(|error| match error {
+            TimedOut => SandboxError::Timeout {
+                elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+                partial_stdout: Vec::new(),
+                partial_stderr: Vec::new(),
+                drain_incomplete: false,
+            }
+            .into(),
+            other => other,
+        })
     }
 }
 
@@ -160,35 +258,19 @@ async fn run(
     mut prepared: Prepared,
     req: &CommunityRequest,
     started: Instant,
-    cancel: CancellationToken,
-    shutdown: CancellationToken,
-    cleanup: &mut Cleanup,
+    control: Control,
+    finish: &mut Finalization,
 ) -> Result<CommunityReceipt> {
-    let current = || {
-        if cancel.is_cancelled() || shutdown.is_cancelled() {
-            return Err(Cancelled);
-        }
-        if Instant::now() >= req.deadline {
-            return Err(TimedOut);
-        }
-        job.check_current().map_err(|_| Unavailable)?;
+    let current = async || {
+        control.active(job.check_current_async()).await?;
         if req.paths()? != prepared.paths {
             return Err(Unavailable);
         }
-        Ok(())
+        control.check()
     };
-    current()?;
+    current().await?;
     let mut child = launch(job)?;
     let mut capture = Capture::new(req.config.max_output_bytes);
-    let interrupted = async {
-        tokio::select! {
-            _ = cancel.cancelled() => Cancelled,
-            _ = shutdown.cancelled() => Cancelled,
-            _ = sleep_until(req.deadline) => TimedOut,
-            _ = job.revoked() => Unavailable,
-        }
-    };
-    tokio::pin!(interrupted);
     let id = job.execution_id().to_string();
     let result = async {
         let mut input = child.stdin.take().ok_or(Launch)?;
@@ -196,10 +278,10 @@ async fn run(
         let manifest = job.selection().manifest();
         tokio::select! {
             biased;
-            error = &mut interrupted => return Err(error),
+            error = control.stopped(job) => return Err(error),
             ready = transport::handshake(&mut input, &mut output, manifest) => ready?,
         }
-        current()?;
+        current().await?;
         let CoreFrame::Execute(execution) = &mut prepared.frame else {
             return Err(Protocol);
         };
@@ -207,27 +289,24 @@ async fn run(
         let remaining = req.deadline.saturating_duration_since(Instant::now());
         execution.remaining_ms = NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX))
             .ok_or(TimedOut)?;
-        // A cancelled pipe write may already have reached the adapter.
-        *cleanup = Cleanup::Unconfirmed;
-        tokio::select! {
-            biased;
-            error = &mut interrupted => return Err(error),
-            sent = transport::send(&mut input, &prepared.frame) => sent?,
-        }
+        finish.send_execution(
+            control.stopped(job),
+            transport::send(&mut input, &prepared.frame),
+        ).await?;
         let (terminal, stop, until) = {
             let replies = transport::collect(&mut output, &id, &mut capture);
             tokio::pin!(replies);
             tokio::select! {
                 biased;
-                error = &mut interrupted => {
-                    let until = Instant::now() + STOP_WAIT;
+                error = control.stopped(job) => {
+                    let until = finish.deadline();
                     let terminal = timeout_at(until, async {
                         transport::send(&mut input, &CoreFrame::Cancel { execution_id: id.clone() }).await?;
                         replies.await
                     }).await.map_err(|_| CleanupUnconfirmed)??;
                     (terminal, Some(error), until)
                 }
-                reply = &mut replies => (reply?, None, Instant::now() + STOP_WAIT),
+                reply = &mut replies => (reply?, None, finish.deadline()),
             }
         };
         drop(input);
@@ -239,22 +318,23 @@ async fn run(
             }
             Ok(())
         }).await.map_err(|_| CleanupUnconfirmed)??;
-        *cleanup = match &terminal {
+        finish.cleanup = match &terminal {
             Terminal::Rejected(_) => Cleanup::Confirmed,
             Terminal::Finished(_, reported) => *reported,
         };
-        if *cleanup != Cleanup::Confirmed { return Err(CleanupUnconfirmed); }
+        if finish.cleanup != Cleanup::Confirmed { return Err(CleanupUnconfirmed); }
         if let Some(error) = stop { return Err(error); }
-        current()?;
+        timeout_at(until, current()).await.map_err(|_| CleanupUnconfirmed)??;
         match terminal {
             Terminal::Rejected(reason) => Err(Rejected(reason)),
             Terminal::Finished(status, _) => Ok(status),
         }
     }.await;
+    finish.deadline();
     if child.id().is_some() {
         let _ = child.start_kill();
         if !matches!(timeout(CHILD_WAIT, child.wait()).await, Ok(Ok(_))) {
-            *cleanup = Cleanup::Unconfirmed;
+            finish.cleanup = Cleanup::Unconfirmed;
             return Err(CleanupUnconfirmed);
         }
     }
@@ -285,4 +365,35 @@ async fn run(
         execution_id: job.execution_id(),
         output,
     })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn execute_write_marks_cleanup_uncertain_only_after_the_first_poll() {
+    use std::future::{pending, ready};
+    let mut finish = Finalization {
+        cleanup: Cleanup::Confirmed,
+        until: None,
+    };
+    let result = finish
+        .send_execution(ready(Cancelled), async { panic!("unexpected write") })
+        .await;
+    assert!(matches!(result, Err(Cancelled)));
+    assert_eq!(finish.cleanup, Cleanup::Confirmed);
+
+    let interrupted = CancellationToken::new();
+    let result = finish
+        .send_execution(
+            async {
+                interrupted.cancelled().await;
+                Cancelled
+            },
+            async {
+                interrupted.cancel();
+                pending().await
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(Cancelled)));
+    assert_eq!(finish.cleanup, Cleanup::Unconfirmed);
 }

@@ -435,3 +435,210 @@ async fn community_process_plugin_disable_and_uninstall_cancel_the_original_peer
         reaped(&f, false);
     }
 }
+
+#[cfg(unix)]
+mod contention {
+    use super::*;
+    use std::sync::mpsc;
+
+    // A separate thread guarantees even a broken current-thread executor can
+    // recover and report the failing assertion instead of hanging the suite.
+    fn hold(f: &Fixture) -> mpsc::Sender<()> {
+        let lock = f.store.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = rx.recv_timeout(Duration::from_secs(6));
+            drop(lock);
+        });
+        tx
+    }
+
+    fn start(
+        f: &Fixture,
+        cancel: &CancellationToken,
+        budget: Duration,
+    ) -> tokio::task::JoinHandle<Result<CommunityReceipt, CommunityError>> {
+        let mut req = request(f);
+        let ticket = f.select();
+        let store = f.store.clone();
+        let token = cancel.clone();
+        req.deadline = Instant::now() + budget;
+        tokio::spawn(async move {
+            store
+                .execute(&ticket, req, token, CancellationToken::new())
+                .await
+        })
+    }
+
+    async fn wait_reaped(f: &Fixture) {
+        let pid = fs::read_to_string(f._temp.path().join("pid"))
+            .unwrap()
+            .parse::<i32>()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "registry lock delayed child reaping"
+            );
+            // Signal zero checks existence without sending a signal.
+            if unsafe { libc::kill(pid, 0) } == -1 {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ESRCH)
+                );
+                return;
+            }
+            sleep(Duration::from_millis(15)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn begin_under_lock_is_interruptible_and_never_launches_later() {
+        for timeout_only in [false, true] {
+            let f = peer("ok");
+            f.register();
+            let cancel = CancellationToken::new();
+            let call = start(&f, &cancel, Duration::from_millis(500));
+            let lock = hold(&f);
+            sleep(Duration::from_millis(100)).await;
+            if !timeout_only {
+                cancel.cancel();
+            }
+            let error = timeout(Duration::from_secs(2), call)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            if timeout_only {
+                assert!(matches!(
+                    error,
+                    CommunityError::Sandbox(SandboxError::Timeout { .. })
+                ));
+            } else {
+                assert!(matches!(error, CommunityError::Cancelled));
+            }
+            drop(lock);
+            sleep(Duration::from_millis(100)).await;
+            assert!(!f._temp.path().join("pid").exists());
+            let status = f.store.status().unwrap();
+            assert!(status.running.is_empty() && status.cleanup_unconfirmed.is_empty());
+            assert!(!status.audit.iter().any(|event| event.action == "begin"));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_after_ready_while_rechecking_never_sends_or_blocks_source() {
+        let f = peer("before-send");
+        f.register();
+        let cancel = CancellationToken::new();
+        let call = start(&f, &cancel, Duration::from_secs(15));
+        wait_for(&f, || f._temp.path().join("hello").exists()).await;
+        let lock = hold(&f);
+        fs::write(f._temp.path().join("continue"), "").unwrap();
+        wait_for(&f, || f._temp.path().join("ready").exists()).await;
+        sleep(Duration::from_millis(150)).await;
+        cancel.cancel();
+        wait_reaped(&f).await;
+        lock.send(()).unwrap();
+        assert!(matches!(
+            call.await.unwrap(),
+            Err(CommunityError::Cancelled)
+        ));
+        assert!(!f._temp.path().join("request").exists());
+        reaped(&f, false);
+        assert!(f.store.resolve(&f.workspace).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn registry_contention_during_revocation_poll_does_not_delay_cancel_or_timeout() {
+        for timeout_only in [false, true] {
+            let f = peer("wait");
+            f.register();
+            let cancel = CancellationToken::new();
+            let call = start(
+                &f,
+                &cancel,
+                Duration::from_secs(if timeout_only { 1 } else { 15 }),
+            );
+            wait_for(&f, || f._temp.path().join("request").exists()).await;
+            let lock = hold(&f);
+            sleep(Duration::from_millis(200)).await;
+            if !timeout_only {
+                cancel.cancel();
+            }
+            wait_reaped(&f).await;
+            assert!(f._temp.path().join("cancelled").exists());
+            lock.send(()).unwrap();
+            let error = call.await.unwrap().unwrap_err();
+            if timeout_only {
+                assert!(matches!(
+                    error,
+                    CommunityError::Sandbox(SandboxError::Timeout { .. })
+                ));
+            } else {
+                assert!(matches!(error, CommunityError::Cancelled));
+            }
+            reaped(&f, false);
+        }
+    }
+
+    #[tokio::test]
+    async fn persistent_finish_contention_leaves_only_a_recoverable_lost_job() {
+        let f = peer("wait");
+        f.register();
+        let cancel = CancellationToken::new();
+        let call = start(&f, &cancel, Duration::from_secs(15));
+        wait_for(&f, || f._temp.path().join("request").exists()).await;
+        let lock = hold(&f);
+        cancel.cancel();
+        wait_reaped(&f).await;
+        let result = timeout(Duration::from_secs(4), call)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(CommunityError::CleanupUnconfirmed)));
+        lock.send(()).unwrap();
+        reaped(&f, true);
+        assert!(f.store.resolve(&f.workspace).is_err());
+        f.store
+            .ack_cleanup("demo", f.store.status().unwrap().revision)
+            .unwrap();
+        assert!(f.store.resolve(&f.workspace).unwrap().is_some());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_revocation_poll_does_not_hold_the_registry_lock_on_tokio() {
+    use fs2::FileExt;
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    let f = peer("wait");
+    f.register();
+    let job = f.store.begin(&f.select()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut revoked = std::pin::pin!(job.revoked());
+        assert!(revoked
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        // A barrier on the same single worker ensures the first read is done.
+        // Leave its result unpolled, as when a synchronous plugin save runs.
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(f.store.root.join("registry.lock"))
+            .unwrap();
+        FileExt::try_lock_exclusive(&lock).expect("pending read held the registry lock");
+    });
+    job.finish(Cleanup::Confirmed).unwrap();
+}
