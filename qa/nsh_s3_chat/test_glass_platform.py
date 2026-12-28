@@ -277,6 +277,37 @@ class DesktopInput(unittest.TestCase):
             with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
                 require_complete_run({**run, **mismatch})
 
+    def test_offline_summary_rechecks_catalog_after_collection(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from glass_desktop import check_catalog, save, summarize
+        run = dict(typed=True, draft=True, key_ms=[15]*20, scroll_ms=[40]*6, popup_ms=[120]*3,
+                   popup_states=['error']*3, popup_outcome='error', initial_size=[10, 10],
+                   trigger=dict(role='Button', name='选择对话模型', extents=[7, 2, 3, 4]),
+                   resources=[dict(stage='open', rss_mib=12)], catalog_required=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            path = out / 'response.json'
+            save(path, run)
+            def replay():
+                return summarize([json.loads(path.read_text(encoding='utf-8'))])
+            with self.assertRaises(ValueError):
+                replay()
+            def unavailable(*args):
+                raise RuntimeError('Selectable model publication is unavailable')
+            check_catalog(out, False, unavailable)
+            self.assertEqual(replay()['popup_outcome'], 'error')
+            verified = json.loads(path.read_text(encoding='utf-8'))
+            with self.assertRaises(ValueError):
+                check_catalog(out, False, lambda *_: {'items': [1]})
+            with self.assertRaises(ValueError):
+                replay()
+            for change in (dict(state='choices'), dict(fixture=True), dict(observed='empty')):
+                broken = {**verified['catalog'], **change}
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    summarize([{**verified, 'catalog': broken}])
+
     def test_loading_is_only_a_diagnostic_sample(self):
         from glass_desktop import summarize
         run = dict(typed=True, draft=True, key_ms=[15]*20, scroll_ms=[40]*6, popup_ms=[120]*3,

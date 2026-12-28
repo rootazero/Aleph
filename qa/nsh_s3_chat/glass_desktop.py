@@ -95,10 +95,18 @@ def verify_catalog(state: str, observed: str, fixture: bool) -> None:
 
 def check_catalog(out, fixture, call):
     # Query only after timing to avoid warming the picker.
-    observed = json.loads((out / 'response.json').read_text(encoding='utf-8'))['popup_outcome']
+    path = out / 'response.json'
+    run = json.loads(path.read_text(encoding='utf-8'))
+    observed = run['popup_outcome']
+    # A failed recheck must not leave an earlier success eligible for replay.
+    if 'catalog' in run:
+        del run['catalog']
+        save(path, run)
     state = model_catalog(call)
-    save(out / 'catalog.json', {'state': state, 'fixture': fixture, 'observed': observed})
+    catalog = dict(state=state, fixture=fixture, observed=observed)
+    save(out / 'catalog.json', catalog)
     verify_catalog(state, observed, fixture)
+    save(path, {**run, 'catalog': catalog})
 
 
 def popup_outcome(rows):
@@ -113,6 +121,12 @@ def popup_outcome(rows):
 
 
 def require_complete_run(run):
+    if 'catalog_required' in run or 'catalog' in run:
+        catalog = run.get('catalog')
+        if (run.get('catalog_required') is not True or not isinstance(catalog, dict)
+                or type(catalog.get('fixture')) is not bool or catalog.get('observed') != run.get('popup_outcome')):
+            raise ValueError('Missing or inconsistent model catalog verification')
+        verify_catalog(catalog.get('state'), run.get('popup_outcome'), catalog['fixture'])
     # Phase 4 has no picker metadata. Once present it must cover all three trials.
     if {'popup_states', 'trigger', 'initial_size', 'popup_outcome'}.intersection(run):
         state = run.get('popup_outcome')
@@ -344,7 +358,8 @@ def exercise(out, pid, read, check, move, click, wheel, type_one, narrow, record
         report['size'] = check()[2:]
         report['draft'] = any('1' * 20 in row.get('value', '') for row in rows)
     finally:
-        save(out / 'response.json', report)
+        # Offline replay requires the post-timing Core response, even after a crash.
+        save(out / 'response.json', {**report, 'catalog_required': True})
         for index, (key, image) in enumerate(frames):
             image.save(out / f'event-{index:02}-{key}.png')
     # Keep the failed trace on disk before rejecting the run.
