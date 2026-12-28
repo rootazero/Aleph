@@ -106,6 +106,86 @@ class DesktopInput(unittest.TestCase):
         for material in ('frosted', 'solid', 'clear'):
             self.assertEqual(appearance_record({}, 'dark', material)['translucency'], material)
 
+    def test_catalog_mismatch(self):
+        from glass_desktop import verify_catalog
+        for state in ('choices', 'error', 'empty'):
+            verify_catalog(state, state, False)
+        verify_catalog('choices', 'choices', True)
+        for args in [('choices', 'error', True), ('error', 'error', True), ('error', 'choices', False),
+                     ('empty', 'empty', True), ('loading', 'loading', False), (None, None, False)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                verify_catalog(*args)
+
+    def test_windows_fixture_checks_catalog_after_measurement(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import glass_desktop as desktop
+        import desktop_light_windows as host
+        with tempfile.TemporaryDirectory() as tmp, patch.object(host, 'capture_raw') as capture, \
+             patch.dict(sys.modules, win32api=Mock(), win32con=Mock(), win32gui=Mock()):
+            folder = Path(tmp)
+            desktop.windows(None, None, folder, {}, 'light', 'clear', None, False, model_fixture=True)
+            opts = capture.call_args.kwargs
+            self.assertTrue(opts['model_fixture'])
+            desktop.save(folder / 'response.json', {'popup_outcome': 'choices'})
+            call = Mock(return_value={'items': [{'model': 'qa-s3-alt'}]})
+            opts['check_catalog'](call)
+            call.assert_called_once_with('chat.models.list', {})
+            self.assertTrue((folder / 'catalog.json').exists())
+            with self.assertRaises(ValueError):
+                opts['check_catalog'](Mock(return_value={'items': []}))
+            desktop.windows(None, None, folder, {}, 'light', 'clear', None, True, model_fixture=True)
+            self.assertIsNone(capture.call_args.kwargs['check_catalog'])
+
+    def test_windows_provider_is_ready_before_launch_and_checked_after_sample(self):
+        import ctypes
+        import json
+        import sys
+        import tempfile
+        import tomllib
+        from contextlib import contextmanager
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        import desktop_light_windows as host
+
+        events = []
+        gateway = Mock(returncode=0)
+        server, shell = Path('server'), Path('shell')
+        digests = {'server': 'server-digest', 'shell': 'shell-digest'}
+
+        def launch(argv, **options):
+            if argv[0] == server:
+                profile = Path(options['env']['ALEPH_HOME'])
+                config = tomllib.loads((profile / 'config.toml').read_text(encoding='utf-8'))
+                provider = config['providers']['qa-s3']
+                self.assertTrue(provider['base_url'].startswith('http://127.0.0.1:'))
+                self.assertEqual(provider['models'], ['qa-s3-model', 'qa-s3-alt'])
+                self.assertTrue(provider['verified'])
+                events.append('gateway')
+                return gateway
+            return Mock()
+
+        @contextmanager
+        def rpc(pipe, **kwargs):
+            self.assertIs(kwargs['child'], gateway)
+            self.assertEqual(kwargs['expected'], digests['server'])
+            events.append('rpc')
+            yield events.append
+
+        scene = json.loads(Path(host.__file__).with_name('desktop_light_scene.json').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, win32api=Mock(), nsh_desktop_ipc_windows=Mock()), \
+             patch.object(host.subprocess, 'Popen', side_effect=launch), patch.object(host.subprocess, 'CREATE_NO_WINDOW', 0, create=True), \
+             patch.object(ctypes, 'WinDLL', create=True), patch.object(host, 'wait_for'), patch.object(host.s2, 'stop'), \
+             patch.object(host.s2, 'desktop_rpc', rpc), patch.object(host, 'sample', side_effect=lambda *_: events.append('sample')):
+            from contextlib import nullcontext
+            sys.modules['nsh_desktop_ipc_windows'].established_peer.return_value = nullcontext()
+            host.run_isolated(server, shell, scene, 'light', Path(tmp), digests, model_fixture=True,
+                              check_catalog=lambda call: call('checked'))
+            self.assertFalse(list(Path(tmp).glob('winqa-*')))
+        self.assertEqual(events, ['gateway', 'sample', 'rpc', 'checked'])
+
     def test_windows_capture_forwards_the_requested_material(self):
         import ctypes
         import sys
@@ -120,8 +200,10 @@ class DesktopInput(unittest.TestCase):
              patch.object(host.s2, 'sha256'), patch.object(host, 'save'), patch.object(host, 'run_isolated') as run, \
              patch.object(sys, 'platform', 'win32'):
             host.capture_raw(Path('aleph-server.exe'), Path('aleph-nsh-shell.exe'), Path('out'), {},
-                             'light', translucency='clear')
+                             'light', translucency='clear', model_fixture=True, check_catalog=windows)
         self.assertEqual(run.call_args.kwargs.get('translucency'), 'clear')
+        self.assertTrue(run.call_args.kwargs['model_fixture'])
+        self.assertIs(run.call_args.kwargs['check_catalog'], windows)
 
     def test_editor_disambiguation_and_bounds(self):
         from glass_desktop import editor_rect

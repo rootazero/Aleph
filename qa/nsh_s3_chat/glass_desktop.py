@@ -88,6 +88,19 @@ def model_catalog(call):
     return 'choices' if items else 'empty'
 
 
+def verify_catalog(state: str, observed: str, fixture: bool) -> None:
+    if state not in ('choices', 'empty', 'error') or state != observed or (fixture and state != 'choices'):
+        raise ValueError(f'Model picker showed {observed}, Core returned {state}, fixture={fixture}')
+
+
+def check_catalog(out, fixture, call):
+    # Query only after timing to avoid warming the picker.
+    observed = json.loads((out / 'response.json').read_text(encoding='utf-8'))['popup_outcome']
+    state = model_catalog(call)
+    save(out / 'catalog.json', {'state': state, 'fixture': fixture, 'observed': observed})
+    verify_catalog(state, observed, fixture)
+
+
 def popup_outcome(rows):
     names = {r['name'] for r in rows}
     states = {'模型暂不可用。': 'error', '没有可用模型。': 'empty', '正在读取模型…': 'loading'}
@@ -373,17 +386,11 @@ def linux(server, shell, out, scene, theme, translucency, renderer, record, *, m
                  lambda: qa.xdotool('key', '--delay', '1', '1'),
                  lambda: qa.xdotool('windowsize', wid, '880', '620'), record)
         if not record:
-            # Observe Core after the timing series to avoid warming up the picker.
             with qa.s2.desktop_rpc(gateway.endpoint, name='glass-model-qa') as call:
-                state = model_catalog(call)
-            observed = json.loads((out / 'response.json').read_text())['popup_outcome']
-            save(out / 'catalog.json', {'state': state, 'fixture': model_fixture, 'observed': observed})
-            # Loading is a diagnostic outcome, never a completed picker sample.
-            if state != observed or (model_fixture and state != 'choices'):
-                raise ValueError(f'Model picker showed {observed}, Core returned {state}, fixture={model_fixture}')
+                check_catalog(out, model_fixture, call)
 
 
-def windows(server, shell, out, scene, theme, translucency, renderer, record):
+def windows(server, shell, out, scene, theme, translucency, renderer, record, *, model_fixture=False):
     import desktop_light_windows as host
     import win32api
     import win32con
@@ -428,7 +435,9 @@ def windows(server, shell, out, scene, theme, translucency, renderer, record):
         exercise(out, pid, read, client, move, click,
                  lambda d: win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, d * 120, 0), type_one, narrow, record)
 
-    host.capture_raw(server, shell, out, scene, theme, exercise=run, translucency=translucency)
+    host.capture_raw(server, shell, out, scene, theme, exercise=run, translucency=translucency,
+                     model_fixture=model_fixture,
+                     check_catalog=None if record else lambda call: check_catalog(out, model_fixture, call))
 
 
 def main():
@@ -455,10 +464,10 @@ def main():
     parser.add_argument('--theme', choices=['light', 'dark'], default='light')
     parser.add_argument('--material', choices=['solid', 'frosted', 'clear'])
     parser.add_argument('--gsk-renderer', choices=['ngl', 'vulkan', 'cairo'])
-    parser.add_argument('--model-fixture', action='store_true', help='Seed a loopback provider on Linux')
+    parser.add_argument('--model-fixture', action='store_true', help='Seed a loopback provider on Linux or Windows')
     args = parser.parse_args()
-    if args.model_fixture and sys.platform != 'linux':
-        parser.error('--model-fixture requires Linux')
+    if args.model_fixture and sys.platform not in ('linux', 'win32'):
+        parser.error('--model-fixture requires Linux or Windows')
     if args.gsk_renderer and sys.platform != 'linux':
         parser.error('--gsk-renderer requires Linux')
     scene = json.loads(Path(__file__).with_name('desktop_light_scene.json').read_text(encoding='utf-8'))
