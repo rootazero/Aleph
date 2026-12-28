@@ -30,6 +30,19 @@ RICH_REPLY = f'''{REPLY}
 
 https://example.com/s3-transcript
 
+### 变更摘要
+
+| 文件 | 操作 | 状态 |
+| --- | --- | --- |
+| `notes.md` | 写入 | 已完成 |
+| `review.ts` | 编辑 | 已完成 |
+
+```typescript
+const ready = true;
+```
+
+检查完成。
+
 ```mermaid
 flowchart LR
 A[S3 Start] --> B[S3 Finish]

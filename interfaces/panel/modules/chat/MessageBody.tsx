@@ -1,7 +1,36 @@
 import type { Translator } from "../../i18n";
-import { Canvas, cleanup, effect, lifecycle, openUrl, Scroll, signal, Text, token, untracked, View } from "nsh";
+import { Canvas, cleanup, effect, fontScale, lifecycle, openUrl, Path2D, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { createLiveTextReveal, type RevealPhase } from "./liveTextReveal";
-import { TextView, type TextViewCustomNode } from "nsh/base";
+import { TextView, type TextViewCodeBlock, type TextViewCustomNode } from "nsh/base";
+
+// Keep TextView's 15-point body as the native and Web font-scale anchor.
+const reading = {
+  root: "gap-3.5 text-foreground",
+  heading: "font-semibold mt-2",
+  heading1: "text-2xl leading-[1.35]",
+  heading2: "text-xl leading-[1.4]",
+  heading3: "text-lg leading-[1.5]",
+  strong: "font-semibold",
+  list: "gap-0.5",
+  listMarker: "text-foreground/75",
+  code: "rounded bg-foreground/5 text-foreground",
+  tableGrid: "border-0",
+  tableHead: "bg-transparent",
+  tableCell: "border-r-0 border-b border-foreground/10 pl-0 pr-3 py-2",
+  tableHeaderCell: "text-foreground font-semibold",
+  blockquote: "border-foreground/20",
+  // style-guard-exempt bordered-box: remove the default TextView alert outline.
+  alert: "rounded-xl border-0",
+  rule: "bg-foreground/10",
+  // style-guard-exempt bordered-box: remove the default TextView code fence outline.
+  codeBlock: "rounded-2xl border-0 bg-foreground/5",
+};
+
+const codeFrame = {
+  codeBlock: reading.codeBlock,
+  codeBlockHeader: "opacity-100",
+  codeBlockCode: "pb-3 px-4",
+};
 
 type Node = { label: string; x: number; y: number; width: number; height: number };
 type Scene = { width: number; height: number; left_to_right: boolean; nodes: Node[]; edges: { from: number; to: number }[] };
@@ -12,14 +41,14 @@ const MERMAID = [{ name: "mermaid", language: "mermaid" }, { name: "mermaid", la
 function Flowchart(props: { t: Translator; scene: Scene }) {
   const scene = props.scene;
   return (
-    <Scroll horizontal class="rounded bg-muted">
+    <Scroll horizontal testID="chat-diagram" class="rounded-2xl bg-foreground/5">
       <Canvas style={{ width: scene.width, height: scene.height }}
         accessibilityLabel={props.t("transcript.panel.mermaid_flowchart_nodes", { nodes: String(scene.nodes.map((node) => node.label).join(", ")) })}
         draw={(cx) => {
-          cx.fillStyle = "#f4f6fb";
-          cx.fillRect(0, 0, scene.width, scene.height);
-          cx.strokeStyle = "#455775";
-          cx.lineWidth = 2;
+          cx.clearRect(0, 0, scene.width, scene.height);
+          cx.strokeStyle = token("muted-foreground");
+          cx.lineWidth = 1.25;
+          cx.lineCap = cx.lineJoin = "round";
           for (const edge of scene.edges) {
             const from = scene.nodes[edge.from];
             const to = scene.nodes[edge.to];
@@ -40,11 +69,16 @@ function Flowchart(props: { t: Translator; scene: Scene }) {
           cx.font = "14px sans-serif";
           cx.textAlign = "center";
           cx.textBaseline = "middle";
+          cx.lineWidth = 1;
           for (const node of scene.nodes) {
-            cx.fillStyle = "#ffffff";
-            cx.fillRect(node.x, node.y, node.width, node.height);
-            cx.strokeRect(node.x, node.y, node.width, node.height);
-            cx.fillStyle = "#122342";
+            const outline = new Path2D();
+            outline.roundRect(node.x + 0.5, node.y + 0.5, node.width - 1, node.height - 1, 8);
+            cx.fillStyle = token("background");
+            cx.fill(outline);
+            cx.globalAlpha = 0.55;
+            cx.stroke(outline);
+            cx.globalAlpha = 1;
+            cx.fillStyle = token("foreground");
             cx.fillText(node.label, node.x + node.width / 2, node.y + node.height / 2, node.width - 12);
           }
         }} />
@@ -100,6 +134,18 @@ export function MessageBody(props: { t: Translator;
     reportPending(false);
   });
   const streaming = () => props.streaming || visible().pending;
+  // Reserve the 40-point action row or one scaled label line with 10 above and 8 below.
+  const codeInset = () => Math.max(40, 18 + Math.ceil(16 * fontScale()));
+  // Hand the parsed block back as a document, keeping NSH highlighting, selection and copy.
+  const renderCode = (block: TextViewCodeBlock) => (
+    <View class="relative min-w-0">
+      <TextView document={{ blocks: [{ ...block, type: "codeBlock" }] }} selectable classes={codeFrame}
+        styles={{ codeBlockCode: { paddingTop: codeInset() } }}
+        codeBlockActions={[{ id: "copy", label: props.t("chat.panel.copy") }]} />
+      <Text class="absolute top-2.5 left-4 right-12 truncate text-sm font-medium text-muted-foreground"
+        style={{ pointerEvents: "none", userSelect: "none" }}>{block.language || "</>"}</Text>
+    </View>
+  );
   const renderDiagram = (node: TextViewCustomNode) => {
     const source = node.text ?? "";
     const result = props.layout(source);
@@ -114,6 +160,7 @@ export function MessageBody(props: { t: Translator;
   return (
     <View class="relative">
       <TextView markdown={visible().text} options={{ html: false, mdx: false, alerts: true, streaming: streaming() }}
+        classes={reading} renderCodeBlock={streaming() ? undefined : renderCode}
         extensions={streaming() ? [] : MERMAID} renderCustom={renderDiagram} selectable
         renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || props.t("transcript.panel.image_not_loaded")}</Text>}
         onLinkPress={({ url }) => {

@@ -19348,6 +19348,58 @@ test("Context restores trigger focus and ignores replies after closing or changi
   expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
 });
 
+test("assistant reading keeps table rows compact and copies only the fenced source", async () => {
+  const source = "    const title = '三体';";
+  const history = ["Earlier answer", "", "- 已收录", "- 待归档", "", "### 书籍索引", "", "| 书籍 | 存储池 |", "| --- | ---: |",
+    "| 三体 | pool-001 |", "| 史记 | pool-002 |", "", "```ts", source, "```", "", "```", "```"].join("\n");
+  const { handlers } = chatGateway({ "chat.history": () => ({
+    session_key: "s-1", messages: [{ role: "assistant", content: history, timestamp: "t0" }], active_run: null,
+  }) });
+  const app = await openChat(handlers, { platform: "windows", width: 900, height: 900, reducedMotion: true });
+  const body = "id:chat-assistant-body >> ";
+  await app.waitFor(body + "text:pool-002");
+  const listStep = app.layout(body + "text:待归档")!.y - app.layout(body + "text:已收录")!.y;
+  expect(Math.abs(listStep - 26)).toBeLessThan(3);
+  const rowHeight = app.layout(body + "text:pool-002")!.y - app.layout(body + "text:pool-001")!.y;
+  expect(Math.abs(app.layout(body + "text:史记")!.x - app.layout("id:chat-assistant-body")!.x)).toBeLessThan(2);
+  expect(Math.abs(rowHeight - 37)).toBeLessThan(3);
+  expect(app.shows(body + "text:ts")).toBe(true);
+  await app.hover(body + "text:ts");
+  expect(app.count(body + "label:Copy")).toBe(2);
+  await app.press(body + "label:Copy >> nth=0");
+  expect(app.clipboard()?.trimEnd()).toBe(source);
+});
+
+// Native points and web CSS points (96 px per 72 pt) have distinct upper scales.
+for (const scale of [1.5, 72 / 15, 96 / 15]) test(`assistant reading keeps the code label and copy action apart at ${scale}x`, async () => {
+  const source = "let total = 42;";
+  const language = "typescript-with-a-long-language-name";
+  const { handlers } = chatGateway({ "chat.history": () => ({
+    session_key: "s-1", messages: [{ role: "assistant", timestamp: "t0",
+      content: ["Earlier answer", "", "```" + language, source, "```"].join("\n") }], active_run: null,
+  }) });
+  const app = await openChat(handlers, { width: 1440, height: 900, fontScale: scale, colorScheme: "dark", reducedMotion: true });
+  const body = "id:chat-assistant-body >> ";
+  await app.waitFor(body + "text:" + language);
+  for (const width of [1440, 1024, 820, 768, 390, 320]) {
+    await app.setViewport(width, 900);
+    const label = app.layout(body + "text:" + language)!;
+    const copy = app.layout(body + "label:Copy")!;
+    const code = app.layout(body + "text:" + source)!;
+    // NSH reports the padded code box. The single line ends above its 12-point bottom inset.
+    const lineHeight = app.spanStyle(body + "text:" + source).lineHeight!;
+    const firstLine = code.y + code.height - 12 - lineHeight;
+    expect(lineHeight).toBeGreaterThan(0);
+    expect(label.width).toBeGreaterThan(16 * scale);
+    expect(label.height).toBeGreaterThan(0);
+    expect(label.x + label.width).toBeLessThan(copy.x + 1);
+    expect(Math.max(label.y + label.height, copy.y + copy.height)).toBeLessThan(firstLine + 1);
+    expect(copy.x + copy.width).toBeLessThan(width + 1);
+  }
+  await app.press(body + "label:Copy");
+  expect(app.clipboard()?.trimEnd()).toBe(source);
+});
+
 test("assistant Markdown uses callouts and bounded Mermaid with source fallback", async () => {
   const history = [
     "Earlier answer", "", "> [!NOTE]", "> Read the docs.", "", "https://example.com/manual", "",
@@ -19358,10 +19410,15 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   const { handlers } = chatGateway({ "chat.history": () => ({
     session_key: "s-1", messages: [{ role: "assistant", content: history, timestamp: "t0" }], active_run: null,
   }) });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { colorScheme: "light" });
   await app.waitFor("Read the docs.");
   await app.waitFor("text:https://example.com/manual");
   await app.waitFor("label:Mermaid flowchart: Start, Done");
+  const diagram = () => app.viewStyle("id:chat-diagram")?.backgroundColor;
+  const initial = diagram();
+  expect(!!initial).toBe(true);
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => !!diagram() && diagram() !== initial);
   await app.waitFor("Mermaid source · unsupported diagram");
   await app.waitFor("Do not open");
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");
@@ -20300,6 +20357,32 @@ test("conversation image preview uses scoped bytes and clears when closed", asyn
   expect(rpcParams(app, "artifacts.read_image")).toEqual([{ session_key: "s-1", id: "screenshot" }]);
   await app.press("Back to files");
   expect(app.shows("label:Image preview for screenshot.png")).toBe(false);
+});
+
+test("assistant reading switches a live fence to copyable source only after completion", async () => {
+  const { handlers, complete } = chatGateway();
+  const app = await openChat(handlers, { reducedMotion: true });
+  const source = "const answer = 42;";
+  const start = "```ts\n" + source;
+  const end = "\n```\n\nDone.";
+  const body = "id:chat-assistant-body >> ";
+  await app.type("label:Message", "Show code");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk(start, 1));
+  await app.waitFor("text:" + source);
+  expect(app.shows(body + "text:ts")).toBe(false);
+  await app.host.send("aleph.event", chunk(end, 2));
+  await app.waitFor("text:Done.");
+  expect(app.shows(body + "text:ts")).toBe(false);
+  complete(start + end);
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 3 } });
+  await app.waitFor(body + "text:ts");
+  await app.press(body + "label:Copy");
+  expect(app.clipboard()?.trimEnd()).toBe(source);
+  await app.hover(body + "text:Done.");
+  await app.press("label:Copy message >> nth=" + (app.count("label:Copy message") - 1));
+  expect(app.clipboard()).toBe(start + end);
 });
 
 test("an open live Mermaid fence remains readable code", async () => {
