@@ -57,6 +57,7 @@ pub mod panel_voice;
 pub mod paths;
 pub mod plan;
 pub mod plugins;
+pub mod pr_delegation;
 pub mod projects;
 pub mod provider_usage;
 pub mod providers;

@@ -585,6 +585,12 @@ impl ExpectedResponse {
 
 #[cfg(test)]
 impl ProviderSession {
+    pub(crate) fn for_test_with_status(
+        status: watch::Sender<ProviderSnapshot>,
+    ) -> (Self, mpsc::Receiver<CoreFrame>) {
+        Self::new(1, status)
+    }
+
     pub(crate) fn for_test() -> (Self, mpsc::Receiver<CoreFrame>) {
         let (status, _) = watch::channel(ProviderSnapshot {
             state: crate::capability::provider::ProviderState::Ready,
@@ -597,6 +603,27 @@ impl ProviderSession {
             detail: None,
         });
         Self::new(1, status)
+    }
+
+    pub(crate) fn callback_for_test(
+        &self,
+        key: ConnectionKey,
+        request: CallbackRequest,
+    ) -> ProviderCallback {
+        let (control, mut intake) = mpsc::channel(1);
+        self.handle_frame(
+            ProviderFrame::CallbackRequest {
+                id: 1,
+                key,
+                request,
+            },
+            &control,
+        )
+        .unwrap();
+        let ProviderControl::Callback(callback) = intake.try_recv().unwrap() else {
+            panic!()
+        };
+        callback
     }
 
     pub(crate) fn reply_for_test(&self, id: u64, result: Result<Response, WireFailure>) {

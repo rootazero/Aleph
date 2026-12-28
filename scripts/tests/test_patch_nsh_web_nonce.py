@@ -43,12 +43,20 @@ class NshWebNonceTests(unittest.TestCase):
             fixture = root / "fixture"
             fixture.mkdir()
             self.fixture(fixture)
+            node = root / "node"
+            node.write_text('''#!/usr/bin/env bash
+set -eu
+[[ "$*" == "tools/i18n/generate.mjs --check" ]]
+touch i18n-checked
+''')
+            node.chmod(0o755)
             nsh = root / "nsh"
             nsh.write_text('''#!/usr/bin/env bash
 set -eu
 workspace=interfaces/panel/.nsh/rust-describe
 case "$1" in
     check)
+        test -f i18n-checked
         mkdir -p "$workspace/src"
         touch "$workspace/src/lib.rs"
         # Keep the clean fixture independent when TMPDIR is inside a Cargo workspace.

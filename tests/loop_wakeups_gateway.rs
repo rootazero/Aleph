@@ -198,7 +198,7 @@ async fn verified_owner_controls_the_wakeup_through_the_mounted_gateway() {
         assert!(
             rejected["error"]
                 .to_string()
-                .contains("A new workflow requires the originating session"),
+                .contains("A new workflow requires the originating session and its initiating conversation turn"),
             "{rejected}"
         );
     }

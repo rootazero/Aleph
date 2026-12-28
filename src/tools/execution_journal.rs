@@ -228,12 +228,22 @@ impl ExecutionJournal {
     ) -> Result<Self, SessionError> {
         let service = crate::session::service::global_session_service()
             .ok_or_else(|| SessionError::Other("session service unavailable".into()))?;
+        Self::start_tracked_operation(service, name, owner_user_id, Uuid::new_v4().to_string())
+            .await
+    }
+
+    pub(crate) async fn start_tracked_operation(
+        service: Arc<dyn SessionService>,
+        name: &str,
+        owner_user_id: Option<String>,
+        call_id: String,
+    ) -> Result<Self, SessionError> {
         let journal = Self::new(
             service,
             SessionId::tool_operation(),
             ToolExecutionKey {
                 turn_id: Uuid::new_v4(),
-                call_id: Uuid::new_v4().to_string(),
+                call_id,
             },
         );
         let at = now_ms();

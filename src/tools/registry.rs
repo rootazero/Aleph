@@ -53,6 +53,7 @@ pub struct RegistryEntry {
     pub(crate) observation: Option<Arc<crate::capability::events::SourceObservation>>,
     pub(crate) domain_policy: Option<DomainPolicyPlacement>,
     pub(crate) computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
+    pub(crate) mcp: Option<Arc<crate::tools::handlers::mcp::McpHandler>>,
 }
 
 /// The native command registration captures its process admission generation.
@@ -554,6 +555,7 @@ impl RegistryEntry {
             observation: self.observation.clone(),
             domain_policy: self.domain_policy,
             computer_use: self.computer_use.clone(),
+            mcp: self.mcp.clone(),
         }
     }
 
@@ -579,6 +581,7 @@ impl RegistryEntry {
             observation: None,
             domain_policy: None,
             computer_use: None,
+            mcp: None,
         }
     }
 }
@@ -1868,7 +1871,15 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.register_placed(descriptor, handler, max_result_tokens, None, None, None)
+        self.register_placed(
+            descriptor,
+            handler,
+            max_result_tokens,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
     pub(crate) fn register_domain_adapter(
@@ -1877,7 +1888,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         placement: DomainPolicyPlacement,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.register_placed(descriptor, handler, None, Some(placement), None, None)
+        self.register_placed(descriptor, handler, None, Some(placement), None, None, None)
     }
 
     pub(crate) fn register_computer_use(
@@ -1902,9 +1913,27 @@ impl ToolHandlerRegistry {
             None,
             Some(admission),
             None,
+            None,
         )
     }
 
+    pub(crate) fn register_mcp_handler(
+        &self,
+        descriptor: ToolCapabilityDescriptor,
+        handler: Arc<crate::tools::handlers::mcp::McpHandler>,
+    ) -> Result<RegistrationHandle, ToolError> {
+        self.register_placed(
+            descriptor,
+            handler.clone(),
+            None,
+            None,
+            None,
+            None,
+            Some(handler),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn register_placed(
         &self,
         descriptor: ToolCapabilityDescriptor,
@@ -1913,6 +1942,7 @@ impl ToolHandlerRegistry {
         domain_policy: Option<DomainPolicyPlacement>,
         computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
         native: Option<NativeToolRegistration>,
+        mcp: Option<Arc<crate::tools::handlers::mcp::McpHandler>>,
     ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
@@ -1951,6 +1981,7 @@ impl ToolHandlerRegistry {
                 let mut entry = RegistryEntry {
                     domain_policy,
                     computer_use: computer_use.clone(),
+                    mcp: mcp.clone(),
                     plugin_tool: native.as_ref().map(|tool| tool.identity.clone()),
                     native_admission: native.as_ref().map(|tool| tool.admission.clone()),
                     ..RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens)
@@ -2046,7 +2077,7 @@ impl ToolHandlerRegistry {
                 result => return result,
             }
         }
-        self.register_placed(descriptor, handler, None, None, None, Some(native))
+        self.register_placed(descriptor, handler, None, None, None, Some(native), None)
     }
 
     fn replace_guarded(
@@ -4570,6 +4601,7 @@ mod tests {
                 observation: None,
                 domain_policy: None,
                 computer_use: None,
+                mcp: None,
             };
             let candidate = CanonicalToolState::from_records(
                 [(CallableRecordKey::from_descriptor(&entry.descriptor), entry)].into(),

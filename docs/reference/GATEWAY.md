@@ -104,6 +104,22 @@ RPC and event tests independently share a nonempty inventory only after both tre
 
 ## RPC Methods
 
+### 单个 PR 委托管理
+
+[隔离启动](CAPABILITY_SETTINGS.md#单个-pr-委托的隔离开关)成功后，[Gateway](../../src/gateway/handlers/mod.rs) 注册 `pr.delegation.manage`，`panel.capabilities.snapshot` 才提供 `pr_delegation_available: true`。方法只接受个人作用域内经验证的本人管理连接（配对用户或本地桌面所有者）。[Core](../../src/tasks/pr_delegation/control.rs) 从连接取身份，拒绝未配对的回环连接、模型回合和工具代办。仅有管理员可见权也不能替他人确认。
+
+请求按 [Operation](../../shared/protocol/src/pr_delegation.rs) 传 `version: 1` 和 `action`。未知版本、动作或字段返回 `INVALID_PARAMS`。JSON-RPC 成功返回后仍须检查 `Reply.result`，值为 `error` 时读取 `reason`。
+
+| 操作 | 参数与约束 |
+|---|---|
+| `list`、`get` | 列本人记录，`include_presets: true` 才返回可选来源、账户和目的地组合。用 `delegation_id` 取详情。权限不足时可隐藏详情，按钮以 `available_actions` 为准。 |
+| `preview_create` → `confirm_create` | 预览传 `operation_id` 和 `draft`。核对绑定、间隔、剩余预算、收件人和截止时间后，在同一连接用原操作号和 `handle` 确认。预览最长有效五分钟，断线失效。 |
+| `preview_resume` → `confirm_resume` | 同样分两步，两次均带 `delegation_id` 和当前 `control_version`，核对原智能体和恢复后的绑定。 |
+| `pause`、`revoke` | 各用新 `operation_id`、`delegation_id` 和当前 `control_version`。后台读取不递增控制版本，控制冲突时先刷新。 |
+| `lookup` | 回包丢失时按原 `operation_id` 查回结果，刷新记录再操作。查不到时不能假定写入失败。 |
+
+`pr.delegation.changed` 只向本人提示刷新，对外数据为空对象。[Panel](../../interfaces/panel/modules/PrDelegations.tsx) 重取列表和详情。退出时 [Gateway](../../src/bin/aleph-server/commands/start/builder/startup_resources.rs) 在关闭 MCP 前[卸载控制能力、停止调度、结算尝试](../../src/tasks/pr_delegation/bootstrap.rs)。未结算项按[重启规则](SESSION_WAKEUPS.md#单个-pr-委托的等待与停止)处理。
+
 ### Agent Methods
 
 | Method | Description | Parameters |

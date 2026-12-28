@@ -29,6 +29,22 @@ pub struct McpHandler {
 }
 
 impl McpHandler {
+    pub(crate) fn matches_source(
+        &self,
+        binding: &crate::mcp::manager::McpBinding,
+        remote_name: &str,
+    ) -> bool {
+        self.tool_name == remote_name && self.catalog.matches_connection(binding)
+    }
+
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.matches_source(&other.catalog.binding, &other.tool_name)
+    }
+
+    pub(crate) fn catalog_revision(&self) -> Option<u64> {
+        self.catalog.revision()
+    }
+
     pub(crate) fn from_binding(
         binding: impl Into<McpToolCatalog>,
         server_id: String,

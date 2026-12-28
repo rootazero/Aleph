@@ -742,7 +742,8 @@ pub(crate) fn sync(surface: &Surface, hwnd: HWND, before: Option<Attrs>, after: 
             || b.minimizable != after.minimizable
             || b.maximizable != after.maximizable
     });
-    let button_properties = changed(&|b| b.closable != after.closable || b.minimizable != after.minimizable);
+    let button_properties =
+        changed(&|b| b.closable != after.closable || b.minimizable != after.minimizable);
     let previous_buttons = if frame || button_properties {
         before.and_then(|attrs| crate::chrome::previous_window_buttons_area(surface, hwnd, attrs))
     } else {

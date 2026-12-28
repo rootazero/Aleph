@@ -19,6 +19,8 @@ import { MemoryExport } from "./MemoryExport";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
 import { Sessions } from "./Sessions";
+import { PrDelegations } from "./PrDelegations";
+import type { DelegationMemory } from "./prDelegationFields";
 import { SessionWakeups } from "./SessionWakeups";
 import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
@@ -38,12 +40,14 @@ function scheduledSection(section: DashboardSection) {
   return section === "jobs" || section === "tasks" || section === "heartbeat";
 }
 
-type TaskTab = "cron" | "wakeups" | "heartbeat";
+type TaskTab = "cron" | "wakeups" | "heartbeat" | "delegations";
+type DelegationAccess = { delegations: () => DelegationMemory | null; recentChat: () => string | null };
 
-function Tasks(props: { t: Translator; sdk: PanelSdk; initialAgentId: () => string | null; entry: () => DashboardSection }) {
+function Tasks(props: DelegationAccess & { t: Translator; sdk: PanelSdk; initialAgentId: () => string | null; entry: () => DashboardSection }) {
   const entryTab = (): TaskTab => props.entry() === "heartbeat" ? "heartbeat" : "cron";
   const tab = signal<TaskTab>(entryTab());
   effect(() => { tab.set(entryTab()); });
+  const selected = () => tab() === "delegations" && !props.delegations() ? "cron" : tab();
   // Consume the landing agent once, including across Cron subtab remounts.
   let landingAgent = props.initialAgentId();
   const takeLandingAgent = () => {
@@ -54,15 +58,20 @@ function Tasks(props: { t: Translator; sdk: PanelSdk; initialAgentId: () => stri
   return (
     <View class="min-h-0 flex-1">
       <View class={`border-b ${PANEL_DIVIDER} px-3`}>
-        <PanelTabs label={props.t("dashboard.panel.tasks")} selected={tab()} select={tab.set} items={[
+        <PanelTabs label={props.t("dashboard.panel.tasks")} selected={selected()} select={tab.set} items={[
           { key: "cron", label: props.t("dashboard.panel.cron") },
           { key: "wakeups", label: props.t("dashboard.panel.session_wakeups"), accessibilityLabel: props.t("dashboard.panel.session_wakeups_tab") },
           { key: "heartbeat", label: props.t("dashboard.panel.heartbeat"), accessibilityLabel: props.t("dashboard.panel.heartbeat_tab") },
+          ...(props.delegations() ? [{ key: "delegations" as const, label: props.t("pr_delegations.panel.title"),
+            accessibilityLabel: props.t("pr_delegations.panel.tab") }] : []),
         ]} />
       </View>
-      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} t={props.t} initialAgentId={takeLandingAgent} /></If>
-      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} t={props.t} /></If>
-      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} t={props.t} /></If>
+      <If when={selected() === "cron"}><ScheduledJobs sdk={props.sdk} t={props.t} initialAgentId={takeLandingAgent} /></If>
+      <If when={selected() === "wakeups"}><SessionWakeups sdk={props.sdk} t={props.t} /></If>
+      <If when={selected() === "delegations" ? props.delegations() : null}>{(memory) =>
+        <PrDelegations sdk={props.sdk} t={props.t} memory={memory()} recentChat={props.recentChat} />
+      }</If>
+      <If when={selected() === "heartbeat"}><Heartbeat sdk={props.sdk} t={props.t} /></If>
     </View>
   );
 }
@@ -97,7 +106,7 @@ function OverviewHome(props: {
   );
 }
 
-export function Overview(props: {
+export function Overview(props: DelegationAccess & {
   t: Translator;
   sdk: PanelSdk;
   route?: () => PanelRoute | null;
@@ -208,7 +217,7 @@ export function Overview(props: {
             landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} t={props.t} /></If>
           <If when={scheduledSection(page())}>
-            <Tasks t={props.t} sdk={sdk} initialAgentId={activeLandingAgent} entry={page} />
+            <Tasks sdk={sdk} delegations={props.delegations} recentChat={props.recentChat} t={props.t} initialAgentId={activeLandingAgent} entry={page} />
           </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} t={props.t} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} density={props.density} t={props.t}

@@ -155,11 +155,11 @@ async def wait_until(read, condition, label, timeout=25):
 
 
 @asynccontextmanager
-async def desktop_peer(endpoint):
+async def desktop_peer(endpoint, *, terminals=None):
     reader, writer = await asyncio.open_unix_connection(endpoint)
     session_updates = set()
 
-    async def call(method, params):
+    async def call(method, params, *, expected_error=None):
         request_id = str(uuid.uuid4())
         body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode()
         writer.write(len(body).to_bytes(4, "big") + body)
@@ -172,9 +172,16 @@ async def desktop_peer(endpoint):
                 assert reply.get("jsonrpc") == "2.0", (method, reply)
                 if "method" in reply:
                     assert "id" not in reply, (method, reply)
+                    if terminals is not None and reply["method"] in ("stream.run_complete", "stream.run_error"):
+                        terminals[reply["params"]["run_id"]] = reply
                     if reply["method"] == "stream.session_updated":
                         session_updates.add(reply["params"]["session_key"])
                     continue
+                if expected_error is not None:
+                    if (reply.get("id") != request_id or "result" in reply
+                            or reply.get("error", {}).get("code") != expected_error):
+                        raise AssertionError((method, "unexpected IPC result"))
+                    return reply["error"]
                 assert reply.get("id") == request_id and "result" in reply and "error" not in reply, (method, reply)
                 return reply["result"]
 

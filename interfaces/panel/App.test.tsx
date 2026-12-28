@@ -1242,6 +1242,52 @@ test("i18n_tasks_switch Scheduled job editor preserves a single-time schedule wh
   await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
+test("pr_delegation hidden_when_unavailable", async () => {
+  for (const flag of [undefined, false, "true", true]) {
+    const app = await openPanel({ host: { handlers: gateway({
+      "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [], pr_delegation_available: flag,
+        project_context: { project_id: null, generation: 0 } }),
+      "pr.delegation.manage": () => ({ version: 1, result: "list", views: [], as_of: 0, presets: [] }),
+    }) } });
+    await app.waitFor("Gateway: healthy");
+    await app.press("label:Open scheduled jobs");
+    await app.waitFor("label:Heartbeat tab");
+    expect(app.shows("label:Session wakeups tab")).toBe(true);
+    expect(app.shows("label:PR delegations tab")).toBe(flag === true);
+    expect(rpcCalls(app, "pr.delegation.manage")).toBe(0);
+    if (flag === true) {
+      await app.press("label:PR delegations tab");
+      await app.waitFor("No PR delegations.");
+      expect(rpcCalls(app, "pr.delegation.manage")).toBe(1);
+      await app.press("label:Heartbeat tab");
+      expect(app.accessibility("label:Heartbeat tab")?.selected).toBe(true);
+    }
+  }
+});
+
+test("pr_delegation suggests the recent chat only among owned sessions", async () => {
+  let owned = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [], pr_delegation_available: true,
+      project_context: { project_id: null, generation: 0 } }),
+    "pr.delegation.manage": () => ({ version: 1, result: "list", views: [], as_of: 0, presets: [] }),
+    "sessions.list": () => ({ sessions: [...(owned ? [{ key: "s-1", label: "Release notes" }] : []), { key: "s-2", label: "Other" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [] }),
+  }) } });
+  await openModuleTab(app, "Sessions");
+  await app.press("label:Open chat Release notes");
+  await openModuleTab(app, "Dashboard");
+  await app.press("label:Open scheduled jobs");
+  await app.press("label:PR delegations tab");
+  await app.press("New PR delegation");
+  expect(app.accessibility("label:Delegation session Release notes")?.checked).toBe("true");
+  await app.press("Cancel creation");
+  owned = false;
+  await app.press("New PR delegation");
+  expect(app.shows("label:Delegation session Release notes")).toBe(false);
+  expect(app.accessibility("label:Delegation session Other")?.checked).toBe("false");
+});
+
 test("i18n_wakeups_switch session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];
@@ -12014,11 +12060,9 @@ test("Teams plan discards late team reads and clears denied content before retry
   try {
     await oldTasks.started;
     await app.waitFor("Loading plan…");
-    const other = openTeamsPage(app, "Select team Other");
+    await openTeamsPage(app, "Select team Other");
+    await app.waitFor("Plan · Other");
     await app.waitFor("No tasks");
-    held = false;
-    oldTasks.resolve({ tasks });
-    await other;
   } finally {
     held = false;
     oldTasks.resolve({ tasks });
@@ -15912,6 +15956,13 @@ test("inline filter searches Chat across agents and preserves the selected conve
   await app.compose(filter, "中文");
   await app.keyboard.press("enter");
   expect(rpcCalls(app, "chat.history")).toBe(0);
+  expect(app.value(filter)).toBe("校准中文");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  await app.clear(filter);
+  await app.type(filter, "校准");
+  await app.compose(filter, "zhongwen");
+  await app.compose(filter, "");
+  await app.type(filter, "中文");
   expect(app.value(filter)).toBe("校准中文");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   await app.clear(filter);

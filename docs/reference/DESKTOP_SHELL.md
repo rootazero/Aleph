@@ -130,7 +130,7 @@ Terminal 和 Viewer 使用各自的 NSH 呈现入口。Canvas HTML 与社区 DOM
 
 下列条目记录各迁移切片当时的验收范围和实现。桌面与 Web 的现役 Panel 共用 `interfaces/panel` 中的 NSH 源码。Tauri、Leptos 及原 Leptos/WASM 前端已经退役。NSH Web 发行包中的 WebAssembly 文件由 NSH 运行时使用。 / The entries below record the acceptance scope and implementation of each migration milestone. Desktop and Web now share the NSH sources in `interfaces/panel`. Tauri, Leptos, and the original Leptos/WASM frontend are retired. The NSH runtime uses the WebAssembly assets in its Web package.
 
-NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留回补，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph carries the fix for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux backport](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows backport](../../vendor/nsh-platform-windows/ALEPH.md)
+NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留本地补丁，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph maintains local patches for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux 补丁](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows 补丁](../../vendor/nsh-platform-windows/ALEPH.md)
 
 <a id="panel-appearance"></a>
 

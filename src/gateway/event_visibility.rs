@@ -532,6 +532,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             .filter(|key| !key.is_empty())
             .map(SessionIdentity::BySessionKey)
             .unwrap_or(SessionIdentity::Withheld),
+        "pr.delegation.changed" => str_field(data, "owner_user_id")
+            .filter(|user| !user.trim().is_empty())
+            .map(SessionIdentity::ByUserId)
+            .unwrap_or(SessionIdentity::Withheld),
         "loop.wakeup.changed" => str_field(data, "session_key")
             .map(SessionIdentity::BySessionKey)
             .unwrap_or(SessionIdentity::Unattributed),

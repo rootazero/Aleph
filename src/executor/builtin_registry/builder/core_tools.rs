@@ -128,6 +128,18 @@ impl BuiltinToolRegistry {
             tools.insert(name.to_string(), ut);
         }
 
+        if crate::tasks::pr_delegation::bootstrap::registering_tools() {
+            use crate::builtin_tools::pr_delegation::PrDelegationTool;
+            reg(
+                tools,
+                "pr_delegation",
+                PrDelegationTool::DESCRIPTION,
+                PrDelegationTool::MAX_RESULT_TOKENS,
+                tool_schema::<crate::tasks::pr_delegation::control::ToolOperation>(
+                    PrDelegationTool::NAME,
+                ),
+            );
+        }
         reg(
             tools,
             "worktree_manage",

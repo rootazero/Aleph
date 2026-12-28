@@ -290,7 +290,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
     ToolCategory {
         id: "automation",
         name: "自动化",
-        tools: &["cron_manage"],
+        tools: &["cron_manage", "pr_delegation"],
     },
     ToolCategory {
         id: "extensions_store",

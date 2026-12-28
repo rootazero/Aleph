@@ -486,6 +486,10 @@ export function Chat(props: {
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
   };
+  const clearDraftTextAndSyncComposer = (key: string | null) => {
+    draft.set("");
+    rememberComposer(key);
+  };
   if (observedComposer) {
     draft.set(observedComposer.text);
     attachments.replace(observedComposer.files as DraftFile[]);
@@ -2126,8 +2130,7 @@ export function Chat(props: {
       case "help": notice.set(entries.map(e => `/${e.name} ${e.param_hint ?? ""}`).join(" · ")); break;
       case "new":
         selectedCommand = null;
-        draft.set("");
-        rememberComposer(null);
+        clearDraftTextAndSyncComposer(null);
         startConversation();
         break;
       case "clear": cleared.set(new Set(visibleKeys())); break;
@@ -2338,9 +2341,7 @@ export function Chat(props: {
           stop: async () => { if (!activeRun()) throw new MessageError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
           quit: async () => {
             if (!sdk.quitClient) throw new MessageError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
-            // The shell checks saved drafts synchronously, before the composer effect runs.
-            draft.set("");
-            rememberComposer(session);
+            clearDraftTextAndSyncComposer(session);
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
               throw failure;

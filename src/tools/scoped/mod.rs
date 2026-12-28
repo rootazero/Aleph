@@ -22,6 +22,7 @@ mod builder;
 mod cat_guard;
 mod deferred;
 pub(in crate::tools) mod dispatch;
+pub(crate) use dispatch::{McpReadEntry, McpReadScope};
 mod gate_chain;
 mod ledger;
 mod progressive_disclosure;
