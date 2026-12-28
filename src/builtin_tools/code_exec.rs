@@ -888,6 +888,19 @@ fn drain_advisory(incomplete: bool) -> Option<String> {
     })
 }
 
+fn sandbox_error_advisory(error: &SandboxError) -> Option<String> {
+    let note = match error {
+        SandboxError::BackendUnavailable { .. } => {
+            "sandbox.backend_unavailable: The sandbox backend is unavailable."
+        }
+        SandboxError::UnsupportedPolicy { .. } => {
+            "sandbox.unsupported_policy: The sandbox backend cannot enforce the requested policy."
+        }
+        _ => return None,
+    };
+    Some(note.to_owned())
+}
+
 pub(crate) fn sandbox_result_to_output(
     result: std::result::Result<SandboxOutput, SandboxError>,
     language: String,
@@ -1016,7 +1029,7 @@ pub(crate) fn sandbox_result_to_output(
             truncated: None,
             stdout_truncated_bytes: 0,
             stderr_truncated_bytes: 0,
-            advisory: None,
+            advisory: sandbox_error_advisory(&err),
         },
     }
 }
@@ -1068,7 +1081,7 @@ impl AlephTool for CodeExecTool {
 /// things, and the field carrying only one of them is a silent loss.
 /// Production order — the note about this result first, the session-history
 /// note second.
-fn merge_advisory(first: Option<String>, second: Option<String>) -> Option<String> {
+pub(super) fn merge_advisory(first: Option<String>, second: Option<String>) -> Option<String> {
     match (first, second) {
         (Some(first), Some(second)) => Some(format!("{first}\n{second}")),
         (first, second) => first.or(second),
@@ -2169,6 +2182,85 @@ mod tests {
         SandboxDenialHint {
             platform: "macos/seatbelt".to_string(),
             signature: "operation not permitted".to_string(),
+        }
+    }
+
+    #[test]
+    fn sandbox_advisory_only_for_typed_failures() {
+        let map = |result| sandbox_result_to_output(result, "python".into(), 5);
+        let text = "sandbox.backend_unavailable sandbox.unsupported_policy /private/test";
+        let backend = map(Err(SandboxError::BackendUnavailable {
+            platform: "macos",
+            reason: text.into(),
+        }));
+        let policy = map(Err(SandboxError::UnsupportedPolicy {
+            platform: "macos",
+            feature: "private-feature".into(),
+            reason: text.into(),
+        }));
+        for out in [&backend, &policy] {
+            assert!(!out.success);
+            assert_eq!(out.exit_code, -1);
+            assert!(out.stderr.starts_with("Sandbox error: "));
+            assert!(out.stderr.ends_with(text));
+            let note = out.advisory.as_deref().unwrap_or_default();
+            assert!(!note.contains("/private/test"));
+            assert!(!note.contains("private-feature"));
+        }
+        assert!(backend
+            .advisory
+            .unwrap()
+            .starts_with("sandbox.backend_unavailable"));
+        assert!(policy
+            .advisory
+            .unwrap()
+            .starts_with("sandbox.unsupported_policy"));
+
+        let exited = map(Ok(SandboxOutput {
+            exit_code: Some(17),
+            stdout: b"kept".to_vec(),
+            stderr: text.as_bytes().to_vec(),
+            truncated: true,
+            stdout_truncated_bytes: 42,
+            stderr_truncated_bytes: 7,
+            denial_hint: Some(seatbelt_hint()),
+            ..Default::default()
+        }));
+        assert_eq!(exited.exit_code, 17);
+        assert_eq!(exited.stdout, "kept");
+        assert_eq!(exited.stderr, text);
+        assert_eq!(exited.truncated, Some(true));
+        assert_eq!(exited.stdout_truncated_bytes, 42);
+        assert_eq!(exited.stderr_truncated_bytes, 7);
+        assert!(exited
+            .advisory
+            .as_deref()
+            .unwrap()
+            .contains("macos/seatbelt"));
+        let other = map(Err(SandboxError::Other(text.into())));
+        assert_eq!(other.exit_code, -1);
+        assert_eq!(other.stderr, format!("Sandbox error: {text}"));
+        let denied = map(Err(SandboxError::CapabilityDenied {
+            reason: text.into(),
+        }));
+        assert_eq!(denied.exit_code, -1);
+        assert_eq!(denied.stderr, format!("Capability denied: {text}"));
+        let timeout = map(Err(SandboxError::Timeout {
+            elapsed_ms: 5000,
+            partial_stdout: b"partial".to_vec(),
+            partial_stderr: text.as_bytes().to_vec(),
+            drain_incomplete: false,
+        }));
+        assert_eq!(timeout.exit_code, 124);
+        assert_eq!(timeout.duration_ms, 5000);
+        assert_eq!(timeout.stdout, "partial");
+        assert!(timeout.stderr.ends_with(text));
+        for out in [exited, other, denied, timeout] {
+            assert!(!out.success);
+            let note = out.advisory.as_deref().unwrap_or_default();
+            let has_trusted_code = note.contains("sandbox.backend_unavailable")
+                || note.contains("sandbox.unsupported_policy");
+            assert!(!has_trusted_code);
         }
     }
 
