@@ -207,8 +207,7 @@ impl CommunityRegistry {
 
     pub fn status(&self) -> Result<Status> {
         let locked = self.lock_for_review()?;
-        let state = locked.state;
-        let running = state.jobs;
+        let state = &locked.state;
         let mut unavailable = BTreeMap::new();
         for (id, source) in &state.sources {
             if let Err(error) = self
@@ -251,12 +250,13 @@ impl CommunityRegistry {
                 binding_errors.insert(binding.workspace.path.clone(), error.to_owned());
             }
         }
+        let state = locked.into_review(&self.root)?;
         Ok(Status {
             revision: state.revision,
             sources: state.sources,
             bindings: state.bindings,
             cleanup_unconfirmed: state.cleanup_unconfirmed,
-            running,
+            running: state.jobs,
             audit: state.audit,
             unavailable,
             binding_errors,

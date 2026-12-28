@@ -554,3 +554,5 @@ async fn committed_disable_still_withdraws_runtime_if_registry_write_fails() {
 }
 
 pub(super) mod process;
+
+mod audit;

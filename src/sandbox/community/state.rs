@@ -1,7 +1,8 @@
 use super::*;
 use fs2::FileExt;
+use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufReader, BufWriter, Write};
 
 #[cfg(test)]
 tokio::task_local! {
@@ -16,7 +17,20 @@ pub struct AuditEvent {
     pub at: std::time::SystemTime,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+const AUDIT_BATCH: usize = 64;
+type AuditDigest = [u8; 32];
+
+#[derive(Serialize, Deserialize)]
+struct AuditSegment {
+    previous: Option<AuditDigest>,
+    events: Vec<AuditEvent>,
+}
+
+fn segment_path(root: &Path, digest: AuditDigest) -> PathBuf {
+    root.join(format!("audit-{}.json", hex::encode(digest)))
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct State {
     pub revision: u64,
@@ -24,10 +38,42 @@ pub(super) struct State {
     pub bindings: Vec<Binding>,
     pub jobs: BTreeMap<Uuid, String>,
     pub cleanup_unconfirmed: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audit_head: Option<AuditDigest>,
     pub audit: Vec<AuditEvent>,
 }
 
 impl State {
+    // Publish immutable bytes before the registry rename. Only its committed
+    // head is authoritative, even if a failed attempt used the same revision.
+    fn archive(mut self, root: &Path) -> Result<Self> {
+        let count = self.audit.len() / AUDIT_BATCH * AUDIT_BATCH;
+        let tail = self.audit.split_off(count);
+        let bytes = serde_json::to_vec(&AuditSegment {
+            previous: self.audit_head,
+            events: self.audit,
+        })?;
+        let digest = Sha256::digest(&bytes).into();
+        let path = segment_path(root, digest);
+        let mut temp = tempfile::NamedTempFile::new_in(root)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        if let Err(error) = temp.persist_noclobber(&path) {
+            if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error.into());
+            }
+            ensure!(
+                fs::symlink_metadata(&path)?.is_file() && fs::read(path)? == bytes,
+                "conflicting sandbox audit segment"
+            );
+        }
+        #[cfg(unix)]
+        File::open(root)?.sync_all()?;
+        self.audit_head = Some(digest);
+        self.audit = tail;
+        Ok(self)
+    }
+
     pub fn check_revision(&self, revision: u64) -> Result<()> {
         ensure!(self.revision == revision, "stale sandbox revision");
         Ok(())
@@ -123,14 +169,56 @@ pub(super) struct Locked {
 }
 
 impl Locked {
+    pub(super) fn into_review(self, root: &Path) -> Result<State> {
+        let Self {
+            mut state, _lock, ..
+        } = self;
+        // The snapshot pins immutable segments. Never hold the registry lock
+        // while reconstructing a potentially long history for the operator.
+        drop(_lock);
+        state.audit.reverse();
+        while let Some(digest) = state.audit_head {
+            let path = segment_path(root, digest);
+            ensure!(
+                fs::symlink_metadata(&path)?.is_file(),
+                "invalid sandbox audit file"
+            );
+            let bytes = fs::read(path)?;
+            ensure!(
+                AuditDigest::from(Sha256::digest(&bytes)) == digest,
+                "sandbox audit digest mismatch"
+            );
+            let segment: AuditSegment = serde_json::from_slice(&bytes)?;
+            state.audit.extend(segment.events.into_iter().rev());
+            state.audit_head = segment.previous;
+        }
+        state.audit.reverse();
+        ensure!(
+            state.audit.len() as u64 == state.revision
+                && state
+                    .audit
+                    .iter()
+                    .enumerate()
+                    .all(|(i, event)| event.revision == i as u64 + 1),
+            "incomplete sandbox audit history"
+        );
+        Ok(state)
+    }
+
     pub fn save(&self) -> Result<()> {
         let parent = self
             .path
             .parent()
             .context("missing sandbox state directory")?;
+        let archived = (self.state.audit.len() >= AUDIT_BATCH)
+            .then(|| self.state.clone().archive(parent))
+            .transpose()?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut temp, &self.state)?;
-        temp.flush()?;
+        {
+            let mut writer = BufWriter::new(&mut temp);
+            serde_json::to_writer(&mut writer, archived.as_ref().unwrap_or(&self.state))?;
+            writer.flush()?;
+        }
         temp.as_file().sync_all()?;
         #[cfg(test)]
         if FAIL_REGISTRY_WRITE
@@ -229,7 +317,7 @@ impl CommunityRegistry {
         let state = match fs::symlink_metadata(&path) {
             Ok(meta) => {
                 ensure!(meta.is_file(), "invalid sandbox state file");
-                serde_json::from_reader(File::open(&path)?)?
+                serde_json::from_reader(BufReader::new(File::open(&path)?))?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e.into()),
