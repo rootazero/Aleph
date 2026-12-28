@@ -3,7 +3,7 @@
 use super::{
     request::Prepared,
     transport::{self, Capture, Terminal},
-    CommunityRegistry, CommunityRequest, Dispatch, Selection,
+    CommunityRegistry, CommunityRequest, Directory, Dispatch, Selection,
 };
 use crate::sandbox::{SandboxError, SandboxOutput};
 use aleph_slot_api::sandbox::{Cleanup, CoreFrame, FailureReason, RejectionReason, Status};
@@ -123,9 +123,8 @@ impl Finalization {
         job: &Dispatch,
         control: &Control,
         mut input: ChildStdin,
-        frame: &CoreFrame,
+        mut prepared: Prepared,
     ) -> Result<ChildStdin> {
-        let mut line = transport::encode(frame)?;
         loop {
             let active = control.clone();
             let guard = control.clone();
@@ -135,15 +134,33 @@ impl Finalization {
                 .with_current(
                     move || active.check().is_ok(),
                     move || {
+                        // Both the lock wait and a retry after WouldBlock can
+                        // invalidate the paths and consume the adapter budget.
+                        guard.check()?;
+                        let CoreFrame::Execute(execution) = &mut prepared.frame else {
+                            return Err(Protocol);
+                        };
+                        let remaining = guard.deadline.saturating_duration_since(Instant::now());
+                        execution.remaining_ms =
+                            NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX))
+                                .ok_or(TimedOut)?;
+                        let line = transport::encode(&prepared.frame)?;
+                        for expected in &prepared.paths {
+                            let current =
+                                Directory::read(&expected.path).map_err(|_| Unavailable)?;
+                            if &current != expected {
+                                return Err(Unavailable);
+                            }
+                        }
                         guard.check()?;
                         let result = transport::try_write(&mut input, &line);
-                        Ok::<_, CommunityError>((input, line, result))
+                        Ok((input, prepared, line, result))
                     },
                 )
                 .await
                 .map_err(|_| control.check().err().unwrap_or(Unavailable))??;
-            let progress;
-            (input, line, progress) = attempt;
+            let (line, progress);
+            (input, prepared, line, progress) = attempt;
             let Some(written) = self.record_write(progress)? else {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 continue;
@@ -297,9 +314,10 @@ async fn run(
     control: Control,
     finish: &mut Finalization,
 ) -> Result<CommunityReceipt> {
+    let paths = prepared.paths.clone();
     let current = async || {
         control.active(job.check_current_async()).await?;
-        if req.paths()? != prepared.paths {
+        if req.paths()? != paths {
             return Err(Unavailable);
         }
         control.check()
@@ -325,10 +343,7 @@ async fn run(
             return Err(Protocol);
         };
         execution.execution_id = id.clone();
-        let remaining = req.deadline.saturating_duration_since(Instant::now());
-        execution.remaining_ms = NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX))
-            .ok_or(TimedOut)?;
-        let mut input = finish.send_execution(job, &control, input, &prepared.frame).await?;
+        let mut input = finish.send_execution(job, &control, input, prepared).await?;
         let (terminal, stop, until) = {
             let replies = transport::collect(&mut output, &id, &mut capture);
             tokio::pin!(replies);

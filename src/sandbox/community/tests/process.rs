@@ -453,6 +453,90 @@ mod contention {
         tx
     }
 
+    async fn wait_before_first_write(
+        f: &Fixture,
+        req: CommunityRequest,
+        delay: Duration,
+        while_locked: impl FnOnce(),
+    ) -> (Result<CommunityReceipt, CommunityError>, Instant) {
+        use tokio::sync::oneshot;
+        let (arrive, reached) = oneshot::channel();
+        let (resume, resumed) = oneshot::channel();
+        AFTER_CHECK.set(Some((arrive, resumed)));
+        let interrupt = async {
+            timeout(Duration::from_secs(5), reached)
+                .await
+                .unwrap()
+                .unwrap();
+            let lock = hold(f);
+            resume.send(()).unwrap();
+            sleep(delay).await;
+            assert!(!f._temp.path().join("request").exists());
+            while_locked();
+            let released = Instant::now();
+            lock.send(()).unwrap();
+            released
+        };
+        tokio::join!(run(f, req), interrupt)
+    }
+
+    #[tokio::test]
+    async fn first_write_rechecks_working_directory_and_policy_root_after_contention() {
+        for replace_policy_root in [false, true] {
+            let f = peer("ok");
+            f.register();
+            let root = f.workspace.join("policy");
+            let cwd = root.join("cwd");
+            let moved = f.workspace.join("moved");
+            fs::create_dir_all(&cwd).unwrap();
+            let mut req = request(&f);
+            req.policy_root = root.clone();
+            req.cwd = cwd.clone();
+            let (result, _) = wait_before_first_write(&f, req, Duration::from_millis(120), || {
+                if replace_policy_root {
+                    // Move the original cwd back so only the policy root changes.
+                    fs::rename(&root, &moved).unwrap();
+                    fs::create_dir(&root).unwrap();
+                    fs::rename(moved.join("cwd"), &cwd).unwrap();
+                } else {
+                    fs::rename(&cwd, &moved).unwrap();
+                    fs::create_dir(&cwd).unwrap();
+                }
+            })
+            .await;
+            assert!(
+                !f._temp.path().join("request").exists(),
+                "execution after directory replacement"
+            );
+            assert!(matches!(result, Err(CommunityError::Unavailable)));
+            reaped(&f, false);
+            assert!(f.store.resolve(&f.workspace).unwrap().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn first_write_deducts_registry_wait_from_remaining_ms() {
+        let f = peer("ok");
+        f.register();
+        let req = request(&f);
+        let deadline = req.deadline;
+        let (result, released) =
+            wait_before_first_write(&f, req, Duration::from_millis(500), || {}).await;
+        result.unwrap();
+        let CoreFrame::Execute(sent) =
+            serde_json::from_slice(&fs::read(f._temp.path().join("request")).unwrap()).unwrap()
+        else {
+            panic!("expected execution");
+        };
+        let remaining = deadline.saturating_duration_since(released).as_millis();
+        assert!(
+            u128::from(sent.remaining_ms.get()) <= remaining,
+            "sent {} ms but only {remaining} ms remained before lock release",
+            sent.remaining_ms
+        );
+        reaped(&f, false);
+    }
+
     fn start(
         f: &Fixture,
         cancel: &CancellationToken,
