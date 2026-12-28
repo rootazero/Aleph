@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust、Tokio、Serde、Zahir、Python 3、macOS Seatbelt、Linux bubblewrap/seccomp/Landlock、Windows AppContainer 与 Job Object。
 
-**Spec:** [原生方案](../specs/2026-12-28-native-sandbox-capability-design.md)。[社区 API](../specs/2026-12-28-community-sandbox-api-design.md) 单独评审，原生功能不依赖社区包。
+**Spec:** [原生方案](../specs/2026-12-28-native-sandbox-capability-design.md)。[社区 API](../specs/2026-12-28-community-sandbox-api-design.md) 增补已批准，原生功能不依赖社区包。任务 5a–5d 依次实施增补，任务 6 统一验收。
 
 ## Global Constraints
 
@@ -28,7 +28,7 @@
 
 ## 文件分工与实施顺序
 
-### 任务 1　建立可复跑的测量入口
+### Task 1　建立可复跑的测量入口
 
 **文件**　新增 `qa/sandbox/bench_receipts.py`、`qa/sandbox/test_bench_receipts.py`，复用 `crates/aleph-sandbox-provider/tests/process.rs` 的 release 测量以及 `qa/sandbox/bench_live_tail.py`。输入为每轮 `receipt,pair,sequence,allowed,staged,grant,total` 纳秒记录，输出为分组后的 JSON。
 
@@ -49,7 +49,7 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 
 - [ ] 确认两组各 105 条、挂载测量确有执行。按路径提交 `test(sandbox): 脚本化原生执行回执基线`。
 
-### 任务 2　真实句柄与受管资源目录
+### Task 2　真实句柄与受管资源目录
 
 **文件**　`src/capability/{owned_resource,provider_registry,zahir_facade,projection_host}.rs`、`src/sandbox/provider/mod.rs`、`src/gateway/handlers/capabilities.rs` 及其 `resource_probe/discovery/mounted.rs`、`src/capability/settings.rs`、`src/config/patcher.rs`。复用既有 `ProviderRegistration`、`OwnedDelta` 与 `SandboxProvider::status()`。
 
@@ -60,7 +60,7 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 新增 `sandbox_replaced_during_projection`，用同步屏障在读取期间更换同 ID 来源，断言 `assert!(!published_old_status)`、`assert!(facade.validate_lease(&old_lease).is_err())`（沿现有 Zahir 租约校验入口）。`sandbox_catalog_publication_count` 断言 `assert_eq!(notifications, 1)`、`assert_eq!(revision_after_reads, published_revision)`。重复注册失败不得改变原绑定。复查禁用、重启、旧代完成、关闭、成员可见性、失败后保留配置和两个游标来源。
 - [ ] 分别运行 `cargo test --locked -p alephcore --lib` 加过滤词 `sandbox`、`capability::zahir_facade`、`gateway::handlers::capabilities::`、`capability_settings`，再执行 `cargo test --locked -p alephcore --example zahir_projection_probe` 和 `python3 scripts/capability_wiring_audit.py`。确认测试非空、无失败、审计无新增断线。按路径提交 `refactor(capability): 以真实生命周期发布 Sandbox 资源`。
 
-### 任务 3　共享 Linux 模式判断
+### Task 3　共享 Linux 模式判断
 
 **文件**　`crates/aleph-sandbox-provider-ipc/src/linux_preflight.rs`、`src/sandbox/provider/mod.rs`、`crates/aleph-sandbox-provider/src/sandbox/platforms/linux/bwrap.rs` 与 `bwrap/jsonl.rs`。
 
@@ -69,7 +69,7 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 实现 `ModeRequirements` 仅持有原配置值和 `deny_read_globs` 是否为空，提供 `git_configured(&self) -> bool`、`jsonl_configured(&self) -> bool`、`git_available(&self) -> bool`、`jsonl_available(&self) -> bool`。前两项为纯配置判断，后两项短路后实时调用已有宿主检查。两端各自构造参数，保持固定程序常量唯一。保留各自的安装件解析、工作区检查、`open_jsonl_sandbox_init()` 和派发时复核，删除冗余判断。
 - [ ] Linux 运行 `cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider` 及 `cargo test --locked -p alephcore --lib fixed_jsonl`。确认前后同一输入结果一致并记录实际运行条数。按路径提交 `refactor(sandbox): 共享 Linux 执行模式前置条件`。
 
-### 任务 4　整理准备与审批顺序
+### Task 4　整理准备与审批顺序
 
 **文件**　`src/sandbox/workspace/mod.rs`、`src/sandbox/workspace/approval.rs`，新增 `src/sandbox/workspace/prepare.rs`。保留 `prepare_command(&self, cmd: SandboxCommand, startup_deadline: Option<tokio::time::Instant>, admission: Admission<'_>) -> Result<PreparedCommand, SandboxError>`。
 
@@ -78,7 +78,7 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 在 `approval.rs` 提取 `WorkspaceSandbox::approve_elevation(&self, cmd: &SandboxCommand, ws: &SessionWorkspace) -> Result<(), SandboxError>`，原样保留基线、拒绝记录、审批落账、会话缓存与取消守卫。`prepare.rs` 负责工作区和派发准备，现有 `DispatchPaths::revalidate` 继续在等待完成后与最终派发时调用。用 `prepare_environment(&self, cmd: &mut SandboxCommand, managed: bool) -> Result<Option<ActiveProxy>, SandboxError>` 封装代理、DNS 和受管规则。原入口只编排步骤和所有权转移，保留截止时间起点、收尾钩子与特殊 Git 确认。删除旧实现与不再必要的复杂度豁免。
 - [ ] 复跑该套件与 `cargo test --locked -p alephcore --lib sandbox::provider`，核对成功、拒绝、审批取消、代理释放、工作区、超时与跨代用例。按路径提交 `refactor(sandbox): 分离工作区准备、审批与派发`。
 
-### 任务 5　按类型保留失败类别
+### Task 5　按类型保留失败类别
 
 **文件**　`src/builtin_tools/{code_exec,bash_exec,process_registry}.rs`。复用 `sandbox_result_to_output(result: Result<SandboxOutput, SandboxError>, language: String, timeout_secs: u64) -> CodeExecOutput` 和 `merge_advisory`。
 
@@ -87,11 +87,43 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 在共用映射内实现 `sandbox_error_advisory(error: &SandboxError) -> Option<String>`，只对两个变体返回固定标识与说明，无路径、命令或凭据。按原语义合并重复提示。`src/builtin_tools/bash_exec.rs` 写自动化日志失败时调用同一 `merge_advisory`，保留原提示在前。新增 `automation_log_error_preserves_sandbox_advisory`，同时验证 `assert!(note.contains("sandbox.backend_unavailable"))` 和 `assert!(note.contains("Automation log write failed"))`。新增 `sandbox_advisory_survives_poll` 验证 `assert_eq!(advisory.matches(code).count(), 1)`，历史缺失数据不补猜类别。
 - [ ] 分别用 `cargo test --locked -p alephcore --lib` 运行 `code_exec`、`bash_exec`、`process_registry`，通过后按路径提交 `feat(sandbox): 为工具保留后端与策略错误分类`。
 
-### 任务 6　原生验收与文档同步
+### Task 5a　公开本机适配器协议与一致性样例
+
+**文件**　`crates/aleph-slot-api/src/{lib,sandbox}.rs`、该 crate 下的 examples 和 tests、`qa/sandbox/`。本计划 5a–5d 均受[已批准的增补设计](../specs/2026-12-28-community-sandbox-api-design.md)全文约束。
+
+- [ ] 在 `aleph-slot-api` 为清单、握手、执行、取消、两路输出和终态各写固定 JSON 往返测试，先确认缺失。按增补设计定义独立的 `aleph.sandbox.v1` 严格线类型和常量。固定显式标签、字段、单位和版本。拒绝未知字段、错误版本、保留 ID、非法入口、空或重复能力。对照 Core 实际策略与 `SandboxCommand` 的限制设计字段，保持私有 IPC 独立。
+- [ ] 增加可单独构建的本机参考进程和静态清单。只响应确定的测试向量，绝不执行收到的命令。通过管道测试成功、拒绝、取消、EOF、错误身份和超限。每帧最多 1 MiB，每个输出块解码后最多 64 KiB。
+- [ ] 执行 `cargo test --locked -p aleph-slot-api --all-targets` 和样例进程一致性测试。记录样例调用方法并提交。
+
+### Task 5b　来源快照、工作区授权与插件生命周期
+
+**文件**　`src/sandbox/community/`、`src/sandbox/mod.rs`、`src/extension/` 的清单与原生包安装、更新、禁用和卸载路径及其测试。
+
+- [ ] 先在临时目录测试直接登记、插件声明 `sandbox_adapter`、同名冲突、摘要变化、过期修订、目录身份变化、重叠根和跨重启撤销。确认只靠登记不能执行。沿用 Core 受信用户状态和现有安全快照与原子写入模式。实现增补设计“真实权限与选择”和“操作员如何接入”的 Core 操作，插件与直接登记共用状态机。
+- [ ] 快照绑定来源、代次、清单、可执行文件与全部包内容，拒绝链接逃逸、脚本、不可确认的依赖和不安全入口。检查内容顺序、修改时间不敏感、失败保留旧记录。以可信工作区身份选择，保留不可用绑定，显式 reset 才恢复原生。为派发提供重查和撤销通知，支持在途任务、清理未确认的持久化阻塞、显式核实与审计。安装与查询无启动副作用。
+- [ ] 执行 `cargo test --locked -p alephcore --lib sandbox::community` 及受影响的插件套件，复验原有插件带与不带声明的行为，提交。
+
+### Task 5c　受限派发与适配器进程回收
+
+**文件**　`src/sandbox/community/`、相关进程测试和 `qa/sandbox/`。复用 5a 的类型、5b 的授权及撤销状态。
+
+- [ ] 以独立样例进程先测正常返回、拒绝、错误 ID、帧乱序、重复终态、超长无换行、输出截断、提前断线和取消超时。实现增补设计“公开接口与生命周期”全过程。以已核实快照启动，清理环境和无关句柄，限制工作目录、数据范围和传输，禁止无损表达不了的请求。执行前复验，握手计入时限，不能重试。
+- [ ] 对调用丢弃、停用、卸载、超时和关闭走同一有界清理流程，回收本机进程，清理未确认时阻塞来源并记录。对显式策略特性逐项验证，不能推断隔离事实。执行 `cargo test --locked -p alephcore --lib sandbox::community` 及真实子进程测试，核查撤销、无残余进程、阻塞和恢复，提交。
+
+### Task 5d　接入本机运维、Capability 与真实工具调用
+
+**文件**　`interfaces/cli/`、`src/bin/aleph-server/`、本机管理接口、`src/{sandbox,capability,builtin_tools,gateway}/` 对应入口及其测试、`qa/sandbox/`。
+
+- [ ] 先对无绑定、显式选择、子目录、不可用绑定、禁用以及模式边界写失败测试。接入增补设计列出的全部 `aleph sandbox` 命令和本机运维授权，禁止项目、远程和 Agent 端写选择。发布仅运维可见、有真实句柄的 `aleph/resources/sandbox.<id>`，状态查询被动，撤销和更换来源使旧租约失效，原生设置语义不变。
+- [ ] 在共享入口按可信工作区及明确调用资格裁决，保留现有检查、审批、限额、清理及换代校验。只允许普通前台 Bash 和 Code Exec，拒绝其他所有模式与不支持的策略。不可切回原生或宿主，未接入宿主也要拦截不可用绑定。回执和诊断区分第三方报告与原生证据。
+- [ ] 运行受影响的 Core、CLI、服务、Capability、工具及接线审计，新增可重跑的隔离验收脚本，用直接登记和插件包分别实际验证授权前后、取消、撤销、重启和显式恢复，两条通道都验证执行及权限。提交。
+
+### Task 6　原生验收与文档同步
 
 **文件**　更新 `docs/reference/{FEATURE_LOCATOR,SANDBOX,ARCHITECTURE,CAPABILITY_SETTINGS,SUBSYSTEM_ROUTING}.md`。验收资料与代码分开归档。使用任务 1 的 `summarize` 结果和仓库发行流程生成的隔离安装件，`SERVER` 指向已配套安装 Provider 的测试 `aleph-server`，不得改动用户正式安装。
 
 - [ ] 在相同平台、参数和负载下复跑任务 1 的 `new` 组。执行 `python3 qa/sandbox/bench_live_tail.py 5761f947c0 HEAD --shell`。逐项对比冷启动、短请求、目录争用与大输出；仅对稳定重复出现的热点调整代码，每个调整单独加测试和复测，收益不足则撤回该项。按相同目录统计生产、测试与文档净变化，注明未达到的目标。
 - [ ] 每个可用平台运行 `python3 qa/sandbox/release_lifecycle.py --server "$SERVER" --native --receipt "$QA/new/native.json"` 及 `python3 qa/sandbox/gateway_execution.py --server "$SERVER" --work-root "$QA/new/exec" --receipt "$QA/new/gateway.json"`。核对 macOS Seatbelt、Linux 模式矩阵和 Windows 令牌与 Job 证据的实际边界，记录失败、缺失和不适用。
 - [ ] 运行 `python3 qa/sandbox/shell_interaction.py policy --binary "$SERVER" --out "$QA/new/policy"`，验证 Desktop IPC 和 Gateway 两端。以 `python3 qa/sandbox/gateway_startup.py --baseline "$BASE_SERVER" --candidate "$SERVER" --work-root "$QA/new/startup" --receipt "$QA/new/startup.json" --samples 5` 交替测量两份隔离安装。该脚本只对候选执行冷态断言；将 `BASE_SERVER` 单独作为 `--candidate`、另用独立目录与回执复验基线状态。检查冷态查询、目录、设置、首跑复用、取消、部分输出和退出结果，缺失某端时单列。
+- [ ] 复跑 5d 的直接登记与插件真实进程验收，记录平台、数据可见性、拒绝与回收结果。补齐 `PLUGIN_SYSTEM.md`、Capability 契约、公开协议字段与版本策略、清单及一致性接入步骤。有可用且已获准的第三方环境时用一次性工作区验证，分列未运行的后端。
 - [ ] 更新五份文档中的当前入口、状态、限制、验证命令及目录锁描述；对新增相对链接断言 `assert (document.parent / target).is_file()`，用 `rg` 复核实际符号，保留已标注的历史路径。重新运行接线审计、相关 Rust 测试和 `git diff --check 5761f947c0`。按路径提交 `docs(sandbox): 校对原生执行链与 Capability 验收入口`，交付逐平台结果与残留差距。
