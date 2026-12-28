@@ -4780,7 +4780,7 @@ fn every_production_approval_park_is_stamped_or_named_exempt() {
     // equality below.
     const EXEMPT: &[(&str, &str)] = &[];
     let mut expected: Vec<&str> = EXEMPT.iter().map(|(file, _reason)| *file).collect();
-    expected.extend_from_slice(&APPROVAL_PARK_FILES);
+    expected.extend(APPROVAL_PARK_FILES.map(|(file, _)| file));
     expected.sort_unstable();
     assert_eq!(
         sites.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -4788,7 +4788,8 @@ fn every_production_approval_park_is_stamped_or_named_exempt() {
         "a new site that parks a call on a human must stamp `ToolCallParked` first, or be \
          named exempt here with its reason: {sites:?}"
     );
-    for file in APPROVAL_PARK_FILES {
+    for (file, count) in APPROVAL_PARK_FILES {
+        assert_eq!(sites[file].len(), count, "approval sites changed in {file}");
         for (line, stamped) in &sites[file] {
             assert!(
                 stamped,
@@ -4812,12 +4813,10 @@ fn every_production_approval_park_is_stamped_or_named_exempt() {
     }
 }
 
-/// The production files that park a tool call on a human's approval — the
-/// expected value both censuses above and below compare their derivation to.
-const APPROVAL_PARK_FILES: [&str; 3] = [
-    "src/sandbox/workspace/approval.rs",
-    "src/sandbox/workspace/mod.rs",
-    "src/tools/scoped/dispatch.rs",
+/// Production files and the number of approval sites in each.
+const APPROVAL_PARK_FILES: [(&str, usize); 2] = [
+    ("src/sandbox/workspace/approval.rs", 2),
+    ("src/tools/scoped/dispatch.rs", 1),
 ];
 
 /// A park is an entry fact; the gate that wrote it owes the exit fact
@@ -4853,6 +4852,22 @@ fn every_file_that_parks_on_an_approval_also_writes_both_releases() {
         }
         if code.contains("ToolCallParked {") && REASONS.iter().any(|r| code.contains(r)) {
             parks.insert(rel.clone());
+            // The two workspace gates share a file. Neither can supply the other's releases.
+            if let Some((_, count)) = APPROVAL_PARK_FILES
+                .iter()
+                .find(|(file, count)| *file == rel && *count > 1)
+            {
+                let complete = code
+                    .split("fn ")
+                    .filter(|body| {
+                        body.contains(WRITER)
+                            && body.contains("ToolCallParked {")
+                            && REASONS.iter().any(|reason| body.contains(reason))
+                            && RELEASES.iter().all(|release| body.contains(release))
+                    })
+                    .count();
+                assert_eq!(complete, *count, "incomplete approval gates in {rel}");
+            }
         }
         let written: Vec<&str> = RELEASES
             .iter()
@@ -4865,7 +4880,7 @@ fn every_file_that_parks_on_an_approval_also_writes_both_releases() {
     }
     assert_eq!(
         parks.iter().map(String::as_str).collect::<Vec<_>>(),
-        APPROVAL_PARK_FILES,
+        APPROVAL_PARK_FILES.map(|(file, _)| file),
         "self-protection: the park set is the requester census's, or the scan is reading \
          the wrong thing: {parks:?}"
     );
