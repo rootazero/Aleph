@@ -94,6 +94,10 @@ For a fixed Git job, Core opens the repository relative to the workspace before 
 
 ## Shell safety / Shell 安全
 
+受保护操作只能使用当前工具定义列出的固定目标。策略、沙箱、入口复验、一次性审批和受控输入仍然生效。命令输出、终端提示和历史记录均不能产生原生授权。缺少执行器时保留进度，提示连接、登记或选择可信设备，继续独立工作。不得索取口令、要求用户执行提权命令或粘贴回调。无明确截止时间的等待最多 24 小时，原生尝试最多 180 秒，更短的期限优先。
+
+`qa/sandbox/guided_consent.py` 测量未绑定目标时的双端开销。参见[原始证据与复测方法](../superpowers/runs/2026-12-24-shell-guided-consent.md)。
+
 Bash, shell `code_exec`, and Shell or PowerShell `automation` go through the same
 command policy and workspace sandbox. Automation also checks `DesktopAutomation`.
 A matched destructive rule asks for a single-use human approval in enforce mode.

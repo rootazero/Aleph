@@ -258,6 +258,8 @@ fn role(role: PeerRole) -> &'static str {
         PeerRole::Host => "host",
         PeerRole::Provider => "provider",
         PeerRole::Helper => "helper",
+        PeerRole::Installer => "installer",
+        PeerRole::Payload => "payload",
     }
 }
 

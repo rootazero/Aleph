@@ -92,6 +92,13 @@ class NativeLoginReadbackTests(unittest.TestCase):
     def observe(self, report, platform='darwin', **target):
         return native_login.observe_login(platform, json.dumps(report).encode(), **{**self.TARGET, **target})
 
+    def test_guided_callback_and_secret_fields_are_not_evidence(self):
+        for key in ('callback', 'code', 'state_nonce', 'access_token', 'code_verifier'):
+            evidence = self.evidence()
+            evidence['hosts']['github.com'][key] = 'SYNTHETIC_CALLBACK_MARKER'
+            with self.subTest(key=key):
+                self.assertEqual(self.observe(evidence), 'invalid_redacted_evidence')
+
     def test_matching_claims_for_each_platform_are_only_observations(self):
         for platform, store in (
             ('darwin', 'macos_keychain'), ('linux', 'linux_secret_service'),

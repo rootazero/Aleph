@@ -825,6 +825,48 @@ pub(crate) fn check_with(
     policy: &SpendPolicy,
     ledger: &dyn SpendLedger,
 ) -> Verdict {
+    check_recording_failures(principal, now_ms, policy, ledger, &mut false)
+}
+
+/// Recovery cannot assume zero spend after a failed read or before the durable
+/// ledger is installed. Ordinary live admission retains its fail-open policy.
+pub(crate) fn recovery_allowed(
+    metadata: &HashMap<String, String>,
+    telecom_public: Option<&crate::gateway::telecom::TelecomPublicContext>,
+) -> bool {
+    let policy = current_policy();
+    if policy.total_usd.is_none()
+        && policy.per_user_usd.is_none()
+        && (telecom_public.is_none() || policy.telecom_public_usd.is_none())
+    {
+        return true;
+    }
+    // Public telecom spend belongs to the restored channel, never its owner.
+    let principal = match telecom_public {
+        Some(_) => Principal::TelecomPublic,
+        None => principal_from_metadata(metadata),
+    };
+    let Some(ledger) = GLOBAL_LEDGER.get() else {
+        return false;
+    };
+    let mut failed = false;
+    let verdict = check_recording_failures(
+        &principal,
+        chrono::Utc::now().timestamp_millis(),
+        &policy,
+        ledger.as_ref(),
+        &mut failed,
+    );
+    !failed && matches!(verdict, Verdict::Allowed(_))
+}
+
+fn check_recording_failures(
+    principal: &Principal,
+    now_ms: i64,
+    policy: &SpendPolicy,
+    ledger: &dyn SpendLedger,
+    failed: &mut bool,
+) -> Verdict {
     let period_start_ms = period::period_start_ms(now_ms, policy.period);
     let period_end_ms = period::period_end_ms(now_ms, policy.period);
 
@@ -848,6 +890,7 @@ pub(crate) fn check_with(
         period_start_ms,
         period_end_ms,
         |error| {
+            *failed = true;
             tracing::error!(
                 %error,
                 principal = principal.as_key(),
@@ -882,6 +925,7 @@ pub(crate) fn check_with(
             period_start_ms,
             period_end_ms,
             |error| {
+                *failed = true;
                 tracing::error!(
                     %error,
                     period_start_ms,

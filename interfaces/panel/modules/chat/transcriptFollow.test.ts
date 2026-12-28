@@ -1,5 +1,15 @@
 import { expect, test } from "nsh/test";
-import { createTranscriptFollow } from "./transcriptFollow";
+import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
+
+test("a removed pinned source leaves the scroll position and follow state alone", () => {
+  let offset = 230, interrupted = false;
+  const jump = (keys: string[]) => jumpToPrompt(keys, "second", 16,
+    () => { interrupted = true; }, ({ index, viewOffset }) => { offset = index * 100 - viewOffset; });
+  jump(["first", "reply"]);
+  expect([interrupted, offset]).toEqual([false, 230]);
+  jump(["history", "first", "reply", "second"]);
+  expect([interrupted, offset]).toEqual([true, 240]);
+});
 
 const scroll = (y: number, end: number) => ({
   offset: { x: 0, y }, contentSize: { width: 400, height: end + 300 },

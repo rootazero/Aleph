@@ -105,12 +105,13 @@ pub fn spawn_queued_run<P, R, E>(
     cfg: BusyQueueConfig,
     locale: Locale,
     label: &'static str,
-) where
+) -> Result<(), &'static str>
+where
     P: crate::thinker::ProviderRegistry + 'static,
     R: crate::executor::ToolRegistry + 'static,
     E: EventEmitter + Send + Sync + 'static,
 {
-    spawn_panel_queued_run(engine, request, agent, emitter, cfg, locale, label, None);
+    spawn_panel_queued_run(engine, request, agent, emitter, cfg, locale, label, None)
 }
 
 /// Carry the authenticated Panel request origin into this ordinary live worker only.
@@ -124,32 +125,40 @@ pub fn spawn_panel_queued_run<P, R, E>(
     locale: Locale,
     label: &'static str,
     owners: Option<PanelShellOwners>,
-) where
+) -> Result<(), &'static str>
+where
     P: crate::thinker::ProviderRegistry + 'static,
     R: crate::executor::ToolRegistry + 'static,
     E: EventEmitter + Send + Sync + 'static,
 {
-    let ticket = register_queue_ticket(&request, cfg.max_per_session);
-    let paired_run = owners.and_then(|owners| PairedShellRun::capture(&request, owners));
-    // Only registered ordinary runs are eligible for queue recovery. A
-    // rejected ticket has no payload, and paired origin is never journaled.
-    if let Some(ticket) = ticket.as_ref().filter(|_| durable::is_armed()) {
-        if let Some(payload) = durable::QueuedRunPayload::from_request(&request, locale) {
-            let desktop = payload.handoff.is_some();
-            durable::record_enqueued(payload);
-            if desktop && ticket.is_cancelled() {
-                durable::record_settled(&request.run_id, durable::SettleReason::Purged);
-            }
-        }
+    let ticket =
+        register_queue_ticket(&request, cfg.max_per_session).ok_or("Queue admission refused")?;
+    if !durable::QueuedRunPayload::from_request(&request, locale)
+        .is_some_and(durable::record_enqueued)
+    {
+        return Err("Could not persist queued input");
     }
+    if ticket.is_cancelled() {
+        durable::record_settled(&request.run_id, durable::SettleReason::Purged);
+    }
+    let paired_run = owners.and_then(|owners| PairedShellRun::capture(&request, owners));
     spawn_registered_run(
-        engine, request, agent, emitter, cfg, locale, label, ticket, None, paired_run,
+        engine,
+        request,
+        agent,
+        emitter,
+        cfg,
+        locale,
+        label,
+        Some(ticket),
+        None,
+        paired_run,
     );
+    Ok(())
 }
 
 /// Submit an exact-cancellable Chat receipt through the same live wait lane.
-/// Do not journal it for queue recovery: the receipt's authority and cancellation
-/// decision live in this process and cannot be reconstructed during boot replay.
+/// Retain the input for review. The cancellation grant lives only in this process.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_queued_chat_run<P, R, E>(
     engine: Arc<ExecutionEngine<P, R>>,
@@ -161,23 +170,40 @@ pub async fn spawn_queued_chat_run<P, R, E>(
     label: &'static str,
     manager: &AgentRunManager,
     owners: Option<PanelShellOwners>,
-) where
+) -> Result<(), &'static str>
+where
     P: crate::thinker::ProviderRegistry + 'static,
     R: crate::executor::ToolRegistry + 'static,
     E: EventEmitter + Send + Sync + 'static,
 {
     // Keep arrival order: take the ticket before waiting on the manager's run map.
-    let ticket = register_queue_ticket(&request, cfg.max_per_session);
+    let ticket =
+        register_queue_ticket(&request, cfg.max_per_session).ok_or("Queue admission refused")?;
+    if !durable::QueuedRunPayload::from_request(&request, locale)
+        .is_some_and(durable::record_for_review)
+    {
+        return Err("Could not persist queued Chat input");
+    }
     let managed = manager.bind_queued_chat_run(&request).await;
     let paired_run = owners.and_then(|owners| PairedShellRun::capture(&request, owners));
     spawn_registered_run(
-        engine, request, agent, emitter, cfg, locale, label, ticket, managed, paired_run,
+        engine,
+        request,
+        agent,
+        emitter,
+        cfg,
+        locale,
+        label,
+        Some(ticket),
+        managed,
+        paired_run,
     );
+    Ok(())
 }
 
 /// Submit an authenticated Panel draft to the live lane and acknowledge only
 /// after queue admission succeeds. Like exact Chat receipts, these drafts
-/// stay in process and are never journaled under a different authority.
+/// retain their input for review without restoring the live authority.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_panel_draft<P, R, E>(
     engine: Arc<ExecutionEngine<P, R>>,

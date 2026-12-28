@@ -26,6 +26,16 @@ pub(crate) use crud::workflow_task_id;
 pub(crate) mod delivery;
 mod deps;
 pub mod dispatch;
+pub(crate) mod guided;
+
+fn guided_dispatch_allowed(conn: &Connection, task: &str) -> crate::error::Result<bool> {
+    use crate::gateway::security::store::slot::{users_authority, UsersAuthority};
+    let store = match users_authority() {
+        UsersAuthority::Durable(store) => Some(store),
+        _ => None,
+    };
+    guided::dispatch_allowed(conn, task, store).map_err(helpers::db_err)
+}
 mod helpers;
 mod journal;
 pub(super) mod launch;
@@ -73,9 +83,17 @@ impl SqliteCoordTaskStore {
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
+        // Secondary writers may open an already migrated database. SQL
+        // functions are connection-local even though the triggers are durable.
+        let conn = Arc::new_cyclic(|owner| {
+            if let Err(error) = schema::install_recovery_functions(&conn, owner.clone()) {
+                tracing::error!(%error, "coordination recovery functions unavailable");
+            }
+            Mutex::new(conn)
+        });
         Self {
             workflow_changed: Arc::default(),
-            conn: Arc::new(Mutex::new(conn)),
+            conn,
             bus: None,
         }
     }
@@ -221,6 +239,8 @@ impl SqliteCoordTaskStore {
     /// `tokio::sync::Mutex` lock.
     pub async fn migrate(&self) -> crate::error::Result<()> {
         let conn = self.conn.lock().await;
+        schema::install_recovery_functions(&conn, Arc::downgrade(&self.conn))
+            .map_err(helpers::db_err)?;
         schema::migrate(&conn)?;
         swarm::migrate(&conn)?;
         observation::migrate(&conn)?;
@@ -501,9 +521,61 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::claim_scoped_at(self, scope, selected, claim, now_epoch()).await
     }
 
+    async fn recovery_pending(&self, task_id: &str) -> crate::error::Result<bool> {
+        self.conn
+            .lock()
+            .await
+            .query_row(
+                // A workflow can time out while waiting for a slot, before reserving a child.
+                // Its retry still needs a permit. A dispatched timeout is an ordinary retry.
+                "SELECT COALESCE((SELECT r.dispatch_result IS NULL AND (
+                    r.status='abandoned' OR (
+                        r.status='timeout' AND r.dispatch_phase='intent' AND t.scope_run IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM coord_workflow_dispatches d WHERE d.dispatch_id=r.id)
+                    ))
+                 FROM coord_task_runs r JOIN coord_tasks t ON t.id=r.task_id
+                 WHERE r.task_id=?1 ORDER BY r.rowid DESC LIMIT 1), 0)",
+                [task_id],
+                |row| row.get(0),
+            )
+            .map_err(helpers::db_err)
+    }
+
+    async fn interrupted_dispatch(
+        &self,
+        claim: &super::ClaimedTask,
+    ) -> crate::error::Result<Option<String>> {
+        dispatch::interrupted_dispatch(&*self.conn.lock().await, claim)
+    }
     async fn begin_dispatch(&self, claim: &super::ClaimedTask) -> crate::error::Result<bool> {
         runs::begin_dispatch(self, claim).await
     }
+    async fn refuse_personal_dispatch(
+        &self,
+        claim: &super::ClaimedTask,
+    ) -> crate::error::Result<bool> {
+        // Unlike withdrawal, refusal must still pause if the process exits before settlement.
+        self.conn
+            .lock()
+            .await
+            .execute(
+                "UPDATE coord_task_runs SET dispatch_phase='refused'
+             WHERE id=?1 AND task_id=?2 AND status='running' AND dispatch_phase='sent'
+               AND dispatch_result IS NULL AND EXISTS (
+                 SELECT 1 FROM coord_tasks WHERE id=?2 AND claim_id=?1 AND team_id IS NULL
+                   AND scope_run IS NULL AND status='in_progress' AND locked_by=?3 AND locked_at=?4
+               )",
+                rusqlite::params![
+                    claim.claim_id().as_str(),
+                    claim.id,
+                    claim.owner,
+                    claim.locked_at
+                ],
+            )
+            .map(|rows| rows == 1)
+            .map_err(helpers::db_err)
+    }
+
     async fn dispatch_evidence(
         &self,
         claim: &super::ClaimedTask,

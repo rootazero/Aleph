@@ -2,6 +2,12 @@
 
 > 本文保留第二轮 NSH 0.8.0 等历史环境的测量。当前工作台使用 NSH 0.11.0。只测到 JPEG 就绪的延迟不能说明首个正确画面已显示。[工作台运行记录](../superpowers/runs/2026-12-17-workbench.md)以实际截图核对落点，并分列设备、失败和未验证项。
 
+## 聊天输入法组合状态
+
+聊天输入框开始组词时，发送按钮应禁用。组合结束且已有有效草稿时，用户无需再编辑即可点击发送。按钮、快捷键、成员提及和推理选项读取 [Chat.tsx](../../interfaces/panel/modules/Chat.tsx) 的同一 `composing` 信号。切换会话时清除该状态。Linux 上保留 GTK 已提交文字但未通知组合结束时的提交处理。
+
+运行 `nsh test interfaces/panel --filter composition` 覆盖组合开始、结束、点击发送及 GTK 回退。若浏览器中按钮仍不可用，还需检查实际 `disabled` 属性、遮挡、连接授权、待审批操作与当前运行状态。
+
 ## Dashboard 诊断恢复 / Dashboard diagnostics recovery
 
 本轮从 Capability 重构前的 `4cc118298` 追溯 Dashboard 的导航、Server Logs 和 Runtimes，以 `9790458dbc` 为 NSH 基线。桌面和 Web 复用同一套面板组件。Rust Core 继续负责日志授权、运行时清单、探测和安装。 [设计 / Design](../superpowers/specs/2026-12-08-nsh-dashboard-logs-runtimes-design.md) · [计划 / Plan](../superpowers/plans/2026-12-08-nsh-dashboard-logs-runtimes.md)

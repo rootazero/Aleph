@@ -210,6 +210,18 @@ impl Dialed {
     }
 }
 
+/// Closed set of diagnostics. Never carry a provider body into route attribution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailoverReason {
+    Cooling,
+    CircuitOpen,
+    ModelUnavailable,
+    RateLimited,
+    Timeout,
+    ServiceUnavailable,
+}
+
 /// What the failure-only failover walk recorded for one session's run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteWitness {
@@ -229,6 +241,7 @@ pub struct RouteWitness {
     pub served: Dialed,
     /// Distinguishes a real answer from the plan-time mirror in `served`.
     pub answered: bool,
+    pub reason: Option<FailoverReason>,
 }
 
 impl RouteWitness {
@@ -324,6 +337,16 @@ impl BoundedWitnesses {
     /// answered yet, so such a write may create an entry but never rewrites the
     /// `served` an earlier turn already filled in.
     fn record(&mut self, key: String, attempted: Dialed, served: Option<Dialed>) {
+        self.record_with_reason(key, attempted, served, None);
+    }
+
+    fn record_with_reason(
+        &mut self,
+        key: String,
+        attempted: Dialed,
+        served: Option<Dialed>,
+        reason: Option<FailoverReason>,
+    ) {
         if self.map.len() >= MAX_TRACKED_SESSIONS && !self.map.contains_key(&key) {
             // Evict exactly the stalest entry. O(n) at the cap only, and the
             // cap is the exceptional path — cheap insurance against wedging.
@@ -342,6 +365,7 @@ impl BoundedWitnesses {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let (t, witness) = entry.get_mut();
                 if served.is_some() {
+                    witness.reason = reason;
                     *t = tick;
                 }
                 witness.absorb(&attempted, served);
@@ -356,6 +380,7 @@ impl BoundedWitnesses {
                         first,
                         served,
                         answered,
+                        reason,
                     },
                 ));
             }
@@ -406,11 +431,20 @@ fn map() -> &'static RwLock<BoundedWitnesses> {
 /// `provider_hint` remains relevant only as historical input to the nested-chain
 /// sentinel handling documented above.
 pub fn record_success(session_key: &str, attempted: Dialed, served: Dialed) {
+    record_success_with_reason(session_key, attempted, served, None);
+}
+
+pub(crate) fn record_success_with_reason(
+    session_key: &str,
+    attempted: Dialed,
+    served: Dialed,
+    reason: Option<FailoverReason>,
+) {
     let key = witness_key(session_key);
     map()
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .record(key, attempted, Some(served));
+        .record_with_reason(key, attempted, Some(served), reason);
 }
 
 /// Anchor `session_key`'s run on an endpoint the walk set out for, before any
@@ -455,6 +489,12 @@ pub fn retract(session_key: &str, provider: &str) {
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .retract(&key, provider);
+}
+
+pub(crate) fn current_served(session_key: &str) -> Option<Dialed> {
+    let records = map().read().unwrap_or_else(|e| e.into_inner());
+    let (_, witness) = records.map.get(&witness_key(session_key))?;
+    witness.answered.then(|| witness.served.clone())
 }
 
 /// Remove and return `session_key`'s record.

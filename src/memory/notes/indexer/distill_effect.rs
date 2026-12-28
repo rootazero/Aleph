@@ -232,8 +232,12 @@ struct RuleDraft<'a> {
 }
 
 impl RuleDraft<'_> {
-    fn render(self, category: &str) -> String {
+    fn render(&self, category: &str) -> String {
         let now = chrono::Utc::now().timestamp();
+        self.render_at(category, now, now)
+    }
+
+    fn render_at(&self, category: &str, created_at: i64, updated_at: i64) -> String {
         render_note(&KnowledgeNote {
             title: self.title.to_owned(),
             category: category.to_owned(),
@@ -241,8 +245,8 @@ impl RuleDraft<'_> {
             confidence: self.confidence,
             severity: self.severity,
             source_notes: self.sources.to_vec(),
-            created_at: now,
-            updated_at: now,
+            created_at,
+            updated_at,
             ..Default::default()
         })
     }
@@ -338,16 +342,26 @@ impl<S: NoteStore> NoteIndexer<S> {
                 let original = NotePath::parse(old_note_path)?;
                 let destination = NotePath::new(category, title)?;
                 let original_markdown = self.indexed_markdown(agent_id, &root, &original).await?;
-                let markdown = RuleDraft {
+                let draft = RuleDraft {
                     title,
                     rule,
                     confidence: *confidence,
                     severity: *severity,
                     sources: source_facts,
-                }
-                .render(&destination.category);
+                };
+                let markdown = draft.render(&destination.category);
                 let expected_before = if original == destination {
-                    if markdown == original_markdown {
+                    // Compare every byte with the stored timestamps before replacing.
+                    if markdown == original_markdown
+                        || KnowledgeNote::from_markdown(&original.name, &original_markdown)
+                            .is_ok_and(|note| {
+                                draft.render_at(
+                                    &destination.category,
+                                    note.created_at,
+                                    note.updated_at,
+                                ) == original_markdown
+                            })
+                    {
                         return Ok(None);
                     }
                     Some(sha2_hash(&original_markdown))

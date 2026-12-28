@@ -129,6 +129,8 @@ pub struct ModelInfo {
     pub is_fallback: bool,
     /// Original model requested (if different from model)
     pub original_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<crate::providers::route_witness::FailoverReason>,
 }
 
 #[cfg(test)]

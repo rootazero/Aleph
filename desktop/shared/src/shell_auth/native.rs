@@ -20,6 +20,7 @@ pub enum NativeService {
     SignedMacHelper,
     Polkit,
     Uac,
+    SshAgent,
     Keychain,
     SecretService,
     WindowsCredentialManager,
@@ -51,6 +52,13 @@ impl NativeCatalog {
         launcher: Option<Arc<dyn NativeLauncher>>,
     ) -> Result<Self, IdentityError> {
         let launcher = launcher.ok_or(IdentityError::PlatformUnavailable)?;
+        let ssh = matches!(
+            intent.clone().into_scope().2,
+            super::enrollment::EnrollmentPurpose::SshConnect { .. }
+        );
+        if ssh != (service == NativeService::SshAgent) || (ssh && !cfg!(windows)) {
+            return Err(IdentityError::PlatformUnavailable);
+        }
         Ok(Self {
             intent,
             service,
@@ -130,9 +138,11 @@ pub enum NativeProbe<'a> {
     Absent,
     Installed(InstalledInventory),
     GitHub(&'a dyn GitHubService),
+    #[cfg(windows)]
+    BrowserAccount(NativeProof),
 }
 
-const GH_STATUS: &[&str] = &[
+pub(super) const GH_STATUS: &[&str] = &[
     "auth",
     "status",
     "--active",
@@ -146,6 +156,12 @@ const GH_STATUS: &[&str] = &[
 impl NativeProbe<'_> {
     fn verify(self, target: &NativeTarget) -> Observation {
         let proof = match (self, &target.operation) {
+            #[cfg(windows)]
+            (Self::BrowserAccount(proof), NativeRequest::GitHubLogin { .. })
+                if target.verifies(&proof) =>
+            {
+                Some(proof)
+            }
             (Self::Absent, _) => return Observation::Absent,
             (Self::Installed(actual), NativeRequest::Install(plan)) => {
                 plan.as_ref().clone().installed_proof(&actual)
@@ -189,6 +205,12 @@ pub trait SignedInstall {
 pub enum ProtectedUse {
     Key(Box<dyn KeyService>),
     GitHub(Box<dyn GitHubService>),
+    #[cfg(windows)]
+    Ssh(super::ssh::Service),
+    #[cfg(windows)]
+    Browser(super::github::windows::BrowserService),
+    #[cfg(windows)]
+    Fixed(super::protected_use::fixed::ApprovedUse),
 }
 
 pub trait KeyService {
@@ -213,10 +235,19 @@ impl ProtectedUse {
         self,
         released: ReleasedProtectedOperation,
         attempt: &NativeAttempt,
+        _refusal: oneshot::Sender<()>,
     ) -> Option<NativeProof> {
         match self {
+            #[cfg(windows)]
+            Self::Ssh(service) => service.commit(released, attempt),
+            #[cfg(windows)]
+            Self::Browser(service) => service.commit(released, attempt, _refusal),
+            #[cfg(windows)]
+            Self::Fixed(service) => service.commit(released, attempt, _refusal),
             Self::Key(service) => {
-                if !matches!(released.target.operation, NativeRequest::Unlock { .. }) {
+                if !attempt.current()
+                    || !matches!(released.target.operation, NativeRequest::Unlock { .. })
+                {
                     return None;
                 }
                 let auth = service.authenticate()?;
@@ -224,7 +255,7 @@ impl ProtectedUse {
                     &auth,
                     |effect| attempt.current() && service.with_live_authority(effect),
                     |purpose| service.use_configured_key(purpose),
-                    || service.readback(),
+                    || attempt.current().then(|| service.readback()).flatten(),
                 )
             }
             Self::GitHub(service) => {
@@ -264,6 +295,15 @@ pub struct NativeAttempt {
     pub host_retired: CancellationToken,
 }
 
+// Reserve Denied for an explicit OS or manual refusal before release.
+fn interrupted(request: &NativeRequest) -> NativeStatus {
+    if request.can_refuse_before_release() {
+        NativeStatus::Unavailable
+    } else {
+        NativeStatus::Denied
+    }
+}
+
 impl NativeAttempt {
     fn new(
         operator: OperatorSession,
@@ -283,7 +323,7 @@ impl NativeAttempt {
             host_retired,
         }
     }
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         Instant::now() < self.deadline
             && !self.cancel.is_cancelled()
             && !self.generation_retired.is_cancelled()
@@ -298,10 +338,12 @@ impl NativeAttempt {
             || self.target.binding.identity().is_none()
             || self.target.approval_summary().is_none()
         {
-            return Err(NativeStatus::Denied);
+            return Err(interrupted(&self.target.operation));
         }
         let result = launch()?;
-        self.current().then_some(result).ok_or(NativeStatus::Denied)
+        self.current()
+            .then_some(result)
+            .ok_or_else(|| interrupted(&self.target.operation))
     }
     fn rendezvous(&self) -> Result<(NativeRelease, WaitingProtectedOperation), NativeStatus> {
         self.start(|| {
@@ -333,7 +375,7 @@ impl NativeAttempt {
                     Err(status) => return fail(ready, status),
                 };
                 if !plan.permits(helper.retained_plan()) {
-                    return fail(ready, NativeStatus::Denied);
+                    return fail(ready, NativeStatus::Unavailable);
                 }
                 let (release, waiting) = native_rendezvous();
                 if ready.send(Ok(release)).is_err() {
@@ -357,27 +399,30 @@ impl NativeAttempt {
             }
             (
                 NativeWorker::Protected(wait),
-                NativeRequest::Unlock { .. } | NativeRequest::GitHubLogin { .. },
+                NativeRequest::Unlock { .. }
+                | NativeRequest::GitHubLogin { .. }
+                | NativeRequest::SshConnect { .. },
             ) => {
                 let service = match self.start(wait) {
                     Ok(service) => service,
                     Err(status) => return fail(ready, status),
                 };
-                let (release, waiting) = match self.rendezvous() {
+                let (mut release, waiting) = match self.rendezvous() {
                     Ok(pair) => pair,
-                    Err(status) => return fail(ready, status),
+                    Err(_) => return fail(ready, interrupted(&self.target.operation)),
                 };
+                let refusal = release.refusal_sender();
                 if ready.send(Ok(release)).is_err() {
                     return Observation::Unknown;
                 }
                 waiting
                     .wait()
                     .filter(|_| self.current())
-                    .and_then(|released| service.commit(released, self))
+                    .and_then(|released| service.commit(released, self, refusal))
                     .filter(|proof| self.current() && self.target.verifies(proof))
                     .map_or(Observation::Unknown, Observation::Present)
             }
-            _ => fail(ready, NativeStatus::Denied),
+            _ => fail(ready, interrupted(&self.target.operation)),
         }
     }
 }
@@ -484,7 +529,8 @@ impl ShellAuthCapability for BoundAction {
         cancel: CancellationToken,
         generation_retired: CancellationToken,
     ) -> ConsentResponse {
-        let denied = || -> ConsentResponse { Box::pin(async { Err(NativeStatus::Denied) }) };
+        let interrupted = interrupted(request);
+        let denied = || -> ConsentResponse { Box::pin(async move { Err(interrupted) }) };
         if operator != &self.operator || request != &self.target.operation || !self.current() {
             return denied();
         }
@@ -536,7 +582,7 @@ impl ShellAuthCapability for BoundAction {
                     || generation_retired.is_cancelled()
                     || cancel.is_cancelled()
                 {
-                    return Err(NativeStatus::Denied);
+                    return Err(interrupted);
                 }
                 if release.is_waiting() {
                     break;

@@ -88,7 +88,10 @@ impl LeakDetector {
         // secret-leak callback page.
         let mut findings = Vec::new();
         for pattern in &self.patterns {
-            if pattern.regex.find(content).is_some() {
+            if pattern.regex.find_iter(content).any(|matched| {
+                pattern.name != "bearer_token"
+                    || !super::secret_patterns::adjacent_header(content, matched)
+            }) {
                 findings.push(ScanFinding {
                     pattern_name: pattern.name,
                     action: pattern.action,
@@ -123,8 +126,11 @@ impl LeakDetector {
         let mut current = Cow::Borrowed(content);
         for pattern in &self.patterns {
             if pattern.action == LeakAction::Redact {
-                if let Cow::Owned(redacted) = pattern.regex.replace_all(&current, "***REDACTED***")
-                {
+                if let Cow::Owned(redacted) = super::secret_patterns::redact_pattern(
+                    &pattern.regex,
+                    &current,
+                    "***REDACTED***",
+                ) {
                     current = Cow::Owned(redacted);
                 }
             }

@@ -4,19 +4,22 @@ import type { Translator } from "../i18n";
 // `session_key` intent (Overview's usage queue and subagents do) to show that
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
-import { cleanup, computed, context, effect, keymap, List, signal, Text, token, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, context, effect, keymap, lifecycle, linkedSignal, List, signal, Text, token, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import type { Density } from "../shell/prefs";
 import type { Intent, PanelSdk, SessionRefresh } from "../shell/sdk";
 import {
   EdgeFade, NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
 } from "../ui";
+import { desktopGlass } from "../ui/Glass";
+import { NavigationColumn, navigationHighlight, panelGround } from "../ui/Surface";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { SessionActivityBadge, type SessionActivity } from "./chat/SessionActivity";
 import { TeamDetails } from "./TeamDetails";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
+import { recoveryStatus, type RecoveryView } from "./chat/Recovery";
 export const SidebarFocus = context<{
   open: () => boolean;
   ready: () => boolean;
@@ -24,6 +27,7 @@ export const SidebarFocus = context<{
 } | null>(null);
 
 export type SessionRow = {
+  recovery?: RecoveryView | null;
   activity?: SessionActivity | null;
   key: string;
   agent_id?: string | null;
@@ -57,6 +61,11 @@ function activity(t: Translator, value?: string) {
 }
 
 function statusLabel(t: Translator, row: SessionRow) {
+  const chinese = t.locale() === "zh-Hans";
+  if (row.recovery) {
+    const status = recoveryStatus(row.recovery, false, chinese);
+    return row.recovery.actions.includes("continue") ? `${status} · ${chinese ? "可接续" : "Continuation available"}` : status;
+  }
   switch (row.last_run?.disposition) {
     case "interrupted": return t("conversations.panel.last_run_interrupted");
     case "unanswered": return t("conversations.panel.unanswered");
@@ -204,6 +213,8 @@ export function Sessions(props: {
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
   const sidebar = SidebarFocus();
+  const navigation = NavigationColumn();
+  const glass = () => navigation && desktopGlass();
   let stillRequested: (() => boolean) | undefined;
   cleanup(() => { if (stillRequested) props.onFocusHandled?.(); });
   const restoreFocus = () => {
@@ -258,10 +269,19 @@ export function Sessions(props: {
       } else {
         // The Core scope stays authoritative: the filter is only an extra RPC argument.
         const scoped = filterAgentId();
+        const subject = props.sdk.connection().subject;
+        const connection = props.sdk.connectionScope();
+        const workspace = props.sdk.workspaceGeneration();
         const params = scoped ? { agent_id: scoped } : undefined;
         deferredActivity = null;
         sessionRead = refresh ? props.sdk.refreshSession("sessions.list", params) : null;
         const result = await (sessionRead?.result ?? props.sdk.invoke("sessions.list", params)) as { sessions?: SessionRow[] } | null;
+        if (active() && (subject !== props.sdk.connection().subject || connection !== props.sdk.connectionScope() ||
+          workspace !== props.sdk.workspaceGeneration())) {
+          sessions.set(null);
+          sessionsStale = true;
+          return;
+        }
         if (active() && !sessionsStale && scoped === filterAgentId()) {
           const rows = result?.sessions ?? [];
           sessions.set(rows);
@@ -310,6 +330,7 @@ export function Sessions(props: {
       deferredActivity = key;
     } else if ((props.workspace && topic === "stream.session_updated") || sessions()?.some((row) => row.key === key)) invalidate();
   });
+  const stopRecovery = props.sdk.on("sessions.changed", invalidate);
   const stopApprovals = props.sdk.on("approval.", invalidate);
   // Frames are not replayed: after a gap, a rename made meanwhile is only
   // found by reading again.
@@ -323,6 +344,7 @@ export function Sessions(props: {
   }) : undefined;
   cleanup(() => {
     stopUpdates();
+    stopRecovery();
     stopApprovals();
     stopGaps();
     stopTeamUpdates?.();
@@ -419,7 +441,7 @@ export function Sessions(props: {
 
   function historyRow(row: () => SessionRow) {
     const key = row().key;
-    const hovered = signal(false);
+    const hovered = linkedSignal(() => { lifecycle(); query(); sidebar?.open(); return false; });
     const focused = signal(false);
     const edit = () => action()?.key === key ? action()?.kind : null;
     const armed = () => edit() === "delete";
@@ -442,13 +464,20 @@ export function Sessions(props: {
     };
     return <View>
       <If when={headings().get(key)}>{day => <Text class="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">{day()}</Text>}</If>
-      <View testID={`history-${key}`} class="relative flex-row items-center rounded-(--radius)" style={{
-        minHeight: navigationRowHeight(props.density?.()), backgroundColor: controls() ? token(selected() ? "sidebar-accent" : "background") : undefined,
+      <View testID={`history-${key}`} class={`relative flex-row items-center ${glass()
+        ? navigationHighlight(selected(), hovered() || armed(), actionDisabled() && !armed()) : "rounded-(--radius)"}`} style={{
+        minHeight: navigationRowHeight(props.density?.()),
+        backgroundColor: !glass() && controls()
+          ? token(selected() ? "sidebar-accent" : navigation && panelGround() !== "altitude" ? "muted" : "background")
+          : undefined,
       }} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}
         onFocusIn={() => focused.set(true)} onFocusOut={() => {
           focused.set(false);
           if (armed()) cancelAction();
         }}>
+        <If when={glass() && selected()}>
+          <View accessibilityElementsHidden class="pointer-events-none absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-primary" />
+        </If>
         <If when={edit() === "rename"} else={
           <View role="button" ref={node => rowRefs.set(key, node)} onLayout={() => focusRow(key)}
             class={rowActionClass("row")}
@@ -638,6 +667,7 @@ export function Sessions(props: {
           confirm={{ label: t("conversations.panel.delete_conversation"), tone: "danger", disabled: actionDisabled() || loading(), run: save }}
           cancel={{ label: t("common.cancel"), run: () => action.set(null) }}>
           <Text class="text-sm text-foreground">{t("conversations.panel.delete_this_conversation_and_its_history")}</Text>
+          <Text class="text-sm text-muted-foreground">{t.locale() === "zh-Hans" ? "独立分叉会保留，指向此会话的动态引用将失效。" : "Independent forks are kept. Live references to this conversation will stop working."}</Text>
           <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
         </PanelDialog>
       </If>
@@ -734,7 +764,7 @@ export function Sessions(props: {
                 </View>;
               }}
             </List>
-            <If when={desktop}><EdgeFade edge="bottom" height={24} color={token("ground-4")} /></If>
+            <If when={desktop && panelGround() === "altitude"}><EdgeFade edge="bottom" height={24} color={token("ground-4")} /></If>
           </View>
         )}
       </If>

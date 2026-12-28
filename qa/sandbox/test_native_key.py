@@ -1,5 +1,5 @@
 """Read-only checks for the platform prerequisites of native key use."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -13,6 +13,19 @@ import native_key
 
 
 class NativeKeyTests(unittest.TestCase):
+    def test_guided_key_rejects_manual_inputs_without_echo(self):
+        for flag in ('--password', '--url', '--command'):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as folder:
+                error = io.StringIO()
+                out = Path(folder) / 'result'
+                with patch.object(native_key, 'observe') as observe, redirect_stderr(error):
+                    with self.assertRaises(SystemExit):
+                        native_key.main(['--native', '--binary', sys.executable, '--out', str(out),
+                                         flag, 'SYNTHETIC_KEY_MARKER'])
+                observe.assert_not_called()
+                self.assertFalse(out.exists())
+                self.assertNotIn('SYNTHETIC_KEY_MARKER', error.getvalue())
+
     def test_even_available_hardware_cannot_confirm_key_use(self):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder) / 'result'

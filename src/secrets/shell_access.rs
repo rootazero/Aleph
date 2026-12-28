@@ -97,7 +97,7 @@ impl CredentialSource {
     }
 }
 
-fn valid_keyring_account(account: &str) -> bool {
+pub(crate) fn valid_keyring_account(account: &str) -> bool {
     !account.is_empty()
         && account.len() <= 128
         && account

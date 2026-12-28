@@ -1,4 +1,5 @@
 import { signal, View, type JSX, type TextStyle } from "nsh";
+import { chatGlass, glassOptions, GlassSurface } from "./Glass";
 import { chatColumnWidth } from "./chatColumn";
 
 export function composerBounds(width: number, viewport: number, lineHeight: number, controls: number) {
@@ -37,6 +38,7 @@ export function GrowingComposer(props: {
     height: Math.min(Math.max(lineHeight(), textHeight()), bounds().maxTextHeight),
     minWidth: 0, ...(stacked() ? { width: "100%" } : { flexGrow: 1, flexBasis: 0 }),
   } : undefined;
+  const glass = () => chatGlass(props.floating);
   return (
     <View testID="chat-dock" class={props.floating ? "absolute" : "gap-2 shrink-0"}
       onLayout={({ bounds }) => props.onDockHeight(bounds.size.height)}
@@ -48,8 +50,9 @@ export function GrowingComposer(props: {
           {props.tools}
         </View>
       </If>
-      <View testID={props.floating ? "chat-capsule" : undefined}
-        class={props.floating ? `border border-border bg-(--float) shadow-md ${stacked() ? "items-end" : "flex-row items-center"}` : props.inlineClass}
+      <GlassSurface {...glassOptions} glassRadius={28} enabled={glass()} fallbackColor={null}
+        testID={glass() ? "chat-glass-input" : props.floating ? "chat-capsule" : undefined}
+        class={props.floating ? `border border-border ${glass() ? "" : "bg-(--float) shadow-md"} ${stacked() ? "items-end" : "flex-row items-center"}` : props.inlineClass}
         style={props.floating ? { borderRadius: 28, minHeight: 56, paddingLeft: 20, paddingRight: 10,
           paddingVertical: 9, gap: 8 } : undefined}>
         {props.leading}
@@ -59,7 +62,7 @@ export function GrowingComposer(props: {
             {props.actions}
           </View>
         </If>
-      </View>
+      </GlassSurface>
     </View>
   );
 }

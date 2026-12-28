@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub const MAX_REACTIVE_COMPACT_ATTEMPTS: u32 = 2;
 
 pub struct RescueCx<'a> {
+    pub(crate) pending_media: Option<&'a crate::media::processor::PendingMedia>,
     pub session_id: &'a SessionId,
     pub service: &'a dyn SessionService,
     pub guardrails: Option<&'a GuardrailRegistry>,
@@ -159,13 +160,11 @@ impl<'a> RescueCx<'a> {
                     )),
                 "run advanced during model request"
             );
-            if let Some(registry) = self.guardrails {
-                if let Err(reason) = history.screen(registry).await {
-                    if !history.current(self.service, self.session_id).await? {
-                        continue;
-                    }
-                    anyhow::bail!("input guardrail blocked retry: {reason}");
+            if let Err(reason) = history.screen(self.guardrails, self.pending_media).await {
+                if !history.current(self.service, self.session_id).await? {
+                    continue;
                 }
+                anyhow::bail!("input guardrail blocked retry: {reason}");
             }
             let (mut messages, transient) = history.render();
             messages.extend_from_slice(&self.suffix);

@@ -226,6 +226,12 @@ fn initial_namespaces() -> Result<(), IdentityError> {
     Ok(())
 }
 
+pub fn polkit_available() -> bool {
+    system_bus()
+        .and_then(|bus| broker::root_bus_owner(&bus, "org.freedesktop.PolicyKit1"))
+        .is_ok()
+}
+
 fn system_bus() -> Result<Connection, IdentityError> {
     system_bus_with_timeout(Duration::from_secs(2))
 }
@@ -358,4 +364,21 @@ fn desktop(local_pid: u32, remote_pid: u32, uid: u32) -> Result<OwnedObjectPath,
         return Err(invalid);
     }
     Ok(local)
+}
+
+pub(in crate::shell_auth) fn install_peer(
+    release: &VerifiedRelease,
+    socket: &UnixStream,
+    child: Option<u32>,
+) -> Result<(), IdentityError> {
+    let cred: libc::ucred = unix::socket_option(socket, libc::SOL_SOCKET, libc::SO_PEERCRED)?;
+    let pid = launch_peer_pid(socket)?;
+    let valid = if let Some(expected) = child {
+        pid == expected && cred.uid == 0
+    } else {
+        cred.uid != 0
+            && verified_process(release, PeerRole::Core, pid, cred.uid)?.1
+                == std::path::Path::new(INSTALL_ROOT)
+    };
+    valid.then_some(()).ok_or(IdentityError::EndpointUnverified)
 }

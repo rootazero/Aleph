@@ -28,6 +28,7 @@ import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, res
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { type Binding, type Prefs, readPrefs } from "./prefs";
+import { isNativeDesktop } from "./windowBackground";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
@@ -48,7 +49,7 @@ import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./loc
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { SidebarIdentity } from "./SidebarIdentity";
 import { MoreDrawer } from "./MoreDrawer";
-import { bandWorkspace, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
+import { bandWorkspace, chatGlass, GlassGroup, glassOptions, groundGradient, panelGround, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { projectPanelView, localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 import { WorkbenchIcon } from "./WorkbenchIcon";
@@ -58,7 +59,7 @@ const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: n
 const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
 const TERMINAL = "aleph:terminal";
-const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
+const NATIVE_DESKTOP = isNativeDesktop(platform.os);
 const DESKTOP_WORKBENCH = NATIVE_DESKTOP || (platform.os === "web" && platform.desktop);
 
 export type SetWorkbenchSidebarContent = (render: (() => JSX.Element) | null) => void;
@@ -197,6 +198,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   // Keep only the last confirmed identity, never a cache of previous identities.
   let delegations: DelegationMemory = { pendingIds: [], asOf: null };
   const intents = new Map<string, Intent>();
+  const approvalSession = signal<string | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   function createEmbeddingRecovery(): EmbeddingDraftRecovery {
@@ -294,6 +296,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     reembed.clear();
     intents.clear();
     delegations = { pendingIds: [], asOf: null };
+    approvalSession.set(null);
     observationPositions.clear();
     researchDrafts.clear();
     teamCommands.clear();
@@ -613,6 +616,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             intents.set(key, intent);
           }
         } else intents.set(key, intent);
+        if (key === CHAT && typeof intent.session_key === "string") approvalSession.set(intent.session_key);
       }
       batch(() => {
         if (key === "aleph:projects" && current.layout.active === key && intent?.worktree_id) {
@@ -655,6 +659,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
+      approvalSession.set(sessionKey);
       if (sessionKey === null) intents.delete("aleph:chat");
       else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
         intents.set("aleph:chat", { session_key: sessionKey });
@@ -1233,7 +1238,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     }
     const activeGeneration = generation();
     const sdk = createSdk("shell:alerts", activeGeneration, access);
-    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk), sdk });
+    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk, () =>
+      view()?.layout.active === CHAT && horizontalSizeClass() === "compact" ? approvalSession() : undefined), sdk });
     return () => sdk.dispose();
   });
 
@@ -1306,6 +1312,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
   watchWindowChrome();
   reportWindowScheme(colorScheme);
+  const titleGlass = () => chatGlass(chatSelected() && !readerMode());
   const sidebarToggleLabel = () => sidebarOpen()
     ? (i18n.t("shell.panel.hide_sidebar")) : (i18n.t("shell.panel.show_sidebar"));
   return (
@@ -1313,21 +1320,27 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       {(current) => (
         <View
           ref={(node) => (root = node)}
+          testID="panel-shell-root"
           focusable
           onLayout={({ bounds }) => takeFocus(bounds)}
           onTouchStartCapture={cancelSidebarAutoFocus}
           // Text colour inherits: a text that names none reads as body text in
           // either scheme, so no page can leave black text on a dark pane.
-          class="flex-1 flex-row text-foreground"
-          style={{ backgroundImage: groundGradient() }}
+          class={`flex-1 flex-row text-foreground ${panelGround() === "background" ? "bg-background" : ""}`}
+          style={panelGround() === "altitude" ? { backgroundImage: groundGradient() } : undefined}
         >
-          <PanelTitleBand rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
+          <PanelTitleBand glass={titleGlass()} rightVisible={(!touchLayout() && !readerMode()) || !!bandWorkspace()}
+            rail={edge()} pageLeft={wideWorkbench() ? edge() : mainLeft()}
             drag={!bandWorkspace()?.mainHandlesWindowDrag?.()}
             left={<If when={!readerMode()}>
-              <PanelAction tone="quiet" icon accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
-                expanded={sidebarOpen()} onPress={toggleBandSidebar}>
-                <WorkbenchIcon name="sidebar" />
-              </PanelAction>
+              <GlassGroup {...glassOptions} enabled={titleGlass()} fallbackColor={null} class="rounded-full"
+                testID={titleGlass() ? "chat-glass-left" : undefined}>
+                <PanelAction tone="quiet" icon class={titleGlass() ? "rounded-full" : undefined}
+                  accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
+                  expanded={sidebarOpen()} onPress={toggleBandSidebar}>
+                  <WorkbenchIcon name="sidebar" />
+                </PanelAction>
+              </GlassGroup>
             </If>}
             right={<>
               <If when={!touchLayout() && !readerMode()}>
@@ -1624,7 +1637,7 @@ function ModuleSlot(props: {
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
-      }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+      }} />;
     case "aleph:agents":
       return workspace(<Agents sdk={sdk} density={props.density} t={props.t} navigate={props.navigateAgent}
         setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
@@ -1644,7 +1657,7 @@ function ModuleSlot(props: {
             voiceAvailable={room.worktree_id ? () => false : props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
-            fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+            fontFactor={props.fontFactor} />;
         }} />);
     case TERMINAL:
       return workspace(<Terminal sdk={sdk} density={props.density} t={props.t} setSidebarContent={props.setSidebarContent} />);

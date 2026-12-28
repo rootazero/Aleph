@@ -79,22 +79,23 @@ async function main() {
     });
     assert.equal(exchangeStatus, 403);
     if (fixture.appearance) {
-      await page.getByTestId('chat-pixel-companion').waitFor({ state: 'visible' });
+      assert.equal(await page.getByTestId('chat-pixel-companion').count(), 0);
       const imported = await browser.newContext();
       try {
-        await imported.addInitScript(() => localStorage.setItem('aleph-pixel-companion', 'off'));
+        await imported.addInitScript(() => localStorage.setItem('aleph-pixel-companion', 'on'));
         const preferred = await imported.newPage();
         await preferred.goto(target);
         await preferred.getByPlaceholder('Message Aleph').waitFor();
         assert.equal(await preferred.getByTestId('chat-pixel-companion').count(), 0);
         await preferred.goto(fixture.origin + '/v1/panel/#/settings/appearance');
-        await preferred.getByText('Pixel companion', { exact: true }).waitFor();
-        await preferred.getByRole('button', { name: 'Pixel companion on', exact: true }).click();
-        await preferred.getByText('Show ✓', { exact: true }).waitFor();
-        await preferred.goto(target);
-        await preferred.getByTestId('chat-pixel-companion').waitFor({ state: 'visible' });
+        const spacious = preferred.getByTestId('Density spacious');
+        await spacious.click();
         await preferred.reload();
-        await preferred.getByTestId('chat-pixel-companion').waitFor({ state: 'visible' });
+        await preferred.getByText('Spacious ✓', { exact: true }).waitFor();
+        assert.equal(await preferred.getByText('Pixel companion', { exact: true }).count(), 0);
+        await preferred.goto(target);
+        await preferred.getByPlaceholder('Message Aleph').waitFor();
+        assert.equal(await preferred.getByTestId('chat-pixel-companion').count(), 0);
       } finally {
         await imported.close();
       }

@@ -351,10 +351,32 @@ fn classify_rate_limit(raw: &str) -> RetryVerdict {
 /// so genuine quota limits stay Fatal.
 #[must_use]
 pub fn is_transient_overload(msg_lower: &str) -> bool {
+    has_status_code(msg_lower, 529) || is_overload_text(msg_lower)
+}
+
+fn is_overload_text(msg_lower: &str) -> bool {
     msg_lower.contains("overloaded")
-        || has_status_code(msg_lower, 529)
         || msg_lower.contains("please wait a moment")
         || msg_lower.contains("receiving too many requests at the moment")
+}
+
+/// The adapter already identified a throttle. Counts in its body are not HTTP statuses.
+pub(super) fn classify_typed_rate_limit(raw: &str) -> RetryVerdict {
+    let msg = raw.to_lowercase();
+    if is_context_overflow_text(&msg, true) {
+        return RetryVerdict::CompactAndRetry {
+            token_gap: parse_token_gap_str(raw),
+        };
+    }
+    if is_overload_text(&msg) && !ACCOUNT_SCOPE_PATTERNS.iter().any(|p| msg.contains(p)) {
+        return overload_retry(raw);
+    }
+    classify_rate_limit(raw)
+}
+
+fn overload_retry(raw: &str) -> RetryVerdict {
+    let delay = extract_retry_after_str(raw).unwrap_or(Duration::from_secs(2));
+    RetryVerdict::Retry { delay }
 }
 
 /// Whether a raw error string is a *permanent* provider failure — one that
@@ -431,10 +453,30 @@ const CONTEXT_OVERFLOW_PATTERNS: &[&str] = &[
     "max_model_len",
     // Ollama and llama.cpp-backed servers.
     "input is too long",
-    // Gemini: "The input token count (N) exceeds the maximum number of tokens
-    // allowed (M)."
-    "input token count",
 ];
+
+pub(super) fn is_context_overflow_text(msg_lower: &str, typed_limit: bool) -> bool {
+    if CONTEXT_OVERFLOW_PATTERNS
+        .iter()
+        .any(|pattern| msg_lower.contains(pattern))
+    {
+        return true;
+    }
+
+    // Gemini reports "input token count (N) exceeds the maximum number of tokens allowed (M)".
+    // A typed throttle can also mention the input token count per minute.
+    let Some((_, suffix)) = msg_lower.split_once("input token count") else {
+        return false;
+    };
+    if !typed_limit {
+        return true;
+    }
+    let limit = suffix
+        .strip_prefix(" (")
+        .and_then(|count| count.split_once(')'))
+        .map_or(suffix, |(_, rest)| rest);
+    limit.starts_with(" exceeds the maximum number of tokens")
+}
 
 /// Classify a raw error message and decide whether to retry it in place.
 ///
@@ -447,9 +489,7 @@ pub fn classify(raw: &str) -> RetryVerdict {
     // Context overflow → compact and retry (not a transient retry). Must stay
     // ahead of the 429/quota arms below; see [`CONTEXT_OVERFLOW_PATTERNS`] for
     // why the patterns are deliberately narrow.
-    if has_status_code(&msg, CONTEXT_OVERFLOW_STATUS)
-        || CONTEXT_OVERFLOW_PATTERNS.iter().any(|p| msg.contains(p))
-    {
+    if has_status_code(&msg, CONTEXT_OVERFLOW_STATUS) || is_context_overflow_text(&msg, false) {
         return RetryVerdict::CompactAndRetry {
             token_gap: parse_token_gap_str(raw),
         };
@@ -465,8 +505,7 @@ pub fn classify(raw: &str) -> RetryVerdict {
     let is_account_scoped = ACCOUNT_SCOPE_PATTERNS.iter().any(|p| msg.contains(p));
 
     if !is_account_scoped && is_transient_overload(&msg) {
-        let delay = extract_retry_after_str(raw).unwrap_or(Duration::from_secs(2));
-        return RetryVerdict::Retry { delay };
+        return overload_retry(raw);
     }
 
     // Rate-limit (429) → classify as model-specific vs account-wide.
@@ -934,6 +973,7 @@ mod tests {
             // Ollama / llama.cpp-backed servers.
             r#"Ollama API error: {"error":"input is too long for this model's context window"}"#,
             // Gemini.
+            "Gemini API error (400): The input token count (1200000)",
             r#"Gemini API error (400): {"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}"#,
         ];
         for body in bodies {

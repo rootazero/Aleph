@@ -131,6 +131,9 @@ pub struct ExecApprovalRecord {
     /// every other requester — both mean "owner-scoped", the prior behaviour.
     #[serde(default)]
     pub operator_only: bool,
+    /// Set before registration. A missing live card must keep legacy callers out.
+    #[serde(skip)]
+    pub(crate) guided_attempt: Option<uuid::Uuid>,
     /// The decision tiers this card was raised with
     /// ([`crate::exec::allowed_decisions::for_confirm_gate`]). Renderers draw
     /// from it; [`ExecApprovalManager::resolve_with_reason`] **enforces** it, so
@@ -200,6 +203,7 @@ impl ExecApprovalRecord {
             // the operator's behalf stamps this to `true` on the record it gets
             // back, before `register_pending` publishes it.
             operator_only: false,
+            guided_attempt: None,
             allowed_decisions: request.offered_decisions(),
         }
     }

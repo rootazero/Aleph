@@ -27,10 +27,16 @@ pub async fn admit_local_enrollment(
     if !Arc::ptr_eq(&store, devices.store()) {
         return Err(BindingError::Unauthorized);
     }
-    let _cancel_waiter = channel.cancel_on_drop();
+    let cancel_waiter = channel.cancel_on_drop();
     tokio::task::spawn_blocking(move || run(store, channel, lifetime))
         .await
-        .map_err(|_| BindingError::Stale)?
+        .map_err(|_| BindingError::Stale)
+        .and_then(|result| {
+            if result.is_ok() {
+                cancel_waiter.disarm();
+            }
+            result
+        })
 }
 
 struct Choice {
@@ -165,6 +171,7 @@ fn run(
     channel.peer().revalidate().map_err(transport_error)?;
     let provider = crate::config::live_apply::computer_use_provider().ok_or(BindingError::Stale)?;
     let issuer = provider.shell_host.as_ref();
+    let install = issuer.and_then(|host| host.install_host());
     #[cfg(target_os = "macos")]
     if issuer.is_none() && !store.has_local_bindings(channel.peer().account(), None)? {
         return Err(BindingError::Unauthorized);
@@ -192,6 +199,7 @@ fn run(
     let is_retired = || revision_retired.is_cancelled();
     let exact_generation = generation.call.generation();
     match issuer {
+        Some(_) if install.is_some() => channel.signal_install_ready(&is_retired),
         Some(_) => channel.signal_local_ready(&is_retired),
         #[cfg(target_os = "macos")]
         None => channel.signal_management_ready(&is_retired),
@@ -207,6 +215,29 @@ fn run(
         admit_verified_enrollment(store, Arc::clone(channel.peer()), generation, credential)?
     };
     let runtime = tokio::runtime::Handle::current();
+    let preview = if let Some(host) = install {
+        let mut binding =
+            aleph_desktop::shell_auth::HostBinding::new("localhost", &session.operator)
+                .ok_or(BindingError::Unauthorized)?;
+        if let Some(public) = channel
+            .existing_installation(&is_retired)
+            .map_err(transport_error)?
+        {
+            let installation = ring::digest::digest(&ring::digest::SHA256, &public);
+            binding = binding
+                .with_identity(
+                    installation.as_ref().try_into().expect("SHA-256"),
+                    channel.peer().account(),
+                )
+                .ok_or(BindingError::Unauthorized)?;
+        }
+        let operator = OperatorSession::new(binding, channel.peer().session())
+            .ok_or(BindingError::Unauthorized)?;
+        Some(host.preview(&channel, operator).map_err(transport_error)?)
+    } else {
+        None
+    };
+    let issuer = preview.as_ref().or(issuer);
     let operator = match issuer {
         Some(issuer) => {
             let sessions = runtime.block_on(async {
@@ -248,7 +279,7 @@ fn run(
     };
     let offered = choices(
         &session,
-        provider.shell_host.as_deref(),
+        issuer.map(AsRef::as_ref),
         &operator,
         channel.peer().account(),
     )?;
@@ -365,7 +396,8 @@ fn run(
     {
         return Err(BindingError::Stale);
     }
-    let enrollment = session.begin(public_key, scope, started)?;
+    let store = session.store.clone();
+    let enrollment = session.begin(public_key, scope.clone(), started)?;
     channel
         .send_challenge(enrollment.challenge(), &stopped)
         .map_err(transport_error)?;
@@ -380,7 +412,24 @@ fn run(
     })?;
     // The store owns the committed result even if the host loses its receipt.
     if let Some(generation) = std::num::NonZeroU64::new(binding.generation) {
-        let _ = channel.acknowledge_commit(generation);
+        if channel.acknowledge_commit(generation).is_ok() {
+            if let Some(host) = install.filter(|_| !matches!(action, BindingAction::Revoke { .. }))
+            {
+                channel.finish_signing();
+                let bound = operator
+                    .binding()
+                    .clone()
+                    .with_identity(binding.key.installation, channel.peer().account())
+                    .ok_or(BindingError::Unauthorized)?;
+                let verified = OperatorSession::new(bound, channel.peer().session())
+                    .ok_or(BindingError::Unauthorized)?;
+                let original = binding.clone();
+                host.activate(channel, scope, verified, move || {
+                    !revision_retired.is_cancelled() && store.check_shell_binding(&original).is_ok()
+                })
+                .map_err(transport_error)?;
+            }
+        }
     }
     Ok(binding)
 }

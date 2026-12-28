@@ -1168,7 +1168,7 @@ pub(crate) fn last_user_query(input: &FlowInput) -> String {
             .unwrap_or_default(),
         FlowInput::History { prompt, .. } => prompt.clone(),
         FlowInput::PendingAttachments { message, .. } => message.text.clone(),
-        FlowInput::Resume => String::new(),
+        FlowInput::Resume | FlowInput::ResumeWithAttachments(_) => String::new(),
     }
 }
 

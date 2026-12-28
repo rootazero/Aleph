@@ -75,8 +75,7 @@
 mod config;
 pub(crate) mod deliver;
 /// Crash durability sidecar (journal + tombstones + boot survivors).
-/// Doc: the module header carries the four tombstone arms and the
-/// duplicate-over-loss contract.
+/// The journal records admission before the engine may execute the queued request.
 pub mod durable;
 pub mod recovery;
 mod spawn;
@@ -105,6 +104,8 @@ use crate::sync_primitives::Mutex;
 struct Ticket {
     /// Arrival-order id, unique process-wide.
     id: u64,
+    /// A queued request needs a durable transition before the gate can run it.
+    journaled: bool,
     /// The run this message would become. Lets an explicit stop reach a
     /// message that is still queued — such a run is not in the engine's
     /// `active_runs` yet, so `ExecutionEngine::cancel` cannot see it and the
@@ -220,35 +221,42 @@ fn lock() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, Lane>> 
 /// exists to provide.
 #[must_use]
 pub fn register(session_key: &str, max_per_session: usize, run_id: &str) -> Option<TicketGuard> {
-    let mut map = lock();
-    let lane = map.entry(session_key.to_string()).or_default();
-    register_locked(lane, session_key, max_per_session, run_id)
+    register_ticket(session_key, max_per_session, run_id, false)
 }
 
-fn register_desktop_survivor(
+fn register_ticket(
     session_key: &str,
     max_per_session: usize,
     run_id: &str,
+    journaled: bool,
 ) -> Option<TicketGuard> {
-    let mut map = lock();
-    let lane = map.entry(session_key.to_string()).or_default();
-    if lane.settling.contains(run_id) || lane.tickets.iter().any(|ticket| ticket.run_id == run_id) {
-        return None;
-    }
-    register_locked(lane, session_key, max_per_session, run_id)
+    register_locked(&mut lock(), session_key, max_per_session, run_id, journaled)
 }
 
 fn register_locked(
-    lane: &mut Lane,
+    map: &mut HashMap<String, Lane>,
     session_key: &str,
     max_per_session: usize,
     run_id: &str,
+    journaled: bool,
 ) -> Option<TicketGuard> {
+    // The durable journal is keyed by run, even when a lane alias changed.
+    if journaled
+        && map
+            .values()
+            .any(|lane| lane.tickets.iter().any(|ticket| ticket.run_id == run_id))
+    {
+        return None;
+    }
+    let lane = map.entry(session_key.to_string()).or_default();
+    if lane.settling.contains(run_id) {
+        return None;
+    }
     // A cancelled worker may still hold its ticket while retiring.
     if lane.tickets.iter().filter(|t| !t.cancelled).count() >= max_per_session {
         return None;
     }
-    Some(push_ticket(lane, session_key, run_id, None))
+    Some(push_ticket(lane, session_key, run_id, None, journaled))
 }
 
 fn push_ticket(
@@ -256,10 +264,12 @@ fn push_ticket(
     session_key: &str,
     run_id: &str,
     panel_draft: Option<PanelDraft>,
+    journaled: bool,
 ) -> TicketGuard {
     let ticket = next_ticket();
     lane.tickets.push_back(Ticket {
         id: ticket,
+        journaled,
         run_id: run_id.to_string(),
         enqueued_at: Instant::now(),
         cancelled: false,
@@ -570,6 +580,21 @@ pub(crate) fn register_panel_draft(
         }
         request.input = messages.join("\n\n");
         request.attachments = attachments.into_iter().cloned().collect();
+    }
+    // Commit the merged draft before replacing old tickets or interrupting the active run.
+    let locale = crate::gateway::i18n::Locale::from_config(
+        request.metadata.get("locale").map(String::as_str),
+    );
+    let mut payload = durable::QueuedRunPayload::from_request(request, locale)
+        .ok_or("Unable to retain draft input")?;
+    payload.metadata.insert(
+        crate::gateway::execution_engine::AUTHOR_USER_KEY.into(),
+        issuer.clone(),
+    );
+    if !durable::record_for_review(payload) {
+        return Err("Unable to persist queued draft");
+    }
+    if force {
         for ticket in lane.tickets.iter_mut().filter(|t| own_draft(t)) {
             // Keep the tombstone until the old worker drops its guard so a
             // worker already inside execute() cannot claim a run slot.
@@ -583,7 +608,7 @@ pub(crate) fn register_panel_draft(
         attachments: request.attachments.clone(),
         command,
     };
-    let ticket = push_ticket(lane, &session_key, &request.run_id, Some(draft));
+    let ticket = push_ticket(lane, &session_key, &request.run_id, Some(draft), true);
     if replace_count != 0 {
         lane.wake.notify_waiters();
     }
@@ -644,7 +669,7 @@ pub fn register_run(
     run_id: &str,
 ) -> Option<TicketGuard> {
     let lane = crate::gateway::btw::execution_session(addressed_to, metadata);
-    register(&lane.to_key_string(), max_per_session, run_id)
+    register_run_in_lane(&lane.to_key_string(), max_per_session, run_id)
 }
 
 /// Join the FIFO lane a run was already recorded on.
@@ -663,7 +688,7 @@ pub fn register_run_in_lane(
     max_per_session: usize,
     run_id: &str,
 ) -> Option<TicketGuard> {
-    register(lane_key, max_per_session, run_id)
+    register_ticket(lane_key, max_per_session, run_id, true)
 }
 
 /// Signal that `session_key`'s run slot is free, so its front waiter may try.
@@ -792,15 +817,18 @@ pub fn notify_burst_drained(session_key: &str) {
 /// stopping among the "queued messages dropped" it reports, and
 /// `gateway.metrics.busy_queue.total_waiting` counted messages that had already
 /// become runs — the opposite of that gauge's documented meaning.
-pub fn mark_admitted(session_key: &str, run_id: &str) -> Option<String> {
-    try_mark_admitted(session_key, run_id).ok().flatten()
+pub fn mark_admitted(
+    session_key: &str,
+    run_id: &str,
+) -> Result<Option<String>, crate::gateway::execution_engine::ExecutionError> {
+    try_mark_admitted(session_key, run_id)
 }
 
 pub(crate) fn try_mark_admitted(
     session_key: &str,
     run_id: &str,
 ) -> Result<Option<String>, crate::gateway::execution_engine::ExecutionError> {
-    mark_admitted_with(session_key, run_id, durable::record_settled)
+    mark_admitted_with(session_key, run_id, |_, _| {})
 }
 
 fn mark_admitted_with(
@@ -812,6 +840,11 @@ fn mark_admitted_with(
     match settle_waiting_ticket(session_key, run_id, None, Some(admit)) {
         TicketSettlement::Settled(issuer) => Ok(issuer),
         TicketSettlement::Missing => Ok(None),
+        TicketSettlement::Unconfirmed => {
+            Err(crate::gateway::execution_engine::ExecutionError::Failed(
+                "Could not persist queue admission".into(),
+            ))
+        }
         TicketSettlement::Cancelled | TicketSettlement::Settling => {
             Err(crate::gateway::execution_engine::ExecutionError::Cancelled)
         }
@@ -820,6 +853,7 @@ fn mark_admitted_with(
 
 enum TicketSettlement {
     Settled(Option<String>),
+    Unconfirmed,
     Settling,
     Missing,
     Cancelled,
@@ -848,6 +882,12 @@ fn settle_waiting_ticket(
         };
         if lane.tickets[index].cancelled {
             return TicketSettlement::Cancelled;
+        }
+        if ticket_id.is_none()
+            && lane.tickets[index].journaled
+            && !durable::record_admission(run_id)
+        {
+            return TicketSettlement::Unconfirmed;
         }
         let ticket = lane
             .tickets
@@ -1468,7 +1508,7 @@ mod tests {
         // Admission withdraws the ticket, so the run that is now EXECUTING no
         // longer reports a wait — which is what makes it a legitimate
         // interrupt target for anything that arrives from here on.
-        mark_admitted(key, "run-1");
+        mark_admitted(key, "run-1").unwrap();
         assert_eq!(waiting_since(key, "run-1"), None);
         assert_eq!(
             waiting_since(key, "run-2"),
@@ -1637,7 +1677,7 @@ mod tests {
         let s = "bq-test-purge-admitted";
         let running = register(s, CAP, "run-live").unwrap();
         let waiting = register(s, CAP, "run-queued").unwrap();
-        mark_admitted(s, "run-live");
+        mark_admitted(s, "run-live").unwrap();
 
         assert_eq!(purge(s), 1, "only the still-waiting message is dropped");
         assert!(waiting.is_cancelled());
@@ -1656,7 +1696,7 @@ mod tests {
         let s = "bq-test-snap-admitted";
         let _running = register(s, CAP, "run-live").unwrap();
         let _waiting = register(s, CAP, "run-queued").unwrap();
-        mark_admitted(s, "run-live");
+        mark_admitted(s, "run-live").unwrap();
 
         let snap = snapshot();
         let depth = snap
@@ -1693,11 +1733,11 @@ mod tests {
     fn mark_admitted_is_a_no_op_for_runs_that_never_queued() {
         // Loop ticks, goal continuations and delegated children reach
         // `try_claim` without ever taking a ticket.
-        mark_admitted("bq-test-admit-unknown-session", "run-x");
+        mark_admitted("bq-test-admit-unknown-session", "run-x").unwrap();
 
         let s = "bq-test-admit-unknown-run";
         let held = register(s, CAP, "run-a").unwrap();
-        mark_admitted(s, "some-other-run");
+        mark_admitted(s, "some-other-run").unwrap();
         assert!(
             held.is_front(),
             "an unrelated admission must not disturb us"
@@ -1709,7 +1749,7 @@ mod tests {
     fn a_lane_emptied_by_admission_is_garbage_collected() {
         let s = "bq-test-admit-gc";
         let held = register(s, CAP, "run-a").unwrap();
-        mark_admitted(s, "run-a");
+        mark_admitted(s, "run-a").unwrap();
         assert!(
             !lock().contains_key(s),
             "withdrawing the last ticket must remove the lane, like Drop does"
@@ -1778,10 +1818,10 @@ mod tests {
         assert_eq!(b.ahead(), 1);
 
         // `mark_admitted` withdraws a ticket without touching its guard.
-        mark_admitted(s, "run-a");
+        mark_admitted(s, "run-a").unwrap();
         assert_eq!(b.ahead(), 0, "the ticket ahead was withdrawn");
 
-        mark_admitted(s, "run-b");
+        mark_admitted(s, "run-b").unwrap();
         assert_eq!(b.ahead(), 0, "own ticket withdrawn reads as fail-open 0");
         drop((a, b));
     }

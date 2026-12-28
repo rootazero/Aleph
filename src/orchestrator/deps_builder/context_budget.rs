@@ -1609,8 +1609,7 @@ mod tests {
         // later, so in-request failover safety is preserved.
         let fb = FallbackProviderToml {
             chain: vec!["small".to_string()],
-            provider: None,
-            max_retries: None,
+            ..Default::default()
         };
         let cfg = cfg_chain_budget(
             ("big", big_primary()),

@@ -8,6 +8,8 @@ mod checkpoint;
 mod create;
 mod directory;
 mod modify;
+#[cfg(unix)]
+pub(crate) use create::create_main;
 pub use directory::handle_directory;
 pub(crate) use directory::{
     checked_selection, commit_directory, directory_committed, is_room, personal_key,

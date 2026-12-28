@@ -104,6 +104,18 @@ impl Platform {
                 PeerRole::Provider,
                 format!("{provider}/aleph-computer-use-provider{suffix}"),
             ),
+            (
+                PeerRole::Installer,
+                format!("{executables}/aleph-install-helper{suffix}"),
+            ),
+            (
+                PeerRole::Payload,
+                if self == Self::Windows {
+                    "Aleph/Git-64-bit.exe".into()
+                } else {
+                    format!("{executables}/aleph-release-info-package{suffix}")
+                },
+            ),
         ];
         if self == Self::Mac {
             members.push((PeerRole::Helper, format!("{provider}/AlephBridge")));
@@ -238,6 +250,31 @@ impl VerifiedRelease {
         })
     }
 
+    pub(in crate::shell_auth) fn fixed_member(
+        &self,
+        role: PeerRole,
+    ) -> Result<(std::path::PathBuf, [u8; 32]), IdentityError> {
+        let invalid = IdentityError::ReleaseUnverified;
+        let app: App = serde_json::from_slice(APP_CONFIG).map_err(|_| invalid)?;
+        let exe = std::env::current_exe().map_err(|_| invalid)?;
+        let (local, _) = Platform::current()?
+            .members(&app.version)
+            .into_iter()
+            .find(|(kind, path)| {
+                matches!(kind, PeerRole::Core | PeerRole::Installer) && exe.ends_with(path)
+            })
+            .ok_or(invalid)?;
+        let root = self.check_member(local, &exe, protected_binary(&exe)?)?;
+        let member = self
+            .members
+            .iter()
+            .find(|m| m.role == role)
+            .ok_or(invalid)?;
+        let path = root.join(&member.path);
+        self.check_member(role, &path, protected_binary(&path)?)?;
+        Ok((path, member.digest))
+    }
+
     pub fn archive_fingerprint(&self) -> [u8; 32] {
         self.archive
     }
@@ -266,7 +303,32 @@ impl VerifiedRelease {
 }
 
 #[cfg(any(unix, windows))]
-fn read_protected(path: &Path, limit: usize) -> Result<Vec<u8>, IdentityError> {
+pub(in crate::shell_auth) fn protected_binary(path: &Path) -> Result<std::fs::File, IdentityError> {
+    #[cfg(unix)]
+    return super::unix::protected_image(path);
+    #[cfg(windows)]
+    return super::windows::trust::trusted_image(path);
+}
+
+#[cfg(windows)]
+pub(in crate::shell_auth) fn git_directory() -> Result<std::path::PathBuf, IdentityError> {
+    Ok(super::windows::trust::program_files()?.join("Git"))
+}
+
+#[cfg(windows)]
+pub(in crate::shell_auth) fn git_image() -> Result<std::fs::File, IdentityError> {
+    super::windows::trust::git_image()
+}
+
+#[cfg(unix)]
+pub(in crate::shell_auth) fn package_version() -> Option<String> {
+    Some(serde_json::from_slice::<App>(APP_CONFIG).ok()?.version)
+}
+
+pub(in crate::shell_auth) fn read_protected(
+    path: &Path,
+    limit: usize,
+) -> Result<Vec<u8>, IdentityError> {
     let invalid = IdentityError::ReleaseUnverified;
     #[cfg(unix)]
     let file = super::unix::protected_image(path)?;
@@ -386,7 +448,8 @@ fn read_members(
         }
     }
     if expected.iter().any(|(role, _)| {
-        (platform != Platform::Linux || *role != PeerRole::Helper)
+        !matches!(role, PeerRole::Installer | PeerRole::Payload)
+            && (platform != Platform::Linux || *role != PeerRole::Helper)
             && !members.iter().any(|member| member.role == *role)
     }) {
         return Err(invalid);
@@ -394,7 +457,7 @@ fn read_members(
     Ok(members)
 }
 
-pub(super) fn hash_reader(reader: impl Read) -> Result<[u8; 32], IdentityError> {
+pub(in crate::shell_auth) fn hash_reader(reader: impl Read) -> Result<[u8; 32], IdentityError> {
     let mut reader = reader.take(MAX_MEMBER + 1);
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut bytes = [0; 64 * 1024];

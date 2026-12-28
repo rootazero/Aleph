@@ -4,7 +4,7 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-mod release;
+pub(super) mod release;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -16,6 +16,8 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(target_os = "linux")]
+pub use linux::polkit_available;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "windows")]
@@ -25,7 +27,10 @@ use windows as platform;
 pub(crate) use linux::{local_operator, temporary};
 #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
 pub use macos::keys::local::LocalKeyConsent;
+pub(super) use platform::install_peer;
 pub use release::VerifiedRelease;
+#[cfg(windows)]
+pub(super) use windows::elevated;
 
 use super::enrollment::{EnrollmentChallenge, HostProof};
 use std::path::PathBuf;
@@ -53,6 +58,8 @@ pub enum PeerRole {
     Host,
     Provider,
     Helper,
+    Installer,
+    Payload,
 }
 
 #[derive(PartialEq, Eq)]
@@ -147,6 +154,18 @@ impl VerifiedLocalPeer {
             session,
             retired,
         })
+    }
+
+    pub(super) fn retain_host_link(
+        &mut self,
+        owner: CancellationToken,
+    ) -> Result<(), IdentityError> {
+        if (self.local, self.remote) != (PeerRole::Host, PeerRole::Core) || owner.is_cancelled() {
+            return Err(IdentityError::Retired);
+        }
+        self.revalidate()?;
+        self.retired = owner.child_token();
+        Ok(())
     }
 
     pub fn connection(&self) -> &str {

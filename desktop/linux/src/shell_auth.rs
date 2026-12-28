@@ -1,4 +1,8 @@
 //! Select the platform service before issuing a private enrollment offer.
+#[cfg(target_os = "linux")]
+pub mod install;
+#[cfg(target_os = "linux")]
+pub use install::signed_host;
 use aleph_desktop::shell_auth::{
     enrollment::{EnrollmentPurpose, NativeEnrollmentIntent},
     identity::IdentityError,
@@ -17,6 +21,7 @@ pub fn catalog(
 fn service(purpose: &EnrollmentPurpose) -> NativeService {
     match purpose {
         EnrollmentPurpose::Install => NativeService::Polkit,
+        EnrollmentPurpose::SshConnect { .. } => NativeService::SshAgent,
         EnrollmentPurpose::Login { .. } | EnrollmentPurpose::Unlock { .. } => {
             NativeService::SecretService
         }

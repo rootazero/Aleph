@@ -344,8 +344,8 @@ impl AlephTool for FileReadTool {
          whole window. Very long individual lines are clamped and say so. Image \
          files (png/jpeg/gif/tiff) are returned as a viewable image block so a \
          vision model can see them directly; other binary files are detected and \
-         reported rather than dumped. Re-reading a window that has not changed \
-         since your last read of it succeeds with an empty `content` — that means \
+         reported rather than dumped. Re-reading an unchanged window in the same \
+         session may succeed with an empty `content` — that means \
          the text you already received is still current, not that the file is \
          empty. The line-number prefixes are for reference only — strip them \
          before passing text to file_edit.";
@@ -419,21 +419,30 @@ impl AlephTool for FileReadTool {
         // the whole read.
         let text = String::from_utf8_lossy(&bytes);
 
-        crate::research::runtime::record_file_version(&bytes);
+        let recorded = crate::research::runtime::record_file_version(&bytes);
 
-        // Cross-turn unchanged-read guard: a cheap stat keyed against the last
-        // read of this exact window. If the file is byte-for-byte unchanged,
-        // skip re-rendering the (potentially large) numbered content and return
-        // a compact stub instead. A failed stat fails open to a full read.
-        let fingerprint = tokio::fs::metadata(&canonical)
-            .await
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .map(|mtime| (mtime, size));
-        let output = match self
-            .read_cache
-            .observe(&path_str, args.offset, args.limit, fingerprint)
-        {
+        // A post-read stat can already refer to a different version. Always
+        // bind a cached observation to the bytes used to render this response.
+        let session = read_cache_session();
+        let observation = if session.is_some() {
+            tokio::fs::metadata(&canonical)
+                .await
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(|mtime| {
+                    use sha2::{Digest, Sha256};
+                    (
+                        mtime,
+                        recorded.unwrap_or_else(|| Sha256::digest(&bytes).into()),
+                    )
+                })
+        } else {
+            None
+        };
+        let decision =
+            self.read_cache
+                .observe(session, &path_str, args.offset, args.limit, observation);
+        let output = match decision {
             ReadCacheDecision::Unchanged { repeats } => {
                 unchanged_stub(&text, &args, size, path_str, repeats)
             }
@@ -442,6 +451,18 @@ impl AlephTool for FileReadTool {
 
         notify_tool_result(Self::NAME, &output.message, output.success);
         Ok(output)
+    }
+}
+
+/// Delegated tools inherit the parent's turn. Only harness admission names
+/// the actual child session, even for siblings with the same actor role.
+fn read_cache_session() -> Option<String> {
+    match crate::context::fabric::tool_admission::context_access().ok()? {
+        Some(frame) => Some(frame.caller.session_id().to_owned()),
+        None if crate::identity::current_actor().is_none() => {
+            crate::tools::turn_context::current_session_key()
+        }
+        None => None,
     }
 }
 
@@ -942,6 +963,99 @@ mod tests {
         assert!(out.content.contains("1\tsolo"));
     }
 
+    fn turn(agent: &str) -> crate::tools::turn_context::TurnContext {
+        crate::tools::turn_context::TurnContext {
+            session_key: crate::routing::session_key::SessionKey::main(agent),
+            run_id: String::new(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        }
+    }
+
+    async fn read_in_turn(agent: &str, tool: &FileReadTool, args: FileReadArgs) -> FileReadOutput {
+        crate::tools::turn_context::TURN_CONTEXT
+            .scope(turn(agent), AlephTool::call(tool, args))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn direct_and_distinct_turn_callers_receive_full_content() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "first\n").unwrap();
+        let tool = FileReadTool::new();
+        for agent in ["parent", "other"] {
+            let out = read_in_turn(agent, &tool, args(&file, None, None)).await;
+            assert!(out.content.contains("first"));
+        }
+        for _ in 0..2 {
+            let out = AlephTool::call(&tool, args(&file, None, None))
+                .await
+                .unwrap();
+            assert!(out.content.contains("first"));
+        }
+    }
+
+    #[tokio::test]
+    async fn delegated_reads_use_the_actual_child_session_or_render_in_full() {
+        use crate::context::fabric::tool_admission::with_tool_admission;
+        use crate::routing::session_key::SessionKey;
+        use tokio_util::sync::CancellationToken;
+
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "first\n").unwrap();
+        let tool = FileReadTool::new();
+        let read = || read_in_turn("parent", &tool, args(&file, None, None));
+        assert!(read().await.content.contains("first"));
+        // Invalid admission must not fall back to the parent turn.
+        let invalid =
+            with_tool_admission(None, String::new(), CancellationToken::new(), read()).await;
+        assert!(invalid.content.contains("first"));
+        crate::identity::as_actor("explore", async {
+            for child in ["child-a", "child-b"] {
+                let key = SessionKey::subagent(SessionKey::main("parent"), child).to_key_string();
+                let admitted =
+                    || with_tool_admission(None, key.clone(), CancellationToken::new(), read());
+                assert!(admitted().await.content.contains("first"));
+                assert!(admitted().await.content.is_empty());
+            }
+            for _ in 0..2 {
+                assert!(read().await.content.contains("first"));
+            }
+        })
+        .await;
+        assert!(read().await.content.is_empty());
+    }
+
+    #[tokio::test]
+    async fn same_size_rewrite_with_preserved_mtime_is_fresh() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "one\n").unwrap();
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        let tool = FileReadTool::new();
+        let read = || read_in_turn("parent", &tool, args(&file, None, None));
+        assert!(read().await.content.contains("one"));
+        fs::write(&file, "two\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(file.metadata().unwrap().modified().unwrap(), mtime);
+        assert!(read().await.content.contains("two"));
+        assert!(read().await.content.is_empty());
+    }
+
     #[tokio::test]
     async fn repeat_read_of_unchanged_file_is_stubbed() {
         let dir = tempdir().unwrap();
@@ -950,17 +1064,13 @@ mod tests {
 
         // Same instance across both calls — the shared cache spans turns.
         let tool = FileReadTool::new();
-        let first = AlephTool::call(&tool, args(&file, None, None))
-            .await
-            .unwrap();
+        let first = read_in_turn("parent", &tool, args(&file, None, None)).await;
         assert!(
             first.content.contains("1\tfirst"),
             "first read returns full content"
         );
 
-        let second = AlephTool::call(&tool, args(&file, None, None))
-            .await
-            .unwrap();
+        let second = read_in_turn("parent", &tool, args(&file, None, None)).await;
         assert!(second.success);
         assert!(second.content.is_empty(), "repeat read omits content");
         assert_eq!(second.returned_lines, 0);
@@ -979,14 +1089,10 @@ mod tests {
         fs::write(&file, "l1\nl2\nl3\nl4\nl5\n").unwrap();
 
         let tool = FileReadTool::new();
-        let first = AlephTool::call(&tool, args(&file, Some(2), Some(2)))
-            .await
-            .unwrap();
+        let first = read_in_turn("parent", &tool, args(&file, Some(2), Some(2))).await;
         assert_eq!(first.returned_lines, 2, "first read covers lines 2-3");
 
-        let stub = AlephTool::call(&tool, args(&file, Some(2), Some(2)))
-            .await
-            .unwrap();
+        let stub = read_in_turn("parent", &tool, args(&file, Some(2), Some(2))).await;
         assert!(stub.content.is_empty(), "the stub omits content");
         assert!(
             stub.message.contains("lines 2–3"),
@@ -1012,12 +1118,8 @@ mod tests {
         fs::write(&file, "one\ntwo\nthree\n").unwrap();
 
         let tool = FileReadTool::new();
-        let _ = AlephTool::call(&tool, args(&file, Some(2), Some(900)))
-            .await
-            .unwrap();
-        let stub = AlephTool::call(&tool, args(&file, Some(2), Some(900)))
-            .await
-            .unwrap();
+        let _ = read_in_turn("parent", &tool, args(&file, Some(2), Some(900))).await;
+        let stub = read_in_turn("parent", &tool, args(&file, Some(2), Some(900))).await;
         assert!(
             stub.message.contains("lines 2–3"),
             "the window must clamp to the file's 3 lines, not run to 901; got: {}",
@@ -1036,15 +1138,11 @@ mod tests {
         fs::write(&file, "one\n").unwrap();
 
         let tool = FileReadTool::new();
-        let _ = AlephTool::call(&tool, args(&file, None, None))
-            .await
-            .unwrap();
+        let _ = read_in_turn("parent", &tool, args(&file, None, None)).await;
 
         // Mutating the file changes its size → the next read must be full again.
         fs::write(&file, "one\ntwo\nthree\n").unwrap();
-        let again = AlephTool::call(&tool, args(&file, None, None))
-            .await
-            .unwrap();
+        let again = read_in_turn("parent", &tool, args(&file, None, None)).await;
         assert!(
             again.content.contains("3\tthree"),
             "post-change read is fresh"

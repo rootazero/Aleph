@@ -1,23 +1,8 @@
-//! `ListModelsTool` — LLM-facing model discovery (R8 "everything is a tool").
-//!
-//! The discover half of the `discover → choose` pair completed by
-//! [`SelectModelTool`](crate::builtin_tools::select_model). `select_model`
-//! switches the active model but is metadata-blind: it takes a bare model id
-//! and surfaces nothing for the model to reason over. The chat-window picker
-//! (`providers.catalog` RPC) already joins the static capability + cost tables
-//! onto each provider for the *UI* — its own comment calls this "the R7
-//! 'enable the LLM' surface — capability + cost data the picker **and the
-//! model** can reason over, not an auto-router." That surface never reached the
-//! LLM. This tool closes that gap: it returns the same enrichment
-//! ([`capabilities_for`](crate::providers::capabilities_for) +
-//! [`rate_card`](crate::pricing::rate_card)) so the main-loop model can choose a
-//! model on context-window / vision / tool / reasoning / price grounds, then
-//! call `select_model` with an exact id it just saw.
-//!
-//! R7-aligned: this is *data for the model*, never an auto-router. Aleph never
-//! picks a model by cost/capability on the model's behalf — it just lets the
-//! model see what the picker sees.
+//! Model profiles for delegation, with optional catalog browsing and live refresh.
 
+use crate::providers::model_policy::{ModelHealth, Purpose};
+use crate::providers::session_model_handle::selectable_models;
+use aleph_protocol::providers::ModelTarget;
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,13 +20,8 @@ use crate::providers::probe::provider_vault_key;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ListModelsArgs {
-    /// When true, include every built-in provider preset, not just providers
-    /// with a configured credential. Default false → only models you can
-    /// actually switch to right now.
     #[serde(default)]
-    #[schemars(
-        description = "Include unconfigured presets too (default: only credentialed providers)."
-    )]
+    #[schemars(description = "Include catalog entries outside the current delegation scope.")]
     pub all: bool,
 
     /// When true, ask each credentialed provider for its live model list
@@ -56,16 +36,23 @@ pub struct ListModelsArgs {
     pub refresh: bool,
 }
 
-/// One selectable model with its static capability + cost metadata. Absent
+/// One catalog model with its static capability + cost metadata. Absent
 /// fields (`None`) mean "not in the reference table" — unknown, not zero.
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelEntry {
-    /// Provider id to pass as `select_model.provider`.
+    /// Provider ID for delegation or a user-confirmed session proposal.
     pub provider: String,
-    /// Model id to pass as `select_model.model`.
+    /// Exact model ID, including any vendor namespace.
     pub model: String,
     /// The provider has a usable credential (config `api_key` or vault entry).
     pub configured: bool,
+    pub selectable: bool,
+    pub delegatable: bool,
+    pub health: ModelHealth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialty: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_note: Option<String>,
     /// This is the current system default (provider + its default model).
     pub is_default: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,7 +111,7 @@ pub struct ModelEntry {
 #[derive(Debug, Serialize)]
 pub struct ListModelsOutput {
     pub ok: bool,
-    /// Selectable models, configured providers first then alphabetical.
+    /// Delegatable models by default, with additional references for `all`.
     pub models: Vec<ModelEntry>,
     /// Human-readable summary (counts + current default + the `all` hint).
     pub message: String,
@@ -272,9 +259,23 @@ fn enrich(
 ) -> ModelEntry {
     let record =
         ModelRecord::resolve_with_protocol(provider, model, base_url, protocol, source, model_def);
+    profile(record, configured, is_default, display_name)
+}
+
+fn profile(
+    record: ModelRecord,
+    configured: bool,
+    is_default: bool,
+    display_name: Option<String>,
+) -> ModelEntry {
     let caps = record.capabilities;
     let rate = record.cost;
     ModelEntry {
+        selectable: false,
+        delegatable: false,
+        health: ModelHealth::Unknown,
+        specialty: None,
+        user_note: None,
         provider: record.provider,
         model: record.model,
         configured,
@@ -301,14 +302,10 @@ fn enrich(
 impl crate::tools::AlephTool for ListModelsTool {
     const NAME: &'static str = "list_models";
     const DESCRIPTION: &'static str =
-        "List the LLM models you can switch to, each with its context \
-        window, vision/tool/reasoning support, price per million tokens, and lifecycle status. Use \
-        this to discover options before calling `select_model` — e.g. to find a vision-capable \
-        model for an image, a long-context model for a big document, a reasoning model for a hard \
-        problem, or a cheaper model for simple chat. Each provider contributes its default model, \
-        its curated alternatives and its cheap tier. Returns only credentialed providers by \
-        default; pass `all: true` to see every built-in preset, or `refresh: true` to ask each \
-        provider for its current live model list first.";
+        "List models available for delegation with exact provider and model IDs, capabilities, \
+        pricing, lifecycle and health. User notes and specialties are descriptive only. \
+        Delegation leaves the session unchanged. Use select_model only to propose a session \
+        change for user confirmation. Pass all=true to browse additional entries, or refresh=true for live provider listings.";
 
     type Args = ListModelsArgs;
     type Output = ListModelsOutput;
@@ -364,6 +361,114 @@ impl crate::tools::AlephTool for ListModelsTool {
         let mut models: Vec<ModelEntry> = Vec::new();
         let mut configured_providers = std::collections::HashSet::new();
 
+        let snapshot = selectable_models();
+        let session = crate::tools::turn_context::current_turn_context()
+            .map(|ctx| ctx.session_key.to_key_string());
+        if let Some(snapshot) = snapshot.as_ref() {
+            let origin = snapshot.delegation_origin(&guard, session.as_deref());
+            for choice in snapshot.choices() {
+                let target = ModelTarget {
+                    provider: choice.provider,
+                    model: choice.model,
+                };
+                let Some(record) = snapshot.record(&target) else {
+                    continue;
+                };
+                let delegatable = origin.as_ref().is_some_and(|origin| {
+                    snapshot
+                        .eligible(origin, &target, Purpose::Delegation)
+                        .is_ok()
+                });
+                if !args.all && !delegatable {
+                    continue;
+                }
+                let is_default = default_provider.as_ref() == Some(&target.provider)
+                    && guard
+                        .providers
+                        .get(&target.provider)
+                        .is_some_and(|pc| pc.default_model() == target.model);
+                let mut row = profile(
+                    record.clone(),
+                    true,
+                    is_default,
+                    Some(choice.provider_label),
+                );
+                row.selectable = row.status != "deprecated";
+                row.delegatable = delegatable;
+                row.health = snapshot.model_health(&target);
+                if let Some(note) = snapshot.note(&target) {
+                    row.specialty.clone_from(&note.specialty);
+                    row.user_note.clone_from(&note.note);
+                }
+                configured_providers.insert(target.provider);
+                models.push(row);
+            }
+        }
+
+        if args.all {
+            self.append_catalog(&guard, &discovered, &mut models, &mut configured_providers);
+        }
+
+        // Configured first, then by provider name, then model — deterministic.
+        models.sort_by(|a, b| {
+            b.configured
+                .cmp(&a.configured)
+                .then_with(|| a.provider.cmp(&b.provider))
+                .then_with(|| a.model.cmp(&b.model))
+        });
+
+        models.dedup_by(|a, b| a.provider == b.provider && a.model == b.model);
+
+        let default_label = match &default_provider {
+            Some(p) => format!("current default provider: '{p}'"),
+            None => "no default provider set".to_string(),
+        };
+        let mut message = format!(
+            "{} model(s) across {} configured provider(s); {}. {}",
+            models.len(),
+            configured_providers.len(),
+            default_label,
+            if args.all {
+                "Showing all presets."
+            } else {
+                "Only delegatable models shown. Pass all=true to browse the catalog."
+            }
+        );
+        if args.refresh {
+            // Say how many providers actually answered. Silence here would let
+            // "I refreshed and this is everything" stand for "every provider I
+            // asked timed out and you are reading the built-in roster".
+            message.push_str(&format!(
+                " Live refresh: {fresh_count}/{discovery_attempted} provider(s) returned fresh lists; \
+                 {cache_count} recent cached, {stale_count} stale after an error."
+            ));
+        }
+        let deprecated = models.iter().filter(|m| m.status == "deprecated").count();
+        if deprecated > 0 {
+            message.push_str(&format!(
+                " {deprecated} listed id(s) are deprecated — see `successor` before selecting."
+            ));
+        }
+
+        message.push_str(" Delegation leaves the session unchanged. Session changes require user confirmation via select_model.");
+
+        Ok(ListModelsOutput {
+            ok: true,
+            models,
+            message,
+        })
+    }
+}
+
+impl ListModelsTool {
+    fn append_catalog(
+        &self,
+        guard: &Config,
+        discovered: &std::collections::HashMap<String, Vec<String>>,
+        models: &mut Vec<ModelEntry>,
+        configured_providers: &mut std::collections::HashSet<String>,
+    ) {
+        let default_provider = &guard.general.default_provider;
         // Built-in chat presets, joined with per-provider credential state.
         let entries = crate::providers::catalog::presets_for_modality(Modality::Chat);
         let preset_ids: std::collections::HashSet<&str> = entries.iter().map(|e| e.name).collect();
@@ -388,28 +493,11 @@ impl crate::tools::AlephTool for ListModelsTool {
             };
             let configured =
                 self.provider_configured(cfg_name, cfg.and_then(|c| c.api_key.as_ref()));
-            if !args.all && !configured {
-                continue;
-            }
             if configured {
-                configured_providers.insert(entry.name.to_string());
+                configured_providers.insert(cfg_name.to_string());
             }
             let display_name = preset.display_name.map(String::from);
 
-            // Candidate ids, in provenance order. Until this round the roster
-            // stopped at "default + whatever the operator typed into config",
-            // so a model asking for a bigger sibling saw *one* id per vendor —
-            // even though the preset already curates a fallback chain and a
-            // cheap aux tier, and the Panel picker (`providers.catalog`) has
-            // been showing both all along. Same data, same source of truth;
-            // it just never reached the LLM.
-            //
-            // The full roster is only worth its tokens for providers the caller
-            // can actually reach. Under `all: true` the question is "which
-            // providers exist" — listing every uncredentialed preset's whole
-            // chain would triple that answer's size to enumerate models nobody
-            // can select, so uncredentialed presets contribute their default
-            // only.
             let curated: Vec<(String, ModelSource)> = if configured {
                 preset
                     .fallback_models
@@ -471,10 +559,10 @@ impl crate::tools::AlephTool for ListModelsTool {
                 if model.is_empty() || !seen.insert(key) {
                     continue;
                 }
-                let is_default = default_provider.as_deref() == Some(entry.name)
-                    && model.eq_ignore_ascii_case(preset.default_model);
+                let is_default = default_provider.as_deref() == Some(cfg_name)
+                    && model == cfg.map_or(preset.default_model, |pc| pc.default_model());
                 models.push(enrich(
-                    entry.name,
+                    cfg_name,
                     &model,
                     configured,
                     is_default,
@@ -501,9 +589,6 @@ impl crate::tools::AlephTool for ListModelsTool {
                 continue;
             }
             let configured = self.provider_configured(name, cfg.api_key.as_ref());
-            if !args.all && !configured {
-                continue;
-            }
             if configured {
                 configured_providers.insert(name.clone());
             }
@@ -529,7 +614,8 @@ impl crate::tools::AlephTool for ListModelsTool {
                 if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) {
                     continue;
                 }
-                let is_default = default_provider.as_deref() == Some(name.as_str());
+                let is_default = default_provider.as_deref() == Some(name.as_str())
+                    && cfg.default_model() == model;
                 models.push(enrich(
                     name,
                     model,
@@ -543,51 +629,6 @@ impl crate::tools::AlephTool for ListModelsTool {
                 ));
             }
         }
-
-        // Configured first, then by provider name, then model — deterministic.
-        models.sort_by(|a, b| {
-            b.configured
-                .cmp(&a.configured)
-                .then_with(|| a.provider.cmp(&b.provider))
-                .then_with(|| a.model.cmp(&b.model))
-        });
-
-        let default_label = match &default_provider {
-            Some(p) => format!("current default provider: '{p}'"),
-            None => "no default provider set".to_string(),
-        };
-        let mut message = format!(
-            "{} model(s) across {} configured provider(s); {}. {}",
-            models.len(),
-            configured_providers.len(),
-            default_label,
-            if args.all {
-                "Showing all presets."
-            } else {
-                "Pass all=true to also see unconfigured presets."
-            }
-        );
-        if args.refresh {
-            // Say how many providers actually answered. Silence here would let
-            // "I refreshed and this is everything" stand for "every provider I
-            // asked timed out and you are reading the built-in roster".
-            message.push_str(&format!(
-                " Live refresh: {fresh_count}/{discovery_attempted} provider(s) returned fresh lists; \
-                 {cache_count} recent cached, {stale_count} stale after an error."
-            ));
-        }
-        let deprecated = models.iter().filter(|m| m.status == "deprecated").count();
-        if deprecated > 0 {
-            message.push_str(&format!(
-                " {deprecated} listed id(s) are deprecated — see `successor` before selecting."
-            ));
-        }
-
-        Ok(ListModelsOutput {
-            ok: true,
-            models,
-            message,
-        })
     }
 }
 
@@ -617,6 +658,714 @@ mod tests {
         Arc::new(RwLock::new(cfg))
     }
 
+    use crate::providers::session_model_handle::{
+        update_configured_selection, with_test_selectable_models, SelectableModelsSnapshot,
+    };
+
+    use crate::providers::model_policy::EligibilityError;
+
+    fn policy_target(provider: &str) -> ModelTarget {
+        ModelTarget {
+            provider: provider.into(),
+            model: "vendor/model".into(),
+        }
+    }
+
+    fn policy_config() -> Config {
+        let mut config = Config::default();
+        config.general.default_provider = Some("primary".into());
+        for name in ["primary", "remote"] {
+            config.providers.insert(
+                name.into(),
+                serde_json::from_value(json!({
+                    "base_url": format!("https://{name}.example/v1"),
+                    "api_key": "test-credential",
+                    "enabled": true,
+                    "models": ["vendor/model", "sibling"]
+                }))
+                .unwrap(),
+            );
+        }
+        let target = policy_target("remote");
+        let grant = published(&config).mount_grant(&target).unwrap();
+        config.fallback_provider = Some(
+            serde_json::from_value(json!({
+                "selection": {"ordered": [target]},
+                "manual_grants": [{"provider": "remote", "model": target.model, "mount": grant.mount}]
+            }))
+            .unwrap(),
+        );
+        config
+    }
+
+    fn published(config: &Config) -> SelectableModelsSnapshot {
+        let routes = config
+            .providers
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        SelectableModelsSnapshot::from_config(config, routes.clone(), &routes, |_| true)
+    }
+
+    #[tokio::test]
+    async fn model_policy_discovery_is_not_permission() {
+        let config = policy_config();
+        let snapshot = published(&config);
+        let origin = policy_target("primary");
+        let resolved = snapshot.resolve(Some("remote"), "vendor/model").unwrap();
+        let target = ModelTarget {
+            provider: resolved.provider.unwrap(),
+            model: resolved.model,
+        };
+        assert_eq!(target.model, "vendor/model");
+        assert_eq!(
+            snapshot.eligible(&origin, &target, Purpose::ManualFallback),
+            Ok(())
+        );
+        for purpose in [Purpose::AutomaticFallback, Purpose::Delegation] {
+            assert_eq!(
+                snapshot.eligible(&origin, &target, purpose),
+                Err(EligibilityError::Unauthorized)
+            );
+        }
+        let tool = ListModelsTool::new().with_config(Arc::new(RwLock::new(config)));
+        with_test_selectable_models(Some(snapshot), async {
+            let out = tool.call(ListModelsArgs::default()).await.unwrap();
+            assert!(out
+                .models
+                .iter()
+                .any(|m| m.provider == "primary" && m.model == "sibling"));
+            assert!(out.models.iter().all(|m| m.provider != "remote"));
+            let all = tool
+                .call(ListModelsArgs {
+                    all: true,
+                    refresh: false,
+                })
+                .await
+                .unwrap();
+            assert!(all
+                .models
+                .iter()
+                .any(|m| m.provider == "remote" && m.model == "vendor/model"));
+        })
+        .await;
+    }
+
+    fn mounted(config: &Config) -> SelectableModelsSnapshot {
+        use crate::providers::{create_provider, FailoverProvider, StaticDefault};
+        let transport = |name: &str| {
+            let mut pc = config.providers.get(name)?.clone();
+            if pc.protocol() != "ollama" {
+                pc.api_key.get_or_insert_with(|| "vault-key".into());
+            }
+            Some(create_provider(name, pc).unwrap())
+        };
+        let chain = FailoverProvider::new(
+            Arc::new(StaticDefault::new(transport("primary").unwrap())),
+            Vec::new(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        published(config).with_mounted_routes(&Arc::new(chain), transport)
+    }
+
+    #[tokio::test]
+    async fn model_policy_manual_migration_binds_only_initial_mounts() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let origin = policy_target("primary");
+        let remote = policy_target("remote");
+        let missing = policy_target("missing");
+        for legacy in [false, true] {
+            let mut config = policy_config();
+            if legacy {
+                config.fallback_provider = None;
+                config.general.fallback_providers = vec!["REMOTE".into(), "missing".into()];
+            } else {
+                config.fallback_provider = Some(
+                    serde_json::from_value(json!({
+                        "selection": {"ordered": [remote, missing]}
+                    }))
+                    .unwrap(),
+                );
+            }
+            let mut doc = toml::Value::try_from(&config).unwrap();
+            doc.as_table_mut()
+                .unwrap()
+                .insert("unknown_section".into(), toml::Value::String("keep".into()));
+            if !legacy {
+                doc["fallback_provider"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert("unknown_setting".into(), toml::Value::Boolean(true));
+            }
+            let original = toml::to_string(&doc).unwrap();
+            let config: Config = toml::from_str(&original).unwrap();
+            let live = RwLock::new(config.clone());
+            let mut snapshot = mounted(&config);
+            assert_eq!(
+                snapshot.eligible(&origin, &remote, Purpose::ManualFallback),
+                Err(EligibilityError::Unauthorized)
+            );
+            assert!(snapshot
+                .migrate_manual_grants(&config, &live, &dir.path().join("absent"))
+                .await
+                .is_err());
+            assert_eq!(
+                snapshot.eligible(&origin, &remote, Purpose::ManualFallback),
+                Err(EligibilityError::Unauthorized)
+            );
+            fs::write(&path, original).unwrap();
+            snapshot
+                .migrate_manual_grants(&config, &live, &path)
+                .await
+                .unwrap();
+            assert_eq!(
+                snapshot.eligible(&origin, &remote, Purpose::ManualFallback),
+                Ok(())
+            );
+            let saved = fs::read_to_string(&path).unwrap();
+            assert!(!saved.contains("vault-key"));
+            let mut saved_doc: toml::Value = toml::from_str(&saved).unwrap();
+            let table = saved_doc.as_table_mut().unwrap();
+            if legacy {
+                table.remove("fallback_provider");
+            } else {
+                table
+                    .get_mut("fallback_provider")
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .remove("manual_grants");
+            }
+            assert_eq!(saved_doc, doc);
+            let mut restarted: Config = toml::from_str(&saved).unwrap();
+            assert_eq!(
+                live.read().await.fallback_provider,
+                restarted.fallback_provider
+            );
+            assert_eq!(
+                mounted(&restarted).eligible(&origin, &remote, Purpose::ManualFallback),
+                Ok(())
+            );
+            let mut added = restarted.providers["remote"].clone();
+            added.base_url = Some("https://missing.example/v1".into());
+            restarted.providers.insert("missing".into(), added);
+            restarted.providers.get_mut("remote").unwrap().base_url =
+                Some("https://replacement.example/v1".into());
+            let mut next = mounted(&restarted);
+            next.migrate_manual_grants(&restarted, &RwLock::new(restarted.clone()), &path)
+                .await
+                .unwrap();
+            for target in [&remote, &missing] {
+                assert_eq!(
+                    next.eligible(&origin, target, Purpose::ManualFallback),
+                    Err(EligibilityError::Unauthorized)
+                );
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        }
+    }
+
+    fn restart_with_policy(env_key: &str, saved: &crate::config::types::FallbackProviderToml) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(env_key, toml::to_string(saved).unwrap())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+
+    fn native_ollama_config(base_url: Option<&str>) -> Config {
+        let mut config = policy_config();
+        let provider = config.providers.get_mut("remote").unwrap();
+        provider.protocol = Some("ollama".into());
+        provider.base_url = base_url.map(str::to_owned);
+        provider.api_key = None;
+        config.fallback_provider = None;
+        config
+    }
+
+    #[test]
+    fn model_policy_ollama_restart_scopes_automatic_and_delegation_grants() {
+        const POLICY: &str = "ALEPH_TEST_SAVED_OLLAMA_POLICY";
+        let target = policy_target("remote");
+        if let Ok(saved) = std::env::var(POLICY) {
+            let origin = policy_target("primary");
+            for (url, expected) in [
+                ("http://localhost:11435", Ok(())),
+                (
+                    "http://localhost:11436",
+                    Err(EligibilityError::Unauthorized),
+                ),
+            ] {
+                let mut config = native_ollama_config(Some(url));
+                config.fallback_provider = Some(toml::from_str(&saved).unwrap());
+                let snapshot = mounted(&config);
+                for purpose in [Purpose::AutomaticFallback, Purpose::Delegation] {
+                    assert_eq!(snapshot.eligible(&origin, &target, purpose), expected);
+                }
+            }
+            return;
+        }
+        let config = native_ollama_config(Some("http://localhost:11435/"));
+        let grant = mounted(&config).mount_grant(&target).unwrap();
+        let saved = crate::config::types::FallbackProviderToml {
+            automatic_grants: vec![grant.clone()],
+            delegation_grants: vec![grant],
+            ..Default::default()
+        };
+        restart_with_policy(POLICY, &saved);
+    }
+
+    #[tokio::test]
+    async fn model_policy_ollama_restart_preserves_legacy_manual_grant_only_for_original_endpoint()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = native_ollama_config(None);
+        config.general.fallback_providers = vec!["remote".into()];
+        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        let config: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut initial = mounted(&config);
+        initial
+            .migrate_manual_grants(&config, &RwLock::new(config.clone()), &path)
+            .await
+            .unwrap();
+        let origin = policy_target("primary");
+        let target = policy_target("remote");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for (url, expected) in [
+            ("http://localhost:11434/", Ok(())),
+            (
+                "http://localhost:11435",
+                Err(EligibilityError::Unauthorized),
+            ),
+        ] {
+            let mut restarted: Config = toml::from_str(&saved).unwrap();
+            restarted.providers.get_mut("remote").unwrap().base_url = Some(url.into());
+            assert_eq!(
+                mounted(&restarted).eligible(&origin, &target, Purpose::ManualFallback),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn model_policy_restart_keeps_unchanged_mount_grants() {
+        const POLICY: &str = "ALEPH_TEST_SAVED_FALLBACK_POLICY";
+        let mut config = policy_config();
+        let origin = policy_target("primary");
+        let target = policy_target("remote");
+        if let Ok(saved) = std::env::var(POLICY) {
+            config.fallback_provider = Some(toml::from_str(&saved).unwrap());
+            let snapshot = published(&config);
+            assert_eq!(
+                snapshot.eligible(&origin, &target, Purpose::ManualFallback),
+                Ok(())
+            );
+            config.fallback_provider.as_mut().unwrap().selection = None;
+            let snapshot = published(&config);
+            for purpose in [Purpose::AutomaticFallback, Purpose::Delegation] {
+                assert_eq!(snapshot.eligible(&origin, &target, purpose), Ok(()));
+            }
+            return;
+        }
+        let grant = published(&config).mount_grant(&target).unwrap();
+        let mut saved = config.fallback_provider.unwrap();
+        saved.automatic_grants.push(grant.clone());
+        saved.delegation_grants.push(grant);
+        restart_with_policy(POLICY, &saved);
+    }
+
+    #[test]
+    fn model_policy_restart_rejects_replaced_manual_mount() {
+        let mut config = policy_config();
+        let origin = policy_target("primary");
+        let target = policy_target("remote");
+        let grant = published(&config).mount_grant(&target).unwrap();
+        config
+            .fallback_provider
+            .as_mut()
+            .unwrap()
+            .delegation_grants
+            .push(grant);
+        config.providers.get_mut("remote").unwrap().base_url =
+            Some("https://replacement.example/v1".into());
+        let restarted = published(&config);
+        for purpose in [Purpose::ManualFallback, Purpose::Delegation] {
+            assert_eq!(
+                restarted.eligible(&origin, &target, purpose),
+                Err(EligibilityError::Unauthorized)
+            );
+        }
+    }
+
+    #[test]
+    fn model_policy_discovered_relay_does_not_inherit_official_facts() {
+        use crate::providers::capability_gate::RequestRequirements;
+        for (provider, model, url, protocol) in [
+            (
+                "deepseek",
+                "deepseek-flash",
+                "https://relay.example/v1",
+                "openai",
+            ),
+            (
+                "deepseek",
+                "deepseek-flash",
+                "https://api.deepseek.com/",
+                "anthropic",
+            ),
+            (
+                "claude",
+                "claude-opus-5-5",
+                "https://relay.example/v1",
+                "anthropic",
+            ),
+        ] {
+            let mut config = policy_config();
+            let mut relay = config.providers.remove("remote").unwrap();
+            relay.base_url = Some(url.into());
+            relay.protocol = Some(protocol.into());
+            config.providers.insert(provider.into(), relay);
+            let target = ModelTarget {
+                provider: provider.into(),
+                model: model.into(),
+            };
+            let snapshot = mounted(&config)
+                .certify_discovery_transports(|_| true)
+                .replace_discovered(
+                    provider,
+                    &[serde_json::from_value(json!({"id": model})).unwrap()],
+                );
+            let record = snapshot.record(&target).unwrap();
+            assert_eq!(record.source, ModelSource::Discovered);
+            assert_eq!(
+                record.cost.as_ref().map(|cost| cost.basis),
+                Some(crate::pricing::RateBasis::VendorInferred)
+            );
+            if provider == "deepseek" {
+                let vision = RequestRequirements {
+                    needs_vision: true,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    snapshot.eligible_for(
+                        &policy_target(provider),
+                        &target,
+                        Purpose::Delegation,
+                        &vision,
+                        false
+                    ),
+                    Err(EligibilityError::CapabilityMismatch)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn model_policy_replaced_mount_revokes_grant() {
+        let mut config = policy_config();
+        let origin = policy_target("primary");
+        let target = policy_target("remote");
+        let grant = published(&config).mount_grant(&target).unwrap();
+        config
+            .fallback_provider
+            .as_mut()
+            .unwrap()
+            .delegation_grants
+            .push(grant);
+        let snapshot = published(&config);
+        assert_eq!(
+            snapshot.eligible(&origin, &target, Purpose::Delegation),
+            Ok(())
+        );
+        let mut rotated = config.clone();
+        rotated.providers.get_mut("remote").unwrap().api_key = Some("another-credential".into());
+        let remounted = published(&rotated);
+        assert_eq!(
+            remounted.eligible(&origin, &target, Purpose::Delegation),
+            Err(EligibilityError::Unauthorized)
+        );
+        assert_eq!(
+            remounted.eligible(&origin, &target, Purpose::ManualFallback),
+            Err(EligibilityError::Unauthorized)
+        );
+        with_test_selectable_models(Some(snapshot), async {
+            config.providers.get_mut("remote").unwrap().base_url =
+                Some("https://replacement.example/v1".into());
+            update_configured_selection(&config, |name| name == "remote");
+            let snapshot = crate::providers::session_model_handle::selectable_models().unwrap();
+            assert!(snapshot
+                .eligible(&origin, &target, Purpose::Delegation)
+                .is_err());
+            assert_eq!(
+                published(&config).eligible(&origin, &target, Purpose::Delegation),
+                Err(EligibilityError::Unauthorized)
+            );
+            let tool = ListModelsTool::new().with_config(Arc::new(RwLock::new(config)));
+            let out = tool.call(ListModelsArgs::default()).await.unwrap();
+            assert!(out.models.iter().all(|m| m.provider != "remote"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn model_policy_live_grants_and_notes_are_target_scoped() {
+        use crate::providers::model_catalog::discovery_authority::config_replaced;
+        let config = policy_config();
+        let origin = policy_target("primary");
+        let target = policy_target("remote");
+        let snapshot = published(&config);
+        let grant = snapshot.mount_grant(&target).unwrap();
+        let mut next = config.clone();
+        next.fallback_provider = Some(
+            serde_json::from_value(json!({
+                "automatic_grants": [grant],
+                "notes": [{"target": target, "note": "supports vision", "specialty": "examples"}]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            published(&next).eligible(&origin, &target, Purpose::AutomaticFallback),
+            Ok(())
+        );
+        assert_eq!(
+            published(&next).eligible(&origin, &target, Purpose::Delegation),
+            Err(EligibilityError::Unauthorized)
+        );
+        next.fallback_provider
+            .as_mut()
+            .unwrap()
+            .delegation_grants
+            .push(grant);
+        let config = Arc::new(RwLock::new(config));
+        let tool = ListModelsTool::new().with_config(config.clone());
+        with_test_selectable_models(Some(snapshot), async {
+            {
+                let mut live = config.write().await;
+                config_replaced(&live, &next);
+                *live = next;
+            }
+            let out = tool.call(ListModelsArgs::default()).await.unwrap();
+            let row = out
+                .models
+                .iter()
+                .find(|m| m.provider == "remote" && m.model == target.model)
+                .unwrap();
+            assert!(row.delegatable);
+            assert_eq!(row.user_note.as_deref(), Some("supports vision"));
+            assert_eq!(row.specialty.as_deref(), Some("examples"));
+            assert_eq!(row.supports_vision, None);
+            assert_eq!(row.health, ModelHealth::Unknown);
+            assert!(out
+                .models
+                .iter()
+                .filter(|m| m.provider == "primary")
+                .all(|m| m.user_note.is_none()));
+            assert!(!serde_json::to_string(&out)
+                .unwrap()
+                .contains("test-credential"));
+            {
+                let mut live = config.write().await;
+                let mut revoked = live.clone();
+                revoked
+                    .fallback_provider
+                    .as_mut()
+                    .unwrap()
+                    .delegation_grants
+                    .clear();
+                config_replaced(&live, &revoked);
+                *live = revoked;
+            }
+            let snapshot = crate::providers::session_model_handle::selectable_models().unwrap();
+            assert!(snapshot
+                .eligible(&origin, &target, Purpose::Delegation)
+                .is_err());
+            let out = tool.call(ListModelsArgs::default()).await.unwrap();
+            assert!(out.models.iter().all(|m| m.provider != "remote"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn model_policy_missing_publication_does_not_authorize() {
+        let tool = ListModelsTool::new().with_config(Arc::new(RwLock::new(policy_config())));
+        with_test_selectable_models(None, async {
+            let out = tool.call(ListModelsArgs::default()).await.unwrap();
+            assert!(out.models.is_empty());
+            let all = tool
+                .call(ListModelsArgs {
+                    all: true,
+                    refresh: false,
+                })
+                .await
+                .unwrap();
+            assert!(!all.models.is_empty());
+            assert!(all.models.iter().all(|m| !m.delegatable));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn model_policy_health_and_hard_requirements() {
+        use crate::providers::capability_gate::RequestRequirements;
+        use crate::providers::failover::health::SelectionHealth;
+        let config = policy_config();
+        let mut snapshot = published(&config);
+        let health = SelectionHealth {
+            breaker: Default::default(),
+            providers: None,
+            models: Some(Default::default()),
+        };
+        snapshot.health = Some(health.clone());
+        let origin = policy_target("primary");
+        let mut target = origin.clone();
+        target.model = "sibling".into();
+        let vision = RequestRequirements {
+            needs_vision: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            snapshot.eligible_for(&origin, &target, Purpose::Delegation, &vision, false),
+            Err(EligibilityError::CapabilityMismatch)
+        );
+        assert_eq!(
+            snapshot.eligible_for(
+                &origin,
+                &target,
+                Purpose::Delegation,
+                &RequestRequirements::default(),
+                true
+            ),
+            Err(EligibilityError::Unauthorized)
+        );
+        assert_eq!(
+            snapshot.eligible(&origin, &target, Purpose::Delegation),
+            Ok(())
+        );
+        health
+            .models
+            .as_ref()
+            .unwrap()
+            .cool("primary", "sibling", std::time::Duration::from_secs(30))
+            .await;
+        assert_eq!(
+            snapshot.eligible(&origin, &target, Purpose::Delegation),
+            Err(EligibilityError::Cooling)
+        );
+        assert_eq!(
+            snapshot.eligible(&origin, &origin, Purpose::Delegation),
+            Ok(())
+        );
+        let tool = ListModelsTool::new().with_config(Arc::new(RwLock::new(config)));
+        with_test_selectable_models(Some(snapshot), async {
+            let out = tool.call(ListModelsArgs::default()).await.unwrap();
+            assert!(!out.models.iter().any(|m| m.model == "sibling"));
+            let all = tool
+                .call(ListModelsArgs {
+                    all: true,
+                    refresh: false,
+                })
+                .await
+                .unwrap();
+            let row = all
+                .models
+                .iter()
+                .find(|m| m.provider == "primary" && m.model == "sibling")
+                .unwrap();
+            assert_eq!(row.health, ModelHealth::Cooling);
+            assert!(!row.delegatable);
+        })
+        .await;
+    }
+
+    #[test]
+    fn model_policy_origin_uses_served_target_without_consuming_witness() {
+        use crate::providers::route_witness::{record_success, take, Dialed};
+        let config = policy_config();
+        let snapshot = published(&config);
+        let key = "model-policy-origin-test";
+        let dial = |provider| Dialed::new(provider, Some("vendor/model".into()));
+        record_success(key, dial("primary"), dial("remote"));
+        assert_eq!(
+            snapshot.delegation_origin(&config, Some(key)),
+            Some(policy_target("remote"))
+        );
+        assert_eq!(take(key).unwrap().served.provider, "remote");
+        assert_eq!(
+            snapshot.delegation_origin(&config, Some(key)),
+            Some(policy_target("primary"))
+        );
+    }
+
+    #[test]
+    fn model_policy_runtime_gates_and_locality() {
+        let mut config = policy_config();
+        let origin = policy_target("primary");
+        let target = policy_target("remote");
+        let routes = config
+            .providers
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let anonymous =
+            SelectableModelsSnapshot::from_config(&config, routes.clone(), &routes, |name| {
+                name != "remote"
+            });
+        assert_eq!(
+            anonymous.eligible(&origin, &target, Purpose::ManualFallback),
+            Err(EligibilityError::Unavailable)
+        );
+        config.providers.get_mut("remote").unwrap().enabled = false;
+        assert_eq!(
+            published(&config).eligible(&origin, &target, Purpose::ManualFallback),
+            Err(EligibilityError::Unavailable)
+        );
+        config.providers.get_mut("remote").unwrap().enabled = true;
+        config.providers.get_mut("remote").unwrap().base_url =
+            Some("http://localhost:11434".into());
+        let local = published(&config);
+        assert_eq!(
+            local.eligible(&origin, &target, Purpose::ManualFallback),
+            Err(EligibilityError::Unauthorized)
+        );
+        config
+            .fallback_provider
+            .as_mut()
+            .unwrap()
+            .manual_grants
+            .as_mut()
+            .unwrap()[0]
+            .mount = local.mount_grant(&target).unwrap().mount;
+        let snapshot = published(&config);
+        assert_eq!(
+            snapshot.eligible_for(
+                &origin,
+                &target,
+                Purpose::ManualFallback,
+                &Default::default(),
+                true
+            ),
+            Ok(())
+        );
+        let unknown = ModelTarget {
+            provider: "remote".into(),
+            model: "unknown".into(),
+        };
+        assert_eq!(
+            snapshot.eligible(&origin, &unknown, Purpose::ManualFallback),
+            Err(EligibilityError::Unknown)
+        );
+    }
+
     #[tokio::test]
     async fn lists_only_configured_by_default() {
         // The Anthropic preset is keyed "claude" (protocol "anthropic").
@@ -629,13 +1378,10 @@ mod tests {
             &["claude-sonnet-4-5-20250514"],
             true,
         );
+        let snapshot = published(&*cfg.read().await);
         let tool = ListModelsTool::new().with_config(cfg);
 
-        let out = tool
-            .call(ListModelsArgs {
-                all: false,
-                refresh: false,
-            })
+        let out = with_test_selectable_models(Some(snapshot), tool.call(ListModelsArgs::default()))
             .await
             .unwrap();
         assert!(out.ok);
@@ -751,7 +1497,7 @@ mod tests {
         let tool = ListModelsTool::new().with_config(cfg);
         let out = tool
             .call(ListModelsArgs {
-                all: false,
+                all: true,
                 refresh: false,
             })
             .await
@@ -771,7 +1517,7 @@ mod tests {
         // Provenance is reported, so the model can tell a curated alternative
         // from something the operator pinned.
         let default_row = out.models.iter().find(|m| m.is_default).unwrap();
-        assert_eq!(default_row.source, "preset_default");
+        assert_eq!(default_row.model, "claude-sonnet-5");
         assert!(out.models.iter().any(|m| m.source == "preset_fallback"));
     }
 
@@ -780,10 +1526,19 @@ mod tests {
     #[tokio::test]
     async fn retired_configured_model_is_labelled_with_its_successor() {
         let cfg = config_with("deepseek", Some("sk-test"), &["deepseek-chat"], true);
+        let snapshot = published(&*cfg.read().await);
+        let retired = ModelTarget {
+            provider: "deepseek".into(),
+            model: "deepseek-chat".into(),
+        };
+        assert_eq!(
+            snapshot.eligible(&retired, &retired, Purpose::Delegation),
+            Err(EligibilityError::Unavailable)
+        );
         let tool = ListModelsTool::new().with_config(cfg);
         let out = tool
             .call(ListModelsArgs {
-                all: false,
+                all: true,
                 refresh: false,
             })
             .await
@@ -799,8 +1554,9 @@ mod tests {
         assert!(out.message.contains("deprecated"), "{}", out.message);
 
         // The preset's own default is current, and says so.
-        let default_row = out.models.iter().find(|m| m.is_default).unwrap();
-        assert_eq!(default_row.status, "active");
+        assert!(out.models.iter().any(|m| m.provider == "deepseek"
+            && m.source == "preset_default"
+            && m.status == "active"));
     }
 
     /// Aggregator-served models used to carry no price at all, which also made

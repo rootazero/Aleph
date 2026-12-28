@@ -110,6 +110,7 @@ pub enum LocalCommand {
     },
     /// Browse and switch to another session (opens the session picker)
     Sessions,
+    ResumeContinue,
     /// Browse providers and their models (opens the provider picker).
     /// `query` pre-filters both levels through the shared ranker.
     Providers {
@@ -272,6 +273,11 @@ pub fn parse_input(input: &str) -> ParsedInput {
     // into a settings change.
     if cmd == "/config" && !input.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
         return ParsedInput::Local(LocalCommand::Config(input.to_owned()));
+    }
+
+    // Only this exact, single-line local command may request execution.
+    if input == "/resume continue" {
+        return ParsedInput::Local(LocalCommand::ResumeContinue);
     }
 
     // Normalize command to lowercase
@@ -600,6 +606,20 @@ mod tests {
             parse_input("/sessions"),
             ParsedInput::Local(LocalCommand::Sessions)
         );
+        assert_eq!(
+            parse_input("/resume continue"),
+            ParsedInput::Local(LocalCommand::ResumeContinue)
+        );
+        for line in [
+            "/sessions continue",
+            "/resume continue\n",
+            "/resume continue extra",
+        ] {
+            assert!(matches!(
+                parse_input(line),
+                ParsedInput::Local(LocalCommand::InvalidArguments(_))
+            ));
+        }
         // /resume is an accepted alias.
         assert_eq!(
             parse_input("/resume"),

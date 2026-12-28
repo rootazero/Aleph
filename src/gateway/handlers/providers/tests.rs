@@ -1576,3 +1576,239 @@ async fn named_provider_probe_only_verifies_matching_config() {
         None => std::env::remove_var("ALEPH_HOME"),
     }
 }
+
+#[tokio::test]
+async fn model_policy_admin_only_rejects_stale_writes_and_publishes() {
+    use crate::gateway::event_bus::GatewayEventBus;
+    use crate::providers::model_policy::Purpose;
+    use crate::providers::session_model_handle::{
+        selectable_models, with_test_selectable_models, SelectableModelsSnapshot,
+    };
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let mut cfg = config_with_provider("primary");
+    cfg.set_default_provider("primary").unwrap();
+    cfg.providers
+        .insert("other".into(), ProviderConfig::test_config("org/model"));
+    let names: std::collections::BTreeSet<_> = cfg.providers.keys().cloned().collect();
+    let snapshot = SelectableModelsSnapshot::from_config(&cfg, names.clone(), &names, |_| true);
+    let live = Arc::new(RwLock::new(cfg));
+    let events = Arc::new(GatewayEventBus::new());
+    with_test_selectable_models(Some(snapshot), async {
+        let get = || {
+            handle_model_policy_get(
+                JsonRpcRequest::with_id("providers.model_policy.get", None, json!(1)),
+                live.clone(),
+            )
+        };
+        let update = |params| {
+            handle_model_policy_update(
+                JsonRpcRequest::with_id("providers.model_policy.update", Some(params), json!(2)),
+                live.clone(),
+                events.clone(),
+            )
+        };
+        let mut edit = get().await.result.unwrap();
+        let origin = serde_json::from_value(edit["primary"].clone()).unwrap();
+        let target = json!({"provider":"other", "model":"org/model"});
+        edit["selection"] = json!({"ordered":[target]});
+        edit["notes"] = json!([{"target":target,"note":"Translation"}]);
+        let saved = update(edit.clone()).await;
+        assert!(saved.error.is_none(), "{:?}", saved.error);
+        let saved = saved.result.unwrap();
+        assert_eq!(saved["candidates"], json!([target]));
+        let target = serde_json::from_value(target).unwrap();
+        let active = selectable_models().unwrap();
+        assert!(active
+            .eligible(&origin, &target, Purpose::ManualFallback)
+            .is_ok());
+        assert!(active
+            .eligible(&origin, &target, Purpose::Delegation)
+            .is_err());
+        assert_eq!(
+            active.note(&target).unwrap().note.as_deref(),
+            Some("Translation")
+        );
+        edit["mode"] = json!("default");
+        assert!(update(edit).await.error.is_some());
+        assert_eq!(get().await.result.unwrap(), saved);
+        let mut disable = saved.clone();
+        disable["mode"] = json!("default");
+        let disabled = update(disable).await.result.unwrap();
+        assert_eq!(disabled["candidates"], json!([]));
+        assert_eq!(disabled["selection"], saved["selection"]);
+        assert!(selectable_models()
+            .unwrap()
+            .eligible(&origin, &target, Purpose::ManualFallback)
+            .is_err());
+        let disk: Config =
+            toml::from_str(&std::fs::read_to_string(Config::effective_path()).unwrap()).unwrap();
+        assert_eq!(disk.fallback_provider, live.read().await.fallback_provider);
+    })
+    .await;
+}
+
+#[test]
+fn model_policy_manual_rebind_does_not_grant_automatic_or_delegation() {
+    use crate::providers::session_model_handle::SelectableModelsSnapshot;
+    use aleph_protocol::providers::{FallbackChoice, GrantBinding, GrantScope, ModelTarget};
+    let mut cfg = config_with_provider("primary");
+    cfg.set_default_provider("primary").unwrap();
+    let mut backup = ProviderConfig::test_config("org/model");
+    backup.base_url = Some("https://old.example.test".to_owned());
+    cfg.providers.insert("other".into(), backup);
+    let target = ModelTarget {
+        provider: "other".into(),
+        model: "org/model".into(),
+    };
+    let snapshot = |cfg: &Config| {
+        let names: std::collections::BTreeSet<_> = cfg.providers.keys().cloned().collect();
+        SelectableModelsSnapshot::from_config(cfg, names.clone(), &names, |_| true)
+    };
+    let original = snapshot(&cfg);
+    let mut policy = policy::view(&cfg, &original).policy;
+    policy.selection = Some(FallbackChoice::Ordered(vec![target.clone()]));
+    policy.automatic_grants.push(target.clone());
+    policy.delegation_grants.push(target.clone());
+    cfg.fallback_provider = Some(policy::apply(&cfg, &original, policy).unwrap());
+    let old = policy::view(&cfg, &snapshot(&cfg));
+    let wire = serde_json::to_string(&old).unwrap();
+    assert!(
+        !wire.contains("old.example.test")
+            && !wire.contains("test-key")
+            && !wire.contains("\"mount\"")
+    );
+    cfg.providers.get_mut("other").unwrap().base_url = Some("https://new.example.test".to_owned());
+    let replaced = snapshot(&cfg);
+    assert!(policy::apply(&cfg, &replaced, old.policy).is_err());
+    let changed = policy::view(&cfg, &replaced);
+    assert!(changed.candidates.is_empty());
+    assert_eq!(changed.invalid.len(), 3);
+    cfg.fallback_provider = Some(policy::apply(&cfg, &replaced, changed.policy).unwrap());
+    let mut edit = policy::view(&cfg, &snapshot(&cfg));
+    assert_eq!(edit.invalid.len(), 3);
+    edit.policy.rebind.push(GrantBinding {
+        scope: GrantScope::Manual,
+        target: target.clone(),
+    });
+    cfg.fallback_provider = Some(policy::apply(&cfg, &replaced, edit.policy).unwrap());
+    let rebound = policy::view(&cfg, &snapshot(&cfg));
+    assert_eq!(rebound.candidates, vec![target]);
+    assert_eq!(rebound.invalid.len(), 2);
+    assert!(rebound
+        .invalid
+        .iter()
+        .all(|issue| issue.binding.scope != GrantScope::Manual));
+}
+
+#[test]
+fn model_policy_legacy_rebind_requires_explicit_provider_scope_and_covers_the_ladder() {
+    use crate::providers::session_model_handle::SelectableModelsSnapshot;
+    let mut cfg = config_with_provider("primary");
+    cfg.set_default_provider("primary").unwrap();
+    let mut backup = ProviderConfig::test_config("org/first");
+    backup.models.push("org/second".into());
+    cfg.providers.insert("backup".into(), backup);
+    cfg.fallback_provider = Some(
+        toml::from_str("chain=['backup']\nmanual_grants=[{provider='backup',mount='retired'}]")
+            .unwrap(),
+    );
+    let snapshot = |cfg: &Config| {
+        let names: std::collections::BTreeSet<_> = cfg.providers.keys().cloned().collect();
+        SelectableModelsSnapshot::from_config(cfg, names.clone(), &names, |_| true)
+    };
+    let roster = snapshot(&cfg);
+    let mut view = serde_json::to_value(policy::view(&cfg, &roster)).unwrap();
+    assert_eq!(
+        view["legacy_invalid"],
+        json!([{"provider":"backup", "models":["org/first","org/second"], "reason":"mount_changed"}])
+    );
+    assert_eq!(view["invalid"], json!([]));
+    view["rebind"] = json!([{"scope":"manual","target":{"provider":"backup","model":"org/first"}}]);
+    assert!(policy::apply(&cfg, &roster, serde_json::from_value(view.clone()).unwrap()).is_err());
+    view["rebind"] = json!([]);
+    view["legacy_rebind"] = json!(["backup"]);
+    cfg.fallback_provider =
+        Some(policy::apply(&cfg, &roster, serde_json::from_value(view).unwrap()).unwrap());
+    let rebound = serde_json::to_value(policy::view(&cfg, &snapshot(&cfg))).unwrap();
+    assert_eq!(rebound["legacy_invalid"], json!([]));
+    assert_eq!(
+        rebound["candidates"],
+        json!([{"provider":"backup","model":"org/first"},{"provider":"backup","model":"org/second"}])
+    );
+    assert_eq!(rebound["automatic_grants"], json!([]));
+    assert_eq!(rebound["delegation_grants"], json!([]));
+}
+
+fn granted_legacy_backup(
+    models: &[&str],
+) -> (
+    Config,
+    crate::providers::session_model_handle::SelectableModelsSnapshot,
+) {
+    use crate::config::types::ManualGrant;
+    use crate::providers::session_model_handle::SelectableModelsSnapshot;
+
+    let mut cfg = config_with_provider("primary");
+    cfg.set_default_provider("primary").unwrap();
+    let mut backup = ProviderConfig::test_config(models[0]);
+    backup
+        .models
+        .extend(models[1..].iter().map(|model| (*model).to_owned()));
+    cfg.providers.insert("backup".into(), backup);
+    let snapshot = |cfg: &Config| {
+        let names: std::collections::BTreeSet<_> = cfg.providers.keys().cloned().collect();
+        SelectableModelsSnapshot::from_config(cfg, names.clone(), &names, |_| true)
+    };
+    let mount = snapshot(&cfg).mount("backup").unwrap().to_owned();
+    cfg.fallback_provider = Some(crate::config::FallbackProviderToml {
+        chain: vec!["backup".into()],
+        manual_grants: Some(vec![ManualGrant {
+            provider: "backup".into(),
+            model: None,
+            mount,
+        }]),
+        ..Default::default()
+    });
+    let roster = snapshot(&cfg);
+    (cfg, roster)
+}
+
+#[tokio::test]
+async fn model_policy_legacy_single_cooling_model_explains_empty_candidates() {
+    use crate::providers::failover::{health::SelectionHealth, ModelCooldown};
+    let (cfg, mut roster) = granted_legacy_backup(&["org/only"]);
+    let cooldown = ModelCooldown::default();
+    roster.health = Some(SelectionHealth {
+        breaker: Default::default(),
+        providers: None,
+        models: Some(cooldown.clone()),
+    });
+    let before = policy::view(&cfg, &roster);
+    assert_eq!(before.candidates.len(), 1);
+    assert!(before.invalid.is_empty());
+    cooldown
+        .cool("backup", "org/only", std::time::Duration::from_secs(60))
+        .await;
+    let view = policy::view(&cfg, &roster);
+    assert!(view.candidates.is_empty());
+    assert!(view.legacy_invalid.is_empty());
+    assert_eq!(
+        json!(view.invalid),
+        json!([{"scope":"manual", "target":{"provider":"backup", "model":"org/only"}, "reason":"cooling"}])
+    );
+}
+
+#[test]
+fn model_policy_legacy_reports_retired_rung_after_healthy_model() {
+    let (cfg, roster) = granted_legacy_backup(&["org/first", "deepseek-chat"]);
+    let view = policy::view(&cfg, &roster);
+    assert!(view.legacy_invalid.is_empty());
+    assert_eq!(
+        json!(view.candidates),
+        json!([{"provider":"backup", "model":"org/first"}])
+    );
+    assert_eq!(
+        json!(view.invalid),
+        json!([{"scope":"manual", "target":{"provider":"backup", "model":"deepseek-chat"}, "reason":"deprecated"}])
+    );
+}

@@ -334,7 +334,20 @@ pub(crate) fn view_revision(
         &hex::encode(digest.finalize()),
         BUILTIN_VERSION,
     );
-    Ok(format!("{head}.{key}"))
+    Ok(revision_token(head, &key))
+}
+
+fn revision_token(head: u64, key: &str) -> String {
+    // Group the opaque fingerprint so its random digits cannot be mistaken
+    // for a payment card when the status is archived. Keep every digit.
+    let mut token = format!("{head}.");
+    for (index, ch) in key.chars().enumerate() {
+        if index != 0 && index % 8 == 0 {
+            token.push('_');
+        }
+        token.push(ch);
+    }
+    token
 }
 
 pub(super) fn view_cost(rows: &[SessionEventRecord]) -> u64 {
@@ -853,6 +866,23 @@ fn task_focus(tail: &[UnifiedMessage]) -> Option<String> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn revision_digest_cannot_accidentally_look_like_a_payment_card() {
+        let key = format!("sha256:ab4111111111111111cd{}", "a".repeat(44));
+        let token = revision_token(42, &key);
+        let (head, digest) = token.split_once('.').unwrap();
+        assert_eq!(head, "42");
+        assert_eq!(digest.replace('_', ""), key);
+        assert!(!digest
+            .as_bytes()
+            .windows(9)
+            .any(|s| s.iter().all(u8::is_ascii_digit)));
+        let pii = crate::pii::PiiEngine::new(Default::default());
+        assert!(pii.filter(&key).blocked_count > 0);
+        assert_eq!(pii.filter(&token).blocked_count, 0);
+    }
+
     use crate::session::events::{
         now_ms, EventSeq, MessageContent, RunOutcome, SessionEvent, ToolOutput,
     };

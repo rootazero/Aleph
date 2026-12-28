@@ -26,6 +26,9 @@ tsx-panel = [
     "nsh-platform-macos/js",
     "nsh-platform-linux/js",
     "nsh-platform-windows/js",
+    # The embedded host opts out of defaults, including NSH backdrop shaders.
+    "nsh-platform-linux/shader",
+    "nsh-platform-windows/shader",
 ]
 
 [dependencies]

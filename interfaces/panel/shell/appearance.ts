@@ -24,13 +24,13 @@ type Command = { kind: "list" } | { kind: "error"; message: string } | { kind: "
 
 function localPrefs(stored: string) {
   const data = JSON.parse(stored);
-  data.appearance = { pixelCompanion: data.appearance.pixelCompanion };
+  data.appearance = {};
   return JSON.stringify(data);
 }
 
 function merge(stored: string, appearance: Appearance) {
   const data = JSON.parse(stored);
-  data.appearance = { ...appearance, pixelCompanion: data.appearance.pixelCompanion };
+  data.appearance = appearance;
   return readPrefs(JSON.stringify(data));
 }
 
@@ -137,8 +137,8 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
     const edit = async () => {
       const p = current();
       if (!p) return;
-      if (nativeError && axis !== "pixelCompanion") throw new Error(nativeError);
-      if (nativeStore && axis !== "pixelCompanion") {
+      if (nativeError) throw new Error(nativeError);
+      if (nativeStore) {
         await accept(await call(axis ? { op: "axis", axis, value } : { op: "reset" }));
         return;
       }

@@ -22,6 +22,7 @@ export function readConnection(value: unknown): ConnectionState | null {
   if (token_authorization === true) connection.token_authorization = true;
   if (state === "connected" && typeof raw.live_events === "boolean") connection.live_events = raw.live_events;
   if (state === "connected" && raw.can_disconnect === true) connection.can_disconnect = true;
+  if (state === "connected" && raw.shell_enrollment === true) connection.shell_enrollment = true;
   if (raw.durable_layout_storage === true) connection.durable_layout_storage = true;
   if (raw.native_browser_workspace === true) connection.native_browser_workspace = true;
   if (state === "connected" && typeof raw.max_message_bytes === "number" && raw.max_message_bytes > 0) connection.max_message_bytes = raw.max_message_bytes;

@@ -1189,7 +1189,6 @@ async function initializeHost(player, env) {
             fontScale: storage?.getItem("aleph-font-scale"),
             roundness: storage?.getItem("aleph-roundness"),
             density: storage?.getItem("aleph-density"),
-            pixelCompanion: storage?.getItem("aleph-pixel-companion"),
             workspaceWidth: storage?.getItem("aleph.panel.workspace_w"),
           });
         }

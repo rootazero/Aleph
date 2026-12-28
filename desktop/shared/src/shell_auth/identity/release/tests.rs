@@ -145,7 +145,7 @@ fn shell_auth_official_archive_members() {
         &read(&file, MAX_ARCHIVE),
     )
     .expect("official archive verification failed");
-    // Check only roles modeled by this platform. Windows has no installer member yet.
+    // Official releases must ship both optional install members.
     for (role, _) in platform.members(&app.version) {
         assert!(
             release.members.iter().any(|member| member.role == role),
@@ -160,6 +160,12 @@ fn shell_auth_identity_zip_members_are_exact_and_unique() {
     use zip::write::SimpleFileOptions;
 
     let members = Platform::Windows.members("1.2.3");
+    assert!(members
+        .iter()
+        .any(|(role, name)| *role == PeerRole::Payload && name == "Aleph/Git-64-bit.exe"));
+    assert!(!members
+        .iter()
+        .any(|(_, name)| name.contains("release-info")));
     let archive = |extra: Option<&str>| {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (_, path) in &members {
@@ -177,6 +183,18 @@ fn shell_auth_identity_zip_members_are_exact_and_unique() {
         archive: sha256(&archive_bytes),
         members: read_members(Platform::Windows, "1.2.3", &archive_bytes).unwrap(),
     };
+    for (role, path) in &members {
+        if matches!(role, PeerRole::Installer | PeerRole::Payload) {
+            let installed = Path::new("installation").join(path);
+            assert!(release
+                .check_member(*role, &installed, path.as_bytes())
+                .is_ok());
+            assert_eq!(
+                release.check_member(*role, &installed, &b"replacement"[..]),
+                Err(IdentityError::ImageUnverified)
+            );
+        }
+    }
     let (_, path) = &members[0];
     let installed = Path::new("installation").join(path);
     assert_eq!(
@@ -232,7 +250,7 @@ fn shell_auth_identity_tar_rejects_aliased_members_and_missing_helper() {
         read_members(Platform::Mac, "1.2.3", &archive(false, false))
             .unwrap()
             .len(),
-        4
+        members.len()
     );
     assert!(read_members(Platform::Mac, "1.2.3", &archive(true, false)).is_err());
     assert!(read_members(Platform::Mac, "1.2.3", &archive(false, true)).is_err());

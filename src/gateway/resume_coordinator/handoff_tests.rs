@@ -5,7 +5,7 @@ use crate::gateway::{
     event_bus::GatewayEventBus,
     event_emitter::EventEmitter,
     execution_engine::{open_fast_command, ExecutionError, RunStatus},
-    handlers::resume::{resume_named_session, ResumeOutcome},
+    handlers::resume::{test_resume_gate, ResumeOutcome},
     router::DesktopChat,
     session_store::{
         file_backend::{FileSessionStore, FileSessionStoreConfig},
@@ -88,6 +88,27 @@ struct Chat {
     coordinator: Arc<ResumeCoordinator>,
     events: Arc<SqliteEventStore>,
     observed: Arc<Observed>,
+}
+
+async fn configured<T>(future: impl std::future::Future<Output = T>) -> T {
+    use crate::providers::session_model_handle::{
+        with_test_selectable_models, SelectableModelsSnapshot,
+    };
+    let mut config = crate::Config::default();
+    config
+        .providers
+        .insert("relay".into(), crate::ProviderConfig::test_config("active"));
+    let names: std::collections::BTreeSet<_> = config.providers.keys().cloned().collect();
+    let catalog = SelectableModelsSnapshot::from_config(&config, names.clone(), &names, |_| true);
+    with_test_selectable_models(Some(catalog), future).await
+}
+
+fn served() -> RunEnvelopeSnapshot {
+    RunEnvelopeSnapshot {
+        model_provider: Some("relay".into()),
+        model: Some("active".into()),
+        ..Default::default()
+    }
 }
 
 impl Chat {
@@ -185,7 +206,9 @@ impl Chat {
 
     async fn refused_unspent(&self) {
         let head = self.events.load_head_seq(&self.key).await.unwrap();
-        let report = self.coordinator.resume_session(&self.key).await.unwrap();
+        let report = configured(self.coordinator.resume_session(&self.key))
+            .await
+            .unwrap();
         assert_eq!(report.refused.len(), 1);
         assert!(!report.refused[0].1.detail().is_empty());
         assert_eq!(self.events.load_head_seq(&self.key).await.unwrap(), head);
@@ -198,7 +221,7 @@ impl Chat {
             Some(crate::scope::ScopeAttribution::personal("alice")),
             CALLER_USER.scope(
                 Some("alice".into()),
-                resume_named_session(
+                test_resume_gate(
                     &key,
                     &self.coordinator.session_store,
                     Some(&self.coordinator.agent_registry),
@@ -218,6 +241,12 @@ impl Chat {
 
 fn marker(turn_id: TurnId, handoff: Option<RunHandoff>) -> SessionEvent {
     SessionEvent::SeedProvenance {
+        execution: Some(Box::new(crate::session::events::SeedExecution {
+            run_id: "original".into(),
+            workspace: crate::session::events::WorkspaceEvidence::NoWorkspace,
+            envelope: served(),
+        })),
+        local_only: false,
         turn_id,
         source_run_id: Some("original".into()),
         loop_wakeup: None,
@@ -259,7 +288,7 @@ fn opening(run: &str, handoff: Option<RunHandoff>, human_turn_id: Option<TurnId>
         envelope: Some(RunEnvelopeSnapshot {
             human_turn_id,
             handoff,
-            ..Default::default()
+            ..served()
         }),
         telecom_provenance: PersistedTelecomMarker::Ordinary,
     }
@@ -287,7 +316,7 @@ async fn boot_keeps_the_chat_and_recovers_the_agent_even_after_switching_back() 
         }
         chat.started((revision != 0).then(|| proof(agent, revision)))
             .await;
-        let report = chat.coordinator.resume_interrupted_runs().await;
+        let report = configured(chat.coordinator.resume_interrupted_runs()).await;
         assert_eq!(report.resumed, 1, "{:?}", report.refused);
         chat.executed_as(agent, (revision != 0).then_some(SEED));
     }
@@ -300,7 +329,9 @@ async fn manual_resume_checks_the_bound_agent_even_when_the_creator_was_revoked(
     chat.started(Some(proof("work", 1))).await;
     chat.register("main", "bob").await;
     assert!(matches!(chat.manual().await, ResumeOutcome::Unavailable));
-    let report = chat.coordinator.resume_session(&chat.key).await.unwrap();
+    let report = configured(chat.coordinator.resume_session(&chat.key))
+        .await
+        .unwrap();
     assert_eq!(report.resumed, 1, "{:?}", report.refused);
     chat.executed_as("work", Some(SEED));
 }
@@ -329,7 +360,9 @@ async fn a_successor_uses_its_own_agent_without_the_predecessors_handoff() {
     chat.started(None).await;
     chat.register("work", "bob").await;
     assert!(matches!(chat.manual().await, ResumeOutcome::Unavailable));
-    let report = chat.coordinator.resume_session(&chat.key).await.unwrap();
+    let report = configured(chat.coordinator.resume_session(&chat.key))
+        .await
+        .unwrap();
     assert_eq!(report.resumed, 1, "{:?}", report.refused);
     chat.executed_as("main", None);
 }
@@ -378,7 +411,7 @@ async fn directory_and_resume_openings_keep_the_seed_without_another_human_turn(
             next_phase(run),
         ])
         .await;
-        let report = chat.coordinator.resume_interrupted_runs().await;
+        let report = configured(chat.coordinator.resume_interrupted_runs()).await;
         assert_eq!(report.resumed, 1, "{:?}", report.refused);
         chat.executed_as("main", Some(SEED));
         assert_eq!(*chat.observed.workspace.lock().unwrap(), Some(target));
@@ -434,9 +467,11 @@ async fn interrupted_fast_command_closes_without_replay_and_unblocks_switching()
         assert_eq!(recovery_block(&before), Some(SwitchBlock::Uncertain));
         let run = reduce_recovery_run(&before).unwrap().open_run.unwrap();
         let report = if revision == 0 {
-            chat.coordinator.resume_interrupted_runs().await
+            configured(chat.coordinator.resume_interrupted_runs()).await
         } else {
-            chat.coordinator.resume_session(&chat.key).await.unwrap()
+            configured(chat.coordinator.resume_session(&chat.key))
+                .await
+                .unwrap()
         };
         assert_eq!(report.abandoned, 1, "{:?}", report.refused);
         assert_eq!(report.refused.len(), 1);
@@ -449,7 +484,9 @@ async fn interrupted_fast_command_closes_without_replay_and_unblocks_switching()
             .events
             .iter()
             .any(|row| matches!(row.event, SessionEvent::ResumeAttempted { .. })));
-        let again = chat.coordinator.resume_session(&chat.key).await.unwrap();
+        let again = configured(chat.coordinator.resume_session(&chat.key))
+            .await
+            .unwrap();
         assert_eq!(again.skipped, 1);
         assert_eq!(
             chat.events.load_head_seq(&chat.key).await.unwrap(),
@@ -493,7 +530,7 @@ async fn committed_compact_closes_on_first_recovery_without_replay_and_allows_sw
         SessionEvent::ViewFoldsCommitted { .. }
     ));
 
-    let first = chat.coordinator.resume_interrupted_runs().await;
+    let first = configured(chat.coordinator.resume_interrupted_runs()).await;
     assert_eq!(first.abandoned, 1, "{:?}", first.refused);
     let after = chat.events.load_recovery_events(&chat.key).await.unwrap();
     let mut added = after
@@ -521,9 +558,11 @@ async fn committed_compact_closes_on_first_recovery_without_replay_and_allows_sw
     ));
     assert!(added.next().is_none());
     assert_eq!(recovery_block(&after), None);
-    let reboot = chat.coordinator.resume_interrupted_runs().await;
+    let reboot = configured(chat.coordinator.resume_interrupted_runs()).await;
     assert_eq!(reboot.skipped, 1, "{:?}", reboot.refused);
-    let again = chat.coordinator.resume_session(&chat.key).await.unwrap();
+    let again = configured(chat.coordinator.resume_session(&chat.key))
+        .await
+        .unwrap();
     assert_eq!(again.skipped, 1);
     assert_eq!(
         chat.events.load_head_seq(&chat.key).await.unwrap(),
@@ -686,7 +725,9 @@ async fn only_steering_from_the_finished_fast_command_can_resume_independently()
         ])
         .await;
         if parent == "original" {
-            let report = chat.coordinator.resume_session(&chat.key).await.unwrap();
+            let report = configured(chat.coordinator.resume_session(&chat.key))
+                .await
+                .unwrap();
             assert_eq!(report.resumed, 1, "{:?}", report.refused);
             chat.executed_as("work", Some(inserted));
         } else {
@@ -719,7 +760,9 @@ async fn an_intervening_steer_does_not_replace_the_original_background_seed() {
         user(inserted, Some("alice")),
     ])
     .await;
-    let report = chat.coordinator.resume_session(&chat.key).await.unwrap();
+    let report = configured(chat.coordinator.resume_session(&chat.key))
+        .await
+        .unwrap();
     assert_eq!(report.resumed, 1, "{:?}", report.refused);
     chat.executed_as("work", Some(SEED));
 }
@@ -747,9 +790,11 @@ async fn queued_resume_uses_new_unanswered_steering_after_the_parent_finishes() 
     ])
     .await;
     let mut report = ResumeReport::default();
-    chat.coordinator
-        .resume_from_markers(&chat.key, &stale, &mut report)
-        .await;
+    configured(
+        chat.coordinator
+            .resume_from_markers(&chat.key, &stale, false, &mut report),
+    )
+    .await;
     assert_eq!(report.skipped, 0);
     assert_eq!(report.resumed, 1, "{:?}", report.refused);
     chat.executed_as("work", Some(inserted));
@@ -766,10 +811,20 @@ async fn queued_resume_observes_attempts_spent_after_the_marker_scan() {
             .await;
     }
     let mut report = ResumeReport::default();
-    chat.coordinator
-        .resume_from_markers(&chat.key, &stale, &mut report)
-        .await;
-    assert_eq!(report.abandoned, 1, "{:?}", report.refused);
+    configured(
+        chat.coordinator
+            .resume_from_markers(&chat.key, &stale, false, &mut report),
+    )
+    .await;
+    assert_eq!(report.abandoned, 0);
+    assert!(
+        matches!(
+            report.refused.as_slice(),
+            [(_, ResumeRefusal::Policy(HoldReason::AttemptLimit))]
+        ),
+        "{:?}",
+        report.refused
+    );
     assert!(chat.observed.runs.lock().unwrap().is_empty());
 }
 
@@ -814,7 +869,9 @@ async fn unanswered_recovers_only_the_actual_seeds_handoff() {
         ])
         .await;
         if matching {
-            let report = chat.coordinator.resume_session(&chat.key).await.unwrap();
+            let report = configured(chat.coordinator.resume_session(&chat.key))
+                .await
+                .unwrap();
             assert_eq!(report.resumed, 1, "{:?}", report.refused);
             chat.executed_as("work", Some(SEED));
         } else {

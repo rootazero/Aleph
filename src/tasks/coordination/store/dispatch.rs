@@ -45,6 +45,25 @@ pub(super) fn forget_unstarted(conn: &Connection, dispatch: &str) -> Result<()> 
     Ok(())
 }
 
+/// Identify the preceding sent attempt, skipping only proven unsent intents.
+/// A stale ticket is an error, never permission to start with new defaults.
+pub(super) fn interrupted_dispatch(
+    conn: &Connection,
+    claim: &ClaimedTask,
+) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT (SELECT CASE WHEN prior.status='abandoned' AND prior.dispatch_result IS NULL THEN prior.id END
+           FROM coord_task_runs prior LEFT JOIN coord_workflow_dispatches d ON d.dispatch_id=prior.id
+           WHERE prior.task_id=t.id AND prior.rowid < active.rowid
+             AND (prior.dispatch_phase='sent' OR d.phase IN ('active','unknown','dispatching'))
+           ORDER BY prior.rowid DESC LIMIT 1)
+         FROM coord_tasks t JOIN coord_task_runs active ON active.id=t.claim_id AND active.task_id=t.id
+         WHERE t.id=?1 AND t.claim_id=?2 AND t.status='in_progress' AND active.status='running'
+           AND t.locked_by=active.agent_id AND t.locked_at IS NOT NULL",
+        params![claim.id, claim.claim_id().as_str()], |row| row.get(0),
+    ).map_err(db_err)
+}
+
 impl SqliteCoordTaskStore {
     /// Coalesce committed changes. The startup/periodic scan also covers other
     /// connections, notifications racing startup and process loss after commit.
@@ -194,7 +213,8 @@ impl SqliteCoordTaskStore {
         let updated = tx
             .execute(
                 "UPDATE coord_workflow_dispatches SET phase = ?1
-            WHERE dispatch_id = ?2 AND root = ?3 AND run = ?4 AND step = ?5 AND attempt = ?6",
+            WHERE dispatch_id = ?2 AND root = ?3 AND run = ?4 AND step = ?5 AND attempt = ?6
+                    AND phase IN ('dispatching', 'active')",
                 params![
                     phase,
                     dispatch.dispatch_id,

@@ -230,7 +230,25 @@ daemon 模式（`--daemon` / 由桌面壳拉起）下 `aleph-server.exe` 自己�
 
 ### 本机 Shell 授权 / Local Shell consent
 
-登记专用命名管道与普通桌面 RPC 分开。MSVC 测试可在 Session 0 验证帧传输。实际登记还需要可信发布者、受保护的安装与密钥、已验证的两个进程和唯一未锁定的交互桌面。正式入口和 Windows 受控 Git 仍关闭。 / A dedicated named pipe carries enrollment separately from ordinary desktop RPC. Session 0 can exercise frame transport in MSVC tests. Enrollment also requires a trusted publisher, protected installation and key, verified processes and a unique unlocked interactive desktop. Production enrollment and controlled Git remain disabled. [验证范围 / Evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
+登记专用命名管道与普通桌面 RPC 分开。MSVC 测试可在 Session 0 验证帧传输。实际登记还需要可信发布者、受保护的安装与密钥、已验证的两个进程和唯一未锁定的交互桌面。开发目录或缺少签名成员时不发布对应操作。Windows 的受控 Git 仓库命令仍关闭，固定安装单独登记。
+
+- 固定安装只提供 Git for Windows。先检查系统 `Program Files\Git`，已有目标必须通过目录保护、`cmd\git.exe` 摘要和 `git --version` 精确读回。目录存在但证据不符时停止，禁止覆盖。目录缺失且审批通过才由签名助手请求 UAC，使用固定参数执行已验证的上游安装包，安装到系统目录并为命令行配置 PATH。授权不赋予普通命令管理员权限。
+- GitHub 浏览器登录使用回环回调、PKCE 和 `read:org`。发布配置须固定 `ALEPH_GITHUB_CLIENT_ID`、`ALEPH_GITHUB_ACCOUNT`、`ALEPH_GITHUB_GH_SHA256`，验证同目录的 `gh.exe` 和账户，凭据只进入系统凭据管理器。
+- SSH 需固定 `ALEPH_SSH_HOST`、`ALEPH_SSH_ACCOUNT`、`ALEPH_SSH_KNOWN_HOST` 和 `ALEPH_SSH_CLIENT_SHA256`。只使用系统 OpenSSH 和 Agent 检查端口 22 的指定目标，禁用远端命令、转发和交互回退。
+
+### Windows 主动授权发布材料
+
+在 `aleph-app-release.yml` 启用 `guided_install`，设置仓库变量 `ALEPH_WINDOWS_GUIDED_RUN_ID`，对应同仓库工作流产物 `aleph-guided-windows-x86_64`。产物根目录必须有下列三个文件。所有 SHA-256 变量均为小写十六进制，来自受信发布配置。
+
+| 文件 | 仓库变量与校验 |
+| --- | --- |
+| `Git-64-bit.exe` | 上游签名的 x64 Git for Windows 安装包。`ALEPH_GIT_SIGNER_THUMBPRINT` 固定发布证书，`ALEPH_GIT_INSTALLER_SHA256` 固定安装包，`ALEPH_GIT_EXE_SHA256` 固定对应版本安装后的 `cmd\git.exe`。`ALEPH_GIT_VERSION` 使用 `2.47.1.windows.1` 这样的完整版本格式。 |
+| `gh.exe` | 具有效 Authenticode 签名的 GitHub CLI。固定上述三个 `ALEPH_GITHUB_*` 变量。目标机器需由管理者在对应账户的 Windows 凭据管理器预置 `Aleph:GitHub:OAuth:<client_id>`，客户端密钥不进入 CI、归档和模型。 |
+| `ssh_known_hosts` | 仅一行 `<主机> ssh-ed25519 <公钥>`。设置 `ALEPH_SSH_KNOWN_HOST_SHA256`、`ALEPH_SSH_HOST`、`ALEPH_SSH_ACCOUNT` 和目标系统 `C:\Windows\System32\OpenSSH\ssh.exe` 的 `ALEPH_SSH_CLIENT_SHA256`。构建前从验证过的文件提取 `ALEPH_SSH_KNOWN_HOST`。目标账户还需可用的 SSH Agent。 |
+
+发布机必须持有 `ALEPH_WINDOWS_SIGNER_THUMBPRINT` 对应的 Aleph 私钥证书，或在签名步骤提供 `ALEPH_WINDOWS_SIGNING_PFX` 和 `ALEPH_WINDOWS_SIGNING_PASSWORD` 两个机密。流程签名 Core、桌面宿主、计算机操作提供方和安装助手，重新生成归档和可用的安装程序，核对归档成员。上游 Git 和 GitHub CLI 保持原签名。仍需签名更新清单、受保护的正式安装、登记密钥及在线操作员。此跨平台开关同时要求 Linux 身份服务材料。缺少运行时条件时，相应能力不会发布。
+
+[双端验证](../superpowers/runs/2026-12-24-shell-guided-consent.md)未覆盖真实签名安装、UAC、GitHub 账户或 SSH 认证。
 
 ## Refreshing the daemon binary (App installs)
 

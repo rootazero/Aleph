@@ -1,10 +1,12 @@
 //! Native enrollment transport owned by one bundled Core launch.
 
+use aleph_desktop::shell_auth::enrollment::EnrollmentEndpoint;
 use aleph_desktop::shell_auth::enrollment::REOPEN_REQUEST;
 use aleph_desktop::shell_auth::enrollment::{EnrollmentChannel, ENROLLMENT_TIMEOUT};
 use std::path::Path;
 use std::time::Instant;
 use tokio::io::AsyncReadExt;
+#[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio_util::sync::DropGuard;
@@ -70,15 +72,12 @@ impl EnrollmentLaunch {
     }
 }
 
+#[cfg(unix)]
 async fn serve_launch<F: std::future::Future<Output = bool>>(
     endpoint: &Path,
     retired: &tokio_util::sync::CancellationToken,
     initial_deadline: Instant,
-    mut exchange: impl FnMut(
-        std::os::unix::net::UnixStream,
-        tokio_util::sync::CancellationToken,
-        Instant,
-    ) -> F,
+    mut exchange: impl FnMut(EnrollmentEndpoint, tokio_util::sync::CancellationToken, Instant) -> F,
 ) {
     let mut initial = true;
     loop {
@@ -108,7 +107,74 @@ async fn serve_launch<F: std::future::Future<Output = bool>>(
     }
 }
 
-async fn requested(stream: &mut UnixStream, retired: &tokio_util::sync::CancellationToken) -> bool {
+#[cfg(windows)]
+async fn serve_launch<F: std::future::Future<Output = bool>>(
+    endpoint: &Path,
+    retired: &tokio_util::sync::CancellationToken,
+    initial_deadline: Instant,
+    mut exchange: impl FnMut(EnrollmentEndpoint, tokio_util::sync::CancellationToken, Instant) -> F,
+) {
+    use aleph_client::local_ipc::windows::{connect_for_pid, validate_endpoint};
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+    if validate_endpoint(endpoint).is_err() {
+        return;
+    }
+    let pid = sysinfo::Pid::from_u32(std::process::id());
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    let Some(parent) = system
+        .process(pid)
+        .and_then(|p| p.parent())
+        .map(|p| p.as_u32())
+    else {
+        return;
+    };
+    let mut initial = true;
+    loop {
+        let deadline = if initial {
+            initial_deadline
+        } else {
+            Instant::now() + ENROLLMENT_TIMEOUT
+        };
+        let mut pipe = tokio::select! {
+            _=retired.cancelled()=>return,
+            result=tokio::time::timeout_at(deadline.into(),connect_for_pid(endpoint,Some(parent)))=>match result {
+                Ok(Ok(pipe))=>pipe,
+                Ok(Err(err)) if Instant::now()<deadline && (err.kind()==std::io::ErrorKind::NotFound || err.raw_os_error()==Some(231))=>{
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    continue;
+                },
+                _=>return,
+            }
+        };
+        if !initial
+            && !matches!(
+                tokio::time::timeout_at(deadline.into(), requested(&mut pipe, retired)).await,
+                Ok(true)
+            )
+        {
+            return;
+        }
+        // The original pipe stays open and idle until the exchange finishes.
+        let Ok(handle) =
+            unsafe { BorrowedHandle::borrow_raw(pipe.as_raw_handle()) }.try_clone_to_owned()
+        else {
+            return;
+        };
+        let Ok(stream) = EnrollmentEndpoint::launched(handle, parent) else {
+            return;
+        };
+        if !exchange(stream, retired.child_token(), deadline).await && initial {
+            return;
+        }
+        initial = false;
+    }
+}
+
+async fn requested(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    retired: &tokio_util::sync::CancellationToken,
+) -> bool {
     tokio::select! {
         biased;
         _ = retired.cancelled() => false,
@@ -116,7 +182,7 @@ async fn requested(stream: &mut UnixStream, retired: &tokio_util::sync::Cancella
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;

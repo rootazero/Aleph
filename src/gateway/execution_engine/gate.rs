@@ -169,7 +169,14 @@ where
 
         let key = request.session_key.to_key_string();
         if mode == ChatQueueMode::Queue {
-            return busy_queue::register_panel_draft(request, issuer, max_per_session, false);
+            let claimed = self.session_run_registry.run_id_for(&key);
+            return crate::session::continuity::export::with_run(
+                &request.session_key.clone(),
+                None,
+                claimed.as_deref(),
+                async { busy_queue::register_panel_draft(request, issuer, max_per_session, false) },
+            )
+            .await;
         }
 
         // Serialize removal of waiting tickets with their claim of the slot.
@@ -185,7 +192,13 @@ where
             request,
             &issuer,
         )?;
-        let ticket = busy_queue::register_panel_draft(request, issuer, max_per_session, true)?;
+        let ticket = crate::session::continuity::export::with_run(
+            &request.session_key.clone(),
+            None,
+            claimed_id.as_deref(),
+            async { busy_queue::register_panel_draft(request, issuer, max_per_session, true) },
+        )
+        .await?;
         if let Some(target) = target {
             target.signal_cancel();
         }
@@ -929,6 +942,8 @@ mod tests {
         assert_eq!(force.attachments[0].id, "current.txt");
         drop(file_only);
 
+        // Dropping the ticket leaves its run ID reserved in the queue journal.
+        force.run_id = "merged-replacement".into();
         let mut first = draft(&session, "first", "alice", "first body");
         first.attachments = (0..10).map(|i| attachment(&i.to_string())).collect();
         let first_ticket = engine
@@ -942,6 +957,7 @@ mod tests {
         assert!(!first_ticket.is_cancelled());
         assert_eq!(busy_queue::pending_for(&key)[0].run_id, "first");
         drop(first_ticket);
+        first.run_id = "first-without-attachments".into();
         first.attachments.clear();
         let first = engine
             .register_panel_draft(&mut first, "alice".into(), 3, Queue, None)

@@ -166,3 +166,166 @@ pub(super) async fn list_team_journals(
     }
     Ok(out)
 }
+
+use crate::session::continuity::{
+    Position, PublicFact, RecoveryRecord, RecoverySource, ScopeKey, Source,
+};
+use crate::session::SessionError;
+
+// The journal's primary key is the task ID. Its artifact list is free text,
+// with no verifiable binding to the separate artifact store. Preserve only
+// the original slot positions, including when reading an older projection.
+pub(super) fn unavailable_artifacts(raw: &str) -> Vec<String> {
+    let count =
+        serde_json::from_str::<Vec<serde::de::IgnoredAny>>(raw).map_or(1, |slots| slots.len());
+    (0..count)
+        .map(|slot| format!("unavailable:{slot}"))
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum TaskChange {
+    #[serde(rename = "tasks")]
+    State {
+        status: String,
+        owner: Option<String>,
+        run: Option<String>,
+        step: Option<String>,
+        deleted: bool,
+    },
+    #[serde(rename = "task_dependencies")]
+    Dependency { parent: String, deleted: bool },
+    #[serde(rename = "task_journals")]
+    Journal { artifacts: String, deleted: bool },
+    #[serde(rename = "task_runs")]
+    Run {
+        run: String,
+        status: String,
+        deleted: bool,
+    },
+    #[serde(rename = "task_comments")]
+    Comment { comment: String, deleted: bool },
+    #[serde(rename = "run_pauses")]
+    Pause { run: String, deleted: bool },
+}
+
+impl TaskChange {
+    fn fact(self, revision: u64) -> Result<PublicFact, SessionError> {
+        use crate::session::continuity::export::invalid;
+        Ok(match self {
+            Self::State {
+                status,
+                owner,
+                run,
+                step,
+                deleted,
+            } => {
+                if crate::tasks::coordination::CoordTaskStatus::from_stored(&status).is_none()
+                    || run.is_some() != step.is_some()
+                {
+                    return Err(invalid());
+                }
+                PublicFact::Task {
+                    revision,
+                    status,
+                    owner,
+                    run,
+                    step,
+                    deleted,
+                }
+            }
+            Self::Dependency { parent, deleted } => PublicFact::Dependency {
+                revision,
+                parent,
+                deleted,
+            },
+            Self::Journal { artifacts, deleted } => PublicFact::Artifacts {
+                revision,
+                references: unavailable_artifacts(&artifacts),
+                deleted,
+            },
+            Self::Run {
+                run,
+                status,
+                deleted,
+            } => PublicFact::TaskRun {
+                revision,
+                run,
+                status,
+                deleted,
+            },
+            Self::Comment { comment, deleted } => PublicFact::Comment {
+                revision,
+                comment,
+                deleted,
+            },
+            Self::Pause { run, deleted } => PublicFact::Pause {
+                revision,
+                run,
+                deleted,
+            },
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl RecoverySource for super::SqliteCoordTaskStore {
+    async fn read_page(
+        &self,
+        scope: &ScopeKey,
+        after: Position,
+        limit: u32,
+    ) -> Result<Vec<RecoveryRecord>, SessionError> {
+        use crate::session::continuity::export::{check_start, invalid, storage};
+        check_start(Source::Task, after, limit)?;
+        let key = crate::session::continuity::export::source_key(scope, after.visibility)?;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(storage)?;
+        if after.commit!=0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_recovery_batches WHERE scope=?1 AND commit_id=?2)", rusqlite::params![key,after.commit],|r|r.get::<_,bool>(0)).map_err(storage)? {return Err(invalid());}
+        let mut batches=tx.prepare("SELECT commit_id,records FROM coord_recovery_batches WHERE scope=?1 AND commit_id>?2 ORDER BY commit_id LIMIT ?3").map_err(storage)?;
+        let mut changes=tx.prepare("SELECT ordinal,version,revision,task_id,payload FROM coord_recovery_changes WHERE scope=?1 AND commit_id=?2 ORDER BY ordinal").map_err(storage)?;
+        let mut rows = batches
+            .query(rusqlite::params![key, after.commit, limit])
+            .map_err(storage)?;
+        let mut commit = after.commit;
+        let mut page = Vec::new();
+        let mut previous = 0;
+        while let Some(row) = rows.next().map_err(storage)? {
+            commit += 1;
+            let expected: u64 = row.get(1).map_err(storage)?;
+            if row.get::<_, u64>(0).map_err(storage)? != commit || expected == 0 {
+                return Err(invalid());
+            }
+            let mut entries = changes
+                .query(rusqlite::params![key, commit])
+                .map_err(storage)?;
+            let mut count = 0;
+            while let Some(entry) = entries.next().map_err(storage)? {
+                count += 1;
+                let revision = entry.get(2).map_err(storage)?;
+                if revision <= previous
+                    || entry.get::<_, u64>(0).map_err(storage)? != count
+                    || entry.get::<_, u16>(1).map_err(storage)? != 1
+                {
+                    return Err(invalid());
+                }
+                previous = revision;
+                let payload = serde_json::from_str::<TaskChange>(
+                    &entry.get::<_, String>(4).map_err(storage)?,
+                )?
+                .fact(revision)?;
+                page.push(RecoveryRecord::new(
+                    scope,
+                    Position { commit, ..after },
+                    entry.get(3).map_err(storage)?,
+                    payload,
+                )?);
+            }
+            if count != expected {
+                return Err(invalid());
+            }
+        }
+        Ok(page)
+    }
+}

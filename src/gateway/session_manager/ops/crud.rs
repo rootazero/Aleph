@@ -801,27 +801,34 @@ impl SessionManager {
     /// Reset (clear) a session
     pub async fn reset_session(&self, key: &SessionKey) -> Result<bool, SessionManagerError> {
         let key_str = key.to_key_string();
-        self.query_blocking(move |conn| {
+        self.query_retirement(move |conn| {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+        #[cfg(unix)]
+        let guard = crate::session::store::retire_bound_metadata(&tx,&key_str).map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
         // Sync FTS5: remove entries before deleting messages
-        conn.execute(
+        tx.execute(
             "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_key = ?)",
             params![&key_str],
         )
         .ok();
 
-        let deleted = conn
+        let deleted = tx
             .execute(
                 "DELETE FROM messages WHERE session_key = ?",
                 params![&key_str],
             )
             .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
 
-        conn.execute(
+        tx.execute(
             "UPDATE sessions SET message_count = 0, last_active_at = ?, state = 'created' WHERE key = ?",
             params![chrono::Utc::now().timestamp(), &key_str],
         )
         .ok();
 
+        tx.commit().map_err(|e|SessionManagerError::DatabaseError(e.to_string()))?;
+        #[cfg(unix)]
+        crate::session::continuity::revocation::after(conn, guard).map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
         debug!("Reset session {}: deleted {} messages", key_str, deleted);
 
         Ok(deleted > 0)
@@ -841,10 +848,12 @@ impl SessionManager {
                     SessionManagerError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
                 })?;
         let delete_key = key_str.clone();
-        let deleted = self.query_blocking(move |conn| {
+        let deleted = self.query_retirement(move |conn| {
             let db_error = |e: rusqlite::Error| SessionManagerError::DatabaseError(e.to_string());
-            let tx = conn.transaction().map_err(db_error)?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
             let key_str = delete_key;
+            #[cfg(unix)]
+            let guard = crate::session::store::retire_bound_metadata(&tx,&key_str).map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
 
             // Sync FTS5: remove entries before deleting messages
             tx.execute(
@@ -876,6 +885,8 @@ impl SessionManager {
             if deleted.is_some() {
                 tx.commit().map_err(db_error)?;
                 scratchpad.commit_blocking();
+                #[cfg(unix)]
+                crate::session::continuity::revocation::after(conn, guard).map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
             }
             Ok(deleted)
         })

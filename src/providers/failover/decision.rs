@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use crate::error::{AlephError, ErrorClass};
 use crate::providers::llm_retry::{
-    classify, classify_exhausted, extract_retry_after_str, has_status_code, is_transient_overload,
-    RetryVerdict,
+    classify, classify_exhausted, classify_typed_rate_limit, extract_retry_after_str,
+    has_status_code, is_context_overflow_text, is_transient_overload, RetryVerdict,
 };
+use crate::providers::protocols::openai_common::usage_limit::is_usage_limit_body;
 
 use super::{DEFAULT_MODEL_COOLDOWN, DEFAULT_TRANSIENT_DELAY, MAX_COOLDOWN, OVERLOAD_RETRY_BUDGET};
 
@@ -106,21 +107,42 @@ pub(crate) struct Strike {
     pub(crate) cooldown: Option<Duration>,
 }
 
+fn permission_denied(lower: &str) -> bool {
+    lower.contains("permission denied")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+}
+
+fn failure_kind(err: &AlephError, msg: &str) -> FailureKind {
+    let permanent = match err {
+        AlephError::RateLimitError { message, .. } => permission_denied(&message.to_lowercase()),
+        _ => crate::providers::llm_retry::is_permanent_failure(msg),
+    };
+    if permanent {
+        FailureKind::Permanent
+    } else {
+        FailureKind::Transient
+    }
+}
+
+fn typed_rate_limit(err: &AlephError) -> Option<RetryVerdict> {
+    match err {
+        AlephError::RateLimitError { message, .. } => Some(classify_typed_rate_limit(message)),
+        _ => None,
+    }
+}
+
 /// Derive the [`Strike`] one already-emitted failed attempt deserves.
 pub(crate) fn strike_for(err: &AlephError) -> Strike {
     let msg = err.to_string();
     // Same permanent/transient split `decide` tags its `NextProvider` with, read
     // from the same predicate — a dead credential is shed at once, everything
     // else needs `CIRCUIT_OPEN_THRESHOLD` strikes.
-    let kind = if crate::providers::llm_retry::is_permanent_failure(&msg) {
-        FailureKind::Permanent
-    } else {
-        FailureKind::Transient
-    };
+    let kind = failure_kind(err, &msg);
     // Same classifier and same hint precedence `decide` uses for
     // `Decision::RateLimited`: typed `suggestion` first, then the `Retry-After`
     // the message body itself states.
-    let cooldown = match classify_exhausted(&msg) {
+    let cooldown = match typed_rate_limit(err).unwrap_or_else(|| classify_exhausted(&msg)) {
         RetryVerdict::Fallback { reason } if reason.starts_with("rate limited") => {
             Some(cooldown_window(
                 retry_after_from_suggestion(err).or_else(|| extract_retry_after_str(&msg)),
@@ -129,6 +151,62 @@ pub(crate) fn strike_for(err: &AlephError) -> Strike {
         _ => None,
     };
     Strike { kind, cooldown }
+}
+
+/// A generic ProviderError can also describe a refusal or invalid input.
+/// Only positively identified service faults may advance a published plan.
+pub(super) fn service_failure(err: &AlephError) -> bool {
+    match err {
+        AlephError::Timeout { .. } | AlephError::NetworkError { .. } => true,
+        AlephError::RateLimitError { message, .. } | AlephError::ProviderError { message, .. } => {
+            let lower = message.to_lowercase();
+            if [
+                "cancelled",
+                "canceled",
+                "refusal",
+                "content_filter",
+                "permission denied",
+                "unsupported",
+                "invalid request",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker))
+            {
+                return false;
+            }
+            // Adapters also use this type for exhausted credits. Only generic
+            // provider errors need status inference from the message.
+            let typed_limit = matches!(err, AlephError::RateLimitError { .. });
+            let terminal = if typed_limit {
+                permission_denied(&lower)
+                    || is_usage_limit_body(message)
+                    || lower.contains("bad request")
+            } else {
+                crate::providers::llm_retry::is_permanent_failure(message)
+                    || [400, 401, 403, 413, 422]
+                        .iter()
+                        .any(|&status| has_status_code(&lower, status))
+            };
+            if terminal || is_context_overflow_text(&lower, typed_limit) {
+                return false;
+            }
+            if lower.contains("not found") || (!typed_limit && has_status_code(&lower, 404)) {
+                return lower.contains("model")
+                    && (lower.contains("not found")
+                        || lower.contains("retired")
+                        || lower.contains("model_not_found"));
+            }
+            typed_limit
+                || matches!(
+                    classify(message),
+                    RetryVerdict::Retry { .. } | RetryVerdict::Fallback { .. }
+                )
+                || [408, 429, 500, 502, 503, 504, 529]
+                    .iter()
+                    .any(|&status| has_status_code(&lower, status))
+        }
+        _ => false,
+    }
 }
 
 /// Classify one failed attempt into a [`Decision`].
@@ -166,7 +244,9 @@ pub(crate) fn decide(
     // overrides the classifier's delay — but only when the classifier already
     // judged the error transient, so an account/quota 429 whose suggestion
     // carries a Retry-After is not lifted into a retry it should not get.
-    let transient_delay = match classify(&msg) {
+    let typed_limit = matches!(err, AlephError::RateLimitError { .. });
+    let initial = typed_rate_limit(err).unwrap_or_else(|| classify(&msg));
+    let transient_delay = match initial {
         RetryVerdict::Retry { delay } => Some(server_delay.unwrap_or(delay)),
         _ => None,
     };
@@ -181,7 +261,9 @@ pub(crate) fn decide(
     // returns `Fatal` (not `Retry`) for an account-scoped limit even when its
     // body says "please wait a moment", so they keep the shallow budget and are
     // never hammered in place.
-    let retry_budget = if transient_delay.is_some() && is_transient_overload(&lower) {
+    // A typed limit only yields Retry for an explicit overload message.
+    let overload = transient_delay.is_some() && (typed_limit || is_transient_overload(&lower));
+    let retry_budget = if overload {
         // Cap the overload ride-out so a large `max_retries` config cannot keep
         // the UI stuck waiting while the same overloaded provider is hammered
         // in place. A single extra attempt is enough for a transient spike;
@@ -195,11 +277,7 @@ pub(crate) fn decide(
 
     // When the walk advances providers, tag *why*: a permanent credential
     // failure sheds the provider immediately; everything else is transient.
-    let next_provider = if crate::providers::llm_retry::is_permanent_failure(&msg) {
-        Decision::NextProvider(FailureKind::Permanent)
-    } else {
-        Decision::NextProvider(FailureKind::Transient)
-    };
+    let next_provider = Decision::NextProvider(failure_kind(err, &msg));
 
     // A typed `Timeout` says a *silence window has already been spent* on this
     // attempt, which no other transient error tells us. Every producer of the
@@ -241,7 +319,12 @@ pub(crate) fn decide(
         return next_provider;
     }
 
-    match classify_exhausted(&msg) {
+    let exhausted = if typed_limit {
+        initial
+    } else {
+        classify_exhausted(&msg)
+    };
+    match exhausted {
         // 413 — the turn driver owns this recovery path via
         // `context::compact::rescue::try_reactive_compact_and_retry` (the
         // harness reaches it through `RescueHost`). The failover layer stops so the
@@ -268,15 +351,18 @@ pub(crate) fn decide(
                 next_provider
             }
         }
-        // `classify_exhausted` never yields `Retry`; handled defensively.
-        RetryVerdict::Retry { delay } if can_retry => Decision::RetrySame(delay),
+        // A typed throttle can carry an explicit server overload signal.
+        RetryVerdict::Retry { delay } if can_retry => {
+            Decision::RetrySame(server_delay.unwrap_or(delay))
+        }
         RetryVerdict::Retry { .. } => next_provider,
         RetryVerdict::Fatal => {
             // `has_status_code`, not a bare substring: provider bodies are full
             // of digit runs that merely *contain* 400 ("used 400123 tokens;
             // invalid"), and a false bad-request here aborts the whole walk on
             // what is really a transient error (see `llm_retry::has_status_code`).
-            let explicit_bad_request = has_status_code(&lower, 400)
+            let explicit_bad_request = !typed_limit
+                && has_status_code(&lower, 400)
                 && (lower.contains("bad request") || lower.contains("invalid"));
             if !explicit_bad_request && err.class() == ErrorClass::Transient {
                 if can_retry {

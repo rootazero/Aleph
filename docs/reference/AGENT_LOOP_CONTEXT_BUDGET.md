@@ -8,9 +8,11 @@
 
 [窗口计算](../../src/context/compact/view.rs) 把工具调用及其结果作为完整交互组。固定项保护整组，最近闭合组不能主动折叠。可恢复的超窗组可以整组换成分页引用，无法容纳必需内容时报错。context_status 的 usage 是估算，不能当作提供商实测用量或缓存命中。
 
-模型先查询 context_status，再向 session_compact 传入 revision 和 ranges。前序普通工具组结算后才提交。提交时复核版本与授权，摘要不会退休原文。后续模型请求沿用当前运行。遇到溢出时由 [rescue](../../src/context/compact/rescue.rs) 判断是否能继续，已执行的外部操作由执行日志约束。
+模型先查询 `context_status`，再向 `session_compact` 原样传入 `revision` 和选定的 `ranges`。[版本标识](../../src/context/compact/manual.rs)对摘要字符分组，避免随机连续数字触发银行卡隐私保护。调用方保留下划线，跨版本遇到 `stale context revision` 时重新查询并核对范围。前序普通工具组结算后才提交。提交时复核版本与授权，摘要不会退休原文。后续模型请求沿用当前运行。遇到溢出时由 [rescue](../../src/context/compact/rescue.rs) 判断是否能继续，已执行的外部操作由执行日志约束。
 
 在 `BuiltinAllowed` 下，模型可用 `session_compact` 提交自己的 `summary`，同时提供一个候选范围和对应的 `revision`。正文非空且最多 200 行，与 `instructions` 互斥。摘要按历史助手内容呈现。范围过期、触及保护记录、折叠后没有节省或授权变化时，原记录保持不变。省略 `summary` 仍走既有摘要生成流程。`Off` 和 `PluginOnly` 均不接受直接写入。
+
+[历史回放](../../qa/harness/replay_history.py)同时检查 Core 历史、模型收到的请求和最终答案。[默认矩阵](../../qa/harness/matrix.py)的 `long_history` 检查同一会话内早期事实能否用于回答。另选 `--cases self_summary` 检查原文仍留在历史中、选定片段在请求中被替换，且摘要只以助手角色出现。运行环境见 [Harness 验证指南](../../qa/harness/README.md)。
 
 ## 分叉与完整重置
 
@@ -90,6 +92,10 @@ LLM-free transforms.
 ### Wiring
 
 `AgentHarness::run_turn_staged` 通过 `RequestHistory::load_for_request` 读取受权历史。`RequestHistory::preflight` 在首请求、溢出重试和宽限请求执行预检。Fabric 按同一策略快照保护最近交互组和瞬态后缀，依次处理替换、允许的内置回退、组合和拦截。仅当预检保证消息未变且预算参数匹配时复用测量。策略已变则重新装配。
+
+`Ready(None)` 表示调用方没有可复用的测量。缺少 Fabric、预检和交接压缩均未启用，或预检改变了消息，都可能走这条路径。`ContextBudget::reuse_measurement` 只检查预算、估算比例和推理回放设置。调用方负责保证消息、系统提示和工具输入没有改变。`think.rs` 在追加预算提示后调用 `measure_prompt` 重测。统计重复工作时要区分首次测量、复用命中、输入变化后的重测和工具结果返回后的下一次请求，见[预算消融记录](../../qa/harness/RESULTS-2026-12-27-core-ablation.md)。
+
+复测时分别记录预检内 `measure_prompt` 的调用次数、`Ready` 是否携带测量，以及 `reuse_measurement` 回退到重测的次数。预检可能测量候选消息，携带测量也可能因参数变化而失效。追加提示后的重测单列。对照授权读取时，[原文快照](../../src/session/store.rs)还要检查重置边界和退役记录的折叠依据，普通 `query_rows` 只读未退役行。不能用后者替换[请求组装](../../src/context/compact/request.rs)首尾的授权与版本复核。本轮预检探针尚无可执行结果，已验证的差分和未测范围见[构建与探针记录](../../qa/harness/RESULTS-2026-12-27-core-build.md)。恢复计时前按[跨平台复核](../../qa/harness/RESULTS-2026-12-28-core-cross-platform.md)确认同一提交的 Core 全库、平台清单和匹配的 release 套件。仓库契约中的 [Harness 行数检查](../../src/harness/tests/budget.rs)只核对源文件，不能证明请求预算或复用语义正确。
 
 模型入口通过 `measure_prompt` 计入系统提示、工具定义和本轮附加消息。加入增长提醒后重新测量。需要压缩时释放预算锁，由 `fold_or_reload` 尝试范围折叠并重新读取历史。插件调用约束见[上下文插件](CONTEXT_PLUGINS.md)。
 

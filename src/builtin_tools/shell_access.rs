@@ -41,6 +41,23 @@ pub(crate) struct ShellAccessTool {
     vault: Option<Arc<VaultSecretResolver>>,
 }
 
+#[cfg(windows)]
+mod fixed;
+#[cfg(windows)]
+pub use fixed::fixed_key_consumers;
+
+fn single_use_action(summary: String) -> ApprovalAction {
+    let mut action = ApprovalAction::for_tool_call(
+        ShellAccessTool::NAME,
+        &Value::Null,
+        "This operation requires single-use operator approval",
+    )
+    .offering(crate::exec::allowed_decisions::once_only());
+    action.summary = summary;
+    action.grant_key = None;
+    action
+}
+
 impl ShellAccessTool {
     pub(crate) fn new(
         config: Option<Arc<RwLock<Config>>>,
@@ -56,7 +73,7 @@ impl ShellAccessTool {
 #[async_trait]
 impl AlephTool for ShellAccessTool {
     const NAME: &'static str = "shell_access";
-    const DESCRIPTION: &'static str = "Request one operator-approved use of an explicitly configured local credential for a fixed HTTPS GET, or look up static connection metadata for an SSH alias in approved config sources. Returns filtered results and never returns credentials.";
+    const DESCRIPTION: &'static str = "Request one operator-approved use of an explicitly configured local credential for a fixed HTTPS GET, or look up static connection metadata for an SSH alias in approved config sources without contacting a host or agent. Returns filtered results and never returns credentials.";
     type Args = ShellAccessArgs;
     type Output = Value;
 
@@ -115,14 +132,7 @@ impl ShellAccessTool {
                 }
             }
         };
-        let mut action = ApprovalAction::for_tool_call(
-            Self::NAME,
-            &Value::Null,
-            "This operation requires single-use operator approval",
-        )
-        .offering(crate::exec::allowed_decisions::once_only());
-        action.summary = summary;
-        action.grant_key = None;
+        let action = single_use_action(summary);
         let deadline = Instant::now() + APPROVAL_WINDOW;
         let decision = requester
             .request_operator_once(&action, &CancellationToken::new(), deadline)
@@ -175,6 +185,7 @@ impl ShellAccessTool {
                     return Err("The approved credential operation changed or expired");
                 }
                 let result = fetch_fields(client, url, &policy.fields, secret.expose()).await?;
+                drop(secret);
                 drop(guard);
                 if !scope.is_current(deadline) {
                     return Err("The approved credential operation changed or expired");
@@ -292,6 +303,16 @@ fn checked_target(target: &CredentialTarget) -> std::result::Result<Url, &'stati
     {
         return Err(INVALID);
     }
+    // Reject ambiguous authority syntax before URL parsing normalizes it away.
+    let (scheme, rest) = target.url.split_once("://").ok_or(INVALID)?;
+    let authority = rest.split('/').next().ok_or(INVALID)?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.contains('@')
+        || rest.contains('\\')
+    {
+        return Err(INVALID);
+    }
     let url = Url::parse(&target.url).map_err(|_| INVALID)?;
     if url.scheme() != "https"
         || url.host().is_none()
@@ -337,6 +358,15 @@ async fn fetch_fields(
     fields: &[String],
     secret: &str,
 ) -> std::result::Result<Value, &'static str> {
+    let response = send_get(client, url, secret).await?;
+    read_fields(response, fields, secret).await
+}
+
+async fn send_get(
+    client: reqwest::Client,
+    url: Url,
+    secret: &str,
+) -> std::result::Result<reqwest::Response, &'static str> {
     const FAILED: &str = "Configured credential request failed";
     if secret.is_empty() || secret.len() > 8192 || !secret.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("The credential is not a usable Bearer token");
@@ -345,12 +375,21 @@ async fn fetch_fields(
         reqwest::header::HeaderValue::from_str(&Zeroizing::new(format!("Bearer {secret}")))
             .map_err(|_| "The credential is not a usable Bearer token")?;
     header.set_sensitive(true);
-    let mut response = client
+    let response = client
         .get(url)
         .header(reqwest::header::AUTHORIZATION, header)
         .send()
         .await
         .map_err(|_| FAILED)?;
+    Ok(response)
+}
+
+async fn read_fields(
+    mut response: reqwest::Response,
+    fields: &[String],
+    secret: &str,
+) -> std::result::Result<Value, &'static str> {
+    const FAILED: &str = "Configured credential request failed";
     if !response.status().is_success()
         || response
             .content_length()
@@ -510,6 +549,13 @@ mod tests {
         assert!(checked_target(&target).is_err());
         target.url = "https://example.com/status?credential=testing".into();
         assert!(checked_target(&target).is_err());
+        for url in [
+            "https://@example.com/status",
+            "https://example.com/path\\status",
+        ] {
+            target.url = url.into();
+            assert!(checked_target(&target).is_err());
+        }
         target.url = "https://127.0.0.1/status".into();
         assert!(checked_client(&checked_target(&target).unwrap())
             .await

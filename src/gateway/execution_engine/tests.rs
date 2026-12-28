@@ -610,6 +610,35 @@ pub(super) async fn gate_test_agent(
     Arc::new(AgentInstance::new(config, sm).unwrap())
 }
 
+#[tokio::test]
+async fn queue_refuses_a_failed_write_and_repeated_run_without_starting_a_worker() {
+    use crate::gateway::busy_queue::{self, durable, BusyQueueConfig};
+    use crate::gateway::i18n::Locale;
+    let temp = tempfile::tempdir().unwrap();
+    let session = SessionKey::ephemeral("queue-write-refusal");
+    let agent = gate_test_agent(&temp, "queue-write-refusal").await;
+    let engine = Arc::new(test_engine());
+    let emitter = Arc::new(TestEmitter::new());
+    let request = gate_test_request(&session, "duplicate-queue-key");
+    let submit = || {
+        busy_queue::spawn_queued_run(
+            engine.clone(),
+            request.clone(),
+            agent.clone(),
+            emitter.clone(),
+            BusyQueueConfig::default(),
+            Locale::En,
+            "queue refusal",
+        )
+    };
+    let payload = durable::QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+    assert!(durable::record_enqueued(payload));
+    assert!(submit().is_err());
+    assert!(busy_queue::session_of_queued_run(&request.run_id).is_none());
+    assert_eq!(durable::survivors().len(), 1);
+    assert!(emitter.get_events().await.is_empty());
+}
+
 pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
     use crate::gateway::agent_instance::AgentRegistry;
     use crate::gateway::busy_queue::{
@@ -691,7 +720,8 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
         &manager,
         Some(owners),
     )
-    .await;
+    .await
+    .unwrap();
     let origin = tokio::time::timeout(std::time::Duration::from_secs(5), observations.recv())
         .await
         .expect("the exact Chat worker reached the engine");
@@ -1063,7 +1093,9 @@ async fn clear_during_steering_read_refuses_the_late_append() {
 
 #[tokio::test]
 async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_permit() {
-    use crate::gateway::{busy_queue, ExecutionAdapter};
+    use crate::gateway::busy_queue::{self, durable};
+    use crate::gateway::i18n::Locale;
+    use crate::gateway::ExecutionAdapter;
 
     let temp = tempfile::tempdir().unwrap();
     let agent_id = "exact-capped-agent";
@@ -1083,6 +1115,8 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
         let request = gate_test_request(&session, run_id);
         let _ticket =
             busy_queue::register_run(&request.session_key, &request.metadata, 8, run_id).unwrap();
+        let payload = durable::QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+        assert!(durable::record_enqueued(payload));
         let registration_lock = if block_registration {
             Some(engine.active_runs.write().await)
         } else {
@@ -1090,7 +1124,7 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
         };
         let cancellation = engine.chat_run_cancellation().unwrap();
         let emitter = Arc::new(TestEmitter::new());
-        let parked = tokio::spawn({
+        let mut parked = tokio::spawn({
             let engine = engine.clone();
             let agent = agent.clone();
             let emitter = emitter.clone();
@@ -1109,6 +1143,10 @@ async fn execute_chat_run_cancels_at_ticket_handoff_and_while_waiting_for_a_perm
                 } else {
                     engine.get_status(run_id).await.is_some()
                 };
+                if parked.is_finished() {
+                    let outcome = (&mut parked).await;
+                    panic!("{run_id} ended before cancellation: {outcome:?}");
+                }
                 if reached_boundary {
                     break;
                 }
@@ -2517,6 +2555,117 @@ pub(crate) async fn run_compact_alias(
     saved
 }
 
+#[test]
+fn model_policy_journaled_model_command_persists_without_approval() {
+    // The unoptimized gateway future exceeds the default libtest thread stack.
+    let result = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run_journaled_model_command());
+        })
+        .unwrap()
+        .join();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+async fn run_journaled_model_command() {
+    use crate::gateway::session_model_pin::StoreBackedPinSink;
+    use crate::gateway::session_store::SessionStore;
+    use crate::providers::session_model_handle::{
+        with_test_selectable_models, SelectableModelsSnapshot, MODEL_PIN_GENERATION_SESSION_KEY,
+        MODEL_PIN_PROVIDER_SESSION_KEY, MODEL_PIN_SESSION_KEY, TEST_PIN_SINK,
+    };
+
+    struct ModelRegistry(Arc<StoreBackedPinSink>);
+    impl crate::executor::ToolRegistry for ModelRegistry {
+        fn get_tool(&self, _: &str) -> Option<&crate::tool_metadata::UnifiedTool> {
+            None
+        }
+
+        fn execute_tool(
+            &self,
+            name: &str,
+            arguments: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = crate::error::Result<serde_json::Value>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            use crate::AlephTool;
+            assert_eq!(name, "select_model");
+            assert_eq!(arguments, serde_json::json!({"model":"relay/org/model"}));
+            Box::pin(async move {
+                assert!(crate::approval::current_call_identity().is_some());
+                let mut config = crate::Config::default();
+                config.providers.insert(
+                    "relay".into(),
+                    crate::config::ProviderConfig::test_config("org/model"),
+                );
+                let providers = std::collections::BTreeSet::from(["relay".to_owned()]);
+                let catalog = SelectableModelsSnapshot::from_config(
+                    &config,
+                    providers.clone(),
+                    &providers,
+                    |_| true,
+                );
+                let result = TEST_PIN_SINK
+                    .scope(
+                        self.0.clone(),
+                        with_test_selectable_models(
+                            Some(catalog),
+                            crate::builtin_tools::SelectModelTool.call_json(arguments),
+                        ),
+                    )
+                    .await?;
+                assert_eq!(result["ok"], true, "{result}");
+                Ok(result)
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let id = format!("model-slash-{}", uuid::Uuid::new_v4());
+    let session = SessionKey::main(&id);
+    let agent = gate_test_agent(&temp, &id).await;
+    let store = test_session_manager(&temp);
+    store.get_or_create(&session).await.unwrap();
+    let sink = Arc::new(StoreBackedPinSink::new(store.clone()));
+    let mut engine = slash_engine(Arc::new(ModelRegistry(sink)));
+    engine.session_manager = Some(store.clone());
+    let mut request = slash_request(&session, Some("operator"));
+    request.input = "/model relay/org/model".into();
+    super::mark_user_turn(&mut request.metadata);
+    let mode = serde_json::json!({
+        "type":"direct_tool", "tool_id":"select_model", "source":"slash_command",
+        "catalog_command_id":"builtin:select_model", "args":"relay/org/model"
+    });
+    engine
+        .execute_direct_tool(
+            &id,
+            &mode,
+            &request,
+            &agent,
+            Arc::new(TestEmitter::new()),
+            Some(crate::session::in_process::install_test_session_service()),
+            None,
+        )
+        .await
+        .unwrap();
+    let row = store.get_metadata(&session).await.unwrap().unwrap();
+    let saved = row.identity_meta.unwrap().custom;
+    assert_eq!(saved[MODEL_PIN_PROVIDER_SESSION_KEY], "relay");
+    assert_eq!(saved[MODEL_PIN_SESSION_KEY], "org/model");
+    assert_eq!(saved[MODEL_PIN_GENERATION_SESSION_KEY], "1");
+}
+
 struct CronSlashRegistry(crate::builtin_tools::CronManageTool);
 
 impl crate::executor::ToolRegistry for CronSlashRegistry {
@@ -3218,7 +3367,8 @@ async fn thinking_queued_slash_records_only_authenticated_default() {
                 busy_queue::BusyQueueConfig::default(),
                 Locale::En,
                 "thinking-test",
-            );
+            )
+            .unwrap();
         };
         if authenticated {
             with_verified_caller_identity(

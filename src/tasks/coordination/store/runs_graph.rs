@@ -1074,3 +1074,17 @@ mod task14_round1 {
         }
     }
 }
+
+pub(super) fn guided_step(
+    conn: &Connection,
+    event: &crate::approval::guided::recovery::ResumeEvent,
+) -> rusqlite::Result<Option<String>> {
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM coord_runs WHERE run_id=?1)",
+        [&event.task],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(None);
+    }
+    conn.query_row("SELECT s.task_id FROM coord_runs r JOIN coord_run_steps s USING(run_id) WHERE r.run_id=?1 AND s.step_id=?2 AND r.principal=?3 AND r.session=?4",params![event.task,event.step,event.requester,event.session],|r|r.get(0)).map(Some)
+}

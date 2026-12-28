@@ -13,6 +13,92 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub struct LocalShellHost {
     active: OnceLock<ActiveHost>,
+    retained_link: Option<EnrollmentChannel>,
+}
+
+/// Each committed binding owns its channel until replacement or revocation.
+#[derive(Default)]
+pub(crate) struct ActiveHosts(std::sync::Mutex<Vec<Arc<LocalShellHost>>>);
+
+impl ActiveHosts {
+    pub(crate) fn register(
+        &self,
+        mut host: LocalShellHost,
+        channel: EnrollmentChannel,
+    ) -> Result<(), IdentityError> {
+        host.retained_link = Some(channel);
+        self.insert(host)
+    }
+    fn insert(&self, host: LocalShellHost) -> Result<(), IdentityError> {
+        let next = host.live().ok_or(IdentityError::Retired)?;
+        let mut hosts = self.0.lock().map_err(|_| IdentityError::Retired)?;
+        hosts.retain(|host| {
+            let Some(old) = host.active.get() else {
+                return false;
+            };
+            if old.operator.binding() == next.operator.binding()
+                && old.requester == next.requester
+                && old.purpose == next.purpose
+            {
+                old.retired.cancel();
+            }
+            !old.retired.is_cancelled()
+        });
+        hosts.push(Arc::new(host));
+        Ok(())
+    }
+    fn snapshot(&self) -> Vec<Arc<LocalShellHost>> {
+        self.0
+            .try_lock()
+            .map(|mut hosts| {
+                hosts.retain(|host| {
+                    host.active
+                        .get()
+                        .is_some_and(|active| !active.retired.is_cancelled())
+                });
+                hosts.clone()
+            })
+            .unwrap_or_default()
+    }
+    pub(crate) fn targets(&self, requester: &str) -> Vec<NativeTarget> {
+        self.snapshot()
+            .into_iter()
+            .flat_map(|host| host.targets(requester))
+            .collect()
+    }
+    pub(crate) async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus> {
+        let mut sessions = Vec::new();
+        for host in self.snapshot() {
+            if let Ok(verified) = host.verified_sessions().await {
+                for operator in verified {
+                    if !sessions.contains(&operator) {
+                        sessions.push(operator);
+                    }
+                }
+            }
+        }
+        if sessions.is_empty() {
+            Err(NativeStatus::Unavailable)
+        } else {
+            Ok(sessions)
+        }
+    }
+    pub(crate) fn select(
+        &self,
+        binding: &super::super::HostBinding,
+        operation: &NativeRequest,
+        requester: Option<&str>,
+    ) -> Option<Arc<LocalShellHost>> {
+        let mut hosts = self.snapshot().into_iter().filter(|host| {
+            host.live().is_some_and(|active| {
+                active.operator.binding() == binding
+                    && requester.is_none_or(|r| r == active.requester)
+                    && active.contains(operation)
+            })
+        });
+        let host = hosts.next()?;
+        hosts.next().is_none().then_some(host)
+    }
 }
 
 struct ActiveHost {
@@ -90,6 +176,13 @@ impl ActiveHost {
         }
         match (&self.purpose, &target.operation) {
             (EnrollmentPurpose::Install, NativeRequest::Install(_)) => true,
+            (
+                EnrollmentPurpose::SshConnect { host, account },
+                NativeRequest::SshConnect {
+                    host: h,
+                    account: a,
+                },
+            ) => host == h.as_str() && account == a.as_str(),
             (EnrollmentPurpose::Unlock { purpose }, NativeRequest::Unlock { purpose: key }) => {
                 purpose == key.as_str()
             }
@@ -179,22 +272,38 @@ impl ShellAuthCapability for LocalShellHost {
         else {
             return Box::pin(async { Err(NativeStatus::Unavailable) });
         };
+        let can_refuse = operation.can_refuse_before_release();
         if cancel.is_cancelled() || generation_retired.is_cancelled() {
-            return Box::pin(async { Err(NativeStatus::Denied) });
+            return Box::pin(async move {
+                Err(if can_refuse {
+                    NativeStatus::Unavailable
+                } else {
+                    NativeStatus::Denied
+                })
+            });
         }
         let retired = active.retired.clone();
-        let response = active.operations.begin_consent(
+        let operation_cancel = cancel.child_token();
+        let mut response = active.operations.begin_consent(
             operator,
             operation,
             isolation,
-            cancel.clone(),
-            generation_retired,
+            operation_cancel.clone(),
+            generation_retired.clone(),
         );
         Box::pin(async move {
             tokio::select! {
                 biased;
-                _ = retired.cancelled() => {cancel.cancel(); Err(NativeStatus::Unavailable)}
-                result = response => result,
+                result = &mut response => return result,
+                _ = retired.cancelled() => (),
+                _ = generation_retired.cancelled(), if can_refuse => (),
+            }
+            operation_cancel.cancel();
+            // Only an explicit refusal can survive retirement.
+            if can_refuse && matches!(response.await, Err(NativeStatus::Denied)) {
+                Err(NativeStatus::Denied)
+            } else {
+                Err(NativeStatus::Unavailable)
             }
         })
     }

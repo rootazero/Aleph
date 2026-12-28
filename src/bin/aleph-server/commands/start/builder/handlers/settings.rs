@@ -519,6 +519,19 @@ pub(in crate::commands::start) fn register_config_handlers(
             shared_token_mgr
         );
     }
+    register_handler!(
+        server,
+        "providers.model_policy.get",
+        providers::handle_model_policy_get,
+        config
+    );
+    register_handler!(
+        server,
+        "providers.model_policy.update",
+        providers::handle_model_policy_update,
+        config,
+        event_bus
+    );
     // providers.setDefault needs the swappable registry for hot-switching.
     // Pass vault so the runtime swap can inject api_key from vault into the cloned ProviderConfig
     // (api_key is #[serde(skip)] and never lives on disk).

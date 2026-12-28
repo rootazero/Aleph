@@ -3,7 +3,7 @@ import { Dialog, Popover, Tab, Tabs, type OpenChangeReason, type PopoverProps } 
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
 import { springTo, springTransition } from "./motion";
-import { PaneFrame, PANEL_CARD, PANEL_POPOVER, touchLayout } from "./Surface";
+import { PaneFrame, panelGround, PANEL_CARD, PANEL_POPOVER, popupSurface, touchLayout } from "./Surface";
 import { bandInset, bandScrollOffset, claimBandTitle } from "./titleBandModel";
 import { PanelScrollEdge } from "./TitleBand";
 
@@ -208,6 +208,8 @@ export function PanelScroll(props: { restoreKey: string; class?: string; belowHe
   const saved = scrollOffsets.get(props.restoreKey) ?? 0;
   const offsetY = signal(saved);
   const inset = () => props.belowHeader ? 0 : bandInset();
+  // Fade the scrolling content itself so the window stays visible through the title band.
+  const maskEdge = () => inset() > 0 && panelGround() !== "altitude";
   const web = platform.os === "web";
   const nativeInset = () => web ? 0 : inset();
   let restoring = saved > 0;
@@ -219,6 +221,7 @@ export function PanelScroll(props: { restoreKey: string; class?: string; belowHe
   }
   return <View class={props.class} style={{ marginTop: -inset() }}>
     <Scroll ref={(node: ScrollRef) => { scroller = node; }} class="min-h-0 flex-1" testID={props.testID}
+      style={maskEdge() ? { maskImage: `linear-gradient(180deg, transparent ${inset() - 3}px, black ${inset()}px)` } : undefined}
       scrollbar contentOffset={{ x: 0, y: saved - nativeInset() }}
       contentInset={inset() ? { top: inset() } : undefined}
       scrollbarInset={inset() ? { top: inset() } : undefined}
@@ -236,7 +239,7 @@ export function PanelScroll(props: { restoreKey: string; class?: string; belowHe
         {props.children}
       </View>
     </Scroll>
-    <If when={inset() > 0}><PanelScrollEdge offsetY={offsetY()} /></If>
+    <If when={inset() > 0 && !maskEdge()}><PanelScrollEdge offsetY={offsetY()} /></If>
   </View>;
 }
 
@@ -251,8 +254,9 @@ const RESTORE_WINDOW_MS = 1_500;
  */
 export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "popupStyle"> & {
   open: boolean;
-  setOpen(open: boolean): void;
+  setOpen(open: boolean, reason: OpenChangeReason): void;
   trigger: JSX.Element;
+  selector?: boolean;
   /**
    * The trigger's node, focused again whenever the popover closes, except
    * when the focus already went elsewhere (a press outside, a focus move).
@@ -270,21 +274,23 @@ export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "
   effect(() => {
     const open = props.open;
     const focusMovedOn = closeReason === "pressOutside" || closeReason === "focus";
-    if (wasOpen && !open && !focusMovedOn) {
-      requestAnimationFrame(() => props.returnFocus?.()?.focus());
-    }
+    const restore = wasOpen && !open && !focusMovedOn && props.returnFocus;
     wasOpen = open;
     closeReason = null;
+    if (restore) {
+      const frame = requestAnimationFrame(() => { if (!props.open) restore()?.focus(); });
+      return () => cancelAnimationFrame(frame);
+    }
   });
   return (
     <Popover open={props.open} placement={props.placement ?? "bottom"} align={props.align ?? "start"} offset={4} margin={4}
       onOpenChange={({ open, reason }) => {
         if (!open) closeReason = reason;
-        props.setOpen(open);
+        props.setOpen(open, reason);
       }}
-      popupClass={`${PANEL_POPOVER} ${growOrigin(props.placement ?? "bottom", props.align ?? "start")} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
+      popupClass={`${popupSurface(!!props.selector).class} ${growOrigin(props.placement ?? "bottom", props.align ?? "start")} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
       popupStartingClass="opacity-0 scale-95"
-      popupStyle={props.popupStyle} trigger={props.trigger}>
+      popupStyle={[popupSurface(!!props.selector).style, props.popupStyle]} trigger={props.trigger}>
       {props.children}
     </Popover>
   );

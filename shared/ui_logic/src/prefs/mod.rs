@@ -217,12 +217,9 @@ pub fn restore(stored: Option<&str>) -> RestoredPrefs {
     }
 }
 
-/// Restore the appearance axes while keeping the companion’s visibility.
+/// Restore the appearance axes.
 pub fn reset_appearance(prefs: &mut PanelPrefs) {
-    prefs.appearance = Appearance {
-        pixel_companion: prefs.appearance.pixel_companion,
-        ..Appearance::default()
-    };
+    prefs.appearance = Appearance::default();
 }
 
 fn parse_axis<T: serde::de::DeserializeOwned>(value: &str) -> Option<T> {
@@ -247,9 +244,6 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
         "translucency" => parse::<Translucency>(value).map(|v| appearance.translucency = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),
         "density" => parse::<Density>(value).map(|v| appearance.density = v),
-        "pixelCompanion" => {
-            parse::<appearance::PixelCompanion>(value).map(|v| appearance.pixel_companion = v)
-        }
         _ => None,
     };
     applied.is_some()
@@ -480,6 +474,22 @@ mod tests {
     }
 
     #[test]
+    fn obsolete_companion_does_not_reset_other_preferences() {
+        for flag in [
+            r#","pixelCompanion":"on""#,
+            r#","pixelCompanion":"off""#,
+            "",
+        ] {
+            let stored = format!(r#"{{"version":1,"appearance":{{"density":"spacious"{flag}}}}}"#);
+            let restored = restore(Some(&stored));
+            assert!(restored.repair.is_none());
+            assert_eq!(restored.prefs.appearance.density, Density::Spacious);
+            let saved = serde_json::to_string(&restored.prefs).unwrap();
+            assert!(!saved.contains("pixelCompanion"));
+        }
+    }
+
+    #[test]
     fn set_appearance_accepts_known_axes_only() {
         let mut prefs = PanelPrefs::default();
         assert!(set_appearance(&mut prefs, "scheme", "dark"));
@@ -487,7 +497,7 @@ mod tests {
         assert!(set_appearance(&mut prefs, "dark", "edgeOfLight"));
         assert!(set_appearance(&mut prefs, "translucency", "clear"));
         assert!(set_appearance(&mut prefs, "fontScale", "large"));
-        assert!(set_appearance(&mut prefs, "pixelCompanion", "off"));
+        assert!(!set_appearance(&mut prefs, "pixelCompanion", "off"));
         assert_eq!(prefs.appearance.scheme, Scheme::Dark);
         assert_eq!(prefs.appearance.light, LightAltitude::Sunrise);
         assert_eq!(prefs.appearance.dark, DarkAltitude::EdgeOfLight);

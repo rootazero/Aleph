@@ -9,6 +9,7 @@
 //!
 //! Wired into `AgentHarnessRunner` by `orchestrator_init::build_*` helpers.
 
+use aleph_protocol::providers::{FallbackChoice, ModelTarget, RoutingMode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -36,28 +37,59 @@ pub struct StabilityToml {
     pub turn_timeout_secs: Option<u64>,
 }
 
-/// `[fallback_provider]` — the ordered provider failover chain.
-///
-/// Each entry references an existing `[providers.<name>]` entry by its toml
-/// key; `ProviderConfig` is *not* inlined. The primary provider is tried
-/// first, then each chain provider in order — every provider expanded across
-/// its own `models` list. Entries matching the primary, unknown providers,
-/// or providers that fail to construct are skipped with a warn log.
-///
-/// Two equivalent forms are accepted:
-///
-/// ```toml
-/// [fallback_provider]
-/// chain = ["openai", "gemini"]
-/// ```
-///
-/// ```toml
-/// # back-compat single-provider form (folded into `chain`)
-/// [fallback_provider]
-/// provider = "openai"
-/// ```
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelGrant {
+    pub target: ModelTarget,
+    pub mount: String,
+}
+
+impl std::fmt::Debug for ModelGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelGrant")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManualGrant {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub mount: String,
+}
+
+impl std::fmt::Debug for ManualGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManualGrant")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+pub use aleph_protocol::providers::ModelNote;
+
+/// `[fallback_provider]` keeps the selection when automatic switching is disabled.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct FallbackProviderToml {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<RoutingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<FallbackChoice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<ModelTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automatic_grants: Vec<ModelGrant>,
+    /// None is an unmigrated list. An empty list grants no cross-mount access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_grants: Option<Vec<ManualGrant>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegation_grants: Vec<ModelGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ModelNote>,
     /// Ordered list of fallback provider toml keys.
     #[serde(default)]
     pub chain: Vec<String>,
@@ -409,7 +441,7 @@ critical_threshold = 0.85
             Some(FallbackProviderToml {
                 chain: Vec::new(),
                 provider: Some("openai-mini".to_string()),
-                max_retries: None,
+                ..Default::default()
             })
         );
         assert_eq!(
@@ -453,7 +485,7 @@ critical_threshold = 0.85
         let legacy = FallbackProviderToml {
             chain: Vec::new(),
             provider: Some("openai".to_string()),
-            max_retries: None,
+            ..Default::default()
         };
         assert_eq!(legacy.resolved_chain(), vec!["openai"]);
 
@@ -461,7 +493,7 @@ critical_threshold = 0.85
         let both = FallbackProviderToml {
             chain: vec!["openai".to_string(), "gemini".to_string()],
             provider: Some("openai".to_string()),
-            max_retries: None,
+            ..Default::default()
         };
         assert_eq!(both.resolved_chain(), vec!["openai", "gemini"]);
     }

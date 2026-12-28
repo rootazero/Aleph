@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -56,7 +57,7 @@ class ScopedAuditEvidenceTests(unittest.TestCase):
                     "methods": ["trace.list", "trace.get"]}
         with tempfile.TemporaryDirectory() as root:
             database = Path(root) / "security.db"
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.execute("CREATE TABLE security_audit_log (event_type TEXT, actor_user TEXT, session_id TEXT, detail TEXT)")
                 db.executemany("INSERT INTO security_audit_log VALUES (?,?,?,?)", [
                     ("scoped_content_read", "someone-else", "member-session", "trace.get: read run member-run"),
@@ -65,7 +66,7 @@ class ScopedAuditEvidenceTests(unittest.TestCase):
                     ("scoped_content_read", "operator", "member-session", "trace.get: read run member-run-extra"),
                 ])
             self.assertEqual(read_scoped_audit(database, expected), [])
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db, db:
                 db.executemany("INSERT INTO security_audit_log VALUES (?,?,?,?)", [
                     ("scoped_content_read", "operator", "member-session", "trace.list: page includes run member-run the caller cannot reach"),
                     ("scoped_content_read", "operator", "member-session", "trace.get: private content is excluded; read run member-run"),

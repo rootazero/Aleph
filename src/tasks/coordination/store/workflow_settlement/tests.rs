@@ -147,7 +147,8 @@ async fn settlement_handles_legacy_rows_and_malformed_metadata() {
 async fn settlement_snapshot_agrees_on_dependency_state_and_notification_marker() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tasks.db");
-    let writer = Connection::open(&path).unwrap();
+    let writer_store = SqliteCoordTaskStore::new(Connection::open(&path).unwrap());
+    let writer = writer_store.conn.lock().await;
     writer.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
     let store = SqliteCoordTaskStore::new(Connection::open(path).unwrap());
     store.migrate().await.unwrap();

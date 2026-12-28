@@ -20,10 +20,14 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::gateway::admin_api::AdminApiState;
-use crate::gateway::handlers::resume::{resume_named_session, ResumeOutcome};
+use crate::gateway::handlers::resume::{resume_named_session, ResumeOutcome, ResumeParams};
+use crate::gateway::resume_coordinator::ResumeSurface;
+use crate::gateway::router::SessionKey;
 
 pub fn router() -> Router<AdminApiState> {
-    Router::new().route("/", post(resume_session))
+    Router::new()
+        .route("/inspect", post(inspect_session))
+        .route("/", post(resume_session))
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,20 +35,34 @@ pub struct ResumeRequest {
     pub session_key: String,
 }
 
+async fn inspect_session(
+    Json(body): Json<ResumeRequest>,
+) -> Result<Json<ResumeParams>, (StatusCode, String)> {
+    let id = SessionKey::from_key_string(&body.session_key)
+        .ok_or((StatusCode::BAD_REQUEST, "invalid session_key".into()))?;
+    let coordinator = crate::gateway::global_resume_coordinator().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "resume is unavailable".into(),
+    ))?;
+    let (incarnation, revision) = coordinator
+        .admin_confirmation(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, "session unavailable".into()))?;
+    Ok(Json(ResumeParams {
+        session_key: body.session_key,
+        incarnation,
+        revision,
+    }))
+}
+
 async fn resume_session(
     State(state): State<AdminApiState>,
-    Json(body): Json<ResumeRequest>,
+    Json(body): Json<ResumeParams>,
 ) -> Result<Json<ResumeReceipt>, (StatusCode, String)> {
-    // `None` — no registry, on purpose rather than by omission. This route
-    // carries no `CALLER_USER` (the task-locals are scoped around the WS
-    // `process_request`, not around axum), so `caller_may_act_as_agent` would
-    // be vacuously true even with a registry in hand: the gate is a no-op
-    // here by construction. Threading one in would look like an enforcement
-    // point that never enforces. The route's real gate is the bearer token in
-    // `admin_auth_middleware`, and an operator may act as every agent —
-    // the same reasoning `resume_named_session` records for `session_visible`
-    // on this surface.
-    let outcome = resume_named_session(&body.session_key, &state.session_store, None).await;
+    // Both routes are protected by admin_auth_middleware. A local operator
+    // has no WS identity and may act as every agent.
+    let outcome =
+        resume_named_session(&body, &state.session_store, None, ResumeSurface::Admin).await;
     match &outcome {
         ResumeOutcome::InvalidKey => Err((
             StatusCode::BAD_REQUEST,
@@ -68,7 +86,7 @@ async fn resume_session(
             StatusCode::SERVICE_UNAVAILABLE,
             "resume is unavailable: this server has no run executor wired".to_string(),
         )),
-        ResumeOutcome::Failed(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.clone())),
+        ResumeOutcome::Failed(e) => Err((StatusCode::CONFLICT, e.clone())),
         // One constructor with the JSON-RPC face — see
         // [`crate::gateway::handlers::resume::ResumeOutcome::receipt`]. The
         // struct this route used to declare carried four of the nine counters,

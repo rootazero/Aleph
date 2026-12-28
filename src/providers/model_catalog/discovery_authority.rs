@@ -82,15 +82,12 @@ pub(crate) fn config_replaced(previous: &Config, next: &Config) {
         .any(|name| affected(name));
     let roster_changed = previous.providers.iter().any(|(name, old)| {
         next.providers.get(name).is_some_and(|new| {
-            old.all_models() != new.all_models()
-                || !old
-                    .model_defs
-                    .iter()
-                    .map(|def| &def.id)
-                    .eq(new.model_defs.iter().map(|def| &def.id))
+            old.all_models() != new.all_models() || old.model_defs != new.model_defs
         })
     });
-    if presets_changed || route_changed || roster_changed {
+    let policy_changed = previous.fallback_provider != next.fallback_provider
+        || previous.general.fallback_providers != next.general.fallback_providers;
+    if presets_changed || route_changed || roster_changed || policy_changed {
         let mut fence = mutation_fence();
         if presets_changed || route_changed {
             fence.advance();

@@ -34,6 +34,19 @@ pub(crate) const SESSION_COLUMNS: &str =
      estimated_cost_usd, owner_user_id, scope_id, last_message_preview, usage_cost_coverage";
 
 impl SessionManager {
+    /// Metadata removal can retire a bound event journal in the same transaction.
+    async fn query_retirement<T, F>(&self, f: F) -> Result<T, SessionManagerError>
+    where
+        F: FnOnce(&mut rusqlite::Connection) -> Result<T, SessionManagerError> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.query_blocking(move |conn| {
+            crate::session::store::with_synchronous_full(conn, f)
+                .map_err(|err| SessionManagerError::DatabaseError(err.to_string()))?
+        })
+        .await
+    }
+
     /// Run a blocking SQLite section OFF the async runtime.
     ///
     /// `rusqlite` is a synchronous driver: the query runs on whichever thread

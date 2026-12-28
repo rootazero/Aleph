@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use std::panic::AssertUnwindSafe;
 
 use crate::agents::background_tracker::{
-    CompletedOutcome, CompletedSnapshot, RunningRegistration, SpawnMeta, WaitAnyOutcome,
-    WaitOutcome,
+    ChildFailure, CompletedOutcome, CompletedSnapshot, RunningRegistration, SpawnMeta,
+    WaitAnyOutcome, WaitOutcome,
 };
 use crate::agents::progress::SubagentProgress;
 use crate::agents::runtime::{AgentIdentity, AgentRuntimeConfig, Lifecycle, SpawnOverride};
@@ -77,6 +77,12 @@ impl SubagentTool {
                 .unwrap_or(&role.description);
             guidance.push_str(&format!("\n{}: {}", role.id, usage));
         }
+        let attachment_refs = json!({
+            "type": "array",
+            "items": {"type": "string", "format": "uuid"},
+            "uniqueItems": true,
+            "description": "Image references from this turn for this task only. Choose a vision model. In a batch, set this on individual rows. Never supply file paths."
+        });
         json!({
             "type": "object",
             "properties": {
@@ -89,6 +95,7 @@ impl SubagentTool {
                     "type": "string",
                     "description": "A clear description of the task for the sub-agent to complete. Use this for single tasks."
                 },
+                "attachment_refs": attachment_refs,
                 "batch_tasks": {
                     "type": "array",
                     "description": "Independent tasks in parallel. Each row can override agent_type, model and timeout_secs. Foreground waits until completion or batch_partial at deadline. Background returns request_ids.",
@@ -104,9 +111,10 @@ impl SubagentTool {
                                 "enum": ids,
                                 "description": "Choose by the top-level agent_type guide. Omit to inherit the shared role."
                             },
+                            "attachment_refs": attachment_refs,
                             "model": {
                                 "type": "string",
-                                "description": "Model hint for this sub-task. Inherits from top-level model if not set."
+                                "description": "Exact model for this sub-task. Inherits from top-level model if not set."
                             },
                             "timeout_secs": {
                                 "type": "integer",
@@ -123,7 +131,7 @@ impl SubagentTool {
                 },
                 "model": {
                     "type": "string",
-                    "description": "Concrete model id for the sub-agent, stamped onto its requests verbatim (e.g. 'claude-opus-5', 'gpt-5.2'). Qualify it as 'provider/model' (e.g. 'openai/gpt-5.2') to run the sub-agent on that configured provider instead of yours — that is how one fan-out reaches several vendors. Omit to inherit the model this run is using."
+                    "description": "Exact authorized model ID. Use 'provider/model' to disambiguate. Omit to inherit the model that served the parent request."
                 },
                 "timeout_secs": {
                     "type": "integer",
@@ -397,10 +405,9 @@ impl LoopTool for SubagentTool {
                             .background_tracker
                             .mark_consumed(&request_id);
                         if let CompletedOutcome::Err(err) = &snap.outcome {
-                            return ToolResult::Error {
-                                error: error_with_trail(err, &snap.progress_tail),
-                                retryable: false,
-                            };
+                            return snap
+                                .failure
+                                .tool_error(Some(error_with_trail(err, &snap.progress_tail)));
                         }
                         return ToolResult::Success {
                             output: completed_to_json(&request_id, "completed", &snap),
@@ -457,10 +464,8 @@ impl LoopTool for SubagentTool {
                         // finished agent the same way regardless of how it asked.
                         WaitOutcome::Completed(snap) => {
                             if let CompletedOutcome::Err(err) = &snap.outcome {
-                                ToolResult::Error {
-                                    error: error_with_trail(err, &snap.progress_tail),
-                                    retryable: false,
-                                }
+                                snap.failure
+                                    .tool_error(Some(error_with_trail(err, &snap.progress_tail)))
                             } else {
                                 ToolResult::Success {
                                     output: completed_to_json(request_id, "completed", &snap),
@@ -666,12 +671,9 @@ impl LoopTool for SubagentTool {
                             .background_tracker
                             .mark_consumed(&request_id);
                         if let CompletedOutcome::Err(err) = &snap.outcome {
-                            return ToolResult::Error {
-                                error: format!(
-                                    "Sub-agent '{request_id}' already failed before cancel: {err}"
-                                ),
-                                retryable: false,
-                            };
+                            return snap.failure.tool_error(Some(format!(
+                                "Sub-agent '{request_id}' already failed before cancel: {err}"
+                            )));
                         }
                         ToolResult::Success {
                             output: completed_to_json(&request_id, "already_completed", &snap),
@@ -902,8 +904,7 @@ impl LoopTool for SubagentTool {
                 // batch so all rows share the same overlay snapshot.
                 let project_root = crate::projects::current_project_root();
                 let project_root_ref = project_root.as_deref();
-                let mut prepared: Vec<(AgentDef, String, Option<String>, u64)> =
-                    Vec::with_capacity(batch.len());
+                let mut prepared = Vec::with_capacity(batch.len());
                 for (idx, batch_task) in batch.iter().enumerate() {
                     let agent_type = batch_task
                         .agent_type
@@ -918,7 +919,17 @@ impl LoopTool for SubagentTool {
                         Ok(def) => def,
                         Err(err) => return err,
                     };
-                    let model = batch_task.model.clone().or_else(|| args.model.clone());
+                    let requested = batch_task.model.as_deref().or(args.model.as_deref());
+                    let model = match self.child_model(
+                        requested,
+                        &batch_task.task,
+                        &batch_task.attachment_refs,
+                        &args,
+                        &agent_def,
+                    ) {
+                        Ok(model) => model,
+                        Err(error) => return error,
+                    };
                     let timeout = batch_task.timeout_secs.unwrap_or(args.timeout_secs);
                     prepared.push((agent_def, batch_task.task.clone(), model, timeout));
                 }
@@ -1060,7 +1071,7 @@ impl LoopTool for SubagentTool {
                             parent_id: None,
                             depth: child_chain.depth,
                             root_session: self.memory.parent_session_id.clone().unwrap_or_default(),
-                            model: model.clone(),
+                            model: model.name(),
                             // Sync fan-out children mint anonymous `sub-<nonce>`
                             // keys that address nothing after the call returns.
                             child_session: None,
@@ -1075,7 +1086,7 @@ impl LoopTool for SubagentTool {
                         spawn_override: SpawnOverride {
                             spawn_context: args.spawn_context,
                             fork_source: fork_source.clone(),
-                            model,
+                            model: model.name(),
                             // Batch legs deliver inline; no id outlives the call.
                             request_id: None,
                         },
@@ -1089,6 +1100,7 @@ impl LoopTool for SubagentTool {
                         batch_cancel.clone(),
                         false,
                         lease.clone(),
+                        &model,
                     );
                     let task_carried = carried.clone();
                     child_cancels.push(batch_cancel.clone());
@@ -1108,6 +1120,11 @@ impl LoopTool for SubagentTool {
                             })
                             .await;
                         // Terminate this child's cancel-bridge watcher.
+                        let outcome = outcome.map(|result| {
+                            result.map_err(|error| {
+                                (error, model.failure(batch_cancel.is_cancelled()))
+                            })
+                        });
                         batch_cancel.cancel();
                         (idx, outcome)
                     });
@@ -1265,6 +1282,16 @@ impl LoopTool for SubagentTool {
         // never reached the child) — a silent dead-letter trap. Durable,
         // addressable members belong to the teams tools.
 
+        let model = match self.child_model(
+            args.model.as_deref(),
+            &args.task,
+            &args.attachment_refs,
+            &args,
+            &agent_def,
+        ) {
+            Ok(model) => model,
+            Err(error) => return error,
+        };
         let lease = match self.acquire_lease(&cancel).await {
             Ok(lease) => lease,
             Err(error) => return error,
@@ -1280,7 +1307,7 @@ impl LoopTool for SubagentTool {
                     mode: args.spawn_context,
                     source: fork_source,
                 },
-                args.model,
+                model,
                 args.timeout_secs,
                 child_chain,
                 &cancel,
@@ -1313,7 +1340,7 @@ impl LoopTool for SubagentTool {
                 spawn_override: SpawnOverride {
                     spawn_context: args.spawn_context,
                     fork_source: fork_source.clone(),
-                    model: args.model,
+                    model: model.name(),
                     // Foreground: the result is returned to the model in this
                     // very tool call, so there is no handle to recover it by
                     // later.
@@ -1326,9 +1353,11 @@ impl LoopTool for SubagentTool {
 
             let child_cancel = self.cancel_for_child_with(&cancel);
             let _child_cancel_guard = CancelGuard::new(child_cancel.clone());
-            let runtime = self.build_runtime(child_chain, child_cancel.clone(), false, lease);
+            let runtime =
+                self.build_runtime(child_chain, child_cancel.clone(), false, lease, &model);
 
             let run_outcome = runtime.run(runtime_config).await;
+            let cancelled = child_cancel.is_cancelled();
             // Fire the child token so the cancel-bridge watcher exits now the
             // run is done (no-op if it already propagated a cancel).
             child_cancel.cancel();
@@ -1356,10 +1385,7 @@ impl LoopTool for SubagentTool {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "subagent: sub-task failed");
-                    ToolResult::Error {
-                        error: e,
-                        retryable: false,
-                    }
+                    model.failure(cancelled).tool_error(Some(e))
                 }
             }
         }
@@ -1589,8 +1615,10 @@ fn annotate_unknown(
 
 /// What one sync-batch fan-out task returns: the child run's own
 /// `Result`, wrapped in the `catch_unwind` `Result` that isolates a panic.
-type BatchOutcome =
-    Result<Result<crate::agents::runtime::LoopRunResult, String>, Box<dyn std::any::Any + Send>>;
+type BatchOutcome = Result<
+    Result<crate::agents::runtime::LoopRunResult, (String, ChildFailure)>,
+    Box<dyn std::any::Any + Send>,
+>;
 
 /// Tell the parent which batch rows never produced anything.
 ///
@@ -1666,13 +1694,13 @@ fn record_batch_row(
                 }),
             )
         }
-        Ok((_, (idx, Ok(Err(e))))) => (
+        Ok((_, (idx, Ok(Err((error, failure)))))) => (
             idx,
-            json!({
+            failure.annotate(json!({
                 "index": idx,
                 "status": "failed",
-                "error": e,
-            }),
+                "error": error,
+            })),
         ),
         Ok((_, (idx, Err(_panic)))) => (
             idx,
@@ -1730,6 +1758,42 @@ fn summarize_progress(progress: &[SubagentProgress]) -> Value {
     })
 }
 
+impl ChildFailure {
+    fn retryable(&self) -> bool {
+        matches!(self, Self::Model { kind, .. } if kind.retryable())
+    }
+
+    fn annotate(&self, mut row: Value) -> Value {
+        match self {
+            Self::Model { kind, target } => {
+                row["kind"] = json!(kind);
+                row["target"] = json!(target);
+            }
+            Self::Cancelled => row["kind"] = json!("cancelled"),
+            Self::Other => {}
+        }
+        row["retryable"] = json!(self.retryable());
+        row
+    }
+
+    pub(super) fn tool_error(&self, message: Option<String>) -> ToolResult {
+        let error = match self {
+            Self::Other => message.unwrap_or_else(|| "Sub-agent failed".into()),
+            _ => {
+                let mut details = self.annotate(json!({}));
+                if let Some(message) = message {
+                    details["message"] = json!(message);
+                }
+                details.to_string()
+            }
+        };
+        ToolResult::Error {
+            error,
+            retryable: self.retryable(),
+        }
+    }
+}
+
 /// B18 — fold a failed background sub-agent's trajectory into the error string.
 ///
 /// `ToolResult::Error` carries no structured payload, and it must stay that way
@@ -1785,7 +1849,7 @@ fn completed_row_json(request_id: &str, snap: &CompletedSnapshot) -> Value {
             "total_tokens": total_tokens,
             "duration_secs": snap.duration_secs,
         }),
-        CompletedOutcome::Err(err) => json!({
+        CompletedOutcome::Err(err) => snap.failure.annotate(json!({
             "status": "failed",
             "request_id": request_id,
             "task": snap.task,
@@ -1793,7 +1857,7 @@ fn completed_row_json(request_id: &str, snap: &CompletedSnapshot) -> Value {
             // it rides in full — unlike a success's output.
             "error": err,
             "duration_secs": snap.duration_secs,
-        }),
+        })),
     }
 }
 
@@ -1846,7 +1910,7 @@ fn completed_to_json(request_id: &str, ok_status: &str, snap: &CompletedSnapshot
             "summary": summarize_progress(progress),
             "progress": progress,
         }),
-        CompletedOutcome::Err(err) => json!({
+        CompletedOutcome::Err(err) => snap.failure.annotate(json!({
             "status": "failed",
             "request_id": request_id,
             "task": snap.task,
@@ -1854,7 +1918,7 @@ fn completed_to_json(request_id: &str, ok_status: &str, snap: &CompletedSnapshot
             "duration_secs": snap.duration_secs,
             "summary": summarize_progress(progress),
             "progress": progress,
-        }),
+        })),
     }
 }
 

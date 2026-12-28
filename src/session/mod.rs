@@ -11,6 +11,7 @@ pub mod actor;
 pub mod boundary_repair;
 pub mod call_log;
 pub mod composite_observer;
+pub mod continuity;
 pub mod epoch_registrar;
 pub mod events;
 pub mod in_process;

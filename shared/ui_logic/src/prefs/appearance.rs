@@ -379,14 +379,6 @@ impl Density {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PixelCompanion {
-    #[default]
-    On,
-    Off,
-}
-
 /// Appearance preferences stored by the Panel.
 ///
 /// Reading goes through [`StoredAppearance`], which also accepts round two's
@@ -408,7 +400,6 @@ pub struct Appearance {
     pub font_size: Option<u8>,
     pub roundness: Roundness,
     pub density: Density,
-    pub pixel_companion: PixelCompanion,
 }
 
 impl Appearance {
@@ -460,8 +451,6 @@ struct StoredAppearance {
     roundness: Option<Roundness>,
     #[serde(deserialize_with = "super::lenient")]
     density: Option<Density>,
-    #[serde(deserialize_with = "super::lenient")]
-    pixel_companion: Option<PixelCompanion>,
     /// Round two's `system | light | dark | glass` (`translucent` before it).
     mode: Option<Value>,
     /// Round two's surface finish: `luxe | liquid | aurora`.
@@ -501,7 +490,6 @@ impl From<StoredAppearance> for Appearance {
                 .filter(|name| validate_family(name).is_ok()),
             roundness: stored.roundness.unwrap_or_default(),
             density: stored.density.unwrap_or_default(),
-            pixel_companion: stored.pixel_companion.unwrap_or_default(),
             ..Self::default()
         };
         let size = match stored.font_size.filter(|n| validate_points(*n).is_ok()) {
@@ -1183,7 +1171,7 @@ mod tests {
         let value = serde_json::to_value(Appearance::default()).unwrap();
         assert_eq!(
             value,
-            json!({"scheme":"system","light":"cloudLine","dark":"andromeda","translucency":"frosted","fontScale":"default","roundness":"default","density":"compact","pixelCompanion":"on"})
+            json!({"scheme":"system","light":"cloudLine","dark":"andromeda","translucency":"frosted","fontScale":"default","roundness":"default","density":"compact"})
         );
         let back: Appearance = serde_json::from_value(value).unwrap();
         assert_eq!(back, Appearance::default());

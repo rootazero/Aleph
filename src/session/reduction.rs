@@ -397,6 +397,8 @@ pub struct RunReduction {
     pub dangling: Vec<DanglingCall>,
     pub recovery_cut: Option<RecoveryCut>,
     pub replay_candidates: Vec<ReplayCandidate>,
+    /// An error delivered to the model is not evidence that a side effect was absent.
+    pub unverified_tool_error: bool,
     pub progress: RunProgress,
     /// Every REPORT kind found, in detection order. Never holds a REJECT kind
     /// — those come back as `Err`.
@@ -739,6 +741,21 @@ fn reduce_run_with_retirement(
                 pending_unanswered = false;
                 bearing.push(record.clone());
             }
+            SessionEvent::RunModelBound {
+                target,
+                run_id,
+                provider,
+                model,
+            } => {
+                if let Some(envelope) = open_run
+                    .as_mut()
+                    .filter(|run| run.seq == *target && run.run_id == *run_id)
+                    .and_then(|run| run.envelope.as_mut())
+                {
+                    envelope.model_provider = Some(provider.clone());
+                    envelope.model.clone_from(model);
+                }
+            }
             SessionEvent::RunFinished { run_id: rid, .. } => {
                 if open_run.is_none() {
                     contradictions.push(LogContradiction::FinishWithoutStart {
@@ -1010,6 +1027,22 @@ fn reduce_run_with_retirement(
     }
 
     let in_scope = |seq: EventSeq| run_anchor.is_none_or(|anchor| seq > anchor);
+    let unverified_tool_error = events.iter().filter(|r| in_scope(r.seq)).any(|r| {
+        let SessionEvent::ToolError {
+            turn_id, call_id, ..
+        } = &r.event
+        else {
+            return false;
+        };
+        use crate::session::ToolExecutionSettlement as Settlement;
+        !matches!(
+            state_for(*turn_id, call_id),
+            ToolExecutionState::Unadmitted
+                | ToolExecutionState::Settled(
+                    Settlement::Succeeded | Settlement::AuthorizationRefusedBeforeEntry
+                )
+        )
+    });
     let progress = RunProgress {
         tool_calls_dispatched: dispatches.iter().filter(|d| in_scope(d.seq)).count(),
         // Answered counts DISPATCHED calls that got a receipt, not receipt
@@ -1042,6 +1075,7 @@ fn reduce_run_with_retirement(
         dangling,
         recovery_cut: cut,
         replay_candidates,
+        unverified_tool_error,
         progress,
         contradictions,
     })
@@ -1571,6 +1605,8 @@ mod tests {
 
     fn carrier(turn_id: TurnId, m: PersistedTelecomMarker) -> SessionEvent {
         SessionEvent::SeedProvenance {
+            execution: None,
+            local_only: false,
             handoff: None,
             turn_id,
             source_run_id: None,

@@ -4,6 +4,7 @@ use crate::sync_primitives::Arc;
 use serde_json::{json, Value};
 
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
+use crate::gateway::resume_coordinator::recovery_view;
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_store::types::{MessageRecord, SessionFilter};
 use crate::gateway::session_store::SessionStore;
@@ -142,6 +143,12 @@ async fn list(
                 };
             let activity =
                 super::activity::Activity::snapshot(sources, &sessions, run_markers.as_ref()).await;
+            let mut recovery = std::collections::HashMap::new();
+            for row in &sessions {
+                if let Some(view) = recovery_view(row).await {
+                    recovery.insert(row.key.clone(), view);
+                }
+            }
             let infos: Vec<SessionListRow> = sessions
                 .into_iter()
                 .map(|m| {
@@ -207,6 +214,7 @@ async fn list(
                         (topic, status, m.label)
                     };
                     SessionListRow {
+                        recovery: recovery.remove(&m.key),
                         activity: activity.for_row(&m.key),
                         key: m.key,
                         agent_id: m.agent_id,
@@ -302,6 +310,32 @@ pub async fn handle_history_db(
         return visibility::not_found_response(request.id); // same error as missing (GC 4)
     }
 
+    #[cfg(unix)]
+    if let Some(owner) = crate::gateway::caller_identity::current_local_desktop_owner() {
+        if meta.owner_user_id.as_ref() == Some(&owner)
+            && meta.scope_id.as_deref() == Some(format!("personal:{owner}").as_str())
+        {
+            // The original projector remains the sole writer. Never substitute
+            // replica content for the result of the authorized history read.
+            if let Some(projector) = crate::gateway::session_projector::global_message_projector() {
+                if Arc::ptr_eq(&manager, &projector.projection_store()) {
+                    let repair = projector.request_repair(&session_key).await;
+                    if repair.errored {
+                        tracing::warn!("local history repair deferred");
+                    }
+                    let Ok(Some(current)) = manager.get_metadata(&session_key).await else {
+                        return visibility::not_found_response(request.id);
+                    };
+                    if !visibility::session_visible(&current)
+                        || current.owner_user_id != meta.owner_user_id
+                        || current.scope_id != meta.scope_id
+                    {
+                        return visibility::not_found_response(request.id);
+                    }
+                }
+            }
+        }
+    }
     match manager.get_history(&session_key, limit).await {
         Ok(messages) => {
             let history: Vec<HistoryMessage> = MessageRecord::for_transfer(
@@ -322,14 +356,12 @@ pub async fn handle_history_db(
             })
             .collect();
             let count = history.len();
-            JsonRpcResponse::success(
-                request.id,
-                json!({
-                    "session_key": session_key_str,
-                    "messages": history,
-                    "count": count,
-                }),
-            )
+            let mut result =
+                json!({"session_key":session_key_str,"messages":history,"count":count});
+            if let Some(view) = recovery_view(&meta).await {
+                result["recovery"] = json!(view);
+            }
+            JsonRpcResponse::success(request.id, result)
         }
         Err(e) => JsonRpcResponse::error(
             request.id,

@@ -36,6 +36,9 @@ class NshWebNonceTests(unittest.TestCase):
             scripts.mkdir()
             for name in ("nsh_web_package.sh", "patch_nsh_web_nonce.py"):
                 shutil.copy(Path(__file__).resolve().parents[1] / name, scripts)
+            i18n = root / "tools/i18n"
+            i18n.mkdir(parents=True)
+            (i18n / "generate.mjs").write_text('if (process.argv[2] !== "--check") process.exit(1)\n')
             (root / "Cargo.lock").write_text("version = 4\n")
             fixture = root / "fixture"
             fixture.mkdir()
@@ -56,6 +59,7 @@ case "$1" in
         test -f i18n-checked
         mkdir -p "$workspace/src"
         touch "$workspace/src/lib.rs"
+        # Keep the clean fixture independent when TMPDIR is inside a Cargo workspace.
         printf '[workspace]\\n[package]\\nname = "panel-web"\\nversion = "0.1.0"\\n' > "$workspace/Cargo.toml" ;;
     --version) echo 'nsh 0.11.0' ;;
     package)

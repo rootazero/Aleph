@@ -30,6 +30,7 @@ mod tests {
     /// script. Used to drive multi-turn behaviour deterministically.
     struct ScriptedProvider {
         responses: Mutex<Vec<ProviderResponse>>,
+        models: Mutex<Vec<Option<String>>>,
         payloads: Mutex<Vec<String>>,
         calls: AtomicUsize,
     }
@@ -38,6 +39,7 @@ mod tests {
         fn new(responses: Vec<ProviderResponse>) -> Arc<Self> {
             Arc::new(Self {
                 responses: Mutex::new(responses),
+                models: Mutex::new(vec![]),
                 payloads: Mutex::new(vec![]),
                 calls: AtomicUsize::new(0),
             })
@@ -49,6 +51,7 @@ mod tests {
             &'a self,
             payload: RequestPayload<'a>,
         ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+            self.models.lock().unwrap().push(payload.model.clone());
             self.payloads.lock().unwrap().push(
                 payload
                     .messages
@@ -698,6 +701,109 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn model_policy_local_only_child_compaction_skips_the_optional_cheap_summarizer() {
+        use crate::providers::session_model_handle::{self as catalog, SelectableModelsSnapshot};
+        use crate::providers::{FailoverProvider, ModelOverrideProvider, StaticDefault};
+        use aleph_protocol::providers::ModelTarget;
+
+        struct LocalProvider;
+        impl AiProvider for LocalProvider {
+            fn process<'a>(
+                &'a self,
+                _payload: RequestPayload<'a>,
+            ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>>
+            {
+                Box::pin(async { Ok(ProviderResponse::text_only("local summary".into())) })
+            }
+
+            fn name(&self) -> &str {
+                "child-local"
+            }
+
+            fn serving_provider_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
+                Some(self.name().into())
+            }
+
+            fn color(&self) -> &str {
+                "#000000"
+            }
+        }
+
+        let target = ModelTarget {
+            provider: LocalProvider.name().into(),
+            model: "gpt-4o-mini".into(),
+        };
+        let mut config = crate::Config::default();
+        let mut local = crate::config::ProviderConfig::test_config(&target.model);
+        local.base_url = Some("http://localhost:1234/v1".into());
+        config.providers.insert(target.provider.clone(), local);
+        let names = std::collections::BTreeSet::from([target.provider.clone()]);
+        let snapshot =
+            SelectableModelsSnapshot::from_config(&config, names.clone(), &names, |_| true);
+        let chain = FailoverProvider::new(
+            Arc::new(StaticDefault::new(Arc::new(LocalProvider))),
+            vec![],
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        catalog::with_test_selectable_models(Some(snapshot), async {
+            for local_only in [true, false] {
+                let route = chain
+                    .delegated_route(
+                        target.clone(),
+                        &target,
+                        catalog::selectable_models().unwrap(),
+                        None,
+                        local_only,
+                    )
+                    .unwrap();
+                let mut base = make_base(route);
+                let cheap = ScriptedProvider::new(vec![ProviderResponse::text_only(
+                    "cheap summary".into(),
+                )]);
+                base.cheap_summary_provider = Some(cheap.clone());
+                base.context_budget_config = crate::orchestrator::build_context_budget_config(
+                    &config,
+                    &target.provider,
+                    &[],
+                );
+                let llm: Arc<dyn AiProvider> = Arc::new(ModelOverrideProvider::new(
+                    base.provider.clone(),
+                    &target.model,
+                ));
+                let (_, compactor, _) = child_context_triple(
+                    &base,
+                    &llm,
+                    "child-agent",
+                    &ephemeral_for("child-agent", None),
+                    CancellationToken::new(),
+                    None,
+                );
+                let summary = compactor
+                    .unwrap()
+                    .summarize_slice(
+                        &[crate::providers::message::UnifiedMessage::user(
+                            "child turn",
+                        )],
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                if local_only {
+                    assert_eq!(cheap.calls.load(Ordering::SeqCst), 0);
+                    assert_eq!(summary, "local summary");
+                } else {
+                    assert_eq!(cheap.calls.load(Ordering::SeqCst), 1);
+                    assert_eq!(summary, "cheap summary");
+                }
+            }
+        })
+        .await;
+    }
+
     fn agent_with_allowed(id: &str, tools: Vec<&str>) -> AgentDef {
         AgentDef::new(id, AgentMode::SubAgent)
             .with_allowed_tools(tools.into_iter().map(String::from).collect())
@@ -754,6 +860,173 @@ mod tests {
     }
 
     // -- Tests ------------------------------------------------------------
+
+    #[test]
+    fn child_bindings_survive_two_boots_and_drive_actual_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!(
+            "{}::child_binding_boot",
+            module_path!().split_once("::").unwrap().1
+        );
+        for boot in 0..=4 {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", &name, "--nocapture"])
+                .env("ALEPH_HOME", dir.path())
+                .env("CHILD_BINDING_BOOT", boot.to_string())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+                "boot {boot}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "isolated child dispatch boot"]
+    async fn child_binding_boot() {
+        use crate::agents::{
+            background_persistence::BackgroundDispatch,
+            background_tracker::BackgroundAgentTracker,
+            runtime::{AgentIdentity, AgentRuntime, AgentRuntimeConfig, Lifecycle, SpawnOverride},
+        };
+        use crate::config::types::policies::SessionMode;
+        use crate::providers::session_model_handle::{
+            with_test_selectable_models, SelectableModelsSnapshot,
+        };
+        use crate::tasks::coordination::{
+            recovery::tests::{claim, reopen},
+            CoordTaskStatus, CoordTaskStore, ScheduledClaim, TaskControl,
+        };
+        let boot: usize = std::env::var("CHILD_BINDING_BOOT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap());
+        let db = reopen(&dir.join("tasks.sqlite")).await;
+        if boot != 0 {
+            let (scheduler, _) =
+                crate::teams::dispatcher::lifecycle_tests::dispatcher(&dir, db.clone()).await;
+            scheduler.dispatch_once().await;
+        }
+        let parent = SessionId::main("owner").to_key_string();
+        let defaults = ScriptedProvider::new(vec![]);
+        let left = ScriptedProvider::new(vec![]);
+        let right = ScriptedProvider::new(vec![]);
+        let agents = [
+            ("alpha", "model-a", left.clone()),
+            ("beta", "model-b", right.clone()),
+        ];
+        let mut config = crate::Config::default();
+        for (provider, model, _) in &agents {
+            config.providers.insert(
+                provider.to_string(),
+                crate::ProviderConfig::test_config(*model),
+            );
+        }
+        let names: std::collections::BTreeSet<_> = config.providers.keys().cloned().collect();
+        let catalog =
+            SelectableModelsSnapshot::from_config(&config, names.clone(), &names, |_| true);
+        with_test_selectable_models(Some(catalog), async {
+            {
+                let tracker = Arc::new(BackgroundAgentTracker::new());
+                let root = dir.join("runs");
+                tracker.store().init_and_reconcile(root.clone());
+                for (provider, model, target) in &agents {
+                    let task_file = dir.join(provider);
+                    let active = if boot == 0 {
+                        let active = claim(&db).await;
+                        std::fs::write(&task_file, &active.id).unwrap();
+                        active
+                    } else {
+                        let task = std::fs::read_to_string(&task_file).unwrap();
+                        assert_eq!(db.get_task(&task).await.unwrap().unwrap().status, CoordTaskStatus::Paused);
+                        db.control_task(&task, TaskControl::Resume).await.unwrap();
+                        let task = db.get_task(&task).await.unwrap().unwrap();
+                        db.claim_scheduled_task(&task, ScheduledClaim::Run).await.unwrap().unwrap()
+                    };
+                    let request_id = active.claim_id().as_str().to_owned();
+                    assert!(db.begin_dispatch(&active).await.unwrap());
+                    let prior = db.interrupted_dispatch(&active).await.unwrap();
+                    assert_eq!(prior.is_some(), boot != 0);
+                    let restored = tracker.store().record_dispatch_intent(
+                        &request_id, &parent, "calibrate", "echo", None, true, prior.as_deref(),
+                    ).unwrap();
+                    if boot != 0 {
+                        let saved = restored.as_ref().unwrap();
+                        assert_eq!(saved.provider, *provider);
+                        assert_eq!(saved.model.as_deref(), Some(*model));
+                        assert_eq!(saved.session_mode, Some(SessionMode::Code));
+                        assert_eq!(saved.parent_run_id.as_deref(), Some("original-parent"));
+                    }
+                    let base = make_base(defaults.clone());
+                    let mut routes =
+                        std::collections::HashMap::<String, Arc<dyn AiProvider>>::new();
+                    if boot != 2 {
+                        routes.insert(provider.to_string(), target.clone());
+                    }
+                    let mut runtime = AgentRuntime::new(
+                        defaults.clone(),
+                        ChainContext::new().child().unwrap(),
+                        CancellationToken::new(),
+                        base.session,
+                        base.parent_tools,
+                    )
+                    .with_provider_routes(routes)
+                    .with_parent_session_id(parent.clone())
+                    .with_session_mode(SessionMode::Code);
+                    runtime.dispatch = Some(BackgroundDispatch {
+                        tracker: tracker.clone(),
+                        parent_run_id: Some("original-parent".into()),
+                        restored,
+                    });
+                    let backup = dir.join("unmounted");
+                    if boot == 3 {
+                        std::fs::rename(&root, &backup).unwrap();
+                        std::fs::write(&root, b"offline").unwrap();
+                    }
+                    let result = Box::pin(runtime.run(AgentRuntimeConfig {
+                        identity: AgentIdentity {
+                            agent_def: agent_with_allowed("echo", vec!["*"]),
+                            task: "calibrate".into(),
+                            context_summary: None,
+                        },
+                        spawn_override: SpawnOverride {
+                            model: (boot == 0).then(|| format!("{provider}/{model}")),
+                            request_id: Some(request_id.clone()),
+                            spawn_context: None,
+                            fork_source: None,
+                        },
+                        lifecycle: Lifecycle { timeout_secs: 5 },
+                    }))
+                    .await;
+                    if boot == 3 {
+                        std::fs::remove_file(&root).unwrap();
+                        std::fs::rename(&backup, &root).unwrap();
+                    }
+                    if matches!(boot, 2 | 3) {
+                        let refusal = result.unwrap_err();
+                        tracker.store().record_terminal(&request_id, None, "effect_outcome_unknown", &refusal, true).unwrap();
+                        assert!(refusal.starts_with("EffectOutcomeUnknown:"),
+                            "the scheduler must hold the interrupted attempt instead of retrying with defaults: {refusal}");
+                    } else {
+                        result.unwrap();
+                    }
+                }
+            }
+        })
+        .await;
+        for (_, model, target) in &agents {
+            assert_eq!(
+                *target.models.lock().unwrap(),
+                vec![Some(model.to_string()); usize::from(!matches!(boot, 2 | 3))]
+            );
+        }
+        assert_eq!(defaults.calls.load(Ordering::SeqCst), 0);
+    }
 
     #[tokio::test]
     async fn spawn_single_turn_returns_final_text() {

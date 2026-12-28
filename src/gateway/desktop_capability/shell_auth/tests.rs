@@ -58,6 +58,8 @@ struct Host {
     observation_gate: Mutex<Option<oneshot::Receiver<()>>>,
     observation_started: AtomicBool,
     wrong_proof: AtomicBool,
+    refuse_manual: AtomicBool,
+    refuse_after_release: AtomicBool,
     prompt_cancel: Mutex<Option<CancellationToken>>,
     proof_lifetime: Mutex<Option<CancellationToken>>,
     requested: AtomicUsize,
@@ -69,6 +71,9 @@ struct Host {
 #[async_trait::async_trait]
 impl ShellAuthCapability for Host {
     async fn observe(&self, target: &NativeTarget) -> Observation {
+        if self.refuse_after_release.load(Ordering::SeqCst) {
+            return Observation::Absent;
+        }
         if matches!(target.operation, NativeRequest::GitHubLogin { .. }) {
             let sessions = self.sessions.lock().unwrap();
             return sessions
@@ -107,7 +112,17 @@ impl ShellAuthCapability for Host {
         generation_retired: CancellationToken,
     ) -> ConsentResponse {
         assert_eq!(operator.binding().operator(), "os-operator");
-        assert!(matches!(request, NativeRequest::Unlock { .. }));
+        if matches!(request, NativeRequest::Install(_)) || self.refuse_manual.load(Ordering::SeqCst)
+        {
+            let (decision, queued) = oneshot::channel();
+            decision.send(NativeStatus::Denied).unwrap();
+            return Box::pin(async move {
+                tokio::task::yield_now().await;
+                Err(queued.await.unwrap())
+            });
+        }
+        let refuse = self.refuse_after_release.load(Ordering::SeqCst);
+        assert!(refuse || matches!(request, NativeRequest::Unlock { .. }));
         *self.prompt_cancel.lock().unwrap() = Some(cancel.clone());
         self.requested.fetch_add(1, Ordering::SeqCst);
         let target = NativeTarget {
@@ -136,6 +151,10 @@ impl ShellAuthCapability for Host {
         tokio::task::spawn_blocking(move || {
             if let Some(released) = waiting.wait() {
                 delivered.fetch_add(1, Ordering::SeqCst);
+                if refuse {
+                    settled.store(true, Ordering::SeqCst);
+                    return;
+                }
                 let purpose = TargetLabel::new(purpose).unwrap();
                 let authenticated_purpose = TargetLabel::new("fixture").unwrap();
                 let authentication = ProtectedKeyAuthentication {
@@ -187,7 +206,9 @@ impl ShellAuthCapability for Host {
         release: &mut dyn FnMut() -> bool,
     ) -> bool {
         if requester != "u-requester"
-            || (*operation != request().operation && *operation != github_request().operation)
+            || (*operation != request().operation
+                && *operation != github_request().operation
+                && *operation != install_request().operation)
         {
             return false;
         }
@@ -233,6 +254,27 @@ fn request() -> NativeHandoffRequest {
             purpose: TargetLabel::new("fixture").unwrap(),
         },
     }
+}
+
+fn install_request() -> NativeHandoffRequest {
+    use aleph_desktop::shell_auth::{Artifact, InstallPlan, InstallPrivileges, PackageTrust};
+    let mut request = request();
+    request.operation = NativeRequest::Install(Box::new(InstallPlan {
+        binding: request.binding.clone(),
+        installer: [1; 32],
+        destination: TargetLabel::new("apps").unwrap(),
+        privileges: InstallPrivileges::System,
+        source: TargetLabel::new("system").unwrap(),
+        trust: PackageTrust::Signed([3; 32]),
+        package: Artifact {
+            name: TargetLabel::new("git").unwrap(),
+            version: TargetLabel::new("1").unwrap(),
+            digest: [5; 32],
+            scripts: vec![],
+        },
+        dependencies: vec![],
+    }));
+    request
 }
 
 fn github_request() -> NativeHandoffRequest {
@@ -423,6 +465,45 @@ async fn shell_operator_revoke_before_consent_does_not_prompt() {
 }
 
 #[tokio::test]
+async fn guided_cancel_during_preparation_and_before_begin() {
+    for before_begin in [false, true] {
+        let host = Arc::new(Host::default());
+        if before_begin {
+            *host.sessions.lock().unwrap() =
+                vec![OperatorSession::new(request().binding, "first").unwrap()];
+        }
+        let provider = provider(host.clone()).await;
+        let ready = ReadyShellHost::capture(&provider).unwrap();
+        let parent = CancellationToken::new();
+        let control = parent.child_token();
+        let mut preparation = std::pin::pin!(super::prepare_with_control(
+            &ready,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            control.clone()
+        ));
+        let pending = if before_begin {
+            Some(preparation.as_mut().await.unwrap())
+        } else {
+            tokio::select! {biased; _=&mut preparation=>panic!("no operator"), _=std::future::ready(())=>{}}
+            None
+        };
+        let id = provider.native.cards("u-requester")[0].id;
+        assert!(provider
+            .native
+            .control("u-requester", id, NativeControl::Cancel));
+        assert!(control.is_cancelled());
+        assert!(!parent.is_cancelled());
+        if let Some(pending) = pending {
+            assert!(matches!(pending.begin(), Err(NativeStatus::Denied)));
+        } else {
+            assert!(matches!(preparation.await, Err(NativeStatus::Denied)));
+        }
+        assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn shell_operator_cancel_inside_operator_guard_stops_consent_and_release() {
     for before_prompt in [true, false] {
         let host = Arc::new(Host::default());
@@ -523,7 +604,10 @@ async fn native_handoff_rechecks_private_proof_when_publishing() {
     assert!(ready.try_release());
     let receipt = ready.observe().await.unwrap();
     host.proof_lifetime.lock().unwrap().take().unwrap().cancel();
-    assert_eq!(receipt.publish(), NativeStatus::Unknown);
+    assert_eq!(
+        receipt.publish_after::<()>(|| panic!("expired proof reached settlement")),
+        Ok(NativeStatus::Unknown)
+    );
     drop(receipt);
     assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
     assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
@@ -748,7 +832,7 @@ async fn native_handoff_stops_private_observation_on_requester_or_generation_los
             .await
             .expect("invalidation must end the pending private observation")
             .unwrap()
-            .is_none());
+            .is_err());
         assert!(respond.send(()).is_err());
         assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
         wait_for(|| host.settled.load(Ordering::SeqCst)).await;
@@ -775,7 +859,7 @@ async fn native_handoff_skips_private_observation_after_operator_changes() {
     .unwrap();
     assert!(ready.try_release());
     *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding, "second").unwrap()];
-    assert!(ready.observe().await.is_none());
+    assert!(matches!(ready.observe().await, Err(NativeStatus::Unknown)));
     assert!(!host.observation_started.load(Ordering::SeqCst));
     assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
 }
@@ -792,7 +876,7 @@ async fn native_handoff_keeps_unverified_private_results_out_of_recovery() {
         .await
         .unwrap();
     assert!(ready.try_release());
-    assert!(ready.observe().await.is_none());
+    assert!(matches!(ready.observe().await, Err(NativeStatus::Unknown)));
     let cards = provider.native.cards("u-requester");
     assert_eq!(cards[0].status, "unknown");
     assert!(!serde_json::to_string(&cards[0])
@@ -869,4 +953,176 @@ async fn native_handoff_discards_disconnected_or_timed_out_response() {
         assert_eq!(host.requested.load(Ordering::SeqCst), 1);
         assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
     }
+}
+
+#[tokio::test]
+async fn guided_install_refusal_after_disconnect_preserves_refusal_fact() {
+    assert_refusal_before_release(install_request).await;
+}
+
+#[tokio::test]
+async fn guided_manual_refusal_after_disconnect_preserves_refusal_fact() {
+    assert_refusal_before_release(request).await;
+}
+
+async fn assert_refusal_before_release(make_request: fn() -> NativeHandoffRequest) {
+    for requester_cancelled in [false, true] {
+        let host = Arc::new(Host::default());
+        let operation = make_request();
+        host.refuse_manual.store(
+            matches!(operation.operation, NativeRequest::Unlock { .. }),
+            Ordering::SeqCst,
+        );
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(request().binding, "first").unwrap()];
+        let provider = provider(Arc::clone(&host)).await;
+        let waiting = prepare_pending(
+            &provider,
+            operation,
+            Instant::now() + Duration::from_secs(2),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .begin()
+        .unwrap();
+        if requester_cancelled {
+            waiting.ready.entry.cancel.cancel();
+        } else {
+            waiting.ready.retired.cancel();
+        }
+        assert!(matches!(
+            waiting.wait_for_decision().await,
+            Err((NativeStatus::Denied, true))
+        ));
+        assert_eq!(provider.native.cards("u-requester")[0].status, "denied");
+        assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn guided_oauth_and_hello_refusal_match_requester_card_after_release() {
+    for operation in [github_request(), request()] {
+        let host = Arc::new(Host::default());
+        host.refuse_after_release.store(true, Ordering::SeqCst);
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(operation.binding.clone(), "first").unwrap()];
+        let provider = provider(Arc::clone(&host)).await;
+        let mut ready = prepare_for(
+            &provider,
+            operation,
+            Instant::now() + Duration::from_secs(2),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(ready.try_release());
+        wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+        let (refuse, refusal) = oneshot::channel();
+        ready.retired.cancel();
+        refuse.send(()).unwrap();
+        let receipt = ready.observe_with_refusal(Some(refusal)).await;
+        assert!(matches!(receipt, Err(NativeStatus::Denied)));
+        assert_eq!(provider.native.cards("u-requester")[0].status, "denied");
+        assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn native_handoff_inventory_is_read_only_and_bound_to_the_live_operator() {
+    use aleph_desktop::shell_auth::InstalledInventory;
+    let request = install_request();
+    let target = NativeTarget {
+        binding: request.binding,
+        operation: request.operation,
+    };
+    let host = Arc::new(Host::default());
+    let provider = provider(host.clone()).await;
+    let ready = ReadyShellHost::capture(&provider).unwrap();
+    assert!(ready
+        .install_inventory("u-requester", &target)
+        .await
+        .is_err());
+    host.sessions
+        .lock()
+        .unwrap()
+        .push(OperatorSession::new(target.binding.clone(), "session-1").unwrap());
+    assert!(ready.install_inventory("other", &target).await.is_err());
+    assert!(ready
+        .install_inventory("u-requester", &target)
+        .await
+        .unwrap()
+        .is_none());
+    let NativeRequest::Install(plan) = &target.operation else {
+        unreachable!()
+    };
+    let inventory = InstalledInventory {
+        destination: plan.destination.clone(),
+        privileges: plan.privileges,
+        installer: plan.installer,
+        source: plan.source.clone(),
+        trust: plan.trust.clone(),
+        packages: vec![plan.package.clone()],
+    };
+    *host.proof.lock().unwrap() = plan.as_ref().clone().installed_proof(&inventory);
+    host.delivered.store(1, Ordering::SeqCst);
+    let (operator, proof) = ready
+        .install_inventory("u-requester", &target)
+        .await
+        .unwrap()
+        .unwrap();
+    let settle = |requester: &str| {
+        ready.settle_inventory(requester, &target, &operator, &proof, || Ok::<_, ()>(()))
+    };
+    assert_eq!(settle("other"), None);
+    assert_eq!(settle("u-requester"), Some(Ok(())));
+    host.sessions.lock().unwrap().clear();
+    assert_eq!(settle("u-requester"), None);
+    assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+    assert!(provider.native.cards("u-requester").is_empty());
+}
+
+#[tokio::test]
+async fn native_handoff_revoked_guided_delegation_blocks_verified_preflight() {
+    use crate::approval::guided::coordinator::{Delegation, GrantError};
+    use crate::gateway::security::store::{guided::tests as guided, UserRole};
+
+    let (_dir, store) = guided::fixture();
+    let context = guided::context(&store, "inventory");
+    let owner = guided::actor(&store, "alice");
+    let delegation = context.issue(&owner, Delegation::default()).unwrap();
+    let (id, _) = guided::ready(&context, &store, delegation);
+    let host = Arc::new(Host::default());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "session-1").unwrap()];
+    let provider = provider(host).await;
+    let ready = prepare_for(
+        &provider,
+        github_request(),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(!ready.requires_release());
+    let proof = ready.observe().await.unwrap();
+    context.revoke(&owner, delegation).unwrap();
+    let guard = store
+        .try_shell_account_guard("alice", "alice", "alice", UserRole::Admin)
+        .unwrap()
+        .unwrap();
+    let result =
+        proof.publish_after(|| context.record_verified_preflight(id, &guard).map(|()| true));
+    assert!(matches!(result, Err(GrantError::Unauthorized)));
+    drop(guard);
+    assert_eq!(provider.native.cards("u-requester")[0].status, "verifying");
+    drop(proof);
+    assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
+    let facts: (i64, i64) = store.conn.lock().unwrap().query_row(
+        "SELECT remaining, (SELECT count(*) FROM guided_events WHERE attempt=?1 AND kind='Resume')
+         FROM guided_delegations WHERE id=?2",
+        rusqlite::params![id.to_string(), delegation.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(facts, (1, 0));
 }

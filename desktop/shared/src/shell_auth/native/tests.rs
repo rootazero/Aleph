@@ -41,7 +41,7 @@ fn shell_policy_native_denial() {
     if result.is_ok() {
         commits += 1;
     }
-    assert_eq!(result, Err(NativeStatus::Denied));
+    assert_eq!(result, Err(NativeStatus::Unavailable));
     assert_eq!((dialogs, commits), (0, 0));
 }
 
@@ -111,7 +111,7 @@ fn shell_policy_native_late_result() {
             cancel.cancel();
             Ok(())
         }),
-        Err(NativeStatus::Denied)
+        Err(NativeStatus::Unavailable)
     );
     assert!(attempt.rendezvous().is_err());
     let retries = tries.load(Ordering::SeqCst) - 1;
@@ -232,7 +232,7 @@ async fn shell_policy_native_verified_once_and_retired_before_prompt() {
     );
     assert!(matches!(host.observe(&target).await, Observation::Absent));
     retired.cancel();
-    assert!(matches!(begin().await, Err(NativeStatus::Denied)));
+    assert!(matches!(begin().await, Err(NativeStatus::Unavailable)));
     assert_eq!(
         (
             dialogs.load(Ordering::SeqCst),
@@ -240,4 +240,122 @@ async fn shell_policy_native_verified_once_and_retired_before_prompt() {
         ),
         (1, 1)
     );
+}
+
+#[test]
+fn guided_manual_refusal_before_release_survives_disconnect() {
+    let (operator, target) = fixture();
+    let retired = CancellationToken::new();
+    let attempt = NativeAttempt::new(
+        operator,
+        target,
+        "bob".into(),
+        CancellationToken::new(),
+        retired.clone(),
+        CancellationToken::new(),
+    );
+    let (ready, mut result) = oneshot::channel();
+    let observation = attempt.run(
+        NativeWorker::Protected(Box::new(move || {
+            retired.cancel();
+            Err(NativeStatus::Denied)
+        })),
+        ready,
+    );
+    assert!(matches!(observation, Observation::Unknown));
+    assert!(matches!(result.try_recv(), Ok(Err(NativeStatus::Denied))));
+    assert!(matches!(
+        attempt.rendezvous(),
+        Err(NativeStatus::Unavailable)
+    ));
+}
+
+#[test]
+fn guided_install_refusal() {
+    use crate::shell_auth::install::fixed::{authentication, Authentication};
+    let (operator, mut target) = fixture();
+    let plan =
+        crate::shell_auth::install::fixed::signed_plan(&target.binding, [1; 32], [2; 32], [3; 32])
+            .unwrap();
+    target.operation = NativeRequest::Install(Box::new(plan));
+    let retired = CancellationToken::new();
+    let attempt = NativeAttempt::new(
+        operator,
+        target,
+        "bob".into(),
+        CancellationToken::new(),
+        CancellationToken::new(),
+        retired.clone(),
+    );
+    let (ready, mut result) = oneshot::channel();
+    let observation = attempt.run(
+        NativeWorker::Installer(Box::new(move || {
+            retired.cancel();
+            Err(authentication(
+                Authentication::Refused,
+                retired.is_cancelled(),
+            ))
+        })),
+        ready,
+    );
+    assert!(matches!(observation, Observation::Unknown));
+    let status = result.try_recv().unwrap().err().unwrap();
+    assert_eq!(status, NativeStatus::Denied);
+    // The same retired session without an OS refusal cannot veto a later request.
+    assert_eq!(attempt.start(|| Ok(())), Err(NativeStatus::Unavailable));
+    assert_eq!(
+        authentication(Authentication::Lost, false),
+        NativeStatus::Unknown
+    );
+    assert_ne!(
+        authentication(Authentication::Ready, true),
+        NativeStatus::Verified
+    );
+}
+
+#[test]
+fn guided_install_inventory() {
+    use crate::shell_auth::install::fixed::{inventory, settle, signed_plan, Transaction};
+    let (operator, _) = fixture();
+    let make = |root| signed_plan(operator.binding(), root, [2; 32], [3; 32]);
+    assert!(make([0; 32]).is_none());
+    let plan = make([1; 32]).unwrap();
+    let mut actual = inventory(&plan, [3; 32]);
+    assert_eq!(settle(&plan, Some(&actual)), NativeStatus::Verified);
+    actual.packages[0].version = TargetLabel::new("wrong").unwrap();
+    let wrong_version = settle(&plan, Some(&actual));
+    assert_ne!(wrong_version, NativeStatus::Verified);
+    assert_ne!(
+        settle(&plan, Some(&inventory(&plan, [4; 32]))),
+        NativeStatus::Verified
+    );
+    let mut tx = Transaction::new(plan.clone());
+    assert!(!tx.take(&make([5; 32]).unwrap(), true));
+    assert!(!tx.take(&plan, true));
+    assert!(!Transaction::new(plan.clone()).take(&plan, false));
+    let mut tx = Transaction::new(plan.clone());
+    assert!(tx.take(&plan, true));
+    assert!(!tx.take(&plan, true));
+}
+
+#[tokio::test]
+async fn guided_refusal_survives_retirement_only_once() {
+    let (operator, target) = fixture();
+    let retired = CancellationToken::new();
+    let attempt = NativeAttempt::new(
+        operator,
+        target,
+        "bob".into(),
+        CancellationToken::new(),
+        retired.clone(),
+        CancellationToken::new(),
+    );
+    let (mut release, _) = attempt.rendezvous().unwrap();
+    let refusal = release.refusal_sender();
+    let decision = release.take_refusal().unwrap();
+    retired.cancel();
+    assert!(!release.is_waiting());
+    assert!(release.take_refusal().is_none());
+    refusal.send(()).unwrap();
+    assert!(decision.await.is_ok());
 }

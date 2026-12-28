@@ -6,20 +6,40 @@ import re
 import subprocess
 import tempfile
 import textwrap
+import unittest
+import xml.etree.ElementTree as ET
 
 
 WORKFLOW = Path(__file__).resolve().parents[2] / '.github/workflows/aleph-core-ci.yml'
 
 
+def python_gate(suite, stream=None):
+    missing = {
+        'test_guided_consent.GuidedConsentTests.test_missing_action_is_not_zero_latency',
+        'test_guided_consent.GuidedConsentTests.test_gate_rejects_zero_or_skipped',
+        'test_guided_consent.GuidedConsentTests.test_marker_absent_across_publications',
+    }
+
+    class RequiredCases(unittest.TextTestResult):
+        def addSuccess(self, test):
+            super().addSuccess(test)
+            missing.discard(test.id())
+
+    result = unittest.TextTestRunner(stream=stream, verbosity=2, resultclass=RequiredCases).run(suite)
+    if missing:
+        print('Required cases without success:', *sorted(missing), file=stream)
+    return result.wasSuccessful() and not missing
+
+
 def gates():
     marker = '          require_shell_tests() {'
-    source = WORKFLOW.read_text().split(marker, 1)[1].split('\n\n', 1)[0]
+    source = WORKFLOW.read_text(encoding='utf-8').split(marker, 1)[1].split('\n\n', 1)[0]
     body, calls = textwrap.dedent(marker + source).split('\n}\n', 1)
     function = body + '\n}\nrequire_shell_tests "$@"\n'
     commands = re.findall(r'^\s*require_shell_tests "\$RUNNER_TEMP/([\w.-]+)" (.*)$',
                           calls.replace('\\\n', ' '), re.MULTILINE)
     output = {name: args.split() for name, args in commands}
-    if list(output) != ['core.log', 'slot.log', 'client.log', 'desktop-shell.log', 'shell-ipc.log']:
+    if list(output) != ['core.log', 'slot.log', 'client.log', 'desktop-shell.log', 'shell-ipc.log', 'paired.log']:
         raise ValueError('unexpected Shell gate layout')
     for names in output.values():
         if not names or len(names) != len(set(names)) or not all(re.fullmatch(r'[a-z0-9_:]+', n) for n in names):
@@ -32,6 +52,12 @@ def gates():
         for name in output['desktop-shell.log']:
             if not any(pattern in name for pattern in filters):
                 raise ValueError(f'Desktop CI filters exclude {name}')
+    output['windows-peer.log'] = [
+        'shell_auth::enrollment::host::tests::guided_independent_enrollments_and_revocation',
+        'shell_auth::github::windows::tests::guided_no_registered_client_cannot_publish',
+        'shell_auth::protected_use::fixed::tests::guided_fixed_use_requires_each_approval_authentication_and_readback',
+        'shell_auth::ssh::windows::guided_ssh_loopback_cancel_reaps_client',
+    ]
     output['mac_core.log'] = [
         'gateway::desktop_capability::provider::tests::shell_operator_cold_management_never_launches_or_survives_a_provider_transition',
         'gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper',
@@ -78,8 +104,25 @@ def gates():
     return function, output
 
 
+def checked_log(path):
+    text = path.read_text(encoding='utf-8', errors='replace')
+    if 'ghp_0123456789abcdefghijklmnopqrstuvwx' in ''.join(text.splitlines()):
+        raise ValueError(f'Shell publication marker in {path.name}')
+    return text
+
+
+def panel_gate(path):
+    cases = ET.fromstring(checked_log(path)).iter('testcase')
+    passed = {case.get('name') for case in cases
+              if not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))}
+    for name in ('guided_discards_late_session_response', 'guided_no_actions_for_unknown_revision',
+                 'guided_idle_has_no_polling', 'guided_revision_reconnect_and_verify_only'):
+        if name not in passed:
+            raise ValueError(f'Missing Panel pass {name}')
+
+
 def replay(function, names, log):
-    lines = log.read_text().splitlines(keepends=True)
+    lines = checked_log(log).splitlines(keepends=True)
     selected = [line for line in lines if line.startswith('test ') and line[5:].split(' ', 1)[0] in names]
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'selected.log'
@@ -107,6 +150,10 @@ def replay(function, names, log):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--python-tests', action='store_true')
+    parser.add_argument('--paired', type=Path)
+    parser.add_argument('--panel', type=Path)
+    parser.add_argument('--windows-desktop', type=Path)
     parser.add_argument('--mac-core', type=Path)
     parser.add_argument('--mac-desktop', type=Path)
     parser.add_argument('--core', type=Path)
@@ -119,10 +166,18 @@ if __name__ == '__main__':
     options = parser.parse_args()
     if not any(vars(options).values()):
         parser.error('supply at least one log')
+    if options.python_tests:
+        suite = unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parent),
+                                                    pattern='test_guided_consent.py')
+        if not python_gate(suite):
+            raise SystemExit(1)
+    if options.panel:
+        panel_gate(options.panel)
     function, groups = gates()
     for group, filename in [('mac_core', 'mac_core.log'), ('mac_desktop', 'mac_desktop.log'),
                             ('core', 'core.log'), ('slot', 'slot.log'), ('client', 'client.log'),
-                            ('desktop', 'desktop-shell.log'),
+                            ('desktop', 'desktop-shell.log'), ('paired', 'paired.log'),
+                            ('windows_desktop', 'windows-peer.log'),
                             ('ipc', 'shell-ipc.log'), ('nsh', 'nsh.log'), ('bins', 'bins.log')]:
         if path := getattr(options, group):
             replay(function, groups[filename], path)

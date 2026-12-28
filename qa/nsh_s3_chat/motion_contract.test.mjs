@@ -74,6 +74,19 @@ for (const wheel of [true, false]) test(`return while growing via ${wheel ? 'whe
   assert.equal(f.following(), true);
 });
 
+test('wheel permission alone cannot turn reflow or rounding into a return to the tail', () => {
+  for (const [y, end] of [[201, 250], [160, 180], [200, 250]]) {
+    const f = createTranscriptFollow(() => assert.fail('unexpected automatic scroll'));
+    f.resume(200);
+    f.interrupt();
+    const observe = (offset, bottom, wheel) => f.observe({ offset: { y: offset },
+      contentSize: { height: 500 + bottom }, size: { height: 500 } }, wheel);
+    observe(150, 200, false);
+    observe(y, end, true);
+    assert.equal(f.following(), false);
+  }
+});
+
 test('drag start can precede the first reported offset while streaming', () => {
   const f = createTranscriptFollow(() => {});
   f.resume(200);

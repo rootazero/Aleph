@@ -1,0 +1,16 @@
+#3  0x00007ff99ee9dd18 in pthread_cond_wait () from /lib/x86_64-linux-gnu/libc.so.6
+#4  0x00007ff95dd8171d in ?? () from /lib/x86_64-linux-gnu/libvulkan_lvp.so
+#5  0x00007ff95dcf43f7 in ?? () from /lib/x86_64-linux-gnu/libvulkan_lvp.so
+#6  0x00007ff95dc7a6ca in ?? () from /lib/x86_64-linux-gnu/libvulkan_lvp.so
+#7  0x00007ff99ff7d442 in ?? () from /lib/x86_64-linux-gnu/libgtk-4.so.1
+#8  0x00007ff99ff66c64 in ?? () from /lib/x86_64-linux-gnu/libgtk-4.so.1
+#9  0x00007ff99ff77e23 in ?? () from /lib/x86_64-linux-gnu/libgtk-4.so.1
+#10 0x00007ff99fedb739 in ?? () from /lib/x86_64-linux-gnu/libgtk-4.so.1
+#11 0x00007ff9a081ebd5 in g_main_context_invoke_full () from /lib/x86_64-linux-gnu/libglib-2.0.so.0
+#12 0x00007ff99fedb678 in ?? () from /lib/x86_64-linux-gnu/libgtk-4.so.1
+#13 0x00007ff99ff07b44 in gdk_texture_downloader_download_bytes () from /lib/x86_64-linux-gnu/libgtk-4.so.1
+#14 0x000055d2dd0d873d in <gdk4::auto::texture_downloader::TextureDownloader>::download_bytes ()
+#15 0x000055d2dbe896de in <nsh_platform_linux::shader::Pixels>::of ()
+#16 0x000055d2dbe9edb8 in nsh_platform_linux::shader::render ()
+#17 0x000055d2dbe9cfec in nsh_platform_linux::shader::take_backdrop ()
+#18 0x000055d2dbeb7dc3 in <gdk4::auto::frame_clock::FrameClock>::connect_after_paint::after_paint_trampoline::<nsh_platform_linux::shader::schedule::{closure#0}> ()

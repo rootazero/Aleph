@@ -1,8 +1,8 @@
-# Aleph 的 NSH Linux 平台补丁
+# Aleph 的 NSH Linux 补丁
 
-基于 crates.io 的 [`nsh-platform-linux` 0.11.0](https://github.com/longbridge/nsh/tree/02c8f4fbae450c705340178e1ce34e49a44961c8/crates/nsh-platform-linux)，发布包 SHA-256 为 `6dab20d8031ca495521818935f4657e7b1c5e681332c4c363a30a866a0880a9c`。
+基于 [nsh-platform-linux 0.11.0](https://crates.io/crates/nsh-platform-linux/0.11.0)，发布包 SHA-256 为 `6dab20d8031ca495521818935f4657e7b1c5e681332c4c363a30a866a0880a9c`。嵌入式 AppView 的 `src/app.rs` 已使用官方实现。
 
-- `src/window.rs` 固定 GTK 窗口控件的排列方向，并测试隐藏标题栏时系统按钮布局的变化。
-- `src/text_input.rs` 将单行输入框的无修饰下方向键传给结果列表。输入法选词期间由输入法处理。
+- [窗口按钮](src/window.rs)将隐藏标题栏中的 GTK WindowControls 设为从左至右，保证按钮位置跟随系统的 `gtk-decoration-layout`。回归测试为 `hidden_header_follows_system_layout`。
+- [单行输入](src/text_input.rs)在没有修饰键和输入法预编辑时上报 `ArrowDown`。[列表过滤框](../../interfaces/panel/shell/ListFilter.tsx)由此将焦点交给首条结果。多行编辑和输入法选词保留原行为。
 
-升级时对照发布包复核这两个文件，并同步根清单和 `desktop/nsh-shell/.cargo/config.toml` 的平台覆盖设置。
+升级时与官方发布包的 `src` 逐文件比较。在 GTK 桌面验证系统按钮左右切换、搜索框方向键与中文选词。上游覆盖后移除对应差异。全部通过后，同步删除根清单和 [桌面配置](../../desktop/nsh-shell/.cargo/config.toml) 的 Linux 覆盖及此目录。

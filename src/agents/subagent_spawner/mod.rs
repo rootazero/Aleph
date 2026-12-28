@@ -382,7 +382,7 @@ fn worktree_source(
 ///     elapsed before `AgentHarness::run` returned.
 ///   * `"sub-agent panicked: …"` — the harness task panicked.
 ///   * `"sub-agent failed: …"` — any other harness / session / tool error.
-pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, ()>;
+pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, Result<(), String>>;
 
 pub(crate) struct RemoteChild {
     pub(crate) lease: crate::gateway::subagents::Lease,
@@ -397,12 +397,19 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
     spawn_with_provider(base, req, None, parent.as_deref()).await
 }
 
+fn delegation_local_only(base: &SpawnerBase) -> bool {
+    base.provider
+        .as_failover_provider()
+        .is_some_and(|chain| chain.delegation_local_only())
+}
+
 pub(crate) async fn spawn_with_provider(
     base: &SpawnerBase,
     req: SpawnRequest<'_>,
     mut remote: Option<RemoteChild>,
     archive_parent: Option<&str>,
 ) -> Result<LoopRunResult, String> {
+    let local_only = delegation_local_only(base);
     let completion_target = remote.as_mut().and_then(|child| child.completion.take());
     let commit_lease = remote.as_ref().map(|child| child.lease.clone());
     // 1. Derive a child chain; fail early if the recursion cap is hit so
@@ -847,10 +854,14 @@ pub(crate) async fn spawn_with_provider(
             )),
             None => base.parent_tools.clone(),
         };
-        let scoped_tools: Arc<dyn ToolService> = Arc::new(AllowlistToolService::new(
-            parent_tools_with_scope,
-            agent_def_arc.clone(),
-        ));
+        let mut scoped_tools =
+            AllowlistToolService::new(parent_tools_with_scope, agent_def_arc.clone());
+        if archive.is_some() {
+            scoped_tools = scoped_tools
+                .with_guided_child(child_id.to_key_string(), turn.to_string())
+                .await;
+        }
+        let scoped_tools: Arc<dyn ToolService> = Arc::new(scoped_tools);
 
         // B15 — the spawn path used to hand `AgentDef.max_iterations` straight
         // to `HarnessDeps`, where `None` means *unbounded* (deps.rs). The
@@ -1019,7 +1030,7 @@ pub(crate) async fn spawn_with_provider(
                     .unwrap_or_else(crate::config::types::tools::default_parallel_tool_concurrency),
             ),
         };
-        let harness = Arc::new(AgentHarness::new(deps));
+        let harness = Arc::new(AgentHarness::for_run(deps, None, local_only));
 
         // 7. Run the harness with wall-clock timeout + panic isolation.
         //    AssertUnwindSafe is used because the harness internals (provider
@@ -1161,6 +1172,10 @@ pub(crate) async fn spawn_with_provider(
                             .await
                         {
                             tracing::error!(%error, %parent_id, %child_id, "Subagent completion could not be written to the parent session");
+                            return Err(
+                                "EffectOutcomeUnknown: parent receipt could not be committed"
+                                    .into(),
+                            );
                         }
                     }
                     if let Some(writer) = writer {
@@ -1176,6 +1191,7 @@ pub(crate) async fn spawn_with_provider(
                         )
                         .await;
                     }
+                    Ok(())
                 });
                 return Ok((result, effects));
             }
@@ -1239,7 +1255,9 @@ pub(crate) async fn spawn_with_provider(
         ));
     }
     if let Some(target) = completion_target {
-        let _ = target.send(effects);
+        target
+            .send(effects)
+            .map_err(|_| "EffectOutcomeUnknown: parent receipt channel closed".to_owned())?;
     } else {
         if let Some(lease) = commit_lease {
             lease.commit_if_current(|| ()).ok_or_else(|| {
@@ -1247,7 +1265,7 @@ pub(crate) async fn spawn_with_provider(
                     .to_owned()
             })?;
         }
-        effects.await;
+        effects.await?;
     }
     Ok(result)
 }
@@ -1343,7 +1361,7 @@ pub(crate) fn terminal_error(
 /// off-target with nothing to correlate it to. The note names the mode that
 /// dropped it and the argument that would have kept it, so the fix is one
 /// re-issue away instead of a mystery.
-fn build_effective_task(
+pub(super) fn build_effective_task(
     context_summary: Option<&str>,
     spawn_context: crate::agents::SpawnContext,
     task: &str,
@@ -1555,8 +1573,12 @@ fn child_context_triple(
     cancel: CancellationToken,
     agent_token_budget: Option<u64>,
 ) -> ContextTriple {
-    let metered_cheap: Option<Arc<dyn AiProvider>> =
-        base.cheap_summary_provider.as_ref().map(|cheap| {
+    // The optional summarizer is not bound to the child's authorized transport.
+    let metered_cheap: Option<Arc<dyn AiProvider>> = base
+        .cheap_summary_provider
+        .as_ref()
+        .filter(|_| !delegation_local_only(base))
+        .map(|cheap| {
             Arc::new(crate::providers::MeteringProvider::new(
                 cheap.clone(),
                 // rust-doctor-disable-next-line excessive-clone

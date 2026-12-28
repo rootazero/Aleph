@@ -181,7 +181,7 @@ async fn verified_owner_controls_the_wakeup_through_the_mounted_gateway() {
 
     let mut owner = Peer::connect(addr, &tokens, "alice").await;
     let mut other = Peer::connect(addr, &tokens, "bob").await;
-    // Verified Gateway ownership allows wakeup control but carries no initiating message.
+    // Gateway ownership permits wakeup control, but does not establish session origin.
     for selection in [
         json!({"mode":"registered", "name":"pipeline", "input":"topic"}),
         json!({"mode":"stages", "objective":"topic", "stages":[{"agent":"writer", "prompt":"write"}]}),
@@ -198,7 +198,7 @@ async fn verified_owner_controls_the_wakeup_through_the_mounted_gateway() {
         assert!(
             rejected["error"]
                 .to_string()
-                .contains("initiating conversation turn"),
+                .contains("A new workflow requires the originating session and its initiating conversation turn"),
             "{rejected}"
         );
     }
@@ -389,23 +389,26 @@ async fn desktop_wakeups(
     let mut keys = Vec::new();
     let mut task_id = None;
     for (index, batch) in [false, true, true, false].into_iter().enumerate() {
-        // A first-send admission is only a draft. Switching needs a published chat binding.
-        let created = alephcore::gateway::handlers::session::handle_create_db(
-            alephcore::gateway::protocol::JsonRpcRequest::with_id(
-                "session.create",
-                Some(json!({"independent_chat":true})),
-                json!(index),
-            ),
-            sessions.clone(),
-            Some(runs.clone()),
+        let create =
+            serde_json::from_value(json!({"message":"start", "independent_chat":true})).unwrap();
+        let mut admission = runs
+            .admit_chat(&create, &SessionKey::main("main"))
+            .await
+            .unwrap()
+            .unwrap();
+        let key = admission.session().clone();
+        let request = alephcore::gateway::handlers::agent::build_run_request(
+            format!("first-wakeup-{index}"),
+            &key,
+            create.agent,
+            None,
+            Some(&sessions),
+            admission.agent().config(),
         )
-        .await;
-        let key = created
-            .result
-            .as_ref()
-            .and_then(|result| result["session_key"].as_str())
-            .and_then(SessionKey::from_key_string)
-            .unwrap_or_else(|| panic!("desktop chat not created: {created:?}"));
+        .await
+        .unwrap();
+        admission.publish_first_send(&request, &bus).await.unwrap();
+        drop(admission);
         let switch = |agent: &str, revision: u64| aleph_protocol::chat_handoff::SwitchAgent {
             session_key: key.to_key_string(),
             agent_id: agent.to_owned(),

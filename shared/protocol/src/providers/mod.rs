@@ -40,9 +40,11 @@ pub use search::{
 pub use wire::{
     deserialize_models, deserialize_optional_models, AuthKind, CatalogEntry, CatalogParams,
     CatalogResult, CatalogView, ChatModelChoice, ChatModelsListResult, CostTierJson, CreateParams,
-    DeleteParams, DiscoveryFailureKind, GetParams, ModelCompatJson, ModelCostJson, ModelDefJson,
-    ModelInputJson, ModelsRefreshParams, ModelsRefreshResult, ModelsRefreshRow, OAuthStatus,
-    ProviderConfigJson, ProviderGetResult, ProviderHealthResult, ProviderHealthRow, ProviderInfo,
-    ProviderListResult, RefreshOutcome, SamplingParameter, SetDefaultParams, TestParams,
-    TestResult, ThinkingLevelMapJson, UpdateParams,
+    DeleteParams, DiscoveryFailureKind, FallbackChoice, GetParams, GrantBinding, GrantScope,
+    LegacyGrantIssue, ModelCompatJson, ModelCostJson, ModelDefJson, ModelInputJson, ModelNote,
+    ModelPolicyView, ModelTarget, ModelsRefreshParams, ModelsRefreshResult, ModelsRefreshRow,
+    OAuthStatus, PolicyIssue, ProviderConfigJson, ProviderGetResult, ProviderHealthResult,
+    ProviderHealthRow, ProviderInfo, ProviderListResult, RefreshOutcome, RoutingMode,
+    SamplingParameter, SetDefaultParams, TestParams, TestResult, ThinkingLevelMapJson,
+    UpdateModelPolicy, UpdateParams,
 };

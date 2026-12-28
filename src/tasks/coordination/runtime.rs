@@ -292,6 +292,13 @@ impl CoordRuntime {
         });
     }
 
+    pub(crate) fn recovery_slots(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+        self.dispatcher
+            .get()?
+            .upgrade()
+            .map(|scheduler| scheduler.recovery_slots.clone())
+    }
+
     pub fn install_dispatcher(&self, dispatcher: &Arc<TaskScheduler>) {
         let _ = dispatcher.runtime.set(self.owner.clone());
         let _ = self.dispatcher.set(Arc::downgrade(dispatcher));
@@ -493,6 +500,12 @@ impl CoordRuntime {
             let store = SqliteCoordTaskStore::new(conn).with_event_bus(self.bus.clone());
             store.migrate().await?;
             store.interrupt_decisions(false).await?;
+            use crate::gateway::security::store::slot::{users_authority, UsersAuthority};
+            if let UsersAuthority::Durable(security) = users_authority() {
+                if let Err(error) = store.recover_guided(security).await {
+                    tracing::warn!(?error, "Pending native resumes retained for redelivery");
+                }
+            }
             source.validate(generation)?;
             *slot = Some(store);
         }
@@ -718,6 +731,9 @@ task_operations! {
     run_records(user: &str, query: run::RunQuery) -> Vec<run::RunRecord>;
     control_run(user: &str, id: &str, request: &str, action: run::RunControl) -> () => wake;
     team_run_refs(team: &str) -> Vec<super::store::delivery::RunRef>;
+    recovery_pending(task_id: &str) -> bool;
+    refuse_personal_dispatch(claim: &ClaimedTask) -> bool;
+    interrupted_dispatch(claim: &ClaimedTask) -> Option<String>;
     dispatch_evidence(claim: &ClaimedTask) -> recovery::DispatchEvidence;
     record_dispatch_result(claim: &ClaimedTask, outcome: &ScheduledRunOutcome) -> bool;
     create_task(task: NewCoordTask) -> CoordTask => wake;

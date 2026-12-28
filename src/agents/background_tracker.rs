@@ -201,7 +201,18 @@ struct RunningAgent {
     last_activity: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum ChildFailure {
+    Model {
+        kind: crate::providers::model_policy::DelegationFailure,
+        target: aleph_protocol::providers::ModelTarget,
+    },
+    Cancelled,
+    Other,
+}
+
 struct CompletedAgent {
+    failure: ChildFailure,
     outcome: CompletedOutcome,
     completed_at: Instant,
     /// Wall-clock seconds the run took (registration → completion).
@@ -272,6 +283,7 @@ impl CompletedOutcome {
 /// Non-destructive view of a finished background subagent.
 #[derive(Debug, Clone)]
 pub struct CompletedSnapshot {
+    pub(crate) failure: ChildFailure,
     pub task: String,
     pub duration_secs: u64,
     pub outcome: CompletedOutcome,
@@ -286,6 +298,7 @@ impl From<&CompletedAgent> for CompletedSnapshot {
             task: c.task_description.clone(),
             duration_secs: c.duration_secs,
             outcome: c.outcome.clone(),
+            failure: c.failure.clone(),
             progress_tail: c.progress_tail.clone(),
         }
     }
@@ -495,6 +508,15 @@ impl BackgroundAgentTracker {
     /// TTL in `cleanup`, so a parent may poll `check_status` for the same
     /// `request_id` more than once without the result vanishing.
     pub fn mark_completed(&self, request_id: &str, outcome: CompletedOutcome) {
+        self.mark_completed_with_failure(request_id, outcome, ChildFailure::Other);
+    }
+
+    pub(crate) fn mark_completed_with_failure(
+        &self,
+        request_id: &str,
+        outcome: CompletedOutcome,
+        failure: ChildFailure,
+    ) {
         let now = Instant::now();
         // Read once, before the `running` borrow below, so no code path ever
         // holds two of this struct's locks at the same time. Covers the case
@@ -567,6 +589,7 @@ impl BackgroundAgentTracker {
                 request_id.to_string(),
                 CompletedAgent {
                     outcome,
+                    failure,
                     completed_at: now,
                     duration_secs,
                     task_description,

@@ -70,6 +70,39 @@ fn encode_updated_metadata(
     serde_json::to_string(&metadata).map_err(db_err)
 }
 
+fn validate_dependencies(conn: &Connection, input: &NewCoordTask) -> Result<()> {
+    for dependency in &input.blocked_by {
+        let same_scope: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=?1 AND t.team_id IS ?2
+                    AND NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id))",
+                params![dependency, input.team_id],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if !same_scope {
+            return Err(not_found_err(dependency));
+        }
+    }
+    Ok(())
+}
+
+// Team scope has no root column. The server-stamped origin must agree with
+// the active durable run and its actor. Metadata alone is never a binding.
+fn recovery_root(scope: &TaskScope, input: &NewCoordTask) -> Option<String> {
+    if let TaskScope::Team { .. } = scope {
+        let root = crate::gateway::goal_budget::origin_session_from_metadata(&input.metadata)?;
+        let bound = crate::session::continuity::export::bound_scope(&root)?;
+        let actor = crate::scope::current_scope()?;
+        if actor.owner_user_id != bound.scope.owner || actor.scope.render() != bound.scope.workspace
+        {
+            return None;
+        }
+        return Some(root);
+    }
+    scope.columns().0.map(str::to_owned)
+}
+
 pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
     scope: &TaskScope,
@@ -80,6 +113,30 @@ pub(super) async fn create_task(
     // authority for. Stamped before the lock — it reads task-locals only.
     crate::tasks::coordination::stamp_task_author(&mut input.metadata);
     // Generate the id before cycle-check so we can pass it as the new node.
+    if let Some(root) = recovery_root(scope, &input)
+        .as_deref()
+        .filter(|root| crate::session::continuity::export::bound_scope(root).is_some())
+    {
+        // Deterministic refusals must not leave evidence of a source that never
+        // committed. Release the task lock before marking the session database,
+        // then check mutable dependencies again in the insert transaction.
+        if !scope.valid_for(input.team_id.as_deref()) {
+            return Err(AlephError::invalid_input("Invalid coordination task scope"));
+        }
+        if !input.blocked_by.is_empty() {
+            let mut seen = HashSet::new();
+            if input.blocked_by.iter().any(|id| !seen.insert(id)) {
+                return Err(AlephError::invalid_input("Duplicate task dependency"));
+            }
+            let conn = store.conn.lock().await;
+            validate_dependencies(&conn, &input)?;
+        }
+        crate::session::continuity::export::mark_source(
+            root,
+            crate::session::continuity::Source::Task,
+        )
+        .map_err(db_err)?;
+    }
     let id = uuid::Uuid::new_v4().to_string();
 
     // Acquire the lock FIRST. B6-04 (vacuous predicate CUT): the previous
@@ -117,19 +174,7 @@ pub(super) async fn create_task(
     {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
 
-        for dependency in &input.blocked_by {
-            let same_scope: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM coord_tasks t WHERE t.id=?1 AND t.team_id IS ?2
-                    AND NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id))",
-                    params![dependency, input.team_id],
-                    |row| row.get(0),
-                )
-                .map_err(db_err)?;
-            if !same_scope {
-                return Err(not_found_err(dependency));
-            }
-        }
+        validate_dependencies(&tx, &input)?;
         insert_task(&tx, &id, scope, &input, now)?;
         tx.commit().map_err(db_err)?;
     }
@@ -324,8 +369,8 @@ pub(super) fn insert_task(
     // Always store as 'pending' — Blocked is derived
     conn.execute(
         r#"
-        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at, scope_root, scope_run, scope_step)
-        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at, scope_root, scope_run, scope_step, recovery_scope)
+        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
         "#,
         params![
             id,
@@ -337,6 +382,8 @@ pub(super) fn insert_task(
             metadata_json,
             now,
             root, run, step,
+            recovery_root(scope,input).as_deref().and_then(crate::session::continuity::export::bound_scope)
+                .map(|scope|serde_json::to_string(&scope)).transpose().map_err(db_err)?,
         ],
     )
     .map_err(db_err)?;
@@ -987,6 +1034,10 @@ pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
             || previous.locked_by.is_some()
             || previous.owner.as_deref() != Some(owner)
             || previous.team_id != selected.team_id
+            || previous.created_at != selected.created_at
+            || previous.subject != selected.subject
+            || previous.description != selected.description
+            || previous.dependencies != selected.dependencies
             || previous.metadata != selected.metadata
         {
             return Ok(None);
@@ -1020,6 +1071,9 @@ pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
                 )
             }
         };
+        if !super::guided_dispatch_allowed(&tx, &selected.id)? {
+            return Ok(None);
+        }
         if !super::swarm::charge_claim(&tx, &selected.id)? {
             tx.commit().map_err(db_err)?;
             return Ok(None);

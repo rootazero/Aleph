@@ -1808,6 +1808,7 @@ mod tests {
             elapsed.as_millis()
         );
 
+        assert!(resp.error.is_none(), "bind failed: {:?}", err_of(&resp));
         let result: ChannelBindResult =
             serde_json::from_value(resp.result.expect("bind succeeds")).expect("bind result");
         assert_eq!(result.rescoped_session, RescopeOutcome::Moved);

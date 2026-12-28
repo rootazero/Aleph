@@ -13,8 +13,53 @@ use regex::Regex;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+// Folded credentials continue on an indented line. An unindented line starts
+// a separate header, which must remain available to its own masking rule.
+const BEARER_TOKEN: &str = r"(?i)bearer(?:[ \t]*\r?\n)?[ \t]+[a-zA-Z0-9\-._~+/]+=*";
+const ASSIGNED_TOKEN: &str = r#"(?i)(bearer|token|authorization|api_key)(\s*["']?\s*[=:]\s*["']?)((?:[a-zA-Z0-9\-_.+/=]+(?:[ \t]*\r?\n)?[ \t]+)?[a-zA-Z0-9\-_.+/=]{20,})(["']?)"#;
 const PRIVATE_KEY_BEGIN: &str = r"-----BEGIN[A-Z ]*PRIVATE KEY-----";
 const PRIVATE_KEY_END: &str = r"-----END[A-Z ]*PRIVATE KEY-----";
+
+// A colon after an indented field name belongs to the next header. Rust's
+// regex engine has no lookahead, so check the boundary without consuming it.
+pub(super) fn adjacent_header(text: &str, matched: regex::Match<'_>) -> bool {
+    matched.as_str().contains('\n')
+        && text[matched.end()..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(':')
+}
+
+pub(super) fn redact_pattern<'a>(regex: &Regex, text: &'a str, replacement: &str) -> Cow<'a, str> {
+    if !matches!(regex.as_str(), BEARER_TOKEN | ASSIGNED_TOKEN) || !text.contains('\n') {
+        return regex.replace_all(text, replacement);
+    }
+    let mut output = String::new();
+    let mut offset = 0;
+    for captures in regex.captures_iter(text) {
+        let matched = captures.get(0).unwrap();
+        if adjacent_header(text, matched) {
+            // The optional folded run can consume the next long header name.
+            // Reapply the same length and syntax checks to the prefix alone.
+            if regex.as_str() == ASSIGNED_TOKEN {
+                let (prefix, _) = matched.as_str().rsplit_once('\n').unwrap();
+                if let Some(first) = regex.captures(prefix) {
+                    output.push_str(&text[offset..matched.start()]);
+                    first.expand(replacement, &mut output);
+                    offset = matched.start() + first.get(0).unwrap().end();
+                }
+            }
+            continue;
+        }
+        output.push_str(&text[offset..matched.start()]);
+        captures.expand(replacement, &mut output);
+        offset = matched.end();
+    }
+    if offset == 0 {
+        return Cow::Borrowed(text);
+    }
+    output.push_str(&text[offset..]);
+    Cow::Owned(output)
+}
 
 /// Redact a truncated PEM tail before complete blocks receive their replacement.
 pub(crate) fn mask_incomplete_private_key(text: &str) -> Cow<'_, str> {
@@ -112,34 +157,6 @@ pub(crate) fn secret_masker_patterns() -> Vec<SecretPattern> {
                     replacement: "github_pat_***REDACTED***",
                 },
                 SecretPattern {
-                    // Same quoted-key gap as the AWS rule above, and the value
-                    // alphabet was too narrow for a real credential: standard
-                    // base64 carries `+`, `/` and `=` padding, so
-                    // `token=abc+def/…` sailed straight past the old class.
-                    //
-                    // Two shapes, because the separator decides the shape: the
-                    // header form (`key: value`) may carry an auth scheme
-                    // word before the blob (`Authorization: Basic <base64>`)
-                    // — one word plus one space — while the `key=value` form
-                    // is a single unbroken run. The floor of 20 characters
-                    // applies to the final run in both shapes, so a short
-                    // `token=x` is still left alone.
-                    //
-                    // `api_key` joins the key names here: it is a credential
-                    // key this catalog had no rule for at all, and the JSON
-                    // leg could not reach it.
-                    regex: Regex::new(r#"(?i)(bearer|token|authorization|api_key)(\s*["']?\s*[=:]\s*["']?)((?:[a-zA-Z0-9\-_.+/=]+\s+)?[a-zA-Z0-9\-_.+/=]{20,})(["']?)"#).unwrap(),
-                    replacement: "${1}${2}***REDACTED***${4}",
-                },
-                SecretPattern {
-                    regex: Regex::new(r"(?i)bearer\s+[a-zA-Z0-9\-._~+/]+=*").unwrap(),
-                    replacement: "Bearer ***REDACTED***",
-                },
-                SecretPattern {
-                    regex: Regex::new(r"(?i)(-u|--user)\s+[^\s:]+:[^\s]+").unwrap(),
-                    replacement: "$1 ***REDACTED***",
-                },
-                SecretPattern {
                     regex: Regex::new(&format!("{PRIVATE_KEY_BEGIN}[\\s\\S]*?{PRIVATE_KEY_END}")).unwrap(),
                     replacement: "-----BEGIN PRIVATE KEY-----\n***REDACTED***\n-----END PRIVATE KEY-----",
                 },
@@ -187,6 +204,40 @@ pub(crate) fn secret_masker_patterns() -> Vec<SecretPattern> {
                     // make the diff's line counts lie.
                     regex: Regex::new(r"-----BEGIN[A-Z ]*PRIVATE KEY-----(?:\r?\n[^*][\s\S]*|[A-Za-z0-9+/=][\s\S]*)").unwrap(),
                     replacement: "-----BEGIN PRIVATE KEY----- ***REDACTED***",
+                },
+                SecretPattern {
+                    // Mask PEM blocks before consuming a whole cookie header:
+                    // the same line may contain a private key's BEGIN marker.
+                    regex: Regex::new(r"(?i)(\b(?:set-)?cookie[ \t]*:[ \t]*)[!#$%&'*+.^_`|~a-z0-9-]+[ \t]*=[^\r\n]*").unwrap(),
+                    replacement: "${1}***REDACTED***",
+                },
+                SecretPattern {
+                    // Same quoted-key gap as the AWS rule above, and the value
+                    // alphabet was too narrow for a real credential: standard
+                    // base64 carries `+`, `/` and `=` padding, so
+                    // `token=abc+def/…` sailed straight past the old class.
+                    //
+                    // Two shapes, because the separator decides the shape: the
+                    // header form (`key: value`) may carry an auth scheme
+                    // word before the blob (`Authorization: Basic <base64>`).
+                    // Like BEARER_TOKEN, allow a fold only with indentation.
+                    // The `key=value` form is a single unbroken run. The floor
+                    // of 20 characters applies to the final run, so a short
+                    // `token=x` is still left alone.
+                    //
+                    // `api_key` joins the key names here: it is a credential
+                    // key this catalog had no rule for at all, and the JSON
+                    // leg could not reach it.
+                    regex: Regex::new(ASSIGNED_TOKEN).unwrap(),
+                    replacement: "${1}${2}***REDACTED***${4}",
+                },
+                SecretPattern {
+                    regex: Regex::new(BEARER_TOKEN).unwrap(),
+                    replacement: "Bearer ***REDACTED***",
+                },
+                SecretPattern {
+                    regex: Regex::new(r"(?i)(-u|--user)\s+[^\s:]+:[^\s]+").unwrap(),
+                    replacement: "$1 ***REDACTED***",
                 },
                 SecretPattern {
                     // A URL credential cannot contain whitespace, so the
@@ -305,7 +356,7 @@ pub(crate) fn leak_detector_assets() -> LeakDetectorAssets {
                 },
                 LeakPatternDef {
                     name: "bearer_token",
-                    regex: Regex::new(r"(?i)bearer\s+[a-zA-Z0-9\-._~+/]+=*").unwrap(),
+                    regex: Regex::new(BEARER_TOKEN).unwrap(),
                     action: super::leak_detector::LeakAction::Redact,
                 },
             ];

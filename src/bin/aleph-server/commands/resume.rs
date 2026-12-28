@@ -25,6 +25,19 @@ pub fn handle_resume_command(session_key: String, json: bool) -> Result<(), Box<
     let data_dir = paths::get_data_dir().map_err(|e| format!("data dir: {e}"))?;
     let body = serde_json::json!({ "session_key": &session_key });
 
+    let confirmation: alephcore::gateway::handlers::resume::ResumeParams = run_no_lock(|| {
+        forward_to_server(
+            &data_dir,
+            HttpMethod::Post,
+            "/v1/admin/resume/inspect",
+            body,
+        )
+    })
+    .map_err(|e| -> Box<dyn Error> { format!("{e:#}").into() })?;
+    if confirmation.session_key != session_key {
+        return Err("resume inspection returned a different session".into());
+    }
+    let body = serde_json::to_value(confirmation)?;
     let response: ResumeReceipt =
         run_no_lock(|| forward_to_server(&data_dir, HttpMethod::Post, "/v1/admin/resume", body))
             .map_err(|e| -> Box<dyn Error> { format!("{e:#}").into() })?;
@@ -61,6 +74,9 @@ pub fn handle_resume_command(session_key: String, json: bool) -> Result<(), Box<
         ResumeStatus::Resumed => {
             println!("Resumed the interrupted run in {named}. Watch the session for output.")
         }
+        ResumeStatus::EffectConfirmed => println!(
+            "Confirmed the tool receipt in {named}. The run is still open and was not restarted."
+        ),
         ResumeStatus::AlreadyFinished => {
             println!("Nothing to resume: the newest run in {named} already finished.");
         }

@@ -19,6 +19,8 @@ fn value_kind(v: &Value) -> &'static str {
     }
 }
 
+use crate::media::processor::delegation::AttachmentRef;
+
 use super::types::{
     max_run_timeout_secs, BatchTask, RunArgs, SubagentAction, ACCEPTED_ARG_KEYS,
     DEFAULT_RUN_TIMEOUT_SECS, DEFAULT_WAIT_TIMEOUT_SECS, MAX_WAIT_TIMEOUT_SECS,
@@ -74,7 +76,29 @@ fn reject_unknown_keys(input: &Value) -> Result<(), String> {
     reject_unknown_object_keys(obj, ACCEPTED_ARG_KEYS, "")
 }
 
-const BATCH_TASK_ARG_KEYS: &[&str] = &["task", "agent_type", "model", "timeout_secs"];
+const BATCH_TASK_ARG_KEYS: &[&str] = &[
+    "task",
+    "agent_type",
+    "model",
+    "attachment_refs",
+    "timeout_secs",
+];
+
+fn attachment_refs(
+    value: Option<&Value>,
+) -> Result<Vec<AttachmentRef>, String> {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let refs: Vec<AttachmentRef> =
+        serde::Deserialize::deserialize(value)
+            .map_err(|_| "attachment_refs must be an array of attachment IDs".to_owned())?;
+    let mut seen = std::collections::HashSet::new();
+    if !refs.iter().all(|id| seen.insert(id)) {
+        return Err("attachment_refs must be unique".to_owned());
+    }
+    Ok(refs)
+}
 
 /// Read an optional string argument, rejecting a wrong-typed value.
 ///
@@ -307,6 +331,8 @@ pub(super) fn parse_args(input: &Value) -> Result<SubagentAction, String> {
                 }
                 rows.push(BatchTask {
                     task,
+                    attachment_refs: attachment_refs(obj.get("attachment_refs"))
+                        .map_err(|e| format!("batch_tasks[{idx}]: {e}"))?,
                     // A wrong-typed per-entry override is rejected with the
                     // same rule as the top-level value: a silently dropped
                     // `agent_type`/`model`/`timeout_secs` would run the
@@ -329,6 +355,10 @@ pub(super) fn parse_args(input: &Value) -> Result<SubagentAction, String> {
         _ => None,
     };
     let has_batch = batch_tasks.as_ref().is_some_and(|v| !v.is_empty());
+    let attachment_refs = attachment_refs(input.get("attachment_refs"))?;
+    if has_batch && !attachment_refs.is_empty() {
+        return Err("set attachment_refs on individual batch_tasks only".to_owned());
+    }
 
     // Run action — top-level `task` is required UNLESS batch_tasks supplies
     // the actual sub-task descriptions.
@@ -451,6 +481,7 @@ pub(super) fn parse_args(input: &Value) -> Result<SubagentAction, String> {
         task,
         agent_type,
         model,
+        attachment_refs,
         timeout_secs,
         run_in_background,
         context_summary,

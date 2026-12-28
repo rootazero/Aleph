@@ -3723,9 +3723,13 @@ mod tests {
     // 67 registered tools. Before surfaces: 112,769 B (workspace_document +5,138 B,
     // twelve other tools net -1,826 B). Surface schemas add 4,028 B to workspace_document.
     // Explicit same-source revision refresh adds 209 B to workspace_document.
-    // The 20 worktree actions add 1,823 B for their distinct request contracts.
-    // Four context schemas save 402 B net. Neither set adds examples or repeats tool prose.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 123_249;
+    // worktree_manage adds 4,822 measured bytes for the shared typed commands.
+    // 2026-12-26: the merged worktree lifecycle and review commands add 1,823 B.
+    // Context tools save 402 B net and list_models saves 11 B. Even a stronger
+    // model needs each action's distinct field names and required parameters.
+    // These are wire contracts owned by the respective tools, with no examples
+    // or strategy added. Total measured across 69 tools: +1,410 B.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 123_238;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3787,7 +3791,7 @@ mod tests {
         ("heartbeat_report", 764),
         ("hooks_manage", 2151),
         ("initiate_call", 288),
-        ("list_models", 597),
+        ("list_models", 586),
         ("loop", 3105),
         ("loop_graph", 8235),
         ("media", 1045),

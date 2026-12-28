@@ -438,7 +438,7 @@ pub struct RunHandoff {
 /// replayed the unvalidated hint would re-derive a route the crashed run never
 /// took.
 ///
-/// The last two fields are per-run **facts**, not knobs: they have no
+/// `local_only`, `allowed_tools` and `btw` are per-run **facts**. They have no
 /// `custom` twin and no session / global rung, so a resume replays them from
 /// this snapshot or not at all, and their absence is the normal case rather
 /// than a loss.
@@ -447,6 +447,9 @@ pub struct RunHandoff {
 /// which `ResumeReport::unsnapshotted` counts rather than papers over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RunEnvelopeSnapshot {
+    /// Effective model routing restriction for this run, including attachment policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<RunHandoff>,
     /// `ExecTier::id()` — the tier the run was executing under. On resume this
@@ -471,22 +474,10 @@ pub struct RunEnvelopeSnapshot {
     /// `MemoryMode::id()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mode: Option<String>,
-    /// Model id the run was **served by** — the directive's model when it
-    /// carried one, else what the provider chain said it was about to serve.
-    ///
-    /// `None` means the writer could not name a model, not "the run carried
-    /// no pin" — either because the chain could not say what served (a
-    /// dynamic route with no `serving_model_hint`) or because nothing served
-    /// at all (the slash-command fast path makes no LLM call). The narrower
-    /// reading is load-bearing: a resume that finds `None` here re-derives
-    /// the model from today's session, which is a different model than the
-    /// crashed run used whenever the session was re-pinned in between — so
-    /// `plan_resume` treats `None` as a degrade and says so, rather than
-    /// answering on a substitute in silence.
+    /// Initial concrete model. RunModelBound supersedes this on a route change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Provider the model above was pinned to, or `None` for an unqualified
-    /// pin (the resolver picks the provider by model-name heuristic).
+    /// A missing provider or model blocks replay of this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
     /// The `allowed-tools` restriction (a plugin `/<command>`'s) this run
@@ -503,15 +494,43 @@ pub struct RunEnvelopeSnapshot {
     pub btw: Option<String>,
 }
 
+/// Effective request binding after attachment preparation and before seeding.
+/// Once RunStarted exists its route and subsequent transport receipts win.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedExecution {
+    pub run_id: String,
+    pub workspace: WorkspaceEvidence,
+    pub envelope: RunEnvelopeSnapshot,
+}
+
 impl RunEnvelopeSnapshot {
+    pub(crate) fn valid_settings(&self) -> bool {
+        use crate::config::types::policies::{ExecTier, SessionMode};
+        use crate::memory::session_memory_mode::MemoryMode;
+        self.exec_tier
+            .as_deref()
+            .is_none_or(|s| ExecTier::from_id(s).is_some())
+            && self
+                .session_mode
+                .as_deref()
+                .is_none_or(|s| SessionMode::from_id(s).is_some())
+            && self
+                .memory_mode
+                .as_deref()
+                .is_none_or(|s| MemoryMode::from_id(s).is_some())
+            && self
+                .think_level
+                .as_deref()
+                .is_none_or(|s| crate::agents::thinking::stored_level(s, Some(2)).is_some())
+    }
+
     /// The knob half of a snapshot, spelled once.
     ///
     /// Both writers — the harness bridge (`runner_impl::run_envelope_snapshot`)
     /// and the slash-command fast path (`slash_command::slash_gate_reason`) —
     /// go through this, so the `id()` vocabulary the resume parses back has a
-    /// single derivation. The model pair and the two per-run facts are left
-    /// `None` for the caller: which of them a writer can name differs per
-    /// path, and that difference is the caller's to state.
+    /// single derivation. The model pair and per-run facts are left at their
+    /// defaults for each writer to fill in.
     #[must_use]
     pub fn from_knobs(
         exec_tier: Option<crate::config::types::policies::ExecTier>,
@@ -536,7 +555,8 @@ impl RunEnvelopeSnapshot {
     /// one means the capture happened and the gateway had resolved nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.handoff.is_none()
+        !self.local_only
+            && self.handoff.is_none()
             && self.exec_tier.is_none()
             && self.session_mode.is_none()
             && self.mode_route_reason.is_none()
@@ -614,6 +634,14 @@ pub enum SessionEvent {
         )]
         telecom_provenance: crate::gateway::telecom::persisted_marker::PersistedTelecomMarker,
     },
+    /// A concrete route changed after RunStarted. Bind to both keys so a
+    /// delayed writer cannot change the route of a newer run.
+    RunModelBound {
+        target: EventSeq,
+        run_id: String,
+        provider: String,
+        model: Option<String>,
+    },
     /// A harness run reached a terminal state on this session.
     RunFinished {
         run_id: String,
@@ -641,6 +669,11 @@ pub enum SessionEvent {
     /// secret. `telecom_provenance` defaults to `Legacy` (= unproven, refuse)
     /// so a record that lost the field can never restore as ordinary.
     SeedProvenance {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Box<SeedExecution>>,
+        /// Same restriction as the run snapshot if the process dies before RunStarted.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        local_only: bool,
         /// `turn_id` of the seed `UserMessage` this marker vouches for.
         turn_id: TurnId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1069,49 +1102,54 @@ pub enum Durability {
     Barrier,
 }
 
-/// THE durability policy table (U3). One function; no wildcard arm on purpose —
-/// a new variant must state its column here or the crate does not compile.
-pub const fn durability_of(event: &SessionEvent) -> Durability {
+/// An acknowledged fact must survive independently of a later turn or checkpoint.
+/// Keep the decision exhaustive so a new event cannot silently inherit Normal.
+pub const fn requires_receipt(event: &SessionEvent) -> bool {
     match event {
-        SessionEvent::ToolCallRequested { .. }
-        | SessionEvent::ToolCallEffectiveInput { .. }
-        | SessionEvent::ToolExecutionTracked { .. }
-        | SessionEvent::ToolExecutionAdmitted { .. }
-        | SessionEvent::ToolExecutionSettled { .. }
-        | SessionEvent::ToolResult { .. }
-        | SessionEvent::ToolError { .. }
-        | SessionEvent::RunStarted { .. }
-        | SessionEvent::ResumeAttempted { .. }
-        | SessionEvent::ViewFoldsCommitted { .. }
-        | SessionEvent::UserMessage { .. } => Durability::Barrier,
-        SessionEvent::SessionWoken { .. }
-        | SessionEvent::RunFinished { .. }
-        // The marker is committed BEFORE the Barrier `UserMessage` it binds;
-        // WAL order means that message's fsync also covers the marker, and
-        // losing both reads "no unanswered seed" (Clean) — the safe side.
-        | SessionEvent::SeedProvenance { .. }
-        | SessionEvent::TurnStarted { .. }
-        | SessionEvent::ScratchpadReconcile { .. }
+        SessionEvent::ApprovalMemo { .. }
         | SessionEvent::AssistantMessage { .. }
-        | SessionEvent::AssistantRunMeta { .. }
+        | SessionEvent::CompactionPerformed { .. }
+        | SessionEvent::EffectClaimClaimed { .. }
+        | SessionEvent::EffectClaimInvoking { .. }
+        | SessionEvent::EffectClaimPrepared { .. }
+        | SessionEvent::EffectClaimTerminal { .. }
+        | SessionEvent::Error { .. }
+        | SessionEvent::FoldRecorded { .. }
+        | SessionEvent::HookMemo { .. }
+        | SessionEvent::RunModelBound { .. }
+        | SessionEvent::ResumeAttempted { .. }
+        | SessionEvent::RunFinished { .. }
+        | SessionEvent::RunStarted { .. }
+        | SessionEvent::SessionForked { .. }
+        | SessionEvent::SubagentReturned { .. }
+        | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SystemMessage { .. }
         | SessionEvent::ToolCallApproved { .. }
         | SessionEvent::ToolCallDenied { .. }
-        // U3: an intent stamp whose LOSS reads "outcome unknown" — the safe
-        // direction — so it does not buy an fsync.
+        | SessionEvent::ToolCallEffectiveInput { .. }
         | SessionEvent::ToolCallParked { .. }
-        | SessionEvent::SubagentSpawned { .. }
-        | SessionEvent::SubagentReturned { .. }
-        | SessionEvent::CompactionPerformed { .. }
-        | SessionEvent::FoldRecorded { .. }
-        | SessionEvent::SessionForked { .. }
-        | SessionEvent::Error { .. }
-        | SessionEvent::EffectClaimPrepared { .. }
-        | SessionEvent::EffectClaimClaimed { .. }
-        | SessionEvent::EffectClaimInvoking { .. }
-        | SessionEvent::EffectClaimTerminal { .. }
-        | SessionEvent::ApprovalMemo { .. }
-        | SessionEvent::HookMemo { .. } => Durability::Normal,
+        | SessionEvent::ToolCallRequested { .. }
+        | SessionEvent::ToolError { .. }
+        | SessionEvent::ToolExecutionAdmitted { .. }
+        | SessionEvent::ToolExecutionSettled { .. }
+        | SessionEvent::ToolExecutionTracked { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::UserMessage { .. }
+        | SessionEvent::ViewFoldsCommitted { .. } => true,
+        // Provenance precedes the user seed and is covered by its barrier.
+        SessionEvent::SessionWoken { .. }
+        | SessionEvent::TurnStarted { .. }
+        | SessionEvent::SeedProvenance { .. }
+        | SessionEvent::ScratchpadReconcile { .. }
+        | SessionEvent::AssistantRunMeta { .. } => false,
+    }
+}
+
+pub const fn durability_of(event: &SessionEvent) -> Durability {
+    if requires_receipt(event) {
+        Durability::Barrier
+    } else {
+        Durability::Normal
     }
 }
 
@@ -1194,6 +1232,15 @@ pub(crate) mod fixtures {
                 },
             ),
             (
+                "RunModelBound",
+                SessionEvent::RunModelBound {
+                    target: 1,
+                    run_id: "run".into(),
+                    provider: "test".into(),
+                    model: Some("model".into()),
+                },
+            ),
+            (
                 "ResumeAttempted",
                 SessionEvent::ResumeAttempted {
                     target: 1,
@@ -1203,6 +1250,8 @@ pub(crate) mod fixtures {
             (
                 "SeedProvenance",
                 SessionEvent::SeedProvenance {
+                    execution: None,
+                    local_only: false,
                     handoff: None,
                     turn_id: t,
                     source_run_id: None,
@@ -1517,7 +1566,7 @@ mod tests {
     use crate::tools::descriptor::ReplayPolicy;
 
     #[test]
-    fn durable_capability_events_round_trip_and_are_normal() {
+    fn durable_capability_events_round_trip_and_require_receipts() {
         for (_, event) in fixtures::sample_of_every_kind()
             .into_iter()
             .filter(|(name, _)| {
@@ -1538,7 +1587,7 @@ mod tests {
                 serde_json::to_string(&parsed).unwrap(),
                 serde_json::to_string(&event).unwrap()
             );
-            assert_eq!(durability_of(&parsed), Durability::Normal);
+            assert_eq!(durability_of(&parsed), Durability::Barrier);
         }
     }
 
@@ -1568,6 +1617,8 @@ mod tests {
         use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker as M;
         let t = uuid::Uuid::new_v4();
         let ev = SessionEvent::SeedProvenance {
+            execution: None,
+            local_only: true,
             handoff: None,
             turn_id: t,
             source_run_id: Some("attachment-run".into()),
@@ -1579,6 +1630,7 @@ mod tests {
         assert!(json.contains("\"type\":\"seed_provenance\""));
         match serde_json::from_str::<SessionEvent>(&json).unwrap() {
             SessionEvent::SeedProvenance {
+                local_only: true,
                 turn_id,
                 telecom_provenance,
                 source_run_id,
@@ -1594,6 +1646,7 @@ mod tests {
         let bare = format!("{{\"type\":\"seed_provenance\",\"turn_id\":\"{t}\",\"at\":7}}");
         match serde_json::from_str::<SessionEvent>(&bare).unwrap() {
             SessionEvent::SeedProvenance {
+                local_only: false,
                 telecom_provenance,
                 source_run_id,
                 ..
@@ -1604,6 +1657,8 @@ mod tests {
             other => panic!("expected SeedProvenance, got {other:?}"),
         }
         let legacy = SessionEvent::SeedProvenance {
+            execution: None,
+            local_only: false,
             handoff: None,
             turn_id: t,
             source_run_id: None,
@@ -1929,6 +1984,7 @@ mod tests {
             at: 1_700_000_000_000,
             project_root: Some("/p".into()),
             envelope: Some(RunEnvelopeSnapshot {
+                local_only: true,
                 handoff: None,
                 exec_tier: Some("full".into()),
                 session_mode: Some("code".into()),
@@ -1950,6 +2006,7 @@ mod tests {
         match back {
             SessionEvent::RunStarted { envelope, .. } => {
                 let env = envelope.expect("envelope survives the round trip");
+                assert!(env.local_only);
                 assert_eq!(env.exec_tier.as_deref(), Some("full"));
                 assert_eq!(env.session_mode.as_deref(), Some("code"));
                 assert_eq!(env.mode_route_reason.as_deref(), Some("model"));
@@ -1970,8 +2027,7 @@ mod tests {
         }
     }
 
-    /// The two per-run FACTS (a plugin command's tool restriction, `/btw`
-    /// stamp) are additive on the
+    /// The optional tool restriction and `/btw` stamp are additive on the
     /// wire: a marker written before they existed decodes to `None` for both,
     /// `None` is never serialised, and an EMPTY scope is still a declaration
     /// (`[]` on the wire, `is_empty() == false`) — the `slash_skill_scope`
@@ -1986,10 +2042,13 @@ mod tests {
         else {
             panic!("a run_started with an envelope object decodes to Some");
         };
+        assert!(!env.local_only);
         assert_eq!((env.allowed_tools.as_ref(), env.btw.as_ref()), (None, None));
         let json = serde_json::to_string(&env).unwrap();
         assert!(
-            !json.contains("allowed_tools") && !json.contains("btw"),
+            !json.contains("local_only")
+                && !json.contains("allowed_tools")
+                && !json.contains("btw"),
             "{json}"
         );
         let scoped = RunEnvelopeSnapshot {
@@ -2042,6 +2101,7 @@ mod tests {
     fn the_envelope_carries_exactly_the_published_knob_keys() {
         use crate::gateway::resume_coordinator::RUN_ENVELOPE_FACT_KEYS;
         let all = RunEnvelopeSnapshot {
+            local_only: true,
             handoff: Some(RunHandoff {
                 input: HandoffInput::Human,
                 agent_id: "second".into(),
@@ -2081,7 +2141,7 @@ mod tests {
     /// One derivation for the knob half: both writers — the harness bridge
     /// and the slash-command fast path — spell the `id()` vocabulary through
     /// this, so the resume parses one spelling. Everything that is not a knob
-    /// (the model pair, the two per-run facts) is left for the caller.
+    /// (the model pair and per-run facts) is left for the caller.
     #[test]
     fn from_knobs_spells_each_knob_by_its_id_and_leaves_the_rest_unset() {
         use crate::agents::thinking::ThinkLevel;
@@ -2117,6 +2177,7 @@ mod tests {
     #[test]
     fn every_envelope_field_is_defaultable() {
         let e: RunEnvelopeSnapshot = serde_json::from_str("{}").unwrap();
+        assert!(!e.local_only);
         assert!(e.is_empty());
         let legacy: RunEnvelopeSnapshot =
             serde_json::from_str(r#"{"session_mode":"work"}"#).unwrap();
@@ -2414,9 +2475,28 @@ mod tests {
         assert_eq!(
             barrier,
             [
+                "ApprovalMemo",
+                "AssistantMessage",
+                "CompactionPerformed",
+                "EffectClaimClaimed",
+                "EffectClaimInvoking",
+                "EffectClaimPrepared",
+                "EffectClaimTerminal",
+                "Error",
+                "FoldRecorded",
+                "HookMemo",
                 "ResumeAttempted",
+                "RunFinished",
+                "RunModelBound",
                 "RunStarted",
+                "SessionForked",
+                "SubagentReturned",
+                "SubagentSpawned",
+                "SystemMessage",
+                "ToolCallApproved",
+                "ToolCallDenied",
                 "ToolCallEffectiveInput",
+                "ToolCallParked",
                 "ToolCallRequested",
                 "ToolError",
                 "ToolExecutionAdmitted",
@@ -2424,7 +2504,7 @@ mod tests {
                 "ToolExecutionTracked",
                 "ToolResult",
                 "UserMessage",
-                "ViewFoldsCommitted"
+                "ViewFoldsCommitted",
             ]
         );
         assert!(
@@ -2436,7 +2516,7 @@ mod tests {
             include_str!("events.rs"),
         );
         let fn_body = src
-            .split("fn durability_of")
+            .split("fn requires_receipt")
             .nth(1)
             .unwrap()
             .split("\n}")
@@ -2444,7 +2524,7 @@ mod tests {
             .unwrap();
         assert!(
             !fn_body.contains("_ =>"),
-            "durability_of must force a decision on every new variant"
+            "requires_receipt must force a decision on every new variant"
         );
         assert_eq!(
             batch_durability(

@@ -304,6 +304,8 @@ pub struct ModelInfo {
     /// Original model requested, if different from `model`.
     #[serde(default)]
     pub original_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
     // NO `context_window` here, deliberately. The gauge denominator has two
     // homes that a producer actually fills — `ContextBreakdown.context_window`
     // (`context.breakdown`) and `RunSummary.context_window` (`run_complete`,

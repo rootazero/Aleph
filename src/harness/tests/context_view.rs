@@ -1677,6 +1677,130 @@ impl crate::guardrails::traits::InputGuardrail for WindowGuard {
 }
 
 #[tokio::test]
+async fn attachment_notice_survives_budget_window_without_guardrails() {
+    check_attachment_window(RetryProbe::First, false).await;
+}
+
+#[tokio::test]
+async fn attachment_notice_survives_boundary_grace_window_without_guardrails() {
+    check_attachment_window(RetryProbe::First, true).await;
+}
+
+#[tokio::test]
+async fn attachment_notice_survives_overflow_retry_after_guardrail_allows() {
+    check_attachment_window(RetryProbe::Overflow, false).await;
+}
+
+async fn check_attachment_window(retry: RetryProbe, grace: bool) {
+    use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+    use crate::media::processor::{MediaProcessor, PendingMedia};
+    let (session, id) = fresh_session("attachment-window").await;
+    session
+        .emit_event(&id, user_event("old-only-detail ".repeat(2000)))
+        .await
+        .unwrap();
+    let question = user_event("describe this photo");
+    let SessionEvent::UserMessage { turn_id, .. } = &question else {
+        unreachable!()
+    };
+    let media = Arc::new(PendingMedia::new(
+        Arc::new(MediaProcessor::new(None, None)),
+        vec![crate::gateway::channel::Attachment {
+            id: "photo".into(),
+            mime_type: "image/png".into(),
+            filename: None,
+            size: None,
+            url: None,
+            path: None,
+            data: Some(b"pixels".to_vec()),
+            is_voice_note: false,
+            is_video_note: false,
+        }],
+    ));
+    let cancel = CancellationToken::new();
+    let notice = media
+        .image_instructions(
+            &aleph_protocol::providers::ModelTarget {
+                provider: "relay".into(),
+                model: "text".into(),
+            },
+            &id.to_key_string(),
+            "parent-run",
+            &cancel,
+            None,
+        )
+        .unwrap();
+    assert!(notice.contains("attachment_refs="));
+    media.bind_notice(*turn_id, notice.clone());
+    session.emit_event(&id, question).await.unwrap();
+    let llm = Arc::new(RequestProbe {
+        retry,
+        append: (session.clone(), id.clone()),
+        reply: "done",
+        payloads: Mutex::new(vec![]),
+    });
+    let mut deps = minimal_deps(
+        session,
+        super::stability::hanging_tool_service(),
+        llm.clone(),
+    );
+    let overflow = retry == RetryProbe::Overflow;
+    if overflow {
+        deps.guardrails = Some(Arc::new(
+            crate::guardrails::GuardrailRegistry::builder()
+                .with_input(Arc::new(WindowGuard(Mutex::new(None))))
+                .build(),
+        ));
+    }
+    deps.context_budget = Some(Arc::new(tokio::sync::Mutex::new(ContextBudget::new(
+        &ContextBudgetConfig {
+            token_budget: if overflow { 20000 } else { 2000 },
+            warning_threshold: 0.7,
+            critical_threshold: 0.85,
+            token_estimate_ratio: 3.5,
+            fresh_tail_count: 1,
+            summarizer_input_budget: 48000,
+            circuit_breaker_max: 2,
+            max_splits: 3,
+            fold_nudge_growth_tokens: 50000,
+        },
+    ))));
+    let harness = AgentHarness::for_run(deps, Some(media), false);
+    if grace {
+        harness
+            .fire_boundary_grace_turn(
+                &id,
+                &mut ReceiptCallback(None),
+                2,
+                crate::harness::agent::think::GraceReason::MaxIterations,
+                &cancel,
+            )
+            .await;
+    } else {
+        let _ = harness
+            .run_turn_internal(
+                &id,
+                &mut ReceiptCallback(None),
+                0,
+                0,
+                &mut Default::default(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+    }
+    let calls = llm.payloads.lock().unwrap();
+    assert_eq!(calls.len(), if overflow { 2 } else { 1 });
+    for call in calls.iter() {
+        assert_eq!(call.matches(notice.as_str()).count(), 1);
+    }
+    let sent = calls.last().unwrap();
+    assert!(!sent.contains("old-only-detail"));
+    assert!(sent.contains("session_decompress"));
+    assert!(sent.contains("describe this photo"));
+}
+
+#[tokio::test]
 async fn view_continue_same_run_window_charges_screened_rows_and_keeps_paging_notice() {
     for grace in [false, true] {
         check_screened_window(grace, false).await;

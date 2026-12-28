@@ -1,8 +1,10 @@
-import { horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
+import { colorScheme, context, horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { DENSITY_CLASSES, paneBackdrop, type Density } from "../shell/prefs";
+import { DENSITY_CLASSES, paneAppearance, paneBackdrop, paneMaterial, type Density } from "../shell/prefs";
 import { springTransition } from "./motion";
-import { bandInset } from "./titleBandModel";
+import { desktopGlass, glassOptions, glassStyle, GlassSurface } from "./Glass";
+import { bandInset, windowScheme } from "./titleBandModel";
+import { resolvePanelGround, systemSidebar } from "../shell/windowBackground";
 
 // Columns nested inside a pane are flat: only structural columns carry the
 // translucent pane surface, so the backdrop is blurred once, not per layer.
@@ -14,7 +16,15 @@ export const PANEL_DIVIDER = "border-border";
 // hairline border so it holds its shape on light altitudes); a popover
 // floats above everything with the edge highlight and a deeper shadow.
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-(--pane-raised)";
-export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--float) shadow-lg";
+const FLOAT_SHAPE = "rounded-(--radius) border border-(--edge) shadow-lg";
+export const PANEL_POPOVER = `${FLOAT_SHAPE} bg-(--float)`;
+
+export function popupSurface(selector = true) {
+  // A separate popup layer cannot capture the window below it on GTK or Win32.
+  return selector && platform.os === "macos" && desktopGlass()
+    ? { class: FLOAT_SHAPE, style: glassStyle(true, false, false) }
+    : { class: PANEL_POPOVER, style: undefined };
+}
 
 /**
  * The surface for a card that shares a mounted View with another layout:
@@ -38,6 +48,8 @@ export function rowSurface(selected = false) {
 // highlight along its top edge, the user's corner radius and a soft shadow.
 export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
 
+export const panelGround = () => resolvePanelGround(platform.os, colorScheme(), paneAppearance(), windowScheme());
+
 /** The altitude ground, top to bottom, painted on the Shell root. */
 export const groundGradient = () =>
   `linear-gradient(180deg, ${token("ground-1")}, ${token("ground-2")}, ${token("ground-3")}, ${token("ground-4")})`;
@@ -50,6 +62,17 @@ const FRAME_CLASSES = {
   page: `${PANEL_CONTENT} min-h-0`,
   detail: `min-w-0 min-h-0 ${PANEL_DIVIDER}`,
 };
+
+export const NavigationColumn = context(false);
+
+// The rim and tint share the column's glass. Never allocate a material per row.
+export function navigationHighlight(selected: boolean, hovered?: boolean, disabled = false) {
+  const hover = "border-(--edge) bg-primary/10";
+  const appearance = selected ? "border-(--edge) bg-sidebar-accent"
+    : hovered && !disabled ? hover : "border-transparent";
+  const feedback = disabled ? "" : `${!selected && hovered === undefined ? "hover:border-(--edge) hover:bg-primary/10" : ""} active:bg-primary/25 focus-visible:border-ring`;
+  return `rounded-(--radius) border ${appearance} ${feedback} disabled:opacity-40`;
+}
 
 export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" | "testID" | "captureKeys" | "onKeyDown"> & {
   role: keyof typeof FRAME_CLASSES;
@@ -67,26 +90,31 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   const edge = () => !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
   const frame = () => props.column && props.role === "navigation" ? "shrink-0 min-h-0" : FRAME_CLASSES[props.role];
   const navigation = props.role === "navigation";
+  const plainMain = () => main && panelGround() !== "altitude";
   const surface = () => {
     if (!props.column) return "";
+    if (plainMain()) return "overflow-hidden";
     if (main && props.flush) return "overflow-hidden bg-(--pane)";
     if (touchLayout()) return "bg-(--pane)";
-    // The sidebar lies flat on the ground, flush with the window: its text is
-    // legible there by construction (`theme_tokens` veils the ground), and
-    // nothing but the smooth gradient is behind it, so no fill and no blur.
+    // The ground veil keeps the transparent navigation fallback legible.
     return navigation ? "" : PANEL_PANE_SURFACE;
   };
   const style = () => {
     if (!props.column) return props.style;
-    const backdrop = navigation ? null : paneBackdrop();
+    const backdrop = navigation || plainMain() ? null : paneBackdrop();
     const inset = bandInset();
     return { ...(backdrop && { backdropFilter: backdrop }), ...props.style, ...(inset > 0 && { paddingTop: inset }) };
   };
-  return <View role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
+  const sidebar = () => systemSidebar(platform.os, panelGround(), paneMaterial());
+  const Frame = navigation && props.column ? (frameProps: ViewProps) =>
+    <GlassSurface {...frameProps} enabled={desktopGlass() && !sidebar()} glassVariant={glassOptions.glassVariant}
+      macos={sidebar() ? { backdrop: { material: "sidebar", blending: "behindWindow", state: "followsWindowActiveState" } } : undefined}
+      glassRadius={0} fallbackColor={null} /> : View;
+  return <Frame role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
     accessibilityLabel={props.label} class={`${frame()} ${edge()} ${surface()} ${props.class ?? ""}`} style={style()}
     onLayout={props.onLayout} testID={props.testID} captureKeys={props.captureKeys} onKeyDown={props.onKeyDown}>
-    {props.children}
-  </View>;
+    {navigation && props.column ? <NavigationColumn.Provider value={true}>{props.children}</NavigationColumn.Provider> : props.children}
+  </Frame>;
 }
 
 // Adjacent navigation rows share one pitch. Let large fonts and summaries grow.
@@ -107,12 +135,15 @@ export function NavigationRow(props: {
   expanded?: boolean;
   accessibilityDescription?: string;
 }) {
+  const column = NavigationColumn();
+  const surface = () => column && desktopGlass()
+    ? navigationHighlight(!!props.selected, undefined, props.disabled) : rowSurface(props.selected);
   return <Button accessibilityLabel={props.label} accessibilityDescription={props.accessibilityDescription}
     selected={props.selected} disabled={props.disabled}
     onPress={props.onPress} ref={props.buttonRef} onLayout={props.onLayout}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
     style={{ minHeight: navigationRowHeight(props.density) }}
-    class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${DENSITY_CLASSES[props.density ?? "compact"].row} ${props.class ?? ""}`}>
+    class={`relative w-full flex-row items-center justify-start gap-2 ${surface()} ${DENSITY_CLASSES[props.density ?? "compact"].row} ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}
     <If when={props.selected}>
       {/* The leading bar: where the eye lands first in a left-to-right list. */}

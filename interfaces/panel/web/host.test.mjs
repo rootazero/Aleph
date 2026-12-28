@@ -568,6 +568,11 @@ test("pairing_exchanges_the_credential_then_reconnects", async () => {
   });
 });
 
+test("Only the Panel host writes browser history for routed overlays", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../nsh.json", import.meta.url), "utf8"));
+  assert.equal(manifest.web.history, false);
+});
+
 test("Web routes recognize exact Dashboard paths and report browser history", async () => {
   const { player, env, events } = harness();
   const listeners = new Map();

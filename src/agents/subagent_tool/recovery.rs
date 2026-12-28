@@ -481,6 +481,9 @@ pub(crate) fn to_json(request_id: &str, recovered: &Recovered) -> Value {
                 "last_activity_ms": run.last_activity_ms,
                 "partial_result": run.partial_result,
                 "dispatch_output": run.record.dispatch_output,
+                "model": run.record.binding.as_ref().and_then(|binding| binding.model.as_deref()),
+                "provider": run.record.binding.as_ref().map(|binding| &binding.provider),
+                "think_level": run.record.binding.as_ref().and_then(|binding| binding.effort),
                 "outcome": run.record.outcome,
                 "child_session": child_session.as_ref().map(SessionKey::to_string),
                 "progress": progress_json(progress.as_ref()),
@@ -1555,6 +1558,8 @@ mod tests {
     fn persisted(request_id: &str, phase: RunPhase, outcome: Option<&str>) -> RecoveredRun {
         RecoveredRun {
             record: PersistedRun {
+                binding: None,
+                pending_binding: None,
                 request_id: request_id.to_string(),
                 root_session: G5_SCOPE.to_string(),
                 task: "count the widgets".to_string(),

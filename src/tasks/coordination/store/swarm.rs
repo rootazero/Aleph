@@ -83,6 +83,19 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
  AND NOT EXISTS(SELECT 1 FROM coord_child_tree WHERE task_id=NEW.id AND NEW.status IN ('pending','paused'))
  BEGIN UPDATE coord_swarm SET version=version+1,state=CASE WHEN state='budget' THEN state ELSE 'ready' END
  WHERE run_id=(SELECT run_id FROM coord_run_steps WHERE task_id=NEW.id) AND state IN ('ready','waiting','deciding','budget'); END;").map_err(db_err)?;
+    super::schema::add_column_if_missing(&migration, "coord_swarm", "model_binding", "TEXT")?;
+    super::schema::add_column_if_missing(
+        &migration,
+        "coord_swarm",
+        "interruptions",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    super::schema::add_column_if_missing(
+        &migration,
+        "coord_swarm",
+        "decision_started_at",
+        "INTEGER",
+    )?;
     migration.commit().map_err(db_err)
 }
 pub(super) fn initialize(db: &Connection, id: &str, spec: &RunSpec) -> Result<()> {
@@ -110,7 +123,19 @@ fn snapshot(db: &Connection, id: &str) -> Result<Snapshot> {
                 .ok_or_else(|| invalid("Missing Swarm task"))?,
         );
     }
+    let (binding, interruptions, decision_started_at): (Option<String>, u32, Option<u64>) = db
+        .query_row(
+            "SELECT model_binding, interruptions, decision_started_at FROM coord_swarm WHERE run_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(db_err)?;
     Ok(Snapshot {
+        interruptions,
+        decision_started_at,
+        model_binding: binding
+            .map(|json| serde_json::from_str(&json).map_err(db_err))
+            .transpose()?,
         run_id: id.into(),
         spec: serde_json::from_str(&spec).map_err(db_err)?,
         version,
@@ -222,7 +247,7 @@ impl SqliteCoordTaskStore {
             .lock()
             .await
             .execute(
-                "UPDATE coord_swarm SET version=version+1,state=CASE WHEN rounds_used>=rounds THEN 'budget' ELSE 'ready' END WHERE state='deciding'
+                "UPDATE coord_swarm SET interruptions=interruptions+1,version=version+1,state=CASE WHEN rounds_used>=rounds THEN 'budget' ELSE 'ready' END WHERE state='deciding'
              AND (NOT ?1 OR run_id IN (SELECT run_id FROM coord_runs
                   WHERE json_type(spec,'$.target.team')='object'))",
                 [teams_only],
@@ -244,12 +269,35 @@ impl SqliteCoordTaskStore {
         };
         Ok(self.begin_decision(&mut s).await?.then_some(s))
     }
+    pub(crate) async fn bind_decision_model(
+        &self,
+        s: &Snapshot,
+        provider: &str,
+        model: &str,
+    ) -> Result<bool> {
+        let binding = serde_json::to_string(&(provider, model)).map_err(db_err)?;
+        let db = self.conn.lock().await;
+        db.execute(
+            "UPDATE coord_swarm SET model_binding=?3 WHERE run_id=?1 AND version=?2
+                    AND state='deciding' AND (model_binding IS NULL OR model_binding=?3)",
+            params![s.run_id, s.version, binding],
+        )
+        .map(|n| n == 1)
+        .map_err(db_err)
+    }
     pub(crate) async fn begin_decision(&self, s: &mut Snapshot) -> Result<bool> {
         let mut db = self.conn.lock().await;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let changed=tx.execute("UPDATE coord_swarm SET state='deciding' WHERE run_id=?1 AND version=?2 AND state='ready'", params![s.run_id,s.version]).map_err(db_err)?;
+        let changed = tx
+            .execute(
+                "UPDATE coord_swarm SET state='deciding',
+             decision_started_at=CASE WHEN interruptions=0 THEN ?3 ELSE decision_started_at END
+             WHERE run_id=?1 AND version=?2 AND state='ready'",
+                params![s.run_id, s.version, now_epoch()],
+            )
+            .map_err(db_err)?;
         if changed == 1 && !charge(&tx, &s.run_id, true)? {
             tx.execute(
                 "UPDATE coord_swarm SET state='ready' WHERE run_id=?1 AND state='deciding'",
@@ -383,7 +431,7 @@ impl SqliteCoordTaskStore {
             )?;
             reserve_child(&tx, &spec, "approval")?;
             let preview = json!({"run_id":run_id,"step":step,"input":input,"manifest":spec.snapshot["manifest"],"budget":spec.snapshot["budget"],"revision":spec.snapshot["revision"],"authorization":spec.authorization_digest});
-            tx.execute("UPDATE coord_swarm SET state='approval',feedback=?2,version=version+1 WHERE run_id=?1",params![run_id,preview.to_string()]).map_err(db_err)?;
+            tx.execute("UPDATE coord_swarm SET interruptions=0,state='approval',feedback=?2,version=version+1 WHERE run_id=?1",params![run_id,preview.to_string()]).map_err(db_err)?;
             tx.execute(
                 "INSERT INTO coord_swarm_proposals VALUES(?1,?2,?3,?4,'[]',?5)",
                 params![run_id, proposal.id, body, proposal.reason, s.version + 1],
@@ -635,7 +683,7 @@ impl SqliteCoordTaskStore {
         }
         let version = s.version + 1;
         tx.execute(
-            "UPDATE coord_swarm SET version=?2,state=?3,summary=?4,feedback=NULL WHERE run_id=?1",
+            "UPDATE coord_swarm SET interruptions=0,version=?2,state=?3,summary=?4,feedback=NULL WHERE run_id=?1",
             params![run_id, version, state, summary],
         )
         .map_err(db_err)?;

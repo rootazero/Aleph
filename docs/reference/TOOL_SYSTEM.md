@@ -47,6 +47,10 @@ overrode it. This is not a claim that all RPC dispatch is scoped. See
 
 ---
 
+## Shell 主动授权
+
+`src/gateway/execution_engine/shell_native.rs` 根据当前入口、操作员绑定和宿主目录筛选 `bash.native_action`。模型只能原样选择已发布目标，不能附带命令或输入。多台设备匹配时由请求人选定。Windows 安装支持发布时固定的 Git for Windows，先查库存，缺失才申请。GitHub 登录和 SSH 连接检查另有[平台前提](WINDOWS_RUNTIME.md#本机-shell-授权--local-shell-consent)。`shell_access` 的静态配置查询不会建立 SSH 连接。`needs_operator` 等待可信设备，`outcome_unknown` 只读核验。取消或失联不构成完成证据。
+
 ## Startup capability restrictions / 启动期 Capability 限制
 
 `policies.capability_constraints` is a typed, startup-applied map keyed by a
@@ -154,6 +158,8 @@ and [the scoped capability dispatch](../../src/tools/scoped/ephemeral.rs).
 `ExecutionJournal` 持有既有会话服务和 `(turn_id, call_id)` 键。每次受跟踪调用通过条件写入提交准入与结算。Scoped handler 和 slash 快速路径在执行方内部写回执，覆盖等待方退出后仍执行的任务。每个受跟踪调用键只准入一次。等待方超时时交付未知结果，执行方后续写入的回执仍是结算权威。日志写入失败按存储错误传播并阻止正常交付。受跟踪派发绕开旧版透明重绑重试。独立调度的子调用另开调用记录并关联父调用。 [派发实现](../../src/tools/scoped/dispatch.rs)
 
 The slash fast path opens and closes its run through atomic batches. Standalone `tools.invoke`, MCP `tools/call`, and Gateway Terminal calls use server-generated operation keys in the same store. A verified user can read their own status through the internal read API. Unbound operations are server-only. Operation records stay outside chat, prompt and automatic chat resumption, and their raw arguments and results stay out of the operation journal. Terminal retains the existing handler lease and `PtyManager` ownership. The paired shell launch records a child attempt around its sandbox launch, and background shell processes keep their own process journal. [Standalone status reader](../../src/session/tool_execution.rs) · [Terminal runtime](TERMINAL_RUNTIME.md)
+
+[中断工具的效果核对](WORK_CONTINUITY.md)沿用原操作键和审批。已确认效果只补回执，未知效果保持暂停。只有证实未生效或有效的同键幂等保证才允许在当前授权内重试。
 
 Slash 快速路径以原子批处理开启和关闭运行。独立 `tools.invoke`、MCP `tools/call` 与 Gateway Terminal 调用在同一个存储内使用服务端分配的操作键。已验证用户可通过内部读取接口获取自己的状态。无绑定主体的操作只允许服务器读取。操作记录避开聊天、模型 prompt 和聊天自动续跑，操作日志也避开原始参数和结果。Terminal 继续使用现有 handler 租约和 `PtyManager` 所有权。配对 Shell 在 sandbox 启动前后记录子尝试，后台 Shell 进程继续用自身的进程日志。 [独立状态读取](../../src/session/tool_execution.rs) · [Terminal 运行时](TERMINAL_RUNTIME.md)
 
@@ -372,6 +378,10 @@ impl<T: AlephTool> AlephToolDyn for T { ... }
 **Location**: `src/builtin_tools/`
 
 ### File Operations
+
+[file_read](../../src/builtin_tools/file_ops/read.rs) 生成重复读取提示时，优先取工具准入记录中的实际会话。委派调用缺少准入记录时不沿用父回合的会话键。仅在没有当前 actor 且没有准入记录时才回退到回合会话键。
+
+[读取缓存](../../src/builtin_tools/file_ops/read_cache.rs)按会话、路径、`offset`、`limit` 分开记录。每次仍读取文件，修改时间和本次读取字节的 SHA-256 都相同时才返回未变提示。无法确定会话或指纹时正常渲染窗口。[研究任务](../../src/research/runtime.rs)记录文件版本时，缓存复用同一次读取的摘要。普通读取只在需要缓存指纹时计算摘要。验证时对照 `delegated_reads_use_the_actual_child_session_or_render_in_full` 和 `equal_metadata_cannot_mask_different_bytes`，另见 [Harness 任务验证](../../qa/harness/README.md)。
 
 | Tool | Description | Args |
 |------|-------------|------|

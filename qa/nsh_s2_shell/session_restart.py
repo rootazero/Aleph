@@ -24,6 +24,7 @@ from run import Gateway, fixture_port, require, write_config
 TITLE = 'Cold restart session'
 RENAMED_TITLE = 'Renamed native session'
 MESSAGE = 'Persisted chat message before restart'
+LONG_TITLE = f'{TITLE} — reviewing unresolved handoffs from the native workbench and both backends'
 NOTICE = 'This conversation was deleted in another window.'
 BACKENDS = ('file', 'sqlite')
 SCENARIOS = ('rename', 'subagents-rename', 'cold-delete')
@@ -116,7 +117,29 @@ def start_subagent(endpoint, key):
     raise RuntimeError(f'fixture child did not settle: {tree}')
 
 
+# Resolve only exact fixture labels. AX evidence retains the original locale.
+LOCALIZED = {
+    '对话标题': 'Conversation title',
+    f'查看子 Agent 详情 · {SUBAGENT_TASK}': f'Show subagent details · {SUBAGENT_TASK}',
+    f'确认删除 {TITLE}': f'Confirm delete {TITLE}', '暂无会话': 'No sessions yet',
+    '此会话已在另一个窗口删除。': NOTICE, '子 Agent': 'Open subagents',
+    '返回会话列表': 'Back to sessions', '搜索对话': 'Search conversations',
+    '等待审批': 'Waiting for approval', '允许一次': 'Allow once',
+    '已断开 Aleph 连接': 'Disconnected from Aleph', '重新连接': 'Reconnect',
+}
+for title in (TITLE, RENAMED_TITLE, LONG_TITLE):
+    LOCALIZED.update({f'打开聊天 {title}': f'Open chat {title}', f'重命名 {title}': f'Rename {title}',
+                      f'删除 {title}': f'Delete {title}', f'在会话中打开 {title}': f'Show {title} in Sessions'})
+
+
+def action_labels(rows):
+    return {LOCALIZED.get(label, label): label for row in rows for label in row['labels']}
+
+
 def native(helper, *args):
+    if args[0] in ('press', 'hover', 'submit-text', 'arrow-from-text') and args[2] in LOCALIZED.values():
+        labels = action_labels(json.loads(native(helper, 'list', args[1])))
+        args = (*args[:2], labels.get(args[2], args[2]), *args[3:])
     result = subprocess.run([helper, *map(str, args)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, f'{args[0]}: {result.stderr.strip()}')
     return result.stdout
@@ -161,7 +184,7 @@ def wait_for(helper, pid, evidence, predicate, timeout=20):
         rows = json.loads(native(helper, 'list', pid))
         if rows:
             last_visible = rows
-        labels = {label for row in rows for label in row['labels']}
+        labels = set(action_labels(rows))
         if predicate(labels):
             write_json(evidence, rows)
             return labels
@@ -175,24 +198,28 @@ def wait_for(helper, pid, evidence, predicate, timeout=20):
 
 
 def open_native_panel(helper, shell, name, root, env, endpoint, out, report, sidebar):
+    switchers = ('Chat tools and pages', '聊天工具与页面', 'More', '更多')
+
+    def ready(labels):
+        return 'desktop-ipc' in labels and any(x in labels for x in sidebar)
+
+    def switcher(labels):
+        return next((label for label in switchers if label in labels), None)
+
     for attempt in ('first', 'retry'):
         bundle = name if attempt == 'first' else f'{name}-retry'
         pid = launch_shell(helper, shell, bundle, root, env, endpoint)
         evidence = out / f'{name}-landing.json'
         try:
-            landing = wait_for(helper, pid, evidence, lambda labels: (
-                ('desktop-ipc' in labels and any(x in labels for x in sidebar))
-                or bool({'Chat tools and pages', '聊天工具与页面'} & labels)
-            ))
-            if controls := {'Chat tools and pages', '聊天工具与页面'} & landing:
-                native(helper, 'press', pid, next(iter(controls)))
+            landing = wait_for(helper, pid, evidence, lambda labels: ready(labels) or switcher(labels))
+            if not ready(landing):
+                native(helper, 'press', pid, switcher(landing))
                 evidence = out / f'{name}-more.json'
                 entries = {'More: Dashboard', 'More: 仪表盘', '更多：仪表盘'}
                 menu = wait_for(helper, pid, evidence, lambda labels: labels & entries)
                 native(helper, 'press', pid, min(entries & menu))
             evidence = out / f'{name}-overview.json'
-            overview = wait_for(helper, pid, evidence,
-                                lambda labels: 'desktop-ipc' in labels and any(x in labels for x in sidebar))
+            overview = wait_for(helper, pid, evidence, ready)
         except NoAccessibilityTree:
             stop_shell(pid)
             if attempt == 'retry':
@@ -208,13 +235,23 @@ def open_native_panel(helper, shell, name, root, env, endpoint, out, report, sid
             return pid, overview
 
 
+def reveal_action(helper, pid, out, action, title):
+    target = f'{action} {title}'
+    labels = action_labels(json.loads(native(helper, 'list', pid)))
+    if target not in labels:
+        # Keep the deleting window cold: reveal the row controls without opening the chat.
+        native(helper, 'hover', pid, f'Open chat {title}')
+        wait_for(helper, pid, out / f'a-{action.lower()}-ready.json', lambda labels: target in labels)
+    native(helper, 'press', pid, target)
+
+
 def rename_in_window_a(helper, a, out):
-    native(helper, 'press', a, f'Rename {TITLE}')
+    reveal_action(helper, a, out, 'Rename', TITLE)
     wait_for(helper, a, out / 'a-rename-form.json', lambda labels: 'Conversation title' in labels)
     native(helper, 'replace-text', a, TITLE, RENAMED_TITLE)
     wait_for(helper, a, out / 'a-title-edited.json', lambda labels: RENAMED_TITLE in labels)
     started = time.monotonic()
-    native(helper, 'press', a, 'Save conversation title')
+    native(helper, 'confirm-text', a, RENAMED_TITLE)
     wait_for(helper, a, out / 'a-sessions-renamed.json',
              lambda labels: f'Open chat {RENAMED_TITLE}' in labels)
     return started
@@ -230,11 +267,11 @@ def verify_rename(helper, a, b, key, out):
     native(helper, 'press', b, f'Open chat {RENAMED_TITLE}')
     wait_for(helper, b, out / 'b-renamed-chat.json', lambda labels: {RENAMED_TITLE, MESSAGE} <= labels)
     # Leave B in Chat while A changes the same conversation again.
-    native(helper, 'press', a, f'Rename {RENAMED_TITLE}')
+    reveal_action(helper, a, out, 'Rename', RENAMED_TITLE)
     wait_for(helper, a, out / 'a-reopened-rename-form.json', lambda labels: 'Conversation title' in labels)
     native(helper, 'replace-text', a, RENAMED_TITLE, TITLE)
     wait_for(helper, a, out / 'a-restored-title-edited.json', lambda labels: TITLE in labels)
-    native(helper, 'press', a, 'Save conversation title')
+    native(helper, 'confirm-text', a, TITLE)
     wait_for(helper, b, out / 'b-chat-title-updated.json', lambda labels: (
         TITLE in labels and MESSAGE in labels and RENAMED_TITLE not in labels
     ))
@@ -244,12 +281,13 @@ def verify_rename(helper, a, b, key, out):
 def verify_subagents_rename(helper, a, b, key, out):
     old_group = f'Show {TITLE} in Sessions'
     new_group = f'Show {RENAMED_TITLE} in Sessions'
+    child = f'Show subagent details · {SUBAGENT_TASK}'
     native(helper, 'press', b, 'Open subagents')
     wait_for(helper, b, out / 'b-subagents-before.json',
-             lambda labels: {old_group, SUBAGENT_TASK} <= labels)
+             lambda labels: {old_group, child} <= labels)
     started = rename_in_window_a(helper, a, out)
     wait_for(helper, b, out / 'b-subagents-renamed.json',
-             lambda labels: {new_group, SUBAGENT_TASK} <= labels and old_group not in labels)
+             lambda labels: {new_group, child} <= labels and old_group not in labels)
     elapsed_ms = round((time.monotonic() - started) * 1000)
     native(helper, 'press', b, new_group)
     wait_for(helper, b, out / 'b-subagents-linked-session.json',
@@ -264,11 +302,11 @@ def verify_cold_delete(helper, a, b, key, out):
     native(helper, 'press', b, f'Open chat {TITLE}')
     wait_for(helper, b, out / 'b-chat-before.json',
              lambda labels: {TITLE, MESSAGE} <= labels)
-    native(helper, 'press', a, f'Delete {TITLE}')
+    reveal_action(helper, a, out, 'Delete', TITLE)
     wait_for(helper, a, out / 'a-delete-confirmation.json',
-             lambda labels: 'Delete conversation' in labels)
+             lambda labels: f'Confirm delete {TITLE}' in labels)
     started = time.monotonic()
-    native(helper, 'press', a, 'Delete conversation')
+    native(helper, 'press', a, f'Confirm delete {TITLE}')
     wait_for(helper, a, out / 'a-sessions-deleted.json',
              lambda labels: 'No sessions yet' in labels)
     wait_for(helper, b, out / 'b-chat-deleted.json', lambda labels: (
@@ -290,7 +328,7 @@ def verify_workbench(helper, pid, gateway, key, root, out, report):
     target = f'Open chat {TITLE}'
     wait_for(helper, pid, out / 'linked-row.json', lambda labels: target in labels)
     linked = json.loads((out / 'linked-row.json').read_text())
-    require(any(target in row['labels'] and row.get('selected') for row in linked),
+    require(any(target in action_labels([row]) and row.get('selected') for row in linked),
             'linked row is visible but is not marked selected')
     native(helper, 'press', pid, target)
     wait_for(helper, pid, out / 'linked-chat.json', lambda labels: {TITLE, MESSAGE} <= labels)
@@ -298,7 +336,7 @@ def verify_workbench(helper, pid, gateway, key, root, out, report):
     width, height = map(float, native(helper, 'size', pid, 560, 700).split())
     report['window_points'] = {'width': width, 'height': height}
     wait_for(helper, pid, out / 'narrow-chat.json', lambda labels: 'Back to sessions' in labels)
-    long_title = f'{TITLE} — reviewing unresolved handoffs from the native workbench and both backends'
+    long_title = LONG_TITLE
     with desktop_rpc(gateway.endpoint) as call:
         call('sessions.set_topic', {'session_key': key, 'topic': long_title})
     wait_for(helper, pid, out / 'narrow-long-title.json', lambda labels: {long_title, 'Back to sessions'} <= labels)
@@ -311,7 +349,7 @@ def verify_workbench(helper, pid, gateway, key, root, out, report):
     native(helper, 'arrow-from-text', pid, 'Search conversations', long_title)
     focused = json.loads(native(helper, 'list', pid))
     write_json(out / 'keyboard-row.json', focused)
-    if not any(target in row['labels'] and row.get('focused') for row in focused):
+    if not any(target in action_labels([row]) and row.get('focused') for row in focused):
         report['arrow_error'] = 'Down arrow did not move keyboard focus to the matching conversation'
     native(helper, 'submit-text', pid, 'Search conversations', long_title)
     try:

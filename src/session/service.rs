@@ -35,6 +35,9 @@ pub enum SessionError {
     /// An append crossed the write boundary without a definite commit/refusal.
     #[error("{0}")]
     AppendOutcomeUnknown(String),
+    /// The primary transaction landed. Retry cleanup only, never the original batch.
+    #[error("retirement committed, cleanup pending: {0}")]
+    RetirementCommitted(String),
     #[error("tool replay is still in progress")]
     ReplayInProgress,
     #[error("storage error: {0}")]
@@ -117,7 +120,8 @@ pub trait SessionService: Send + Sync + 'static {
     ) -> Result<EventSeq, SessionError>;
 
     /// Append `events` and apply `retire` in ONE store transaction (§4.1).
-    /// Returns every seq allocated, in batch order.
+    /// Returns every seq allocated, in batch order. `RetirementCommitted` means
+    /// the batch landed but cleanup is outstanding and must not trigger a replay.
     ///
     /// Default is a refusal, not a loop of `emit_event`: a service that cannot
     /// commit atomically must say so rather than report a batch that can

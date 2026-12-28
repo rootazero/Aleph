@@ -656,6 +656,9 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("exec.approvals.pending", Treatment::ListFiltered),
     ("exec.approval.resolve", Treatment::KeyChecked),
     ("exec.native.control", Treatment::KeyChecked),
+    ("exec.native.delegations.list", Treatment::ListFiltered),
+    ("exec.native.delegations.create", Treatment::KeyChecked),
+    ("exec.native.delegations.revoke", Treatment::KeyChecked),
     // The standing-grant face of the same gate (2026-08-11). The list filters
     // per row on the grant's OWN `session_key`; the revoke resolves the grant
     // first and checks that same key before touching the store, answering a
@@ -825,6 +828,8 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("canvas.asset.read_chunk", Treatment::KeyChecked),
     ("canvas.selection.set", Treatment::KeyChecked),
     // --- on-demand resume ---
+    ("agent.rescue", Treatment::KeyChecked),
+    ("agent.rescue.create", Treatment::KeyChecked),
     ("agent.resume", Treatment::KeyChecked),
     // --- goal.list / loop.list (Kanban data plane, handlers/kanban.rs) ---
     // Both read a process-global store (`goal::global()` / `looping::global()`)

@@ -92,7 +92,59 @@ pub(crate) struct PendingOperatorApproval<'a> {
 }
 
 impl PendingOperatorApproval<'_> {
+    pub(crate) fn guided_registration(
+        &self,
+    ) -> (
+        String,
+        Arc<ExecApprovalManager>,
+        Arc<GatewayEventBus>,
+        CancellationToken,
+    ) {
+        (
+            self.approval_id.clone(),
+            self.requester.manager.clone(),
+            self.requester.event_bus.clone(),
+            self.cancel.clone(),
+        )
+    }
+
     pub(crate) async fn wait(self) -> ApprovalResponse {
+        self.wait_with_refusal().await.0
+    }
+
+    // The foreground dispatch can finish while a decision is already queued.
+    // Poll only the reply on drop. An approval must never advance the caller.
+    pub(crate) async fn wait_guided(self, on_refusal: impl FnOnce()) -> (ApprovalResponse, bool) {
+        struct Drain<'a, F: FnOnce()> {
+            reply: std::pin::Pin<
+                &'a mut (dyn std::future::Future<Output = (ApprovalResponse, bool)> + Send + 'a),
+            >,
+            on_refusal: Option<F>,
+        }
+        impl<F: FnOnce()> Drop for Drain<'_, F> {
+            fn drop(&mut self) {
+                let Some(refused) = self.on_refusal.take() else {
+                    return;
+                };
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                if let std::task::Poll::Ready((_, true)) = self.reply.as_mut().poll(&mut cx) {
+                    refused();
+                }
+            }
+        }
+        let mut reply = std::pin::pin!(tokio::task::unconstrained(self.wait_with_refusal()));
+        let mut drain = Drain {
+            reply: reply.as_mut(),
+            on_refusal: Some(on_refusal),
+        };
+        let result = drain.reply.as_mut().await;
+        drain.on_refusal = None;
+        result
+    }
+
+    // Only an explicit refusal can suppress a future application. Transport
+    // loss and the one-shot timeout still deny the current call.
+    pub(crate) async fn wait_with_refusal(self) -> (ApprovalResponse, bool) {
         let Self {
             requester,
             cancel,
@@ -106,9 +158,10 @@ impl PendingOperatorApproval<'_> {
         let timeout = Some(timeout.map_or(remaining, |t| t.min(remaining)));
         let resolved = tokio::select! {
             biased;
+            // Harvest a queued refusal even if cancellation or expiry is ready.
+            response = registration.wait(rx, timeout) => Some(response),
             () = cancel.cancelled() => None,
             () = tokio::time::sleep_until(deadline) => None,
-            response = registration.wait(rx, timeout) => Some(response),
         };
         // A ready oneshot can win even though the decision was queued before
         // cancellation/expiry and consumed afterwards. Never trust readiness
@@ -117,7 +170,9 @@ impl PendingOperatorApproval<'_> {
         // refetch it. On cancellation/expiry the guard-owned wait was dropped.
         drop(registration);
         let still_valid = !cancel.is_cancelled() && tokio::time::Instant::now() < deadline;
-        let decision = resolved.and_then(|r| r.decision).filter(|_| still_valid);
+        let decision = resolved
+            .and_then(|r| r.decision)
+            .filter(|decision| still_valid || *decision == ApprovalDecisionType::Deny);
         let frame = match decision {
             Some(d @ (ApprovalDecisionType::AllowOnce | ApprovalDecisionType::Deny)) => {
                 GatewayEventFrame::ApprovalResolved {
@@ -141,7 +196,7 @@ impl PendingOperatorApproval<'_> {
         }
         // Only an ACTUAL AllowOnce is permission. Never map/clamp a wider
         // decision here, and never return a session or persistent outcome.
-        if decision == Some(ApprovalDecisionType::AllowOnce)
+        let response = if decision == Some(ApprovalDecisionType::AllowOnce)
             && !cancel.is_cancelled()
             && tokio::time::Instant::now() < deadline
         {
@@ -151,7 +206,8 @@ impl PendingOperatorApproval<'_> {
             }
         } else {
             deny_once()
-        }
+        };
+        (response, decision == Some(ApprovalDecisionType::Deny))
     }
 }
 
@@ -230,6 +286,21 @@ impl OperatorApprovalRequester {
         deadline: tokio::time::Instant,
         enter: impl FnOnce() -> Option<G>,
     ) -> Result<PendingOperatorApproval<'_>, ApprovalResponse> {
+        self.begin_scoped_operator_once(action, cancel, deadline, enter, None)
+    }
+
+    pub(crate) fn guided_bus(&self) -> Arc<GatewayEventBus> {
+        self.event_bus.clone()
+    }
+
+    pub(crate) fn begin_scoped_operator_once<G>(
+        &self,
+        action: &ApprovalAction,
+        cancel: CancellationToken,
+        deadline: tokio::time::Instant,
+        enter: impl FnOnce() -> Option<G>,
+        guided_attempt: Option<uuid::Uuid>,
+    ) -> Result<PendingOperatorApproval<'_>, ApprovalResponse> {
         let created_now = tokio::time::Instant::now();
         let deadline = deadline.min(created_now + Self::ONCE_WINDOW);
         if !self.operator_only || cancel.is_cancelled() || created_now >= deadline {
@@ -262,6 +333,7 @@ impl OperatorApprovalRequester {
         // Floor the remaining window; zero means deny, NOT the manager's
         // no-expiry sentinel. A sub-millisecond budget cannot carry a record.
         let mut record = ExecApprovalRecord::from_request(&request, 1);
+        record.guided_attempt = guided_attempt;
         let remaining_ms = deadline
             .saturating_duration_since(tokio::time::Instant::now())
             .as_millis() as u64;
@@ -306,7 +378,7 @@ impl OperatorApprovalRequester {
 
         Ok(PendingOperatorApproval {
             requester: self,
-            cancel,
+            cancel: cancel.child_token(),
             deadline,
             approval_id,
             rx,
@@ -919,6 +991,80 @@ mod tests {
         );
         assert!(manager.list_pending().is_empty());
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn guided_notification_already_carries_restricted_registration() {
+        let (manager, requester, mut events) = once_fixture();
+        let attempt = uuid::Uuid::new_v4();
+        let pending = requester
+            .begin_scoped_operator_once(
+                &once_action(),
+                CancellationToken::new(),
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                || Some(()),
+                Some(attempt),
+            )
+            .unwrap();
+        let id = once_request_id(&mut events);
+        assert_eq!(
+            manager.get_pending(&id).unwrap().record.guided_attempt,
+            Some(attempt)
+        );
+        drop(pending);
+        assert!(manager.get_pending(&id).is_none());
+    }
+
+    #[tokio::test]
+    async fn guided_dispatch_completion_drains_only_queued_refusal() {
+        for choice in [ApprovalDecisionType::Deny, ApprovalDecisionType::AllowOnce] {
+            let (manager, requester, mut events) = once_fixture();
+            let pending = requester
+                .begin_operator_once(
+                    &once_action(),
+                    CancellationToken::new(),
+                    tokio::time::Instant::now() + Duration::from_secs(10),
+                    || Some(()),
+                )
+                .unwrap();
+            let id = once_request_id(&mut events);
+            let refused = std::cell::Cell::new(false);
+            {
+                let mut listener = std::pin::pin!(pending.wait_guided(|| refused.set(true)));
+                tokio::select! {biased; _=&mut listener=>panic!("decision not sent"), _=std::future::ready(())=>{}}
+                assert!(manager.resolve(&id, choice, None));
+                tokio::select! {biased; _=std::future::ready(())=>{}, _=&mut listener=>panic!("dispatch must win")}
+            }
+            assert_eq!(refused.get(), choice == ApprovalDecisionType::Deny);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn guided_queued_refusal_survives_cancellation_and_expiry() {
+        for expired in [false, true] {
+            for choice in [ApprovalDecisionType::Deny, ApprovalDecisionType::AllowOnce] {
+                let (manager, requester, mut events) = once_fixture();
+                let cancel = CancellationToken::new();
+                let pending = requester
+                    .begin_operator_once(
+                        &once_action(),
+                        cancel.clone(),
+                        tokio::time::Instant::now() + Duration::from_secs(10),
+                        || Some(()),
+                    )
+                    .unwrap();
+                let id = once_request_id(&mut events);
+                assert!(manager.resolve(&id, choice, None));
+                if expired {
+                    tokio::time::advance(Duration::from_secs(11)).await;
+                } else {
+                    cancel.cancel();
+                }
+                let (response, refused) = pending.wait_with_refusal().await;
+                denied(response);
+                assert_eq!(refused, choice == ApprovalDecisionType::Deny);
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

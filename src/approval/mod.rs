@@ -49,6 +49,7 @@ mod audit;
 pub mod callback_sink;
 mod config;
 pub mod guardian_requester;
+pub(crate) mod guided;
 pub mod node_requester;
 pub mod operator_requester;
 mod policy;

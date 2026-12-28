@@ -898,10 +898,12 @@ verified = true'''), encoding='utf-8')
             gateway = Gateway(server, root, env, port, log)
             phases = []
             proxy = None
+            certificate = aleph / 'data/tls/cert.pem'
             try:
                 if desktop is None:
                     gateway.start('memory.sock' if args.memory_raw and sys.platform == 'darwin' else None,
-                                  graceful_shutdown=os.name == 'nt')
+                                  graceful_shutdown=os.name == 'nt',
+                                  certificate=None if args.reverse_proxy else certificate)
                     report['desktop'] = 'not run (web-only)'
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view,
@@ -952,7 +954,7 @@ verified = true'''), encoding='utf-8')
                     require('Heartbeat timer loop: started' in (out / 'gateway.log').read_text(encoding='utf-8'),
                             'Heartbeat QA requires a running timer and execution adapter')
 
-                web_port, certificate = port, aleph / 'data/tls/cert.pem'
+                web_port = port
                 if args.reverse_proxy:
                     with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)

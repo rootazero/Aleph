@@ -95,6 +95,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    #[cfg(unix)]
+    if let Some(Command::Recovery { action }) = args.command {
+        return commands::recovery::run(action);
+    }
+
     // `--config <path>` has to pin the config file for the WHOLE process, not
     // just for the gateway loader that is handed the flag. Do it here, before
     // anything else can resolve a config path: `ConfigPatcher`, `AgentManager`
@@ -460,6 +465,8 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             // Continue with start logic
         }
         // Sync commands already handled in main()
+        #[cfg(unix)]
+        Some(Command::Recovery { .. }) => unreachable!(),
         Some(
             Command::Stop
             | Command::Secret { .. }

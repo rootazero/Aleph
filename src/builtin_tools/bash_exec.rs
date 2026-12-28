@@ -352,8 +352,8 @@ escalate, pass `justification` with a one-line reason WHY (e.g. "clone the
 repo over https") — it is shown to the human approver so they can decide.
 
 For protected operations, use an advertised shell_access target or initiate the
-matching native_action yourself. The local operator handles macOS, Linux polkit,
-Windows UAC or browser consent on the execution host. Never ask for passwords,
+matching native_action yourself. Wait for the local operator to complete the
+advertised consent flow on the trusted device. Never ask for passwords,
 keys, tokens or device codes, send them to stdin, or hand the user a command.
 Respect denial. If the desktop is unavailable, report the missing capability,
 keep progress and continue independent work. Never retry an uncertain effect
@@ -658,7 +658,7 @@ impl BashExecTool {
         let live_for_status = live.clone();
         let launch_control = control.clone();
         let submission = crate::sandbox::context::shell_submission();
-        let mut job = tokio::spawn(async move {
+        let background = async move {
             // Task locals do not cross tokio::spawn. These are for admission
             // of the original launch only, not authority for later calls.
             let launch = async {
@@ -725,7 +725,8 @@ impl BashExecTool {
                     .await;
             }
             startup_error
-        });
+        };
+        let mut job = tokio::spawn(crate::session::continuity::export::carry_scope(background));
         reservation.control = None;
         if automation.is_some() {
             let started = tokio::select! {
@@ -1326,7 +1327,11 @@ fn error_output(message: impl Into<String>) -> CodeExecOutput {
         success: false,
         exit_code: -1,
         stdout: String::new(),
-        stderr: message.into(),
+        stderr: partial_output::publish_bounded(
+            message.into().as_bytes(),
+            false,
+            partial_output::PublicationPolicy::SecretFloor,
+        ),
         duration_ms: 0,
         language: "shell".to_string(),
         truncated: None,
@@ -1646,6 +1651,53 @@ mod tests {
         assert!(!complete
             .to_string()
             .contains("0123456789abcdefghijklmnopqrstuvwx"));
+    }
+
+    #[test]
+    fn guided_marker_absent_across_publications() {
+        let marker = "ghp_0123456789abcdefghijklmnopqrstuvwx";
+        let raw = format!("token={marker}\n");
+        let tail = snapshot(b"", raw.as_bytes(), 0, raw.len() as u64);
+        let replay = partial_output::durable_text(&tail).expect("journal text");
+        let live = running_payload(1, LiveProcessState::Running, 0, Some(tail), None);
+        let error = error_output(format!("provider failed: {marker}"));
+        for published in [live.to_string(), replay, error.stderr] {
+            assert!(!published.contains(marker));
+            assert!(published.contains("[REDACTED:"));
+        }
+    }
+
+    #[test]
+    fn guided_resume_event_allows_only_identity_and_revision() {
+        use crate::approval::guided::{
+            coordinator::Delegation, recovery::ResumeEvent, Observation,
+        };
+        use crate::gateway::security::store::guided::tests::{
+            actor, context, fixture, origin, ready,
+        };
+
+        let (_dir, store) = fixture();
+        let coordinator = context(&store, "step");
+        let grant = coordinator
+            .issue(&actor(&store, "alice"), Delegation::default())
+            .unwrap();
+        let (id, revision) = ready(&coordinator, &store, grant);
+        assert!(coordinator.claim_for_test(id, revision, &origin()).is_ok());
+        store.record_observation(id, Observation::Verified).unwrap();
+        let events = store.pending_resumes().unwrap();
+        // Keep the literal exhaustive so new publication fields require review.
+        assert_eq!(
+            events,
+            vec![ResumeEvent {
+                attempt: id,
+                task: "root".into(),
+                step: "step".into(),
+                tenant: "tenant".into(),
+                requester: "alice".into(),
+                session: "session".into(),
+                revision: revision + 2, // Submission and observation each advance once.
+            }]
+        );
     }
 
     #[test]

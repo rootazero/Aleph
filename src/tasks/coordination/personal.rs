@@ -166,17 +166,43 @@ impl TaskScheduler {
         {
             return Err(unavailable().into());
         }
-        self.context
-            .execution_adapter()
-            .launch_loop_batch_item(request, agent, dispatch_id, input, cancel.clone())
+        let prior = self
+            .coord_store
+            .interrupted_dispatch(claim)
             .await
-            .map_err(|error| match error {
-                crate::gateway::execution_engine::ExecutionError::DeliveryUnconfirmed
-                | crate::gateway::execution_engine::ExecutionError::Timeout => {
-                    LaunchError::Unconfirmed
+            .map_err(|_| LaunchError::Unconfirmed)?;
+        let recovering = prior.is_some();
+        let launch = self.context.execution_adapter().launch_loop_batch_item(
+            request,
+            agent,
+            dispatch_id,
+            input,
+            cancel.clone(),
+        );
+        let result = crate::agents::background_persistence::with_interrupted_dispatch(
+            dispatch_id,
+            prior,
+            launch,
+        )
+        .await;
+        if let Err(crate::gateway::execution_engine::ExecutionError::InterruptedChildIntent(
+            error,
+        )) = &result
+        {
+            if recovering {
+                tracing::warn!(%dispatch_id, %error, "Interrupted child intent rejected before launch");
+                if let Err(error) = self.coord_store.refuse_personal_dispatch(claim).await {
+                    tracing::error!(%dispatch_id, %error, "Could not record interrupted child refusal");
                 }
-                other => LaunchError::BeforeDispatch(AlephError::other(other.to_string())),
-            })
+                return Err(LaunchError::Unconfirmed);
+            }
+        }
+        result.map_err(|error| match error {
+            crate::gateway::execution_engine::ExecutionError::DeliveryUnconfirmed
+            | crate::gateway::execution_engine::ExecutionError::Timeout => LaunchError::Unconfirmed,
+            _ if recovering => LaunchError::Unconfirmed,
+            other => LaunchError::BeforeDispatch(AlephError::other(other.to_string())),
+        })
     }
 
     pub(super) async fn execute_personal(
@@ -361,6 +387,7 @@ mod tests {
     enum Case {
         Team,
         Diamond,
+        IntentFailure,
         Restart,
         LiveRestart,
         Handoff,
@@ -428,7 +455,7 @@ mod tests {
                 ))
             ));
             let pin = serde_json::from_str(&request.metadata["workflow_role_pin"]).unwrap();
-            if self.case != Case::Diamond {
+            if !matches!(self.case, Case::Diamond | Case::IntentFailure) {
                 let task = input["task"].as_str().unwrap().to_owned();
                 self.calls
                     .lock()
@@ -459,9 +486,62 @@ mod tests {
             self.tool
                 .launch_local_test_child(id, &input, &pin, &cancel)
                 .await
-                .map_err(|e| ExecutionError::Failed(e.to_string()))
+                .map_err(ExecutionError::from)
         }
     }
+    #[derive(Default)]
+    struct RestoredProvider(std::sync::Mutex<Vec<Option<String>>>);
+    impl AiProvider for RestoredProvider {
+        fn process<'a>(
+            &'a self,
+            request: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+            self.0.lock().unwrap().push(request.model.clone());
+            Box::pin(async {
+                Ok(ProviderResponse::text_only(
+                    r#"{"source_ids":[218]}"#.into(),
+                ))
+            })
+        }
+        fn name(&self) -> &str {
+            "saved"
+        }
+        fn color(&self) -> &str {
+            "blue"
+        }
+    }
+
+    #[tokio::test]
+    async fn personal_first_candidate_write_failure_preserves_original_route() {
+        // The spawned child reads the process catalog, so publish it only in an isolated process.
+        const CASE: &str = "ALEPH_TEST_FAILED_CANDIDATE";
+        if std::env::var_os(CASE).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tasks::coordination::personal::tests::personal_first_candidate_write_failure_preserves_original_route", "--nocapture"])
+                .env(CASE, "1").env("ALEPH_HOME", dir.path()).status().unwrap().success());
+            return;
+        }
+        use crate::providers::session_model_handle::{
+            publish_selectable_models, SelectableModelsSnapshot,
+        };
+        let mut config = crate::Config::default();
+        config.providers.insert(
+            "saved".into(),
+            crate::ProviderConfig::test_config("original"),
+        );
+        let names: std::collections::BTreeSet<_> = config.providers.keys().cloned().collect();
+        publish_selectable_models(SelectableModelsSnapshot::from_config(
+            &config,
+            names.clone(),
+            &names,
+            |_| true,
+        ));
+        tokio::time::timeout(Duration::from_secs(15), run_workflow(Case::IntentFailure))
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     #[serial_test::serial(subagent_concurrency_cap)]
     async fn personal_diamond_uses_real_children() {
@@ -538,6 +618,7 @@ mod tests {
             release: Semaphore::new(0),
             active: AtomicUsize::new(0),
         });
+        let saved = Arc::new(RestoredProvider::default());
         let tool = SubagentTool::new(
             model.clone(),
             crate::harness::chain_context::ChainContext::new(),
@@ -548,6 +629,13 @@ mod tests {
         )
         .with_parent_session_id(key.to_key_string())
         .with_parent_agent_id("main");
+        let tool = if case == Case::IntentFailure {
+            tool.with_provider_overrides(
+                [("saved".into(), saved.clone() as Arc<dyn AiProvider>)].into(),
+            )
+        } else {
+            tool
+        };
         let adapter = Arc::new(Local {
             tool,
             case,
@@ -676,6 +764,69 @@ mod tests {
             )
             .await
             .unwrap();
+            if case == Case::IntentFailure {
+                use crate::agents::background_persistence::ChildBinding;
+                use crate::tasks::coordination::{ScheduledClaim, TaskControl};
+                let row = db.get_task(id).await.unwrap().unwrap();
+                let first = db
+                    .claim_scheduled_task(&row, ScheduledClaim::Run)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(db.begin_dispatch(&first).await.unwrap());
+                let first_id = first.claim_id().as_str();
+                let store = tracker.store();
+                store
+                    .record_intent(first_id, &spec.origin.session, "work", "coder", None, true)
+                    .unwrap();
+                store
+                    .bind_child(
+                        first_id,
+                        &spec.origin.session,
+                        ChildBinding {
+                            provider: "saved".into(),
+                            model: Some("original".into()),
+                            parent_run_id: None,
+                            session_mode: None,
+                            effort: None,
+                            timeout_secs: 5,
+                            role: serde_json::from_value(spec.snapshot["roles"]["b"].clone())
+                                .unwrap(),
+                        },
+                    )
+                    .unwrap();
+                let root = dir.join("children");
+                store.init_and_reconcile(root.clone());
+                scheduler.dispatch_once().await;
+                assert_eq!(
+                    db.get_task(id).await.unwrap().unwrap().status,
+                    CoordTaskStatus::Paused
+                );
+                let backup = dir.join("offline");
+                std::fs::rename(&root, &backup).unwrap();
+                std::fs::write(&root, b"no child directory").unwrap();
+                for attempt in 2..=3 {
+                    db.control_task(id, TaskControl::Resume).await.unwrap();
+                    scheduler.dispatch_once().await;
+                    while !scheduler.running.lock().await.is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(db.list_task_runs(id).await.unwrap().len(), attempt);
+                    let row = db.get_task(id).await.unwrap().unwrap();
+                    if attempt == 2 {
+                        assert_eq!(row.status, CoordTaskStatus::Paused);
+                        assert!(saved.0.lock().unwrap().is_empty());
+                        std::fs::remove_file(&root).unwrap();
+                        std::fs::rename(&backup, &root).unwrap();
+                        store.init_and_reconcile(root.clone());
+                    } else {
+                        assert_eq!(row.status, CoordTaskStatus::Completed, "{:?}", row.result);
+                    }
+                }
+                assert_eq!(*saved.0.lock().unwrap(), vec![Some("original".into())]);
+                assert_eq!(model.active.load(Ordering::SeqCst), 0);
+                return;
+            }
             if matches!(case, Case::Restart | Case::LiveRestart) {
                 let selected = db.get_task(id).await.unwrap().unwrap();
                 let claim = db
@@ -1011,6 +1162,7 @@ mod tests {
         Nested,
         Reverse,
         Restart,
+        RestartMissingModel,
     }
     #[tokio::test]
     async fn nested_runs_stay_in_scope_reverse_production() {
@@ -1024,6 +1176,10 @@ mod tests {
     #[tokio::test]
     async fn budget_pause_survives_restart_scheduler() {
         swarm_loop(Scenario::Restart).await;
+    }
+    #[tokio::test]
+    async fn increasing_budget_never_substitutes_a_missing_swarm_model() {
+        swarm_loop(Scenario::RestartMissingModel).await;
     }
     #[tokio::test]
     async fn nested_runs_stay_in_scope_one_slot() {
@@ -1205,7 +1361,7 @@ mod tests {
             "test".into(),
             Arc::new(Script(tx)),
         ));
-        let interrupted = if scenario == Scenario::Restart {
+        let interrupted = if matches!(scenario, Scenario::Restart | Scenario::RestartMissingModel) {
             let store = crate::tasks::coordination::store::SqliteCoordTaskStore::new(
                 Connection::open(dir.join("coord.db")).unwrap(),
             );
@@ -1228,16 +1384,14 @@ mod tests {
                     .await
                     .unwrap();
             }
-            assert_eq!(
-                store
-                    .next_decision()
+            let last = store.next_decision().await.unwrap().unwrap();
+            assert_eq!(last.budget.rounds_used, 8);
+            if scenario == Scenario::Restart {
+                assert!(store
+                    .bind_decision_model(&last, "test", "vendor/model")
                     .await
-                    .unwrap()
-                    .unwrap()
-                    .budget
-                    .rounds_used,
-                8
-            );
+                    .unwrap());
+            }
             Some(receipt.run_id)
         } else {
             None
@@ -1271,7 +1425,11 @@ mod tests {
                     AgentInstance::new(
                         AgentInstanceConfig {
                             agent_id: name.into(),
-                            model: "test/vendor/model".into(),
+                            model: if interrupted.is_some() {
+                                "test/changed-default".into()
+                            } else {
+                                "test/vendor/model".into()
+                            },
                             workspace: dir.join("workspace"),
                             agent_dir: dir.join(name),
                             ..Default::default()
@@ -1335,7 +1493,36 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response["budget"]["rounds"], 9);
-            scheduler.dispatch_once().await;
+            use crate::providers::session_model_handle::{
+                with_test_selectable_models, SelectableModelsSnapshot,
+            };
+            let mut config = crate::Config::default();
+            config.providers.insert(
+                "test".into(),
+                crate::ProviderConfig::test_config("vendor/model"),
+            );
+            let names: std::collections::BTreeSet<_> = config.providers.keys().cloned().collect();
+            let catalog =
+                SelectableModelsSnapshot::from_config(&config, names.clone(), &names, |_| true);
+            with_test_selectable_models(Some(catalog), scheduler.dispatch_once()).await;
+            if scenario == Scenario::RestartMissingModel {
+                let state = runtime
+                    .swarm_store()
+                    .await
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .swarm_snapshot(&id)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    (state.state.as_str(), state.budget.rounds_used),
+                    ("authority", 8)
+                );
+                assert!(calls.try_recv().is_err());
+                runtime.stop().await.unwrap();
+                return;
+            }
             let (q, send) = tokio::time::timeout(Duration::from_secs(5), calls.recv())
                 .await
                 .unwrap()

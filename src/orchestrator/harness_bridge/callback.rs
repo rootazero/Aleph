@@ -7,7 +7,6 @@
 use crate::harness::callback::HarnessCallback;
 use crate::orchestrator::dispatch::{FlowOutcome, FlowStreamEvent};
 use crate::session::events::{ErrorKind, SessionEvent, SessionEventRecord, TurnId};
-use crate::session::service::{SessionId, SessionService};
 use tokio::sync::broadcast;
 
 /// Adapter that fans `HarnessCallback` lifecycle events onto the
@@ -52,6 +51,7 @@ pub(super) struct BroadcastCallback {
     /// that matters; keeping the first means a later cosmetic sanitize notice
     /// cannot overwrite the reason a run actually stopped.
     blocked_reason: Option<String>,
+    withhold_completion: bool,
 }
 
 impl BroadcastCallback {
@@ -60,7 +60,12 @@ impl BroadcastCallback {
             tx,
             context_window,
             blocked_reason: None,
+            withhold_completion: false,
         }
+    }
+
+    pub(super) fn withhold_completion(&mut self) {
+        self.withhold_completion = true;
     }
 
     /// The safety-block reason latched during the run, if any.
@@ -115,34 +120,21 @@ fn turn_of_last_start(records: &[SessionEventRecord]) -> Option<TurnId> {
 /// explanation. [`crate::session::projection::project_row`] carries this event
 /// on to the `messages` projection those clients read.
 ///
-/// A failed append is logged, not propagated: the run itself succeeded, and
-/// losing the receipt must not turn it into a failure.
-pub(super) async fn record_input_block(
-    service: &dyn SessionService,
-    session_id: &SessionId,
+/// Add the receipt to the same batch as the terminal marker.
+pub(super) fn record_input_block(
+    terminal: &mut Vec<SessionEvent>,
     records: &[SessionEventRecord],
     reason: Option<&str>,
     assistant_messages: u32,
 ) {
-    let Some(reason) = input_block_receipt(reason, assistant_messages) else {
-        return;
-    };
-    if let Err(e) = service
-        .emit_event(
-            session_id,
-            SessionEvent::Error {
-                turn_id: turn_of_last_start(records),
-                kind: ErrorKind::Guardrail,
-                message: reason.to_string(),
-                // The model cannot retry its way past an input screen; the
-                // input itself has to change.
-                recoverable: false,
-                at: crate::session::events::now_ms(),
-            },
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "failed to emit input-block receipt");
+    if let Some(reason) = input_block_receipt(reason, assistant_messages) {
+        terminal.push(SessionEvent::Error {
+            turn_id: turn_of_last_start(records),
+            kind: ErrorKind::Guardrail,
+            message: reason.to_string(),
+            recoverable: false,
+            at: crate::session::events::now_ms(),
+        });
     }
 }
 
@@ -207,6 +199,8 @@ impl HarnessCallback for BroadcastCallback {
         // `FlowStreamEvent::Complete` on the broadcast channel. The
         // separate `events.send` previously firing inside
         // `AgentHarnessRunner::run` is gone.
-        let _ = self.tx.send(FlowStreamEvent::Complete(outcome.clone()));
+        if !self.withhold_completion {
+            let _ = self.tx.send(FlowStreamEvent::Complete(outcome.clone()));
+        }
     }
 }

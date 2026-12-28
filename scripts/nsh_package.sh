@@ -275,6 +275,33 @@ select_provider "$provider_dir" "$work" sandbox
 select_provider "$provider_dir" "$work" voice
 select_provider "$provider_dir" "$work" mcp
 
+# Guided Linux and Windows members are opt-in. Never ship an unsigned fallback.
+guided_python=""
+guided_source="$(dirname "$provider")"
+if [[ "$target" == macos ]]; then
+    for member in aleph-install-helper aleph-release-info-package; do
+        if [[ -f "$guided_source/$member" ]]; then
+            install -m 755 "$guided_source/$member" "$server_dir/$member"
+            sign_macos "$server_dir/$member" --identifier "ai.aleph.$member"
+        elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+            fail "missing signed release member $member"
+        fi
+    done
+elif [[ "${ALEPH_GUIDED_INSTALL:-}" == true ]]; then
+    if [[ "$target" == linux ]]; then
+        (cd "$root" && python3 -B -m scripts.guided_release stage-linux "$app")
+        members=(aleph-install-helper aleph-release-info-package)
+        guided_python=python3
+    else
+        guided_source="$root/target/guided-signed"
+        members=(aleph-install-helper.exe Git-64-bit.exe gh.exe ssh_known_hosts)
+        guided_python=python
+    fi
+    for member in "${members[@]}"; do
+        install -m 755 "$guided_source/$member" "$app/$member"
+    done
+fi
+
 case "$target" in
     macos)
         install -m 755 "$server" "$server_dir/aleph-server"
@@ -310,32 +337,13 @@ case "$target" in
         # The server sits at the package root: the updater swaps root
         # entries and cannot rename a directory holding a running program.
         cp "$server" "$out/$name/aleph-server.exe"
-        rm -f "$out/$name.zip"
         release="$out/$name-$version-windows-$arch.zip"
-        rm -f "$release"
-        # Windows' own tar (bsdtar) writes zip by the suffix, with `/`
-        # separators and the directory as the root entry, as nsh does.
-        (cd "$out" && "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -a -cf "$(basename "$release")" "$name")
-        # `nsh package` compiles the installer before the server is added;
-        # compile it again from the same script, or drop the stale one.
-        if [ -f "$out/$name-setup.exe" ]; then
-            iscc="$(command -v ISCC.exe || command -v iscc || true)"
-            for base in "$(printenv 'ProgramFiles(x86)' || true)" "${ProgramFiles:-}" "${LOCALAPPDATA:-}"; do
-                [ -n "$iscc" ] && break
-                for candidate in "$base/Inno Setup 6/ISCC.exe" "$base/Programs/Inno Setup 6/ISCC.exe"; do
-                    [ -n "$base" ] && [ -f "$candidate" ] && iscc="$candidate" && break
-                done
-            done
-            rm -f "$out/$name-setup.exe"
-            if [ -n "$iscc" ]; then
-                installer_dir="$(cygpath -w "$out")"
-                (cd "$out" && MSYS2_ARG_CONV_EXCL=/O "$iscc" "/O$installer_dir" "$name.iss")
-                [ -s "$out/$name-setup.exe" ] || fail "Inno Setup did not write $name-setup.exe"
-            else
-                echo "nsh_package: removed the installer built without aleph-server or its providers (Inno Setup not found)" >&2
-            fi
-        fi
+        bash "$root/scripts/nsh_windows_archive.sh" "$out" "$release"
         ;;
 esac
 
+if [[ -n "${guided_python:-}" ]]; then
+    [[ "$target" != linux ]] || guided_source="$app"
+    (cd "$root" && "$guided_python" -B -m scripts.guided_release verify "$release" "$target" "$version" "$guided_source")
+fi
 echo "packaged $release"

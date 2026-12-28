@@ -222,6 +222,7 @@ async function run(fixturePath) {
     assert.match(desktopMarker, /^[a-z]+$/);
     const row = await openSession(page);
     const viewport = page.getByTestId('chat-transcript');
+    const jump = page.getByRole('button', { name: /^Jump to bottom(?:\s|$)/ });
     const desktopRow = viewport.getByText(new RegExp(`${desktopMarker}$`)).first();
     await desktopRow.waitFor({ timeout: 15000 });
     const desktopMessage = await desktopRow.innerText();
@@ -244,7 +245,6 @@ async function run(fixturePath) {
       const tail = await viewport.boundingBox();
       assert.ok(tail && tail.width > 0 && tail.height > 0, 'Chat transcript viewport is not visible');
       await page.mouse.move(tail.x + tail.width / 2, tail.y + tail.height / 2);
-      const jump = page.getByText('Jump to bottom', { exact: true });
       const anchor = page.getByText(fixture.first_tail_marker, { exact: true });
       for (let attempt = 0; attempt < 12 && !(await rowInViewport(anchor, viewport)); attempt++) {
         await page.mouse.wheel(0, -5000);
@@ -297,6 +297,51 @@ async function run(fixturePath) {
       await page.getByText('S3 transcript callout', { exact: true }).first().waitFor();
       await page.getByLabel('Mermaid flowchart: S3 Start, S3 Finish').first().waitFor();
       await page.getByText('https://example.com/s3-transcript', { exact: true }).first().waitFor();
+      await viewport.getByText('变更摘要', { exact: true }).first().waitFor();
+      await viewport.getByText('写入', { exact: true }).first().waitFor();
+      const language = viewport.getByText('typescript', { exact: true }).first();
+      await language.waitFor();
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.screenshot({ path: shot('rich-markdown') });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      const from = await viewport.getByText('review.ts', { exact: true }).first().boundingBox();
+      const to = await viewport.getByText('检查完成。', { exact: true }).first().boundingBox();
+      await page.mouse.move(from.x + 1, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width - 1, to.y + to.height / 2, { steps: 15 });
+      await page.mouse.up();
+      await page.keyboard.press('ControlOrMeta+c');
+      const selection = await page.evaluate(() => navigator.clipboard.readText());
+      assert.match(selection, /review\.ts[\s\S]*const ready = true;[\s\S]*检查完成/);
+      assert.doesNotMatch(selection, /typescript/);
+      await page.evaluate(() => window.getSelection()?.removeAllRanges());
+      step('code_selection_excludes_language_label');
+      const diagram = viewport.getByTestId('chat-diagram').first();
+      const diagramBackground = () => diagram.evaluate(node => getComputedStyle(node).backgroundColor);
+      const light = await diagramBackground();
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await waitFor(async () => (await diagramBackground()) !== light, 5000, 'diagram follows system theme');
+      await page.screenshot({ path: shot('rich-markdown-dark') });
+      const changeFont = async value => {
+        const input = page.getByPlaceholder('Message Aleph', { exact: true });
+        await input.fill('/config font desktop ' + value);
+        await input.press('Enter');
+      };
+      const face = () => language.evaluate(node => getComputedStyle(node).fontFamily);
+      const originalFace = await face();
+      await changeFont('family "Georgia"');
+      await waitFor(async () => /Georgia/i.test(await face()), 5000, 'custom chat font').catch(async error => {
+        await page.screenshot({ path: shot('font-failure') });
+        throw new Error(`${error.message}: ${originalFace} -> ${await face()}, body ${await page.evaluate(() => getComputedStyle(document.body).fontFamily)}`);
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await language.evaluate(node => node.scrollIntoView({ block: 'center' }));
+      assert.ok((await language.boundingBox()).width > 16, 'visible code language at 390 px');
+      await page.screenshot({ path: shot('rich-markdown-compact') });
+      await page.emulateMedia({ colorScheme: null });
+      await page.setViewportSize({ width: 1100, height: 760 });
+      await changeFont('reset');
+      await waitFor(async () => (await face()) === originalFace, 5000, 'restore system font');
       await page.getByLabel(`Expand Write · ${fixture.file}`, { exact: true }).click();
       await page.getByText('s3 original line', { exact: true }).first().waitFor();
       await page.getByLabel(`Collapse Write · ${fixture.file}`, { exact: true }).click();
@@ -320,11 +365,51 @@ async function run(fixturePath) {
         (document.activeElement !== document.body && document.activeElement?.contains(el)),
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
+      const workspaceStart = performance.now();
+      const workspaceFrame = frames.length;
       await page.getByLabel('Open workspace', { exact: true }).click();
-      await page.getByLabel('Workspace views', { exact: true }).getByText('Context', { exact: true }).click();
+      const contextTab = page.getByRole('tablist', { name: 'Workspace views', exact: true })
+        .getByRole('tab', { name: 'Context', exact: true });
+      // The opening spring changes the tab's row while the workspace grows.
+      const pane = await page.getByTestId('panel-workspace-pane').elementHandle();
+      await page.waitForFunction(element => {
+        const width = element.getBoundingClientRect().width;
+        if (element.lastWidth === undefined || Math.abs(width - element.lastWidth) >= 1) {
+          element.lastWidth = width;
+          element.lastResize = performance.now();
+        }
+        return width > 0 && performance.now() - element.lastResize > 150;
+      }, pane, { timeout: 5000 });
+      const recordContext = async (name) => {
+        const tabs = await contextTab.evaluateAll(elements => elements.map(element => {
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height, selected: element.getAttribute('aria-selected') };
+        })).catch(() => []);
+        step(name, {
+          elapsed_ms: Math.round(performance.now() - workspaceStart), tabs,
+          requests: sentMethods(frames, workspaceFrame).filter(method => method === 'context.breakdown').length,
+        });
+      };
+      await recordContext('context_before_click');
+      try {
+        await contextTab.click();
+      } finally {
+        await recordContext('context_after_click');
+      }
       const tokens = fixture.desktop_turn_tokens;
       const lastTurnUsage = new RegExp(`^(Last completed turn · ${tokens} tokens|最近完成的回合累计 · ${tokens} 个 token)$`);
-      await page.getByText(lastTurnUsage).waitFor();
+      try {
+        await page.getByText(lastTurnUsage).waitFor();
+      } catch (error) {
+        await recordContext('context_at_timeout');
+        step('turn_usage_timeout', {
+          context_requested: sentMethods(frames, workspaceFrame).includes('context.breakdown'),
+          context_visible: await page.getByText('Close Context', { exact: true }).isVisible().catch(() => false),
+        });
+        await page.screenshot({ path: shot('rich-usage-failure') }).catch(() => {});
+        throw error;
+      }
+      await recordContext('context_usage_visible');
       step('desktop_turn_usage_replayed_over_web', { turn_tokens: tokens });
       if (fixture.continuity) {
         await page.getByText('No request measured yet.', { exact: true }).waitFor();
@@ -340,7 +425,6 @@ async function run(fixturePath) {
         assert.ok(transcript && transcript.width > 0 && transcript.height > 0, 'no visible transcript after resize');
         await page.mouse.move(transcript.x + transcript.width / 2, transcript.y + transcript.height / 2);
         await page.mouse.wheel(0, -2000);
-        const jump = page.getByText('Jump to bottom', { exact: true });
         try {
           await jump.waitFor({ timeout: 10000 });
         } catch (error) {
@@ -428,6 +512,18 @@ async function run(fixturePath) {
     const allowed = new Set(['stream.run_accepted', 'stream.response_chunk', 'stream.run_complete',
       'stream.run_error', 'stream.chat_tool', 'stream.session_updated', 'stream.context_gauge',
       'stream.agent_trace', 'stream.running_set_changed', 'stream.session_receipt_changed', 'connection.warning']);
+    if (topics['stream.model_resolved']) {
+      const pushed = frames.slice(beforeSend).filter(({ dir }) => dir === 'received').map(({ frame }) => frame);
+      const accepted = new Set(pushed.filter(f => f?.method === 'stream.run_accepted').map(f => f.params.run_id));
+      const resolved = pushed.filter(f => f?.method === 'stream.model_resolved');
+      assert.equal(resolved.length, topics['stream.model_resolved']);
+      for (const { params } of resolved) {
+        assert.ok(params.run_id && accepted.has(params.run_id), 'model resolution belongs to an accepted run');
+        assert.equal(params.model_info?.provider, 'qa-s3');
+        assert.equal(params.model_info.model, 'qa-s3-model');
+      }
+      allowed.add('stream.model_resolved');
+    }
     const stray = Object.keys(topics).filter((topic) => !allowed.has(topic));
     assert.deepEqual(stray, []);
     await page.screenshot({ path: shot('streamed') });

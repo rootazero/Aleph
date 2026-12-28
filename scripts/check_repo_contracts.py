@@ -1,4 +1,4 @@
-"""Check the development instruction entry and extensionless Panel module names."""
+"""Check instruction sources, golden fixture line endings and Panel module names."""
 
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -22,6 +22,18 @@ def has_claude_import(root):
 def errors(root):
     if not has_claude_import(root):
         yield "Root CLAUDE.md must import AGENTS.md as its sole instruction source."
+
+    fixtures = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "*.golden.txt"], cwd=root
+    )
+    for name in fixtures.decode("utf-8").split("\0"):
+        if not name:
+            continue
+        attrs = subprocess.check_output(
+            ["git", "check-attr", "-z", "text", "eol", "--", name], cwd=root
+        ).split(b"\0")
+        if attrs[2] != b"set" or attrs[5] != b"lf":
+            yield f"Golden fixture must use text eol=lf: {name}"
 
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--", PANEL_MODULES], cwd=root)
     modules = {}

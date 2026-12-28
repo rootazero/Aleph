@@ -808,6 +808,20 @@ mod unix {
         }
 
         #[test]
+        fn guided_ssh_static_lookup_does_not_connect() {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config = format!("Host fixture\nHostName 127.0.0.1\nUser fixture\nPort {port}\n");
+            let metadata = Fixture::new().query(&config, "fixture").unwrap();
+            assert_eq!(metadata.port, Some(port));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+
+        #[test]
         fn first_obtained_fields_across_matching_blocks_and_sources() {
             let fixture = Fixture::new();
             let user = fixture.write(

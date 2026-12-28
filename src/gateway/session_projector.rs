@@ -2278,6 +2278,22 @@ pub(crate) mod tests {
             "a user turn adds to the burst; it cannot drain it"
         );
 
+        use crate::session::{InProcessActorSessionService, SessionService};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::session::store::migrate_add_session_events(&conn).unwrap();
+        conn.execute_batch("PRAGMA query_only=ON").unwrap();
+        let service = InProcessActorSessionService::new(Arc::new(
+            crate::session::store::SqliteEventStore::new(conn),
+        ))
+        .with_observer(projector.clone());
+        assert!(service.emit_event(&id, assistant_msg(tid)).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut parked)
+                .await
+                .is_err(),
+            "refused assistant writes cannot wake the queue via the projector"
+        );
+
         projector.on_appended(&id, &rec(2, assistant_msg(tid)));
         tokio::time::timeout(Duration::from_millis(500), &mut parked)
             .await
@@ -2365,6 +2381,8 @@ pub(crate) mod tests {
         let superseded = uuid::Uuid::new_v4();
         let marker = |turn_id, source_run_id: Option<&str>, telecom_provenance| {
             SessionEvent::SeedProvenance {
+                execution: None,
+                local_only: false,
                 handoff: None,
                 turn_id,
                 source_run_id: source_run_id.map(String::from),
@@ -2546,6 +2564,8 @@ pub(crate) mod tests {
         let summary = uuid::Uuid::new_v4();
         let receipt = "attachment-retry-receipt";
         let marker = |turn_id| SessionEvent::SeedProvenance {
+            execution: None,
+            local_only: false,
             handoff: None,
             turn_id,
             source_run_id: Some(receipt.into()),

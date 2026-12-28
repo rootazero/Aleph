@@ -18,6 +18,8 @@
 //! consumer, so the model received an opaque token naming neither the file nor
 //! its type and could not even tell the user what had arrived.
 
+pub(crate) mod delegation;
+
 use crate::gateway::channel::Attachment;
 use crate::providers::message::ContentBlock;
 use crate::sync_primitives::Arc;
@@ -44,8 +46,11 @@ pub struct PendingMedia {
     processor: Arc<MediaProcessor>,
     attachments: Vec<Attachment>,
     cache_key: String,
-    vision: tokio::sync::OnceCell<Vec<serde_json::Value>>,
-    text_only: tokio::sync::OnceCell<Vec<serde_json::Value>>,
+    scope: std::sync::OnceLock<delegation::AttachmentScope>,
+    local_only: bool,
+    vision: tokio::sync::OnceCell<Vec<ContentBlock>>,
+    text_only: tokio::sync::OnceCell<Vec<ContentBlock>>,
+    local_image_turn: std::sync::OnceLock<uuid::Uuid>,
 }
 
 impl std::fmt::Debug for PendingMedia {
@@ -62,29 +67,67 @@ impl PendingMedia {
             processor,
             attachments,
             cache_key: uuid::Uuid::new_v4().to_string(),
+            scope: Default::default(),
+            local_only: false,
+            local_image_turn: Default::default(),
             vision: tokio::sync::OnceCell::new(),
             text_only: tokio::sync::OnceCell::new(),
         }
+    }
+
+    pub(crate) fn with_local_only(mut self, local_only: bool) -> Self {
+        self.local_only = local_only;
+        self
     }
 
     pub(crate) fn cache_key(&self) -> &str {
         &self.cache_key
     }
 
-    pub(crate) async fn blocks(&self, model: Option<&str>, run_id: &str) -> &[serde_json::Value] {
-        // Custom aliases absent from static metadata retain native images.
-        let supports_vision = model
-            .and_then(crate::providers::capabilities_for)
-            .is_none_or(|caps| caps.supports_vision);
+    pub(crate) fn bind_local_images(&self, turn: uuid::Uuid) {
+        if self.local_only && self.vision.get().is_some() {
+            self.local_image_turn.get_or_init(|| turn);
+        }
+    }
+
+    // Attach only to the original user row, before the input guardrail runs.
+    pub(crate) fn transient_blocks(&self) -> Option<(uuid::Uuid, Vec<serde_json::Value>)> {
+        if let Some((turn, text)) = self.notice() {
+            let block = ContentBlock::Text {
+                text: text.clone(),
+                cache_control: None,
+            };
+            return Some((*turn, vec![serde_json::json!(block)]));
+        }
+        let turn = *self.local_image_turn.get()?;
+        let images: Vec<_> = self
+            .vision
+            .get()?
+            .iter()
+            .filter(|block| matches!(block, ContentBlock::Image { .. }))
+            .map(|block| serde_json::json!(block))
+            .collect();
+        (!images.is_empty()).then_some((turn, images))
+    }
+
+    pub(crate) async fn persistent_blocks(
+        &self,
+        model: Option<&str>,
+        supports_vision: bool,
+        run_id: &str,
+    ) -> Vec<serde_json::Value> {
         let cell = if supports_vision {
             &self.vision
         } else {
             &self.text_only
         };
-        cell.get_or_init(|| async {
-            let blocks = self.processor
-                .process(&self.attachments, supports_vision, &self.cache_key, run_id)
-                .await;
+        let blocks = cell.get_or_init(|| async {
+            let mut blocks = Vec::with_capacity(self.attachments.len());
+            for item in &self.attachments {
+                if supports_vision || !is_image(item) {
+                    blocks.push(self.processor.process_one(item, supports_vision, &self.cache_key, run_id).await);
+                }
+            }
             tracing::info!(
                 target: "multimodal",
                 probe = "P5_inject",
@@ -96,10 +139,28 @@ impl PendingMedia {
                 model = model.unwrap_or_default(),
                 "Multimodal content blocks built"
             );
-            blocks.iter().filter_map(|block| serde_json::to_value(block).ok()).collect()
+            blocks
         })
-        .await
+        .await;
+        let mut persistent: Vec<_> = blocks
+            .iter()
+            .filter(|block| !self.local_only || !matches!(block, ContentBlock::Image { .. }))
+            .filter_map(|block| serde_json::to_value(block).ok())
+            .collect();
+        if persistent.is_empty() && self.local_only && self.attachments.iter().any(is_image) {
+            // Seed receipts require a nonempty block list. JSON markers stay out of model replay.
+            persistent.push(serde_json::json!(ContentBlock::Json {
+                value: serde_json::json!({"aleph_attachment": {"local_only": true}}),
+            }));
+        }
+        persistent
     }
+}
+
+pub(crate) fn is_image(item: &Attachment) -> bool {
+    item.mime_type
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("image/"))
 }
 
 impl Drop for PendingMedia {
@@ -175,10 +236,7 @@ impl MediaProcessor {
     ) -> ContentBlock {
         let mime = &attachment.mime_type;
 
-        if mime
-            .get(..6)
-            .is_some_and(|p| p.eq_ignore_ascii_case("image/"))
-        {
+        if is_image(attachment) {
             self.process_image(attachment, supports_vision, session_id, run_id)
                 .await
         } else if mime

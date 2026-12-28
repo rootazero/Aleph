@@ -107,6 +107,7 @@ impl EventScopeGuard {
                 // `no_rule_names_a_permission_nothing_can_grant`.
                 ("pairing.".to_string(), vec!["admin".to_string()]),
                 ("guest.".to_string(), vec!["admin".to_string()]),
+                // exec.native.changed is addressed to an exact principal by event_visibility.
                 // `approval.` deliberately has NO rule here since 2026-08-08.
                 // This table keys on the topic PREFIX, and the approval family
                 // carries two different kinds of frame under one prefix: a

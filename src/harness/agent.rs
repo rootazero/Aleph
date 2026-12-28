@@ -22,7 +22,7 @@
 //!   * `guardrails.rs` — `apply_tool_call_guardrail`
 //!   * `prompt.rs` — `build_prompt` (sync per-turn message assembler)
 
-use crate::sync_primitives::{AtomicU32, AtomicU64, Mutex, Ordering};
+use crate::sync_primitives::{Arc, AtomicU32, AtomicU64, Mutex, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -62,6 +62,8 @@ pub(crate) enum ToolCallGuardOutcome {
 }
 
 pub struct AgentHarness {
+    pending_media: Option<Arc<crate::media::processor::PendingMedia>>,
+    local_only: bool,
     pub(crate) deps: HarnessDeps,
     /// Tracks agent activity for stall detection. `None` when stall detection
     /// is disabled (no `stall_config` in deps).
@@ -141,11 +143,23 @@ pub struct AgentHarness {
 impl AgentHarness {
     #[must_use]
     pub fn new(deps: HarnessDeps) -> Self {
+        Self::for_run(deps, None, false)
+    }
+
+    /// The runner resolves both request and attachment restrictions before dispatch.
+    #[must_use]
+    pub(crate) fn for_run(
+        deps: HarnessDeps,
+        pending_media: Option<Arc<crate::media::processor::PendingMedia>>,
+        local_only: bool,
+    ) -> Self {
         let stall_tracker = deps
             .stall_config
             .as_ref()
             .map(|config| crate::harness::deps::StallTracker::new(config.clone()));
         Self {
+            pending_media,
+            local_only,
             deps,
             stall_tracker,
             total_tokens: AtomicU64::new(0),

@@ -847,6 +847,79 @@ pub async fn handle_models_refresh(
 // Set Default
 // ============================================================================
 
+pub async fn handle_model_policy_get(
+    request: JsonRpcRequest,
+    config: Arc<RwLock<Config>>,
+) -> JsonRpcResponse {
+    let cfg = config.read().await;
+    let snapshot = crate::providers::session_model_handle::selectable_models().unwrap_or_default();
+    JsonRpcResponse::success(request.id, json!(super::policy::view(&cfg, &snapshot)))
+}
+
+pub async fn handle_model_policy_update(
+    request: JsonRpcRequest,
+    config: Arc<RwLock<Config>>,
+    event_bus: Arc<GatewayEventBus>,
+) -> JsonRpcResponse {
+    let catalog = crate::providers::session_model_handle::ModelCatalog::current();
+    let edit = match parse_params(&request) {
+        Ok(edit) => edit,
+        Err(error) => return error,
+    };
+    complete_provider_change(request.id.clone(), async move {
+        let mut candidate = config.read().await.clone();
+        let snapshot = catalog.snapshot().unwrap_or_default();
+        let mut policy = match super::policy::apply(&candidate, &snapshot, edit) {
+            Ok(policy) => policy,
+            Err(message) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, message),
+        };
+        policy.revision = Some(policy.revision.unwrap_or_default().wrapping_add(1));
+        let previous = candidate.fallback_provider.replace(policy.clone());
+        let saved = tokio::task::spawn_blocking(move || {
+            candidate.save_model_policy(&previous).map(|()| previous)
+        })
+        .await;
+        let previous = match saved {
+            Ok(Ok(previous)) => previous,
+            Ok(Err(error)) => {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string())
+            }
+            Err(_) => {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Model policy save failed",
+                )
+            }
+        };
+        let view = {
+            let mut live = config.write().await;
+            if live.fallback_provider != previous
+                && live.fallback_provider.as_ref() != Some(&policy)
+            {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Model policy changed. Reload before saving.",
+                );
+            }
+            live.fallback_provider = Some(policy);
+            catalog.publish_policy(&live);
+            super::policy::view(&live, &catalog.snapshot().unwrap_or_default())
+        };
+        let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
+            section: Some("fallback_provider".into()),
+            value: json!({"action":"model_policy_updated"}),
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        });
+        if let Err(error) = event_bus.publish_gateway_event(&event) {
+            error!(%error, "Failed to broadcast model policy change");
+        }
+        JsonRpcResponse::success(request.id, json!(view))
+    })
+    .await
+}
+
 /// Set the default provider (config-only, no runtime swap)
 pub async fn handle_set_default_config_only(
     request: JsonRpcRequest,

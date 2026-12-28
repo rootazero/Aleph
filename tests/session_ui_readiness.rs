@@ -486,13 +486,11 @@ async fn later_queue_rejection_keeps_legitimate_row_without_model_effect() {
         .expect("valid leading ticket");
     rig.release_prepare();
     rig.release_committed_prepare();
+    let pending = rig.pending_run_ids(key);
     let response = rig.chat_send(user, key).await;
-    let run_id = response.result.as_ref().expect("keyed success")["run_id"]
-        .as_str()
-        .expect("actual handler run id")
-        .to_owned();
-    let terminal = rig.wait_run_error(&run_id).await;
-    assert_eq!(terminal["params"]["error_code"], "AGENT_BUSY");
+    assert!(response.result.is_none());
+    let error = response.error.expect("queue refusal is synchronous");
+    assert_eq!(error.message, "Queue admission refused");
     let after = rig
         .metadata(key)
         .await
@@ -502,7 +500,7 @@ async fn later_queue_rejection_keeps_legitimate_row_without_model_effect() {
     assert_eq!(after.scope_id, before.scope_id);
     assert_eq!(rig.local_provider_effects(), 0);
     assert_eq!(rig.tool_effects(), 0);
-    assert!(rig.pending_run_ids(key).iter().all(|id| id != &run_id));
+    assert_eq!(rig.pending_run_ids(key), pending);
     drop(leading);
     assert!(rig.pending_run_ids(key).is_empty());
     rig.close().await.expect("queue rejection fixture drains");

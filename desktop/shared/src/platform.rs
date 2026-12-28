@@ -112,6 +112,11 @@ pub type ConsentResponse = std::pin::Pin<
 
 #[async_trait::async_trait]
 pub trait ShellAuthCapability: Send + Sync {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    fn install_host(&self) -> Option<&crate::shell_auth::install::fixed::InstallHost> {
+        None
+    }
+
     /// Snapshot of verified, immutable targets available to this paired requester.
     fn targets(&self, _requester: &str) -> Vec<NativeTarget> {
         Vec::new()

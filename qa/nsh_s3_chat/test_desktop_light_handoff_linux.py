@@ -1,5 +1,5 @@
 import copy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tempfile
 import unittest
 
@@ -10,7 +10,7 @@ from test_handoff_live import Provider
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path('/fixture')
+        self.root = PurePosixPath('/fixture')
         self.requests = []
         self.first = {'agent:main:desktop.old': []}
         self.final = {'agent:main:desktop.fresh': []}

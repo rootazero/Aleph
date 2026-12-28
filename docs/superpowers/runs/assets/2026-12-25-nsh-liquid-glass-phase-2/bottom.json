@@ -1,0 +1,71 @@
+{
+  "jumpLight": {
+    "version": "v2",
+    "theme": "light",
+    "material": "frosted",
+    "bottom": true,
+    "views": {
+      "rest": 11,
+      "moved": 12,
+      "returned": 11
+    },
+    "events": [],
+    "button": [
+      1069,
+      650,
+      36,
+      36
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e560ca9bc227d7b52b910f62d287fd82e33cb5e1a000431081bfca2cc41a62d8"
+    }
+  },
+  "jumpDark": {
+    "version": "v2",
+    "theme": "dark",
+    "material": "frosted",
+    "bottom": true,
+    "views": {
+      "rest": 11,
+      "moved": 12,
+      "returned": 11
+    },
+    "events": [],
+    "button": [
+      1069,
+      650,
+      36,
+      36
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e560ca9bc227d7b52b910f62d287fd82e33cb5e1a000431081bfca2cc41a62d8"
+    }
+  },
+  "jumpSolid": {
+    "version": "v2",
+    "theme": "light",
+    "material": "solid",
+    "bottom": true,
+    "views": {
+      "rest": 0,
+      "moved": 0,
+      "returned": 0
+    },
+    "events": [],
+    "button": [
+      1069,
+      650,
+      36,
+      36
+    ],
+    "verified": true,
+    "build": {
+      "aleph-server": "db96b6076279fb401aee0c82cd882b24b3b1707ed41a83ce4e2238eba0194020",
+      "aleph-nsh-shell": "e560ca9bc227d7b52b910f62d287fd82e33cb5e1a000431081bfca2cc41a62d8"
+    }
+  }
+}

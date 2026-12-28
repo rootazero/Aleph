@@ -92,6 +92,28 @@ def sha256(contents):
     return hashlib.sha256(contents).hexdigest()
 
 
+def fixed_inventory(target, expected_digest):
+    """Check fixture bytes without making a platform trust or execution claim."""
+    if not re.fullmatch('[0-9a-f]{64}', expected_digest):
+        return 'unknown'
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        return 'absent'
+    except OSError:
+        return 'unknown'
+    try:
+        if target.is_symlink() or not target.is_file():
+            return 'unknown'
+        digest = hashlib.sha256()
+        with target.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(65536), b''):
+                digest.update(chunk)
+        return 'digest-match' if digest.hexdigest() == expected_digest else 'unknown'
+    except OSError:
+        return 'unknown'
+
+
 def inspect_product(workspace, package):
     expanded = workspace / f'{package.stem}-full'
     command(workspace, PKGUTIL, '--expand-full', package, expanded)

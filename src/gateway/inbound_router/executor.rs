@@ -594,16 +594,16 @@ impl InboundMessageRouter {
             &request.run_id,
         );
 
-        // Crash-durability write point (one of two; the Panel/CLI twin lives
-        // in `busy_queue::spawn`). Only a *registered* ticket is journaled —
-        // a `None` here is REJECT_NEWEST, the sender already heard no.
-        if ticket.is_some() && crate::gateway::busy_queue::durable::is_armed() {
-            if let Some(payload) =
-                crate::gateway::busy_queue::QueuedRunPayload::from_request(&request, locale)
-            {
-                crate::gateway::busy_queue::durable::record_enqueued(payload);
-            }
+        let ticket =
+            ticket.ok_or_else(|| RoutingError::Execution("Queue admission refused".into()))?;
+        if !crate::gateway::busy_queue::QueuedRunPayload::from_request(&request, locale)
+            .is_some_and(crate::gateway::busy_queue::durable::record_enqueued)
+        {
+            return Err(RoutingError::Execution(
+                "Could not persist queued input".into(),
+            ));
         }
+        let ticket = Some(ticket);
 
         // Spawn the delivery task (non-blocking). While the session is busy the
         // waiter parks on the lane's wake signal — fired by the engine when the

@@ -36,6 +36,7 @@ impl Authentication {
         let purpose = match &challenge.purpose {
             EnrollmentPurpose::Install => "Installation".to_owned(),
             EnrollmentPurpose::Unlock { purpose } => format!("Credential {purpose}"),
+            EnrollmentPurpose::SshConnect { .. } => return Err(IdentityError::PlatformUnavailable),
             EnrollmentPurpose::Login {
                 host,
                 account,

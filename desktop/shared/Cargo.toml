@@ -14,6 +14,8 @@ readme = "README.md"
 local-shell-auth = ["dep:tempfile"]
 
 [dependencies]
+oauth2 = { version = "5", default-features = false }
+zeroize = "1.8"
 aleph-i18n = { path = "../../shared/i18n" }
 # Async runtime
 tokio = { workspace = true }
@@ -63,6 +65,9 @@ tempfile = { version = "3", optional = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls", "form"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials"] }
+tempfile = "3"
 windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -90,6 +95,8 @@ windows = { version = "0.62", features = [
     # UI Automation (AX tree)
     "Win32_UI_Accessibility",
     "Win32_System_Com",
+    "Win32_System_WinRT",
+    "Security_Credentials_UI",
     # Process DPI awareness — decides whether window/AX geometry is reported in
     # physical pixels or virtualized (see `win_dpi`).
     "Win32_UI_HiDpi",
@@ -114,6 +121,7 @@ windows = { version = "0.62", features = [
 # Collections (WinRT IVectorView) — Lines()/Words() return it, and the type
 # now lives in its own crate rather than under windows::Foundation::Collections.
 windows-collections = "0.3"
+windows-future = "0.3"
 
 # Clipboard read/write (Unicode text) — same crate already used by desktop/windows.
 clipboard-win = "5"

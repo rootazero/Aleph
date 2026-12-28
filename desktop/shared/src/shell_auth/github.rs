@@ -1,4 +1,8 @@
-//! Private GitHub device authorization and independent protected-store readback.
+//! Separate GitHub device and browser authorization with independent protected-store readback.
+#[cfg(any(windows, test))]
+mod callback;
+#[cfg(windows)]
+pub(super) mod windows;
 
 use super::proof::distinct_scopes;
 use super::protected_use::Protection;
@@ -345,5 +349,85 @@ mod tests {
         assert!(accepts("repo, read:org", &["read:org", "repo"]));
         assert!(!accepts("repo, read:org", &["read:org"]));
         assert!(!accepts("read:org", &["read:org", "repo"]));
+    }
+    #[test]
+    fn guided_login_wrong_account() {
+        let (target, operator) = fixture();
+        for (login, scopes) in [("other", "read:org"), ("alice", "repo")] {
+            let released = crate::shell_auth::proof_tests::released(&target, &operator);
+            let current = |action: &mut dyn FnMut() -> bool| action();
+            let login_attempt = released
+                .begin_github(DEVICE_URL, &[2; 32], &[3; 32], current, |_| true)
+                .unwrap();
+            let grant = GitHubGrantReadback {
+                host: "github.com",
+                login,
+                scopes: &[scopes],
+                expires_at: None,
+                observed_at: Instant::now(),
+            };
+            let status = login_attempt
+                .save(&grant, current, |_| panic!("unexpected write"))
+                .err()
+                .unwrap();
+            assert_ne!(status, NativeStatus::Verified);
+        }
+    }
+
+    #[test]
+    fn guided_callback_once() {
+        let mut callback =
+            callback::Loopback::bind(Instant::now() + Duration::from_secs(3)).unwrap();
+        let request = format!(
+            "GET /oauth/callback?code=syntheticMarker&state={} HTTP/1.1\r\nHost: {}\r\n\r\n",
+            callback.state(),
+            callback.address()
+        );
+        let accepted = (0..2).filter(|_| callback.accept(&request).is_ok()).count();
+        assert_eq!(accepted, 1);
+    }
+
+    #[test]
+    fn guided_no_plaintext_fallback() {
+        let (target, operator) = fixture();
+        let released = crate::shell_auth::proof_tests::released(&target, &operator);
+        let current = |effect: &mut dyn FnMut() -> bool| effect();
+        let login = released
+            .begin_github(DEVICE_URL, &[2; 32], &[3; 32], current, |_| true)
+            .unwrap();
+        let grant = GitHubGrantReadback {
+            host: "github.com",
+            login: "alice",
+            scopes: &["read:org"],
+            expires_at: None,
+            observed_at: Instant::now(),
+        };
+        let mut writes = 0;
+        let result = login.save(&grant, current, |digest| {
+            assert_eq!(digest, &[3; 32]);
+            writes += 1;
+            false
+        });
+        assert!(matches!(result, Err(NativeStatus::Unknown)));
+        assert_eq!(writes, 1);
+        let status=br#"{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"alice","tokenSource":"keyring","scopes":"read:org","gitProtocol":"https"}]}}"#;
+        let readback = GitHubReadback {
+            operator: &operator,
+            service: grant,
+            executable_digest: [2; 32],
+            protected_profile: Some([3; 32]),
+            store_observed_at: grant.observed_at,
+            plaintext_fallback: true,
+        };
+        assert!(target.account_proof(status, &readback).is_none());
+        assert!(target
+            .account_proof(
+                br#"{"hosts":{}}"#,
+                &GitHubReadback {
+                    plaintext_fallback: false,
+                    ..readback
+                }
+            )
+            .is_none());
     }
 }

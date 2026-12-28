@@ -558,7 +558,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // THIS merge — the one value the tool gate, the fast path and a plugin
         // command's inline shell all read — after every layer that may
         // restrict it.
-        let pregrant = super::slash_skill_scope::pregrant_from_metadata(&request.metadata);
+        // A resumed task must earn a new call grant even if the interrupted
+        // turn carried a slash-skill approval in its saved metadata.
+        let pregrant = if request.is_resume() {
+            Default::default()
+        } else {
+            super::slash_skill_scope::pregrant_from_metadata(&request.metadata)
+        };
         let mut skill_pregrant = None;
         let mut pregranted = std::collections::BTreeSet::new();
         if !pregrant.is_empty() {

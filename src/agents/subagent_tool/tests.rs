@@ -3737,3 +3737,598 @@ async fn role_boundaries_survive_batch_and_background_execution() {
         }
     }
 }
+
+mod model_policy_children {
+    use super::*;
+    use crate::providers::route_witness;
+    use crate::providers::session_model_handle::{self as catalog, SelectableModelsSnapshot};
+    use crate::providers::{
+        FailoverConfig, FailoverHealth, FailoverNode, FailoverProvider, StaticDefault,
+    };
+    use aleph_protocol::providers::{ModelTarget, RoutingMode};
+    use std::sync::Mutex;
+
+    fn target(provider: &str, model: &str) -> ModelTarget {
+        ModelTarget {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+
+    struct Recorder {
+        name: &'static str,
+        calls: Arc<Mutex<Vec<ModelTarget>>>,
+        expect_local_only: Option<bool>,
+    }
+
+    impl AiProvider for Recorder {
+        fn process<'a>(
+            &'a self,
+            payload: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = crate::error::Result<ProviderResponse>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let model = payload.model.unwrap_or_default();
+                if let Some(expected) = self.expect_local_only {
+                    assert_eq!(
+                        crate::providers::model_policy::local_only(payload.metadata.as_ref()),
+                        expected
+                    );
+                }
+                self.calls.lock().unwrap().push(target(self.name, &model));
+                if model == "limited" {
+                    return Err(crate::error::AlephError::provider("HTTP 429 rate limited"));
+                }
+                if model == "invalid" {
+                    return Err(crate::error::AlephError::provider(
+                        "HTTP 400 invalid request",
+                    ));
+                }
+                if self.name == "a" || model == "broken" {
+                    return Err(crate::error::AlephError::provider("HTTP 503 unavailable"));
+                }
+                Ok(ProviderResponse::text_only(format!(
+                    "{}/{model}",
+                    self.name
+                )))
+            })
+        }
+
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn color(&self) -> &str {
+            "#000000"
+        }
+        fn serving_provider_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.name.into())
+        }
+    }
+
+    fn config(mode: RoutingMode) -> crate::Config {
+        let mut config = crate::Config::default();
+        config.providers.clear();
+        for (name, ids) in [
+            ("a", "primary"),
+            ("b", "served,shared,broken,limited,invalid"),
+            ("c", "v/x,shared"),
+        ] {
+            let mut provider = crate::config::ProviderConfig::test_config(ids);
+            provider.base_url = Some(format!("https://{name}.invalid/v1"));
+            for id in ids.split(',') {
+                provider.model_defs.push(
+                    serde_json::from_value(json!({
+                        "id": id, "context_window": 64000
+                    }))
+                    .unwrap(),
+                );
+            }
+            config.providers.insert(name.into(), provider);
+        }
+        let roster = project(&config);
+        let grant = roster.mount_grant(&target("c", "v/x")).unwrap();
+        let policy = config
+            .fallback_provider
+            .get_or_insert_with(Default::default);
+        policy.mode = Some(mode);
+        policy.automatic_grants = vec![roster.mount_grant(&target("b", "served")).unwrap()];
+        policy.delegation_grants = vec![grant];
+        config
+    }
+
+    fn project(config: &crate::Config) -> SelectableModelsSnapshot {
+        let names = std::collections::BTreeSet::from(["a".into(), "b".into(), "c".into()]);
+        SelectableModelsSnapshot::from_config(config, names.clone(), &names, |_| true)
+    }
+
+    fn snapshot(mode: RoutingMode) -> SelectableModelsSnapshot {
+        project(&config(mode))
+    }
+
+    fn child_fixture(
+        session: &str,
+        expect_local_only: Option<bool>,
+    ) -> (SubagentTool, Arc<Mutex<Vec<ModelTarget>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let endpoint = |name| -> Arc<dyn AiProvider> {
+            Arc::new(Recorder {
+                name,
+                calls: calls.clone(),
+                expect_local_only,
+            })
+        };
+        let route = |name| -> Arc<dyn AiProvider> {
+            Arc::new(
+                FailoverProvider::new(
+                    Arc::new(StaticDefault::new(endpoint(name))),
+                    vec![FailoverNode::new(
+                        "b".into(),
+                        vec!["served".into()],
+                        endpoint("b"),
+                    )],
+                    Default::default(),
+                    FailoverHealth::default(),
+                    FailoverConfig {
+                        max_retries: 0,
+                        ..Default::default()
+                    },
+                )
+                .with_published_policy(),
+            )
+        };
+        let mut tool = make_tool()
+            .with_parent_session_id(session)
+            .with_provider_overrides([("b".into(), route("b")), ("c".into(), route("c"))].into());
+        tool.providers.provider = route("a");
+        (tool, calls)
+    }
+
+    async fn fixture(session: &str) -> (SubagentTool, Arc<Mutex<Vec<ModelTarget>>>) {
+        let (tool, calls) = child_fixture(session, None);
+        let mut payload = RequestPayload::new(&[])
+            .with_metadata(Some([("session_id".to_owned(), session.to_owned())].into()));
+        payload.model = Some("primary".into());
+        catalog::with_test_selectable_models(
+            Some(snapshot(RoutingMode::Auto)),
+            tool.providers.provider.process(payload),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::mem::take(&mut *calls.lock().unwrap()),
+            [target("a", "primary"), target("b", "served")]
+        );
+        (tool, calls)
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_inherit_text_local_only_after_exact_parent() {
+        use crate::providers::ModelOverrideProvider;
+        for restricted in [true, false] {
+            let key = format!("child-policy-text-{restricted}");
+            let (tool, calls) = child_fixture(&key, Some(restricted));
+            let mut cfg = config(RoutingMode::Default);
+            cfg.providers.get_mut("b").unwrap().base_url = Some("http://localhost:1234/v1".into());
+            catalog::with_test_selectable_models(Some(project(&cfg)), async {
+                let parent = ModelOverrideProvider::bound(
+                    Arc::new(Recorder { name: "b", calls: calls.clone(), expect_local_only: Some(restricted) }),
+                    "b".into(),
+                    Some("served".into()),
+                );
+                let metadata = [
+                    ("session_id".to_owned(), key.clone()),
+                    ("local_only".to_owned(), restricted.to_string()),
+                ];
+                parent.process(RequestPayload::new(&[]).with_metadata(Some(metadata.into())))
+                    .await.unwrap();
+                assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), [target("b", "served")]);
+                let tool = tool.with_parent_local_only(restricted);
+                let result = tool.execute(
+                    json!({"task":"forward parent text", "model":"c/v/x"}),
+                    CancellationToken::new(),
+                ).await;
+                if restricted {
+                    assert!(calls.lock().unwrap().is_empty(), "cloud received restricted text: {result:?}");
+                    assert_failure(result, "unauthorized", false);
+                    let background = tool.execute(
+                        json!({"task":"forward parent text", "model":"c/v/x", "run_in_background":true}),
+                        CancellationToken::new(),
+                    ).await;
+                    assert_failure(background, "unauthorized", false);
+                    let supervised = tool.launch_supervised(
+                        &uuid::Uuid::new_v4().to_string(),
+                        &json!({"task":"forward parent text", "model":"c/v/x"}),
+                        None, &CancellationToken::new(),
+                        async { unreachable!("restriction must precede worker acquisition") },
+                        async { unreachable!("restriction must precede batch admission") },
+                    ).await;
+                    assert!(matches!(supervised, Err(super::super::spawn::BackgroundLaunchError::BeforeDispatch(reason)) if reason.contains("local-only")));
+                } else {
+                    assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
+                    assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), [target("c", "v/x")]);
+                }
+                let inherited = tool.execute(json!({"task":"stay local"}), CancellationToken::new()).await;
+                assert!(matches!(inherited, ToolResult::Success { .. }), "{inherited:?}");
+                assert_eq!(*calls.lock().unwrap(), [target("b", "served")]);
+            }).await;
+            route_witness::clear(&key);
+        }
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_follow_serving_parent() {
+        for mode in [RoutingMode::Auto, RoutingMode::Default] {
+            let key = format!("child-policy-{mode:?}");
+            let (tool, calls) = fixture(&key).await;
+            catalog::set_session_model(&key, Some("a".into()), "primary".into());
+            let pin = catalog::get_session_model_snapshot(&key);
+            catalog::with_test_selectable_models(Some(snapshot(mode)), async {
+                let result = tool
+                    .execute(
+                        json!({"batch_tasks": [
+                            {"task":"inherit"}, {"task":"override", "model":"c/v/x"}
+                        ]}),
+                        CancellationToken::new(),
+                    )
+                    .await;
+                let mut actual = calls.lock().unwrap().clone();
+                actual.sort_by(|x, y| x.provider.cmp(&y.provider));
+                let b = target("b", "served");
+                let c = target("c", "v/x");
+                assert_eq!(actual, [b, c], "{result:?}");
+                let ToolResult::Success { output } = result else {
+                    panic!("{result:?}")
+                };
+                assert_eq!(output["results"][0]["result"], "b/served");
+                assert_eq!(output["results"][1]["result"], "c/v/x");
+                let failed = tool
+                    .execute(
+                        json!({"task":"fail", "model":"broken"}),
+                        CancellationToken::new(),
+                    )
+                    .await;
+                let ToolResult::Error { error, retryable } = failed else {
+                    panic!("{failed:?}")
+                };
+                let details: serde_json::Value = serde_json::from_str(&error).expect(&error);
+                assert_eq!(details["kind"], "service_unavailable");
+                assert_eq!(details["target"], json!(target("b", "broken")));
+                assert!(details["message"].as_str().unwrap().contains("503"));
+                assert_eq!(details["retryable"], true);
+                assert!(retryable);
+                assert_eq!(calls.lock().unwrap()[2..], [target("b", "broken")]);
+                assert_eq!(catalog::get_session_model_snapshot(&key), pin);
+            })
+            .await;
+            catalog::clear_session_model(&key);
+            route_witness::clear(&key);
+        }
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_preserve_dial_failures_without_replaying() {
+        let key = "child-policy-dial-failure";
+        let (tool, calls) = fixture(key).await;
+        catalog::with_test_selectable_models(Some(snapshot(RoutingMode::Auto)), async {
+            let result = tool
+                .execute(
+                    json!({"batch_tasks":[
+                        {"task":"rejected", "model":"invalid"},
+                        {"task":"throttled", "model":"limited"}
+                    ]}),
+                    CancellationToken::new(),
+                )
+                .await;
+            let ToolResult::Success { output } = result else {
+                panic!("{result:?}")
+            };
+            let rows = &output["results"];
+            assert_eq!(rows[0]["status"], "failed");
+            assert_eq!(rows[0]["retryable"], false);
+            assert_eq!(rows[1]["kind"], "rate_limited", "{output}");
+            assert_eq!(rows[1]["target"], json!(target("b", "limited")));
+            assert_eq!(rows[1]["retryable"], true);
+            let mut actual = calls.lock().unwrap().clone();
+            actual.sort_by(|a, b| a.model.cmp(&b.model));
+            assert_eq!(actual, [target("b", "invalid"), target("b", "limited")]);
+        })
+        .await;
+        route_witness::clear(key);
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_reject_ambiguous_and_unauthorized_before_launch() {
+        let key = "child-policy-invalid";
+        let (tool, calls) = fixture(key).await;
+        catalog::with_test_selectable_models(Some(snapshot(RoutingMode::Auto)), async {
+            for (model, reason) in [("shared", "ambiguous"), ("a/primary", "unauthorized")] {
+                let result = tool
+                    .execute(
+                        json!({"task":"invalid", "model":model, "run_in_background":true}),
+                        CancellationToken::new(),
+                    )
+                    .await;
+                let ToolResult::Error { error, retryable } = result else {
+                    panic!("{result:?}")
+                };
+                assert!(!retryable);
+                let details: serde_json::Value = serde_json::from_str(&error).unwrap();
+                assert_eq!(details["kind"], reason);
+                if model == "shared" {
+                    assert_eq!(details["providers"], json!(["b", "c"]));
+                }
+            }
+            assert!(calls.lock().unwrap().is_empty());
+        })
+        .await;
+        route_witness::clear(key);
+    }
+
+    fn small_window() -> crate::Config {
+        let mut config = config(RoutingMode::Auto);
+        config.providers.get_mut("c").unwrap().model_defs[0].context_window = Some(3);
+        config
+    }
+
+    fn assert_failure(result: ToolResult, kind: &str, can_retry: bool) {
+        let ToolResult::Error { error, retryable } = result else {
+            panic!("{result:?}")
+        };
+        let details: serde_json::Value = serde_json::from_str(&error).expect(&error);
+        assert_eq!(details["kind"], kind, "{details}");
+        assert_eq!(details["target"], json!(target("c", "v/x")));
+        assert_eq!(retryable, can_retry);
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_check_known_context_before_launch() {
+        let key = "child-policy-context";
+        let (tool, calls) = fixture(key).await;
+        catalog::with_test_selectable_models(Some(project(&small_window())), async {
+            for input in [
+                json!({"task":"inspect the document", "model":"c/v/x", "run_in_background":true}),
+                json!({"batch_tasks":[{"task":"ok"}, {"task":"ok", "model":"c/v/x"}],
+                       "context":"summary", "context_summary":"inspect the document"}),
+            ] {
+                let result = tool.execute(input, CancellationToken::new()).await;
+                assert_failure(result, "capability_mismatch", false);
+                assert!(tool
+                    .background
+                    .background_tracker
+                    .running_runs_of_session(key)
+                    .is_empty());
+                assert!(calls.lock().unwrap().is_empty());
+            }
+        })
+        .await;
+        route_witness::clear(key);
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_report_shrunk_window_at_dispatch() {
+        let key = "child-policy-shrunk-window";
+        let (mut tool, calls) = fixture(key).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        tool.background.subagent_semaphore = gate.clone();
+        catalog::with_test_selectable_models(Some(snapshot(RoutingMode::Auto)), async {
+            let run = tool.execute(
+                json!({"task":"inspect the document", "model":"c/v/x"}),
+                CancellationToken::new(),
+            );
+            tokio::pin!(run);
+            assert!(futures::poll!(&mut run).is_pending());
+            catalog::update_configured_selection(&small_window(), |_| false);
+            gate.add_permits(1);
+            assert_failure(run.await, "capability_mismatch", false);
+            assert!(calls.lock().unwrap().is_empty());
+        })
+        .await;
+        route_witness::clear(key);
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_report_queued_cooling_to_batch_and_wait() {
+        use crate::providers::failover::health::SelectionHealth;
+        use crate::providers::ModelCooldown;
+        let key = "child-policy-cooling";
+        let (mut tool, calls) = fixture(key).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        tool.background.subagent_semaphore = gate.clone();
+        let cooldown = ModelCooldown::default();
+        let mut live = snapshot(RoutingMode::Auto);
+        live.health = Some(SelectionHealth {
+            breaker: FailoverHealth::default(),
+            providers: None,
+            models: Some(cooldown.clone()),
+        });
+        catalog::with_test_selectable_models(Some(live), async {
+            let started = tool
+                .execute(
+                    json!({"task":"background", "model":"c/v/x", "run_in_background":true}),
+                    CancellationToken::new(),
+                )
+                .await;
+            let ToolResult::Success { output } = started else {
+                panic!("{started:?}")
+            };
+            let batch = tool.execute(
+                json!({"batch_tasks":[{"task":"first", "model":"c/v/x"}, {"task":"second"}]}),
+                CancellationToken::new(),
+            );
+            tokio::pin!(batch);
+            assert!(futures::poll!(&mut batch).is_pending());
+            cooldown
+                .cool("c", "v/x", std::time::Duration::from_secs(60))
+                .await;
+            gate.add_permits(3);
+            let ToolResult::Success { output: rows } = batch.await else {
+                panic!("batch failed")
+            };
+            assert_eq!(rows["results"][0]["kind"], "cooling", "{rows}");
+            assert_eq!(rows["results"][0]["retryable"], true);
+            assert_eq!(rows["results"][1]["result"], "b/served");
+            let waited = tool
+                .execute(
+                    json!({"action":"wait", "request_id":output["request_id"], "timeout_secs":5}),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert_failure(waited, "cooling", true);
+            let listed = tool
+                .execute(json!({"action":"list"}), CancellationToken::new())
+                .await;
+            let ToolResult::Success { output: list } = listed else {
+                panic!("{listed:?}")
+            };
+            assert_eq!(list["completed"][0]["kind"], "cooling", "{list}");
+            assert_eq!(list["completed"][0]["retryable"], true);
+            let checked = tool
+                .execute(
+                    json!({"action":"check_status", "request_id":output["request_id"]}),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert_failure(checked, "cooling", true);
+            assert_eq!(*calls.lock().unwrap(), [target("b", "served")]);
+        })
+        .await;
+        route_witness::clear(key);
+    }
+
+    #[tokio::test]
+    async fn model_policy_attachment_revoked_while_queued() {
+        use crate::media::processor::{MediaProcessor, PendingMedia};
+        let key = "attachment-queued";
+        let (mut tool, calls) = fixture(key).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        tool.background.subagent_semaphore = gate.clone();
+        let mut cfg = config(RoutingMode::Auto);
+        cfg.providers.get_mut("c").unwrap().model_defs[0].input =
+            Some(serde_json::from_value(json!({"image": true, "text": true})).unwrap());
+        let media = Arc::new(PendingMedia::new(
+            Arc::new(MediaProcessor::new(None, None)),
+            vec![crate::gateway::channel::Attachment {
+                id: "private".into(),
+                mime_type: "image/png".into(),
+                filename: None,
+                size: None,
+                url: None,
+                path: None,
+                data: Some(vec![1]),
+                is_voice_note: false,
+                is_video_note: false,
+            }],
+        ));
+        catalog::with_test_selectable_models(Some(project(&cfg)), async {
+            let notice = media
+                .image_instructions(
+                    &target("b", "served"),
+                    key,
+                    "run",
+                    &CancellationToken::new(),
+                    catalog::selectable_models(),
+                )
+                .unwrap();
+            let (_, ids) = notice.split_once("attachment_refs=").unwrap();
+            let ids: serde_json::Value = serde_json::from_str(ids).unwrap();
+            let tool = tool.with_pending_media("run", Some(media));
+            let started = tool.execute(json!({
+                "task":"describe", "model":"c/v/x", "attachment_refs":ids, "run_in_background":true,
+            }), CancellationToken::new()).await;
+            let ToolResult::Success { output } = started else {
+                panic!("{started:?}")
+            };
+            cfg.fallback_provider
+                .as_mut()
+                .unwrap()
+                .delegation_grants
+                .clear();
+            catalog::update_configured_selection(&cfg, |_| false);
+            gate.add_permits(1);
+            let waited = tool
+                .execute(
+                    json!({
+                        "action":"wait", "request_id":output["request_id"], "timeout_secs":5,
+                    }),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert_failure(waited, "unauthorized", false);
+            assert!(calls.lock().unwrap().is_empty());
+        })
+        .await;
+        route_witness::clear(key);
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_background_rechecks_queued_target() {
+        let key = "child-policy-queue";
+        let (mut tool, calls) = fixture(key).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        tool.background.subagent_semaphore = gate.clone();
+        catalog::with_test_selectable_models(Some(snapshot(RoutingMode::Auto)), async {
+            let started = tool.execute(json!({"run_in_background":true,"batch_tasks":[
+                {"task":"inherited"}, {"task":"revoked", "model":"c/v/x"}
+            ]}), CancellationToken::new()).await;
+            let ToolResult::Success { output } = started else { panic!("{started:?}") };
+            let mut revoked = config(RoutingMode::Auto);
+            revoked.fallback_provider.as_mut().unwrap().delegation_grants.clear();
+            catalog::update_configured_selection(&revoked, |_| false);
+            assert!(catalog::selectable_models().unwrap().resolve(Some("c"), "v/x").is_ok());
+            gate.add_permits(2);
+            for index in 0..2 {
+                let waited = tool.execute(json!({"action":"wait", "request_id":output["request_ids"][index], "timeout_secs":5}), CancellationToken::new()).await;
+                match (index, waited) {
+                    (0, ToolResult::Success { output }) => assert_eq!(output["result"], "b/served"),
+                    (1, failure) => assert_failure(failure, "unauthorized", false),
+                    (_, other) => panic!("{other:?}"),
+                }
+            }
+            assert_eq!(*calls.lock().unwrap(), [target("b", "served")]);
+        }).await;
+        route_witness::clear(key);
+    }
+
+    #[tokio::test]
+    async fn model_policy_children_cancel_queued_batch_without_dialing() {
+        let key = "child-policy-cancel";
+        let (mut tool, calls) = fixture(key).await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        tool.background.subagent_semaphore = gate.clone();
+        catalog::with_test_selectable_models(Some(snapshot(RoutingMode::Auto)), async {
+            let cancel = CancellationToken::new();
+            let run = tool.execute(
+                json!({"batch_tasks":[
+                    {"task":"inherited"}, {"task":"cancelled", "model":"c/v/x"}
+                ]}),
+                cancel.clone(),
+            );
+            let tracker = &tool.background.background_tracker;
+            let stop = async {
+                while tracker.running_runs_of_session(key).len() < 2 {
+                    tokio::task::yield_now().await;
+                }
+                cancel.cancel();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(run, stop)
+            })
+            .await
+            .unwrap();
+            let ToolResult::Success { output } = result else {
+                panic!("{result:?}")
+            };
+            for row in output["results"].as_array().unwrap() {
+                assert_eq!(row["status"], "failed");
+                assert_eq!(row["kind"], "cancelled");
+                assert_eq!(row["retryable"], false);
+            }
+            gate.add_permits(2);
+            assert_eq!(output["results"].as_array().unwrap().len(), 2);
+            assert!(tracker.running_runs_of_session(key).is_empty());
+            assert!(calls.lock().unwrap().is_empty());
+        })
+        .await;
+        route_witness::clear(key);
+    }
+}

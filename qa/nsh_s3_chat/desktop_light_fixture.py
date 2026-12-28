@@ -6,6 +6,15 @@ import time
 from run import s2
 
 
+def appearance_record(scene, theme, translucency):
+    # The scene's numeric font_scale is a geometry multiplier, not a Rust FontScale.
+    preferences = dict(version=1, revision=1, themeRevision=1, scheme=theme,
+                       size=dict(kind='scale', value=scene.get('text_size', 'default')))
+    if translucency is not None:
+        preferences['translucency'] = translucency
+    return preferences
+
+
 def chat_label(scene):
     return '打开聊天 ' + scene['title']
 
@@ -16,6 +25,8 @@ def save(path, data):
 
 def seed_scene(profile, scene):
     # Windows session directories have underscores, but the metadata key retains colons.
+    if scene.get('extra_sessions'):
+        s2.seed_panel_filter_sessions(profile, scene['extra_sessions'])
     s2.seed_session_history(profile, index=False)
     key = 'agent:main:main:s120'
     folder = profile / 'data/sessions' / (key.replace(':', '_') if os.name == 'nt' else key)

@@ -10,13 +10,23 @@ use tokio_util::sync::CancellationToken;
 
 use super::types::{RunArgs, SubagentAction};
 use super::SubagentTool;
-use crate::agents::background_tracker::{CompletedOutcome, SpawnMeta};
+use crate::agents::background_tracker::{ChildFailure, CompletedOutcome, SpawnMeta};
 use crate::agents::runtime::{
     AgentIdentity, AgentRuntime, AgentRuntimeConfig, Lifecycle, SpawnOverride,
 };
 use crate::agents::subagent_tree_events::now_ms;
 use crate::agents::AgentDef;
+use crate::media::processor::delegation::{AttachmentError, AttachmentRef, DelegatedAttachments};
+use crate::providers::capability_gate::RequestRequirements;
+use crate::providers::message::UnifiedMessage;
+use crate::providers::model_policy::{DelegationFailure, Purpose};
+use crate::providers::session_model_handle::{
+    selectable_models, ModelSelectionError, SelectableModelsSnapshot,
+};
+use crate::providers::{AiProvider, FailoverProvider};
+use crate::sync_primitives::Arc;
 use crate::tools::runtime::ToolResult;
+use aleph_protocol::providers::ModelTarget;
 use aleph_protocol::subagent_tree::{NodeLifecycle, SubagentNode, SubagentTreeEvent};
 
 /// The carrier for the three task-locals a spawned unit of work must keep.
@@ -48,6 +58,8 @@ pub(super) struct StartingContext {
 pub(crate) enum BackgroundLaunchError {
     #[error("{0}")]
     BeforeDispatch(String),
+    #[error("Could not persist interrupted child intent: {0}")]
+    InterruptedIntent(std::io::Error),
     #[error("subagent dispatch intent already exists")]
     ExistingDispatch,
     #[error("subagent launch cancelled")]
@@ -105,6 +117,197 @@ fn supervised_input_reuses_native_single_run_validation() {
     assert!(
         parse_supervised_args(&serde_json::json!({"task": "work", "action": "cancel"})).is_err()
     );
+}
+
+fn resolve_child_target(
+    parent: &ModelTarget,
+    requested: Option<&str>,
+    snapshot: &SelectableModelsSnapshot,
+) -> Result<ModelTarget, ModelSelectionError> {
+    let resolved = match requested {
+        Some(id) => snapshot.resolve(None, id)?,
+        None => snapshot.resolve(Some(&parent.provider), &parent.model)?,
+    };
+    Ok(ModelTarget {
+        provider: resolved.provider.ok_or(ModelSelectionError::Unavailable)?,
+        model: resolved.model,
+    })
+}
+
+pub(super) enum ChildModel {
+    Bound {
+        target: ModelTarget,
+        route: Arc<FailoverProvider>,
+    },
+    Standalone(Option<String>),
+}
+
+impl ChildModel {
+    pub(super) fn failure(&self, cancelled: bool) -> ChildFailure {
+        if cancelled {
+            return ChildFailure::Cancelled;
+        }
+        if let Self::Bound { target, route } = self {
+            if let Some(kind) = route.delegation_failure() {
+                return ChildFailure::Model {
+                    kind,
+                    target: target.clone(),
+                };
+            }
+        }
+        ChildFailure::Other
+    }
+
+    pub(super) fn name(&self) -> Option<String> {
+        match self {
+            Self::Bound { target, .. } => Some(format!("{}/{}", target.provider, target.model)),
+            Self::Standalone(model) => model.clone(),
+        }
+    }
+}
+
+impl SubagentTool {
+    pub(super) fn child_model(
+        &self,
+        requested: Option<&str>,
+        task: &str,
+        attachment_refs: &[AttachmentRef],
+        args: &RunArgs,
+        agent: &AgentDef,
+    ) -> Result<ChildModel, ToolResult> {
+        let unavailable = || ToolResult::Error {
+            error: serde_json::json!({"kind":"unavailable"}).to_string(),
+            retryable: true,
+        };
+        let served = self
+            .memory
+            .parent_session_id
+            .as_deref()
+            .and_then(crate::providers::route_witness::current_served);
+        let Some(snapshot) = selectable_models() else {
+            if !self.local_only
+                && served.is_none()
+                && attachment_refs.is_empty()
+                && self.providers.provider.as_failover_provider().is_none()
+                && self.providers.provider_overrides.is_empty()
+            {
+                return Ok(ChildModel::Standalone(requested.map(str::to_owned)));
+            }
+            return Err(unavailable());
+        };
+        let served = served.ok_or_else(unavailable)?;
+        let parent = ModelTarget {
+            model: served
+                .model_id()
+                .map(str::to_owned)
+                .or_else(|| snapshot.ladder(&served.provider).first().cloned())
+                .ok_or_else(unavailable)?,
+            provider: served.provider,
+        };
+        let target = resolve_child_target(&parent, requested, &snapshot).map_err(|error| {
+            ToolResult::Error {
+                error: serde_json::json!(error).to_string(),
+                retryable: matches!(error, ModelSelectionError::Unavailable),
+            }
+        })?;
+        let mode = args
+            .spawn_context
+            .unwrap_or_else(|| crate::agents::SpawnContext::from_context_mode(&agent.context_mode));
+        let prompt = crate::agents::subagent_spawner::build_effective_task(
+            args.context_summary.as_deref(),
+            mode,
+            task,
+        );
+        let attachments = if attachment_refs.is_empty() {
+            None
+        } else {
+            let bound = self
+                .pending_media
+                .clone()
+                .ok_or(AttachmentError::Unauthorized)
+                .and_then(|media| {
+                    DelegatedAttachments::bind(
+                        media,
+                        self.memory.parent_session_id.as_deref().unwrap_or_default(),
+                        self.parent_run_id.as_deref().unwrap_or_default(),
+                        &parent,
+                        &target,
+                        attachment_refs,
+                    )
+                })
+                .map_err(|error| match error {
+                    AttachmentError::Model(kind) => ChildFailure::Model {
+                        kind: DelegationFailure::Eligibility(kind),
+                        target: target.clone(),
+                    }
+                    .tool_error(None),
+                    _ => ToolResult::Error {
+                        error: serde_json::json!({"kind":"attachment_denied", "reason":error.to_string()}).to_string(),
+                        retryable: false,
+                    },
+                })?;
+            Some(bound)
+        };
+        // Fork history and the scoped tool list are finalized by the spawner.
+        let mut requirements =
+            RequestRequirements::from_request(&[UnifiedMessage::user(prompt)], false);
+        requirements.needs_vision = attachments.is_some();
+
+        snapshot
+            .eligible_for(
+                &parent,
+                &target,
+                Purpose::Delegation,
+                &requirements,
+                self.local_only,
+            )
+            .map_err(|kind| {
+                ChildFailure::Model {
+                    kind: DelegationFailure::Eligibility(kind),
+                    target: target.clone(),
+                }
+                .tool_error(None)
+            })?;
+        let route = self
+            .providers
+            .provider_overrides
+            .get(&target.provider)
+            .unwrap_or(&self.providers.provider);
+        let route = route
+            .as_failover_provider()
+            .and_then(|chain| {
+                chain.delegated_route(parent, &target, snapshot, attachments, self.local_only)
+            })
+            .ok_or_else(unavailable)?;
+        Ok(ChildModel::Bound { target, route })
+    }
+}
+
+fn background_request_id(mut generate: impl FnMut() -> String) -> String {
+    // Hyphens are valid card separators. Resample before registration so a
+    // protected receipt cannot hide the handle needed to wait for a child.
+    loop {
+        let id = generate();
+        if !id
+            .split(|c: char| c.is_ascii_hexdigit() && !c.is_ascii_digit())
+            .any(|part| part.bytes().filter(u8::is_ascii_digit).count() >= 13)
+        {
+            return id;
+        }
+    }
+}
+
+#[test]
+fn background_receipt_keeps_canonical_request_ids_without_card_matches() {
+    let candidate = "41111111-1111-4115-abcd-aaaaaaaaaaaa";
+    let safe = "abcdefab-cdef-4abc-aaaa-abcdefabcdef";
+    let mut ids = [candidate, safe].into_iter();
+    let id = background_request_id(|| ids.next().unwrap().to_owned());
+    assert_eq!(id, safe);
+    let pii = crate::pii::PiiEngine::new(Default::default());
+    assert!(pii.filter(candidate).blocked_count > 0);
+    assert_eq!(pii.filter(&id).blocked_count, 0);
+    assert_eq!(uuid::Uuid::parse_str(&id).unwrap().to_string(), id);
 }
 
 impl SubagentTool {
@@ -180,6 +383,12 @@ impl SubagentTool {
                 "a supervised subagent cannot outlive an owned worktree".to_owned(),
             ));
         }
+        // Supervised dispatch has no serving parent to bind a verified local route.
+        if self.local_only {
+            return Err(BeforeDispatch(
+                "local-only dispatch requires a verified local route".into(),
+            ));
+        }
         let args = parse_supervised_args(input).map_err(BeforeDispatch)?;
         let project = crate::projects::current_project_root();
         let agent_def = self
@@ -221,7 +430,7 @@ impl SubagentTool {
                     mode: args.spawn_context,
                     source: None,
                 },
-                args.model,
+                ChildModel::Standalone(args.model),
                 args.timeout_secs,
                 child_chain,
                 cancel,
@@ -248,7 +457,7 @@ impl SubagentTool {
                 mode: args.spawn_context,
                 source: None,
             },
-            args.model,
+            ChildModel::Standalone(args.model),
             args.timeout_secs,
             child_chain,
             cancel,
@@ -324,7 +533,7 @@ impl SubagentTool {
         agent_def: AgentDef,
         task: String,
         starting: StartingContext,
-        model: Option<String>,
+        child_model: ChildModel,
         timeout_secs: u64,
         child_chain: crate::harness::chain_context::ChainContext,
         harness_cancel: &CancellationToken,
@@ -334,7 +543,7 @@ impl SubagentTool {
             agent_def,
             task,
             starting,
-            model,
+            child_model,
             timeout_secs,
             child_chain,
             harness_cancel,
@@ -350,7 +559,7 @@ impl SubagentTool {
         agent_def: AgentDef,
         task: String,
         starting: StartingContext,
-        model: Option<String>,
+        child_model: ChildModel,
         timeout_secs: u64,
         child_chain: crate::harness::chain_context::ChainContext,
         harness_cancel: &CancellationToken,
@@ -359,13 +568,17 @@ impl SubagentTool {
     ) -> Result<String, BackgroundLaunchError> {
         use BackgroundLaunchError::{BeforeDispatch, Cancelled, ExistingDispatch};
 
+        let model = child_model.name();
         let supervised = supervised_dispatch.is_some();
         if harness_cancel.is_cancelled() {
             return Err(Cancelled);
         }
         let (request_id, workflow) = match supervised_dispatch {
             Some((id, guard)) => (id.to_owned(), guard),
-            None => (uuid::Uuid::new_v4().to_string(), None),
+            None => (
+                background_request_id(|| uuid::Uuid::new_v4().to_string()),
+                None,
+            ),
         };
         let wake_workflow = workflow.as_ref().map(|guard| guard.completion_signal());
 
@@ -386,20 +599,31 @@ impl SubagentTool {
         )
         .to_string();
 
+        use crate::agents::background_persistence::{BackgroundDispatch, INTERRUPTED_DISPATCH};
+        let prior = INTERRUPTED_DISPATCH
+            .try_with(|(current, prior)| {
+                (supervised && current == &request_id).then(|| prior.clone())
+            })
+            .ok()
+            .flatten();
         let generation = lease
             .as_ref()
             .map(crate::gateway::subagents::Lease::generation);
         let record = || {
-            self.background.background_tracker.store().record_intent(
-                &request_id,
-                &root_session,
-                &task,
-                &agent_def.id,
-                generation,
-                supervised,
-            )
+            self.background
+                .background_tracker
+                .store()
+                .record_dispatch_intent(
+                    &request_id,
+                    &root_session,
+                    &task,
+                    &agent_def.id,
+                    generation,
+                    supervised,
+                    prior.as_deref(),
+                )
         };
-        match &lease {
+        let restored = match &lease {
             Some(lease) => lease
                 .commit_if_current(record)
                 .ok_or_else(|| BeforeDispatch("Subagents generation was revoked".to_owned()))?,
@@ -408,6 +632,8 @@ impl SubagentTool {
         .map_err(|error| {
             if supervised && error.kind() == std::io::ErrorKind::AlreadyExists {
                 ExistingDispatch
+            } else if prior.is_some() {
+                BackgroundLaunchError::InterruptedIntent(error)
             } else {
                 BeforeDispatch(format!("Could not persist subagent intent: {error}"))
             }
@@ -465,8 +691,14 @@ impl SubagentTool {
             });
 
         let child_cancel = cancel_token.clone();
-        let mut runtime = self.build_runtime(child_chain, cancel_token, true, lease.clone());
+        let mut runtime =
+            self.build_runtime(child_chain, cancel_token, true, lease.clone(), &child_model);
         runtime.workflow = workflow;
+        runtime.dispatch = Some(BackgroundDispatch {
+            tracker: self.background.background_tracker.clone(),
+            parent_run_id: self.parent_run_id.clone(),
+            restored,
+        });
         if let Some(harness_sink) = self.trace.trace_sink.clone() {
             let wrapper: std::sync::Arc<dyn crate::harness::TraceSink> = std::sync::Arc::new(
                 crate::agents::forwarding_trace_sink::ForwardingTraceSink::new(
@@ -640,7 +872,7 @@ impl SubagentTool {
                 Some(lease) => lease.commit_if_current(persist),
                 None => Some(persist()),
             };
-            let complete = match committed {
+            let mut complete = match committed {
                 Some(Ok(())) => !no_notice_outcome,
                 Some(Err(error)) => {
                     tracing::warn!(%error, request_id = %rid, "Subagent terminal result could not be persisted");
@@ -671,6 +903,24 @@ impl SubagentTool {
             // lifecycles never diverge. Computed here rather than beside its
             // `Settled` emit below because the announce gate reads it too, and
             // the two must not disagree about what "cancelled" means.
+            // The child's terminal record and the parent's receipt are separate commits.
+            // A failed receipt must not publish a successful completion to the parent.
+            if complete {
+                if let Some(receive) = deferred_effects {
+                    let receipt = match receive.await {
+                        Ok(effects) => effects.await,
+                        Err(_) if matches!(outcome, CompletedOutcome::Ok { .. }) => {
+                            Err(format!("{UNKNOWN}: parent receipt channel closed"))
+                        }
+                        Err(_) => Ok(()),
+                    };
+                    if let Err(error) = receipt {
+                        outcome = CompletedOutcome::Err(error);
+                        complete = false;
+                    }
+                }
+            }
+
             let tree_lifecycle =
                 crate::agents::background_tracker::lifecycle_from_outcome(&outcome);
 
@@ -731,11 +981,6 @@ impl SubagentTool {
                     (sid, result)
                 });
             if complete {
-                if let Some(receive) = deferred_effects {
-                    if let Ok(effects) = receive.await {
-                        effects.await;
-                    }
-                }
                 // The workflow observer owns capture even for disabled and cancelled children.
                 if let Some(reg) = deleg_registry.filter(|_| {
                     !archive
@@ -758,7 +1003,12 @@ impl SubagentTool {
                         .await;
                 }
             }
-            tracker.mark_completed(&rid, outcome);
+            let failure = match tree_lifecycle {
+                NodeLifecycle::Cancelled => ChildFailure::Cancelled,
+                NodeLifecycle::Failed if complete => child_model.failure(false),
+                _ => ChildFailure::Other,
+            };
+            tracker.mark_completed_with_failure(&rid, outcome, failure);
             // Reconciliation must see the completed snapshot before the next tick.
             if let Some(wake) = wake_workflow {
                 wake();
@@ -801,9 +1051,20 @@ impl SubagentTool {
         cancel: CancellationToken,
         background: bool,
         lease: Option<crate::gateway::subagents::Lease>,
+        child_model: &ChildModel,
     ) -> AgentRuntime {
+        let (provider, routes) = match child_model {
+            ChildModel::Bound { target, route } => {
+                let route: Arc<dyn AiProvider> = route.clone();
+                (route.clone(), [(target.provider.clone(), route)].into())
+            }
+            ChildModel::Standalone(_) => (
+                self.providers.provider.clone(),
+                self.providers.provider_overrides.clone(),
+            ),
+        };
         let mut runtime = AgentRuntime::new(
-            self.providers.provider.clone(),
+            provider,
             child_chain,
             cancel,
             self.tools.session.clone(),
@@ -883,8 +1144,8 @@ impl SubagentTool {
         if let Some(vc) = self.budget_inheritance.verifier_chain.clone() {
             runtime = runtime.with_verifier_chain(vc);
         }
-        if !self.providers.provider_overrides.is_empty() {
-            runtime = runtime.with_provider_routes(self.providers.provider_overrides.clone());
+        if !routes.is_empty() {
+            runtime = runtime.with_provider_routes(routes);
         }
         // Stage 5a (#9) — thread the parent harness's guardrail registry so
         // the child's SpawnerBase → HarnessDeps inheritance chain (already

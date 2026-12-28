@@ -27,7 +27,7 @@ pub fn serve_local_enrollment(
 
 pub const MAX_ENROLLMENT_CHOICES: usize = 64;
 /// Only wakes the next Unix handshake. It carries no identity or authorization.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub const REOPEN_REQUEST: u8 = 1;
 pub const ENROLLMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -37,6 +37,10 @@ pub enum EnrollmentPurpose {
     Install,
     Unlock {
         purpose: String,
+    },
+    SshConnect {
+        host: String,
+        account: String,
     },
     Login {
         host: String,
@@ -101,6 +105,7 @@ impl EnrollmentPurpose {
     fn is_valid(&self) -> bool {
         match self {
             Self::Install => true,
+            Self::SshConnect { host, account } => super::ssh::valid(host, account),
             Self::Unlock { purpose } => TargetLabel::new(purpose).is_some(),
             Self::Login {
                 host,
@@ -318,6 +323,6 @@ mod tests {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-mod host;
+pub(crate) mod host;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use host::{LocalShellHost, RestrictedShellCatalog};

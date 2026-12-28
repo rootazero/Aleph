@@ -1332,6 +1332,110 @@ async fn panel_route_rejects_traversal() {
     }
 }
 
+async fn call(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    request: serde_json::Value,
+) -> serde_json::Value {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let text = request.to_string();
+    let mut frame = super::encode_header(text.len(), super::MAX_MESSAGE)
+        .unwrap()
+        .to_vec();
+    frame.extend_from_slice(text.as_bytes());
+    socket.send(Message::Binary(frame.into())).await.unwrap();
+    let response = socket.next().await.unwrap().unwrap().into_data();
+    let (text, tail) = super::split_frame(&response, super::MAX_MESSAGE)
+        .unwrap()
+        .expect("complete response frame");
+    assert!(tail.is_empty());
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn model_policy_web_v1_admin_only() {
+    use serde_json::json;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{client_async, tungstenite::client::IntoClientRequest};
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let (mut gateway, store, manager) = fixture(true);
+    store
+        .create_user("policy-admin", "Policy admin", UserRole::Admin)
+        .unwrap();
+    super::super::mount_model_policy_fixture(&mut gateway);
+    let stop = CancellationToken::new();
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        stop.clone(),
+        true,
+        gateway.addr.unwrap(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = app.clone();
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let origin = "https://localhost:8443";
+    for user in ["policy-admin", "member-fixture"] {
+        let ticket = manager.create_bootstrap_ticket(None, Some(user)).unwrap();
+        let response = exchange(
+            app.clone(),
+            Some(origin),
+            json!({"bootstrap_ticket":ticket}),
+        )
+        .await;
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut request = "ws://localhost:8443/v1/ws".into_client_request().unwrap();
+        for (name, value) in [
+            (header::ORIGIN, origin),
+            (header::SEC_WEBSOCKET_PROTOCOL, super::SUBPROTOCOL),
+            (header::COOKIE, cookie),
+        ] {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        let (mut socket, _) = client_async(request, TcpStream::connect(addr).await.unwrap())
+            .await
+            .unwrap();
+        let hello = json!({"jsonrpc":"2.0","id":0,"method":"system.hello","params":{
+            "protocol":{"major":1,"minor":0},"client":{"name":"policy","version":"1","platform":"test","ui_runtime":"test"},"features":[]}});
+        assert!(call(&mut socket, hello).await.get("result").is_some());
+        let read = call(
+            &mut socket,
+            json!({"jsonrpc":"2.0","id":1,"method":"providers.model_policy.get"}),
+        )
+        .await;
+        let mut params = read["result"].clone();
+        params["mode"] = json!("default");
+        params["idempotency_key"] = json!(uuid::Uuid::new_v4());
+        let write = call(&mut socket, json!({"jsonrpc":"2.0","id":2,"method":"providers.model_policy.update","params":params})).await;
+        if user == "policy-admin" {
+            assert_eq!(read["result"]["mode"], "auto", "{read}");
+            assert_eq!(write["result"]["mode"], "default", "{write}");
+        } else {
+            for response in [read, write] {
+                assert_eq!(
+                    response["error"]["code"],
+                    crate::gateway::protocol::AUTH_REQUIRED,
+                    "{response}"
+                );
+            }
+        }
+    }
+    stop.cancel();
+    task.abort();
+}
+
 #[tokio::test]
 async fn voice_turn_v1_ingress_is_server_derived() {
     use crate::gateway::handlers::voice_turn_tests::{
@@ -1342,34 +1446,14 @@ async fn voice_turn_v1_ingress_is_server_derived() {
         MAX_UTTERANCE_SAMPLES, VOICE_TURN_CAPTURE_CANCEL_METHOD, VOICE_TURN_CAPTURE_FINISH_METHOD,
         VOICE_TURN_CAPTURE_METHOD, VOICE_TURN_CAPTURE_READY_METHOD, VOICE_TURN_TRANSCRIBE_METHOD,
     };
-    use futures::{SinkExt, StreamExt};
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::sync::atomic::Ordering;
     use tokio::{
         net::{TcpListener, TcpStream},
         time::timeout,
     };
-    use tokio_tungstenite::{
-        client_async,
-        tungstenite::{client::IntoClientRequest, Message},
-        WebSocketStream,
-    };
+    use tokio_tungstenite::{client_async, tungstenite::client::IntoClientRequest};
     use tokio_util::sync::CancellationToken;
-
-    async fn call(socket: &mut WebSocketStream<TcpStream>, request: Value) -> Value {
-        let text = request.to_string();
-        let mut frame = super::encode_header(text.len(), super::MAX_MESSAGE)
-            .unwrap()
-            .to_vec();
-        frame.extend_from_slice(text.as_bytes());
-        socket.send(Message::Binary(frame.into())).await.unwrap();
-        let response = socket.next().await.unwrap().unwrap().into_data();
-        let (text, tail) = super::split_frame(&response, super::MAX_MESSAGE)
-            .unwrap()
-            .expect("complete response frame");
-        assert!(tail.is_empty());
-        serde_json::from_str(text).unwrap()
-    }
 
     let provider = SttFixture::new().await;
     let (mut gateway, _, manager) = fixture(true);

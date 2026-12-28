@@ -1,6 +1,7 @@
 //! Input argument types parsed out of the subagent tool JSON payload.
 
 use crate::agents::subagent_spawner::CHILD_TIMEOUT_GRACE_SECS;
+use crate::media::processor::delegation::AttachmentRef;
 
 /// A2 — default cap on concurrently-running subagent spawns per top-level
 /// agent run. Matches the deleted `Lane::Subagent` default, and is what
@@ -253,6 +254,7 @@ pub(super) fn wave_count(rows: usize, permits: usize) -> usize {
 pub(super) const ACCEPTED_ARG_KEYS: &[&str] = &[
     "action",
     "agent_type",
+    "attachment_refs",
     "batch_tasks",
     "context",
     "context_summary",
@@ -313,6 +315,7 @@ pub(super) struct BatchTask {
     pub(super) task: String,
     pub(super) agent_type: Option<String>,
     pub(super) model: Option<String>,
+    pub(super) attachment_refs: Vec<AttachmentRef>,
     pub(super) timeout_secs: Option<u64>,
 }
 
@@ -321,6 +324,7 @@ pub(super) struct RunArgs {
     pub(super) task: String,
     pub(super) agent_type: Option<String>,
     pub(super) model: Option<String>,
+    pub(super) attachment_refs: Vec<AttachmentRef>,
     pub(super) timeout_secs: u64,
     pub(super) run_in_background: bool,
     pub(super) context_summary: Option<String>,

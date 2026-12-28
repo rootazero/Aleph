@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use unix as transport;
 #[cfg(windows)]
 use windows as transport;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod launch;
 #[cfg(unix)]
 mod unix;
@@ -25,6 +25,7 @@ const COMMITTED: u8 = 1;
 const DEVICE_ADMITTED: u8 = 2;
 const WIRE_VERSION: u8 = 5;
 const MAX_OFFER: usize = MAX_JSON * super::MAX_ENROLLMENT_CHOICES;
+const INSTALL_READY: [u8; 2] = [WIRE_VERSION, 6];
 const LOCAL_READY: [u8; 2] = [WIRE_VERSION, 3];
 #[cfg(target_os = "macos")]
 const MANAGEMENT_READY: [u8; 2] = [WIRE_VERSION, 4];
@@ -111,7 +112,7 @@ impl EnrollmentChannel {
         )
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn open_launched_core(
         stream: EnrollmentEndpoint,
         retired: CancellationToken,
@@ -122,9 +123,16 @@ impl EnrollmentChannel {
             retired,
             deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
         );
+        #[cfg(windows)]
+        let parent = wire.stream.launch_pid()?;
+        #[cfg(unix)]
         let parent = unsafe { libc::getppid() };
         let peer = launch::open_core(&wire, parent as u32, || {
-            VerifiedRelease::from_unix_installation(PeerRole::Core).map(Arc::new)
+            #[cfg(windows)]
+            let release = VerifiedRelease::from_windows_installation(PeerRole::Core);
+            #[cfg(unix)]
+            let release = VerifiedRelease::from_unix_installation(PeerRole::Core);
+            release.map(Arc::new)
         })?;
         Ok(Self { peer, wire })
     }
@@ -188,6 +196,28 @@ impl EnrollmentChannel {
         self.wire.send(&MANAGEMENT_READY, retired)
     }
 
+    pub fn signal_install_ready(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.wire.send(&INSTALL_READY, retired)
+    }
+    pub fn existing_installation(
+        &self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<Option<[u8; 65]>, IdentityError> {
+        self.admit_device(retired)?;
+        let mut public = [0; 65];
+        match self.wire.receive(&mut public, retired)? {
+            1 if public[0] == 0 => Ok(None),
+            65 if public[0] == 4 => Ok(Some(public)),
+            _ => Err(IdentityError::InvalidProof),
+        }
+    }
+    pub fn finish_signing(&mut self) {
+        #[cfg(all(unix, any(test, target_os = "macos")))]
+        if let Some(done) = self.wire.signing.take() {
+            let _ = done.send(());
+        }
+    }
     pub fn signal_local_ready(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
         self.peer.revalidate()?;
         self.wire.send(&LOCAL_READY, retired)
@@ -300,7 +330,7 @@ pub fn serve_local_enrollment(
 pub struct HostEnrollment(EnrollmentChannel);
 
 impl HostEnrollment {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn open_launched(
         stream: EnrollmentEndpoint,
         release: Arc<VerifiedRelease>,
@@ -374,6 +404,7 @@ impl HostEnrollment {
         channel: EnrollmentChannel,
         generation: NonZeroU64,
         intent: NativeEnrollmentIntent,
+        owner: Option<CancellationToken>,
     ) -> Result<NonZeroU64, IdentityError> {
         let current = || false;
         let key = channel.wire.open_admitted_key(intent.operation, |create| {
@@ -390,11 +421,39 @@ impl HostEnrollment {
         let proof = key.sign_enrollment(&challenge, channel.deadline())?;
         channel.wire.send(&proof.signature, &current)?;
 
-        channel.wire.receipt(challenge.operation)
+        let receipt = channel.wire.receipt(challenge.operation)?;
+        if let Some(owner) = owner.filter(|_| {
+            !matches!(challenge.operation, super::BindingAction::Revoke { .. })
+                && matches!(
+                    intent.purpose,
+                    super::EnrollmentPurpose::Install
+                        | super::EnrollmentPurpose::Login { .. }
+                        | super::EnrollmentPurpose::SshConnect { .. }
+                )
+        }) {
+            // The UI permit retires immediately after selection. Only the live launch
+            // can own the authenticated link after the committed receipt.
+            drop(key);
+            let mut channel = channel;
+            Arc::get_mut(&mut channel.peer)
+                .ok_or(IdentityError::Retired)?
+                .retain_host_link(owner.clone())?;
+            std::thread::Builder::new()
+                .name("install-link".into())
+                .spawn(move || {
+                    while !owner.is_cancelled() && channel.peer.revalidate().is_ok() {
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    drop(channel);
+                })
+                .map_err(|_| IdentityError::Retired)?;
+        }
+        Ok(receipt)
     }
 }
 
 pub struct HostEnrollmentMenu {
+    owner: Option<CancellationToken>,
     host: HostEnrollment,
     offer: EnrollmentOffer,
 }
@@ -422,7 +481,7 @@ impl HostEnrollmentMenu {
         let channel = self.host.0;
         channel.peer.revalidate()?;
         channel.wire.send_json(&intent, &|| false)?;
-        HostEnrollment::sign_admitted(channel, self.offer.generation, intent)
+        HostEnrollment::sign_admitted(channel, self.offer.generation, intent, self.owner)
     }
 }
 
@@ -430,6 +489,7 @@ impl HostEnrollmentMenu {
 pub struct ReadyHostEnrollment(HostEnrollment, MenuMode);
 
 enum MenuMode {
+    Install,
     Catalog,
     #[cfg(target_os = "macos")]
     Management,
@@ -437,13 +497,35 @@ enum MenuMode {
 
 impl ReadyHostEnrollment {
     pub fn local_menu(self, credential: &str) -> Result<HostEnrollmentMenu, IdentityError> {
+        self.menu_for_launch(credential, None)
+    }
+    pub fn menu_for_launch(
+        self,
+        credential: &str,
+        owner: Option<CancellationToken>,
+    ) -> Result<HostEnrollmentMenu, IdentityError> {
         let channel = &self.0 .0;
         if !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
             return Err(IdentityError::InvalidProof);
         }
         channel.peer.revalidate()?;
         channel.wire.send(credential.as_bytes(), &|| false)?;
+        let owner = owner.filter(|_| matches!(self.1, MenuMode::Install));
         let offer = match self.1 {
+            MenuMode::Install => {
+                let public = channel.wire.open_admitted_key(
+                    super::BindingAction::Inspect,
+                    |_| match channel.peer.installation_key(false) {
+                        Ok(key) => key.public_key().map(Some),
+                        Err(IdentityError::KeyUnavailable) => Ok(None),
+                        Err(e) => Err(e),
+                    },
+                )?;
+                channel
+                    .wire
+                    .send(public.as_ref().map_or(&[0][..], |key| &key[..]), &|| false)?;
+                channel.wire.receive_offer(channel.peer.connection())?
+            }
             MenuMode::Catalog => channel.wire.receive_offer(channel.peer.connection())?,
             #[cfg(target_os = "macos")]
             MenuMode::Management => {
@@ -458,6 +540,7 @@ impl ReadyHostEnrollment {
         };
         channel.peer.revalidate()?;
         Ok(HostEnrollmentMenu {
+            owner,
             host: self.0,
             offer,
         })
@@ -492,7 +575,7 @@ impl Wire {
                 .send(&REOPEN_AVAILABLE, &|| false)
                 .and_then(|()| receive())
                 .and_then(|frame| match frame {
-                    LOCAL_READY | MANAGEMENT_READY => verify().map(|()| frame),
+                    INSTALL_READY | LOCAL_READY | MANAGEMENT_READY => verify().map(|()| frame),
                     _ => Err(IdentityError::InvalidProof),
                 });
             match ready {
@@ -506,6 +589,7 @@ impl Wire {
             ready
         };
         let mode = match ready {
+            INSTALL_READY => MenuMode::Install,
             LOCAL_READY => MenuMode::Catalog,
             #[cfg(target_os = "macos")]
             MANAGEMENT_READY => MenuMode::Management,

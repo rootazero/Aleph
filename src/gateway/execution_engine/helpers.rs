@@ -550,6 +550,11 @@ pub(crate) async fn run_dispatch_and_drain_classified(
             // text stops the flattened internal chain from being pushed to a
             // bound channel as the assistant's answer. Dropping either one
             // restores a shipped defect.
+            // The engine reports this as RunError. A synthetic RunComplete
+            // would claim a terminal record the session store could not confirm.
+            if matches!(e, FlowError::ReceiptUnavailable) {
+                return Err(map_flow_error(e));
+            }
             let failure = map_flow_error(e);
             // The third guard, and the newest: an attempt the caller is about
             // to retry says nothing terminal at all. Its numbers are real but
@@ -788,6 +793,7 @@ async fn emit_route_correction(
         original = %witness.first.label(),
         served_provider = %witness.served.provider,
         served_model = %witness.served.label(),
+        reason = ?witness.reason,
         "run serving model differs from initial route attribution"
     );
     if let Err(e) = emitter
@@ -834,6 +840,7 @@ fn correction_for(
         provider: provider.clone(),
         is_fallback: deviated || ignored_pin.is_some(),
         original_model: ignored_pin.or_else(|| deviated.then(|| witness.first.label())),
+        fallback_reason: witness.reason,
     })
 }
 
@@ -964,7 +971,17 @@ mod route_correction_tests {
             first,
             served,
             answered: true,
+            reason: None,
         }
+    }
+
+    #[test]
+    fn model_policy_correction_carries_only_the_closed_failure_reason() {
+        let mut route = witness(Dialed::endpoint("primary"), Dialed::endpoint("fallback"));
+        route.reason = Some(crate::providers::route_witness::FailoverReason::RateLimited);
+        let info = serde_json::to_value(correction_for(&route).unwrap()).unwrap();
+        assert_eq!(info["fallback_reason"], "rate_limited");
+        assert_eq!(info["provider"], "fallback");
     }
 
     #[test]
@@ -987,6 +1004,7 @@ mod route_correction_tests {
             provider: "old-primary".into(),
             is_fallback: true,
             original_model: Some("ignored-pin".into()),
+            fallback_reason: None,
         };
         assert!(!w.deviated());
         let corrected = super::correction_for(&w, Some(&initial)).unwrap();

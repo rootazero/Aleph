@@ -92,7 +92,7 @@ export function TeamRosterPopover(props: {
 
   const candidates = () => roster()?.agents.filter(agent => agent.id !== leaderId()) ?? [];
   const title = () => props.t("teams.panel.roster_popover_team_chats");
-  return <PanelPopover open={open()} setOpen={next => {
+  return <PanelPopover selector open={open()} setOpen={next => {
     if (saving()) return;
     open.set(next);
     if (next) void load();

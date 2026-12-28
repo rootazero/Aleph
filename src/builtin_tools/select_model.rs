@@ -1,32 +1,26 @@
-//! `SelectModelTool` — LLM-facing model picker (R8 "everything is a tool").
-//!
-//! An explicit per-session model pin: the `select_model` tool lets the main-loop
-//! LLM choose a model and optionally pin its provider. This is explicit model
-//! binding selected by the user or LLM. The pick is stored in
-//! `session_model_handle` and read when the next run binds its model. Crash
-//! recovery preserves the interrupted run's frozen target.
+//! User model selections and single-use agent proposals for the next new run.
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{notify_tool_result, notify_tool_start};
-use crate::error::Result;
+use crate::approval::{current_call_identity, CallIdentity, OperatorApprovalRequester};
+use crate::gateway::execution_engine::tool_service_builder::operator_approval_requester;
 use crate::providers::session_model_handle;
+use crate::providers::session_model_handle::{
+    ModelChangeError, SessionModelPref, SessionModelUpdate,
+};
+use crate::sandbox::exec_approval::{ApprovalAction, ApprovalOutcome};
+use crate::tools::turn_context::current_originator;
 use crate::tools::turn_context::current_turn_context;
 use crate::tools::AlephTool;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SelectModelArgs {
-    /// Model id to use for the rest of this conversation, e.g.
-    /// `"claude-sonnet-5"`, `"gpt-5.6"`, `"deepseek-v4-flash"`.
-    ///
-    /// Keep these examples on current ids: they are the only model ids many
-    /// callers ever see, and this doc previously offered `deepseek-chat` —
-    /// retired 2026-07-24 — as a suggestion.
-    #[schemars(
-        description = "Model id to switch to for the rest of this conversation. Pass a plain model id, or qualify it as provider/model."
-    )]
+    /// Proposed model ID, optionally qualified as provider/model.
     pub model: String,
     /// Optional configured provider id. Omit only for an unambiguous model id,
     /// or qualify the model as `provider/model`.
@@ -35,15 +29,18 @@ pub struct SelectModelArgs {
         description = "Optional provider id to pin; omit to use the model's configured provider."
     )]
     pub provider: Option<String>,
+    /// Reason shown to the user with the proposed target. Required for agent proposals.
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SelectModelOutput {
     /// True when the preference was recorded.
     pub ok: bool,
-    /// The model now selected.
+    /// The requested model. Only an accepted change selects it.
     pub model: String,
-    /// The provider pinned, if any.
+    /// The requested provider, if any.
     pub provider: Option<String>,
     /// Ordering generation the pick was recorded under. `None` when nothing
     /// was written — refusals and no active turn.
@@ -64,118 +61,184 @@ pub struct SelectModelTool;
 #[async_trait]
 impl AlephTool for SelectModelTool {
     const NAME: &'static str = "select_model";
-    const DESCRIPTION: &'static str = "Switch the LLM model for the rest of this conversation. \
-        Use when a task needs a different model than the current one — e.g. a larger context \
-        window for a big document, a vision-capable model for images, a reasoning model for hard \
-        problems, or a cheaper model for simple chat. Pass `model` (required) and optionally \
-        `provider` to pin a specific provider. The selection applies to the next new run in this session.";
+    const DESCRIPTION: &'static str = "Propose a session model change for user confirmation. \
+        Supply the model, optional provider and a reason. Only an approved change applies to \
+        the next new run. For a subtask, select a delegation model without changing this session.";
 
     type Args = SelectModelArgs;
     type Output = SelectModelOutput;
 
-    async fn call(&self, args: Self::Args) -> Result<Self::Output> {
+    async fn call(&self, args: Self::Args) -> crate::error::Result<Self::Output> {
         notify_tool_start(Self::NAME, &args.model);
+        let out = select(args, operator_approval_requester()).await;
+        notify_tool_result(Self::NAME, &out.message, out.ok);
+        Ok(out)
+    }
+}
 
-        // The session to scope the preference to comes from the task-local
-        // turn context set by the tool dispatcher. Outside a turn (should not
-        // happen for a real tool call) there is nothing to scope to.
-        let Some(ctx) = current_turn_context() else {
-            let message =
-                "No active session: select_model must run inside a conversation turn.".to_string();
-            notify_tool_result(Self::NAME, &message, false);
-            return Ok(SelectModelOutput {
-                rejection: None,
-                ok: false,
-                model: args.model,
-                provider: args.provider,
-                generation: None,
-                stable: false,
-                message,
-            });
-        };
+pub(crate) struct DirectModelCommand {
+    pub(crate) session: String,
+    pub(crate) model: String,
+    pub(crate) provider: Option<String>,
+    pub(crate) identity: CallIdentity,
+}
 
-        let key = ctx.session_key.to_key_string();
+tokio::task_local! {
+    // Scoped by the gateway only around a verified human command, never read from JSON.
+    pub(crate) static DIRECT_MODEL_COMMAND: Option<DirectModelCommand>;
+}
 
-        // Resolve one immutable config/runtime projection before any state write.
-        let pref = match session_model_handle::resolve_selectable_model(
-            args.provider.as_deref(),
-            &args.model,
-        ) {
-            Ok(pref) => pref,
+struct ModelChangeProposal {
+    session: String,
+    proposer: CallIdentity,
+    originator: Option<String>,
+    generation: u64,
+    target: SessionModelPref,
+    mount: String,
+    reason: String,
+    deadline: Instant,
+}
+
+async fn select(
+    args: SelectModelArgs,
+    requester: Option<&OperatorApprovalRequester>,
+) -> SelectModelOutput {
+    let mut out = SelectModelOutput {
+        ok: false,
+        model: args.model,
+        provider: args.provider,
+        generation: None,
+        stable: false,
+        rejection: None,
+        message: String::new(),
+    };
+    let Some(ctx) = current_turn_context() else {
+        out.message = "No active session: select_model must run inside a conversation turn.".into();
+        return out;
+    };
+    let session = ctx.session_key.to_key_string();
+    let identity = current_call_identity();
+    let direct = DIRECT_MODEL_COMMAND
+        .try_with(|command| {
+            command.as_ref().is_some_and(|command| {
+                identity.as_ref() == Some(&command.identity)
+                    && command.session == session
+                    && command.model == out.model
+                    && command.provider == out.provider
+            })
+        })
+        .unwrap_or(false);
+    let (target, mount) =
+        match session_model_handle::resolve_selectable_mount(out.provider.as_deref(), &out.model) {
+            Ok(resolved) => resolved,
             Err(rejection) => {
-                let message = rejection.to_string();
-                notify_tool_result(Self::NAME, &message, false);
-                return Ok(SelectModelOutput {
-                    ok: false,
-                    model: args.model,
-                    provider: args.provider,
-                    generation: None,
-                    stable: false,
-                    message,
-                    rejection: Some(rejection),
-                });
+                out.message = rejection.to_string();
+                out.rejection = Some(rejection);
+                return out;
             }
         };
-        if let Some(refusal) = refuse_unusable_model(&pref.model, pref.provider.as_deref()) {
-            notify_tool_result(Self::NAME, &refusal, false);
-            return Ok(SelectModelOutput {
-                ok: false,
-                model: pref.model,
-                provider: pref.provider,
-                generation: None,
-                stable: false,
-                message: refusal,
-                rejection: None,
-            });
-        }
-        let update =
-            session_model_handle::update_session_model_durable(&key, Some(pref.clone())).await;
-        if !update.accepted || !update.durable {
-            let message = if update.generation == u64::MAX {
-                "Model pin generation exhausted; model unchanged.".to_string()
-            } else {
-                "Model selection could not be durably persisted; model unchanged.".to_string()
-            };
-            notify_tool_result(Self::NAME, &message, false);
-            return Ok(SelectModelOutput {
-                ok: false,
-                model: pref.model,
-                provider: pref.provider,
-                generation: None,
-                stable: false,
-                message,
-                rejection: None,
-            });
-        }
-        // Durable refusals leave the existing model pin intact.
-        let args = SelectModelArgs {
-            model: pref.model,
-            provider: pref.provider,
-        };
-
-        let mut message = match &args.provider {
-            Some(p) => format!(
-                "Model '{}' (provider '{}') selected for the next run.",
-                args.model, p
-            ),
-            None => format!("Model '{}' selected for the next run.", args.model),
-        };
-        if let Some(caveat) = caveat_for_model(&args.model, args.provider.as_deref()) {
-            message.push(' ');
-            message.push_str(&caveat);
-        }
-        let stable = is_stable_pick(&args.model, args.provider.as_deref());
-        notify_tool_result(Self::NAME, &message, true);
-        Ok(SelectModelOutput {
-            rejection: None,
-            ok: true,
-            model: args.model,
-            provider: args.provider,
-            generation: Some(update.generation),
-            stable,
-            message,
-        })
+    out.model = target.model.clone();
+    out.provider = target.provider.clone();
+    if let Some(message) = refuse_unusable_model(&out.model, out.provider.as_deref()) {
+        out.message = message;
+        return out;
     }
+    let result = if direct {
+        session_model_handle::update_session_model_durable(&session, target, &mount, None).await
+    } else {
+        let reason = args.reason.trim();
+        if reason.is_empty() || reason.chars().count() > 512 {
+            out.message =
+                "Provide a reason of 1–512 characters for user confirmation. Model unchanged."
+                    .into();
+            return out;
+        }
+        let (Some(proposer), Some(requester)) = (identity, requester) else {
+            out.message = ModelChangeError::Unconfirmed.to_string();
+            return out;
+        };
+        if ctx.unattended || ctx.side_question {
+            out.message = ModelChangeError::Unconfirmed.to_string();
+            return out;
+        }
+        let proposal = ModelChangeProposal {
+            generation: session_model_handle::get_session_model_snapshot(&session).generation,
+            session,
+            proposer,
+            originator: current_originator(),
+            target,
+            mount,
+            reason: reason.to_owned(),
+            deadline: Instant::now() + OperatorApprovalRequester::ONCE_WINDOW,
+        };
+        request_change(proposal, requester).await
+    };
+    let update = match result {
+        Ok(update) => update,
+        Err(error) => {
+            out.message = error.to_string();
+            return out;
+        }
+    };
+    out.ok = true;
+    out.generation = Some(update.generation);
+    out.stable = is_stable_pick(&out.model, out.provider.as_deref());
+    out.message = format!(
+        "Model '{}' (provider '{}') selected for the next new run.",
+        out.model,
+        out.provider.as_deref().unwrap_or_default()
+    );
+    if let Some(caveat) = caveat_for_model(&out.model, out.provider.as_deref()) {
+        out.message.push(' ');
+        out.message.push_str(&caveat);
+    }
+    out
+}
+
+async fn request_change(
+    proposal: ModelChangeProposal,
+    requester: &OperatorApprovalRequester,
+) -> Result<SessionModelUpdate, ModelChangeError> {
+    let mut action = ApprovalAction::for_tool_call(
+        SelectModelTool::NAME,
+        &serde_json::Value::Null,
+        "Confirm a session model change for the next new run",
+    )
+    .offering(crate::exec::allowed_decisions::once_only());
+    action.grant_key = None;
+    action.summary = format!(
+        "Change session {:?} from generation {} to provider {:?}, model {:?} for the next new run? Agent reason: {:?}",
+        proposal.session, proposal.generation, proposal.target.provider.as_deref().unwrap_or_default(), proposal.target.model, proposal.reason,
+    );
+    let decision = requester
+        .request_operator_once(&action, &CancellationToken::new(), proposal.deadline)
+        .await;
+    if decision.outcome != ApprovalOutcome::Approved {
+        return Err(ModelChangeError::Unconfirmed);
+    }
+    confirm_model_change(proposal).await
+}
+
+async fn confirm_model_change(
+    proposal: ModelChangeProposal,
+) -> Result<SessionModelUpdate, ModelChangeError> {
+    let ctx = current_turn_context().ok_or(ModelChangeError::Stale)?;
+    if ctx.unattended
+        || ctx.side_question
+        || ctx.session_key.to_key_string() != proposal.session
+        || current_call_identity().as_ref() != Some(&proposal.proposer)
+        || current_originator() != proposal.originator
+        || Instant::now() >= proposal.deadline
+    {
+        return Err(ModelChangeError::Stale);
+    }
+    session_model_handle::update_session_model_durable(
+        &proposal.session,
+        proposal.target,
+        &proposal.mount,
+        Some((proposal.generation, proposal.deadline)),
+    )
+    .await
 }
 
 /// Preserve vendor lifecycle refusals after resolving the configured provider.
@@ -265,6 +328,10 @@ mod tests {
     // Explicit task-scoped publication: tests never relax production's
     // missing-publication refusal and do not race on a process-global roster.
     fn selectable_fixture() -> session_model_handle::SelectableModelsSnapshot {
+        selectable_at("https://relay.test/v1")
+    }
+
+    fn selectable_at(endpoint: &str) -> session_model_handle::SelectableModelsSnapshot {
         use crate::config::{Config, ProviderConfig};
         use std::collections::BTreeSet;
         let mut config = Config::default();
@@ -282,6 +349,7 @@ mod tests {
         ] {
             let mut pc = ProviderConfig::test_config(model);
             if name == "relay" {
+                pc.base_url = Some(endpoint.to_owned());
                 pc.models.push("shared-model".into());
                 pc.models.push("org/model".into());
                 pc.model_defs.push(
@@ -317,51 +385,277 @@ mod tests {
         )
     }
 
-    async fn call_select_model(args: SelectModelArgs) -> Result<SelectModelOutput> {
-        session_model_handle::with_test_selectable_models(
-            Some(selectable_fixture()),
-            SelectModelTool.call(args),
+    struct TestSink {
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl session_model_handle::SessionPinSink for TestSink {
+        fn persist_with_generation(
+            &self,
+            _: &str,
+            _: Option<&session_model_handle::SessionModelPref>,
+            _: u64,
+        ) {
+            panic!("selection must wait for durable acceptance");
+        }
+
+        async fn persist_with_generation_durable(
+            &self,
+            key: &str,
+            _: Option<&session_model_handle::SessionModelPref>,
+            generation: u64,
+        ) -> std::result::Result<(), String> {
+            tokio::task::yield_now().await;
+            assert_eq!(
+                session_model_handle::get_session_model_snapshot(key).generation,
+                generation - 1
+            );
+            if self.fail {
+                Err("write failed".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    async fn with_store<T>(fail: bool, future: impl std::future::Future<Output = T>) -> T {
+        session_model_handle::TEST_PIN_SINK
+            .scope(
+                std::sync::Arc::new(TestSink { fail }),
+                session_model_handle::with_test_selectable_models(
+                    Some(selectable_fixture()),
+                    future,
+                ),
+            )
+            .await
+    }
+
+    fn command_identity() -> CallIdentity {
+        CallIdentity {
+            turn_id: crate::session::events::TurnId::nil(),
+            call_id: "direct-model".into(),
+        }
+    }
+
+    async fn direct_pick(args: SelectModelArgs) -> crate::error::Result<SelectModelOutput> {
+        let command = current_turn_context().map(|turn| DirectModelCommand {
+            session: turn.session_key.to_key_string(),
+            model: args.model.clone(),
+            provider: args.provider.clone(),
+            identity: command_identity(),
+        });
+        with_store(
+            false,
+            crate::approval::with_call_identity(
+                Some(command_identity()),
+                DIRECT_MODEL_COMMAND.scope(command, SelectModelTool.call(args)),
+            ),
         )
         .await
     }
 
     #[tokio::test]
-    async fn writes_session_model_under_turn_context() {
-        let sk = SessionKey::Ephemeral {
-            agent_id: "main".to_string(),
-            ephemeral_id: "select-model-test".to_string(),
+    async fn model_policy_direct_command_rejects_another_call_or_target() {
+        let ctx = test_context("select-model-command-binding");
+        let key = ctx.session_key.to_key_string();
+        let before = session_model_handle::get_session_model_snapshot(&key);
+        let command = DirectModelCommand {
+            session: key.clone(),
+            model: "gpt-5".into(),
+            provider: None,
+            identity: command_identity(),
         };
-        let key = sk.to_key_string();
-        session_model_handle::clear_session_model(&key);
+        let other = CallIdentity {
+            call_id: "another-call".into(),
+            ..command_identity()
+        };
+        let run = async {
+            for (identity, model, provider) in [
+                (None, "gpt-5", None),
+                (Some(other), "gpt-5", None),
+                (Some(command_identity()), "relay/org/model", None),
+                (Some(command_identity()), "gpt-5", Some("openai")),
+            ] {
+                let args = SelectModelArgs {
+                    model: model.into(),
+                    provider: provider.map(str::to_owned),
+                    reason: String::new(),
+                };
+                let out = crate::approval::with_call_identity(identity, SelectModelTool.call(args))
+                    .await
+                    .unwrap();
+                assert!(!out.ok);
+                assert_eq!(
+                    session_model_handle::get_session_model_snapshot(&key),
+                    before
+                );
+            }
+        };
+        with_store(
+            false,
+            TURN_CONTEXT.scope(ctx, DIRECT_MODEL_COMMAND.scope(Some(command), run)),
+        )
+        .await;
+    }
 
-        let ctx = TurnContext {
-            session_key: sk.clone(),
-            run_id: String::new(),
-            channel_id: String::new(),
-            conversation_id: String::new(),
-            caller_role: None,
-            channel_tool_permissions: None,
-            unattended: false,
-            plan_gate: None,
-            side_question: false,
-            telecom_authority: None,
-        };
+    #[tokio::test]
+    async fn model_policy_proposal_requires_confirmation() {
+        use session_model_handle::get_session_model;
+        let ctx = test_context("select-model-test");
+        let key = ctx.session_key.to_key_string();
+        let before = get_session_model(&key);
+        let args = serde_json::from_value(serde_json::json!({
+            "model": "gpt-5", "provider": "openai", "reason": "Larger context",
+            "user": true, "confirmed": true
+        }))
+        .unwrap();
         let out = TURN_CONTEXT
-            .scope(ctx, async {
-                call_select_model(SelectModelArgs {
-                    model: "gpt-5".to_string(),
-                    provider: Some("openai".to_string()),
-                })
-                .await
-            })
+            .scope(ctx, with_store(false, SelectModelTool.call(args)))
             .await
             .unwrap();
+        assert_eq!(before, get_session_model(&key));
+        assert!(!out.ok);
+        assert_eq!(out.generation, None);
+    }
 
-        assert!(out.ok);
-        let pref = session_model_handle::get_session_model(&key).unwrap();
-        assert_eq!(pref.model, "gpt-5");
-        assert_eq!(pref.provider.as_deref(), Some("openai"));
-        session_model_handle::clear_session_model(&key);
+    fn agent_pick() -> SelectModelArgs {
+        SelectModelArgs {
+            model: "relay/org/model".into(),
+            provider: None,
+            reason: "Larger context".into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_policy_stale_or_duplicate_confirmation() {
+        use crate::approval::{with_call_identity, CallIdentity};
+        use crate::exec::{manager::ExecApprovalManager, socket::ApprovalDecisionType};
+        use crate::gateway::event_bus::GatewayEventBus;
+        use crate::sync_primitives::Arc;
+        use session_model_handle::{get_session_model_snapshot, with_test_selectable_models};
+
+        for case in [
+            "duplicate",
+            "denied",
+            "expired",
+            "unavailable",
+            "session",
+            "call",
+            "revoked",
+            "replaced",
+            "stale",
+            "write-failed",
+        ] {
+            let ctx = test_context(&format!("select-approval-{case}"));
+            let key = ctx.session_key.to_key_string();
+            let before = get_session_model_snapshot(&key);
+            let manager = Arc::new(ExecApprovalManager::new());
+            let bus = Arc::new(GatewayEventBus::new());
+            let _events = (case != "unavailable").then(|| bus.subscribe_typed());
+            let requester = OperatorApprovalRequester::for_config_tier(manager.clone(), bus);
+            let identity = |name: &str| {
+                Some(CallIdentity {
+                    turn_id: crate::session::events::TurnId::nil(),
+                    call_id: name.into(),
+                })
+            };
+            let attempt = || select(agent_pick(), Some(&requester));
+            let run = async {
+                let mut proposal = Box::pin(attempt());
+                if case == "unavailable" {
+                    assert!(!proposal.await.ok);
+                    assert!(manager.list_pending().is_empty());
+                    return;
+                }
+                assert!(futures::poll!(&mut proposal).is_pending());
+                let card = manager.list_pending().pop().unwrap().record;
+                assert!(card.operator_only && card.grant_key.is_none());
+                assert_eq!(card.session_key, key);
+                assert_eq!(card.tool_call_id.as_deref(), Some("propose"));
+                assert!(card.command.contains("relay") && card.command.contains("org/model"));
+                assert!(card.command.contains("Larger context"));
+                assert_eq!(before, get_session_model_snapshot(&key));
+                if case == "expired" {
+                    tokio::time::advance(OperatorApprovalRequester::ONCE_WINDOW).await;
+                    assert!(!proposal.await.ok);
+                    assert!(manager.list_pending().is_empty());
+                    return;
+                }
+                if case == "duplicate" {
+                    let mut second = Box::pin(attempt());
+                    assert!(futures::poll!(&mut second).is_pending());
+                    let cards = manager.list_pending();
+                    assert_eq!(cards.len(), 2);
+                    for card in cards {
+                        assert!(manager.resolve(
+                            &card.record.id,
+                            ApprovalDecisionType::AllowOnce,
+                            None
+                        ));
+                    }
+                    let (one, two) = tokio::join!(proposal, second);
+                    assert_ne!(one.ok, two.ok);
+                    let success = if one.ok { one } else { two };
+                    assert!(success.message.contains("next new run"));
+                    assert_eq!(success.generation, Some(before.generation + 1));
+                    assert!(!manager.resolve(&card.id, ApprovalDecisionType::AllowOnce, None));
+                    return;
+                }
+                let decision = if case == "denied" {
+                    ApprovalDecisionType::Deny
+                } else {
+                    ApprovalDecisionType::AllowOnce
+                };
+                assert!(manager.resolve(&card.id, decision, None));
+                let out = match case {
+                    "session" => TURN_CONTEXT.scope(test_context("other"), proposal).await,
+                    "call" => with_call_identity(identity("other"), proposal).await,
+                    "revoked" => {
+                        session_model_handle::revoke_config_selection(|name| name == "relay");
+                        proposal.await
+                    }
+                    "replaced" => {
+                        with_test_selectable_models(
+                            Some(selectable_at("https://replacement.test/v1")),
+                            proposal,
+                        )
+                        .await
+                    }
+                    "stale" => {
+                        let pick = SelectModelArgs {
+                            model: "gpt-5".into(),
+                            ..Default::default()
+                        };
+                        assert!(direct_pick(pick).await.unwrap().ok);
+                        proposal.await
+                    }
+                    _ => proposal.await,
+                };
+                assert!(!out.ok, "{case}: {}", out.message);
+                assert_eq!(out.generation, None);
+            };
+            with_store(
+                case == "write-failed",
+                TURN_CONTEXT.scope(ctx, with_call_identity(identity("propose"), run)),
+            )
+            .await;
+            let after = get_session_model_snapshot(&key);
+            match case {
+                "duplicate" | "stale" => {
+                    assert_eq!(after.generation, before.generation + 1);
+                    assert_eq!(
+                        after.pref.unwrap().model,
+                        if case == "stale" {
+                            "gpt-5"
+                        } else {
+                            "org/model"
+                        }
+                    );
+                }
+                _ => assert_eq!(before, after, "{case}"),
+            }
+        }
     }
 
     /// A retired id must be refused at the tool call, not one turn later at
@@ -389,7 +683,8 @@ mod tests {
         };
         let out = TURN_CONTEXT
             .scope(ctx, async {
-                call_select_model(SelectModelArgs {
+                direct_pick(SelectModelArgs {
+                    reason: String::new(),
                     model: "deepseek-chat".to_string(),
                     provider: Some("deepseek".to_string()),
                 })
@@ -429,7 +724,8 @@ mod tests {
         };
         let out = TURN_CONTEXT
             .scope(ctx, async {
-                call_select_model(SelectModelArgs {
+                direct_pick(SelectModelArgs {
+                    reason: String::new(),
                     model: "internal-relay-model-v9".to_string(),
                     provider: None,
                 })
@@ -487,7 +783,8 @@ mod tests {
     #[tokio::test]
     async fn no_turn_context_is_graceful() {
         // Outside a turn scope there is no session to bind to — degrade, not panic.
-        let out = call_select_model(SelectModelArgs {
+        let out = direct_pick(SelectModelArgs {
+            reason: String::new(),
             model: "claude-opus-4".to_string(),
             provider: None,
         })
@@ -523,7 +820,8 @@ mod tests {
 
         let first = TURN_CONTEXT
             .scope(ctx(), async {
-                call_select_model(SelectModelArgs {
+                direct_pick(SelectModelArgs {
+                    reason: String::new(),
                     model: "claude-sonnet-5".to_string(),
                     provider: Some("anthropic".to_string()),
                 })
@@ -541,7 +839,8 @@ mod tests {
 
         let second = TURN_CONTEXT
             .scope(ctx(), async {
-                call_select_model(SelectModelArgs {
+                direct_pick(SelectModelArgs {
+                    reason: String::new(),
                     model: "gpt-5".to_string(),
                     provider: None,
                 })
@@ -583,7 +882,8 @@ mod tests {
         };
         let out = TURN_CONTEXT
             .scope(ctx, async {
-                call_select_model(SelectModelArgs {
+                direct_pick(SelectModelArgs {
+                    reason: String::new(),
                     model: "deepseek-chat".to_string(),
                     provider: Some("deepseek".to_string()),
                 })
@@ -663,7 +963,8 @@ mod tests {
             let out = TURN_CONTEXT
                 .scope(
                     ctx,
-                    call_select_model(SelectModelArgs {
+                    direct_pick(SelectModelArgs {
+                        reason: String::new(),
                         model: model.into(),
                         provider: provider.map(str::to_owned),
                     }),
@@ -696,6 +997,7 @@ mod tests {
                 session_model_handle::with_test_selectable_models(
                     None,
                     SelectModelTool.call(SelectModelArgs {
+                        reason: String::new(),
                         model: "gpt-5".into(),
                         provider: Some("openai".into()),
                     }),
@@ -738,7 +1040,8 @@ mod tests {
             let out = TURN_CONTEXT
                 .scope(
                     ctx,
-                    call_select_model(SelectModelArgs {
+                    direct_pick(SelectModelArgs {
+                        reason: String::new(),
                         model: model.into(),
                         provider: provider.map(str::to_owned),
                     }),
@@ -773,7 +1076,8 @@ mod tests {
         let out = TURN_CONTEXT
             .scope(
                 ctx,
-                call_select_model(SelectModelArgs {
+                direct_pick(SelectModelArgs {
+                    reason: String::new(),
                     model: "claude-sonnet-5".into(),
                     provider: Some("anthropic".into()),
                 }),

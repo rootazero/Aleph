@@ -3,7 +3,7 @@ import { cleanup, effect, Scroll, signal, Text, untracked, View, type Signal } f
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { PanelAction } from "../../ui";
-import { ComposerChoice, ComposerPopover, ComposerTool, type ComposerToolDisplay } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, ComposerTool, composerTrigger, type ComposerToolDisplay } from "./ComposerPopover";
 import { modeLabel } from "./modeCommands";
 import type { ModeCatalog } from "./sessionModes";
 
@@ -110,13 +110,14 @@ export function ChatSessionOptions(props: {
     if (!props.disabled && await props.select(value) && props.sdk.active()) opened.set(false);
   }
 
+  const trigger = composerTrigger();
   return (
-    <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
+    <ComposerPopover selector returnFocus={trigger.current} open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
-        <ComposerTool display={props.toolDisplay} icon={props.kind === "mode" ? "galaxy" : "check"}
+        <ComposerTool buttonRef={trigger.ref} display={props.toolDisplay} icon={props.kind === "mode" ? "galaxy" : "check"}
           label={optionLabel()} value={shortPermissions() ? optionLabel(props.t("chat_controls.permissions")) : undefined}
           description={shortPermissions() ? "" : undefined} disabled={props.disabled || props.fixed}>
-          <PanelAction class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
+          <PanelAction ref={trigger.ref} class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
             <Text class="min-w-0 shrink text-xs text-foreground">{optionLabel()}</Text>
             <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
           </PanelAction>

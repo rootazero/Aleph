@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from desktop_light_fixture import chat_label
+from desktop_light_fixture import appearance_record, chat_label
 
 
 def _scale(window, width, height):
@@ -256,7 +256,8 @@ def capture_native(server, shell, out, scene, theme, *, fixture_socket=None, che
 
 
 @contextmanager
-def native_session(server, shell, out, scene, theme, *, fixture_socket=None, check_cancelled=None, live_fixture=None):
+def native_session(server, shell, out, scene, theme, *, fixture_socket=None, check_cancelled=None, live_fixture=None,
+                   translucency=None, gsk_renderer=None, model_fixture=False):
     """Use LIGHT_XVFB=1 in a private Xvfb and D-Bus session. A forwarded socket is layout-only."""
     if sys.platform != 'linux' or os.getenv('LIGHT_XVFB') != '1' or not all(
             os.getenv(k) for k in ('DISPLAY', 'DBUS_SESSION_BUS_ADDRESS')):
@@ -265,6 +266,8 @@ def native_session(server, shell, out, scene, theme, *, fixture_socket=None, che
         raise ValueError('Native capture requires an empty output directory')
     if (server is None) != (fixture_socket is not None) or (fixture_socket and not fixture_socket.is_socket()):
         raise ValueError('Provide a local Gateway or a private fixture socket')
+    if model_fixture and (live_fixture is not None or server is None):
+        raise ValueError('Model choices require the seeded local Gateway')
     if live_fixture is not None and server is None:
         raise ValueError('A live fixture requires a local Gateway')
     for binary, name in ((shell, 'aleph-nsh-shell'), (server, 'aleph-server')):
@@ -288,14 +291,15 @@ def native_session(server, shell, out, scene, theme, *, fixture_socket=None, che
                                         'XDG_RUNTIME_DIR', 'TMPDIR', 'GDK_SCALE') if k in os.environ}
         env.update(HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='127.0.0.1,localhost',
                    LANG='C.UTF-8', RUST_LOG='warn', GDK_BACKEND='x11', GTK_A11Y='atspi')
+        if gsk_renderer:
+            env['GSK_RENDERER'] = gsk_renderer
         port = qa.s2.fixture_port()
         qa.s2.write_config(aleph, port, None)
         with (aleph / 'config.toml').open('a') as config:
             config.write('\n[general]\nlanguage = "zh-Hans"\n')
         appearance = aleph / 'appearance/desktop.json'
         appearance.parent.mkdir()
-        appearance.write_text(json.dumps(dict(version=1, revision=1, themeRevision=1, scheme=theme,
-                                              size=dict(kind='scale', value='default'))))
+        appearance.write_text(json.dumps(appearance_record(scene, theme, translucency)))
         model = None
 
         def stop_gateway():
@@ -310,6 +314,12 @@ def native_session(server, shell, out, scene, theme, *, fixture_socket=None, che
             if server and live_fixture is None:
                 from desktop_light_fixture import seed_scene
                 seed_scene(aleph, scene)
+                if model_fixture:
+                    from fixture_provider import install
+                    provider = install(aleph, root / 'ready', root / 'release', root / 'web-release',
+                                       out / 'provider.log', alternate_model='qa-s3-alt')
+                    cleanup.callback(provider.server_close)
+                    cleanup.callback(provider.shutdown)
                 cleanup.callback(stop_gateway)
                 gateway.start('gw.sock', graceful_shutdown=True)
             if check_cancelled:

@@ -454,3 +454,33 @@ impl Drop for WtsBuffer {
         }
     }
 }
+
+pub(in crate::shell_auth) fn install_peer(
+    release: &VerifiedRelease,
+    handle: HANDLE,
+    child: Option<u32>,
+) -> Result<(), IdentityError> {
+    let pid = pipe_peer(handle, child.is_some())?;
+    if let Some(expected) = child {
+        if pid != expected {
+            return Err(ENDPOINT);
+        }
+    } else if process(release, PeerRole::Core, &open_process(pid)?, pid)?.1
+        != trust::program_files()?
+    {
+        return Err(ENDPOINT);
+    }
+    Ok(())
+}
+
+pub(in crate::shell_auth) fn elevated() -> Result<bool, IdentityError> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        .map_err(|_| ENDPOINT)?;
+    let flag = token_info(
+        &Handle(token),
+        windows::Win32::Security::TokenElevation,
+        size_of::<u32>(),
+    )?;
+    Ok(flag[0] != 0)
+}

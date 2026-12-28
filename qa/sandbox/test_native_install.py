@@ -16,6 +16,20 @@ import xml.etree.ElementTree as ET
 import native_install
 
 
+class FixedReleaseTests(unittest.TestCase):
+    def test_guided_install_inventory_is_independent_and_never_executes_payload(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(subprocess, 'run') as run:
+            target = Path(folder) / 'aleph-release-info'
+            digest = native_install.sha256(b'approved')
+            self.assertEqual(native_install.fixed_inventory(target, digest), 'absent')
+            target.write_bytes(b'wrong')
+            self.assertEqual(native_install.fixed_inventory(target, digest), 'unknown')
+            target.write_bytes(b'approved')
+            self.assertEqual(native_install.fixed_inventory(target, digest), 'digest-match')
+            self.assertEqual(native_install.fixed_inventory(target, ''), 'unknown')
+            run.assert_not_called()
+
+
 @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS native package tools')
 class NativeInstallTests(unittest.TestCase):
     def test_self_test_reports_unsigned_and_isolated_changes(self):

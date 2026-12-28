@@ -805,7 +805,9 @@ fn reconcile_with(dir: PathBuf, probe: &dyn Fn(u32, Option<u64>) -> Liveness) ->
                 .ended_ms
                 .is_some_and(|t| now.saturating_sub(t) > RECORD_RETENTION_MS)
         {
-            let _ = std::fs::remove_dir_all(record_dir(&dir, &record));
+            let _ = crate::session::continuity::export::remove_journal_entry(&record_dir(
+                &dir, &record,
+            ));
             continue;
         }
 
@@ -1100,7 +1102,7 @@ pub(crate) fn record_spawn(id: u64, command: &str, owner: Option<&str>) {
             "process_journal: reusing an id whose directory already exists — discarding the \
              stale row rather than letting a new owner inherit its output trail"
         );
-        let _ = std::fs::remove_dir_all(&dir_for_job);
+        let _ = crate::session::continuity::export::remove_journal_entry(&dir_for_job);
     }
     let record = JobRecord {
         id,
@@ -1642,7 +1644,35 @@ fn write_state(dir: &Path, record: &JobRecord) {
             return;
         }
     };
-    if let Err(e) = crate::utils::atomic_io::write_atomic(&run_dir.join(STATE_FILE), &bytes) {
+    let publish =
+        |bytes: &[u8]| crate::utils::atomic_io::write_atomic(&run_dir.join(STATE_FILE), bytes);
+    let result = match record.kind {
+        JournalKind::Bash => {
+            use crate::session::continuity::{export::FileChange, PublicFact, Source};
+            if let Some(session) =
+                crate::builtin_tools::bash_exec::session_key_from_label(&record.owner)
+            {
+                FileChange {
+                    source: Source::Process,
+                    native_id: &format!("bash:{}", record.id),
+                    session: &session.to_key_string(),
+                    creating: record.phase == JobPhase::Running
+                        && record.pid.is_none()
+                        && !run_dir.join(STATE_FILE).exists(),
+                    payload: PublicFact::Process {
+                        phase: record.phase,
+                        exit_code: record.exit_code,
+                    },
+                }
+                .write(&run_dir, &bytes, publish)
+            } else {
+                publish(&bytes)
+            }
+        }
+        // A PTY owner is only a user label. It cannot establish a session.
+        JournalKind::Pty => publish(&bytes),
+    };
+    if let Err(e) = result {
         tracing::debug!(error = %e, "process_journal: state write failed");
     }
 }
@@ -3114,4 +3144,12 @@ mod tests {
         assert!(id_floor() > 31, "retention must not lower the id floor");
         disable_for_test();
     }
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn write_recovery_fixture(root: PathBuf, session: &crate::session::SessionId) {
+    init_and_reconcile(root);
+    let label = crate::builtin_tools::process_registry::encode_session_label(session);
+    record_spawn(42, "secret-canary", Some(&label));
+    record_settled(42, Verdict::Completed, Some(0), "secret-canary", "");
 }

@@ -152,9 +152,90 @@ pub fn settled_label(record: &PersistedRun) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildBinding {
+    pub parent_run_id: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub session_mode: Option<crate::config::types::policies::SessionMode>,
+    pub effort: Option<crate::agents::thinking::ThinkLevel>,
+    pub timeout_secs: u64,
+    pub role: crate::agents::RolePin,
+}
+
+pub(crate) struct BackgroundDispatch {
+    pub tracker: std::sync::Arc<crate::agents::background_tracker::BackgroundAgentTracker>,
+    pub parent_run_id: Option<String>,
+    pub restored: Option<ChildBinding>,
+}
+
+// Neither identifier comes from model input. Only a native scheduler can
+// associate a replacement claim with its interrupted predecessor.
+tokio::task_local! {
+    pub(crate) static INTERRUPTED_DISPATCH: (String, String);
+    pub(crate) static ACTIVE_CHILD: ActiveChild;
+}
+
+pub(crate) async fn with_interrupted_dispatch<F: std::future::Future>(
+    current: &str,
+    prior: Option<String>,
+    launch: F,
+) -> F::Output {
+    match prior {
+        Some(id) => {
+            INTERRUPTED_DISPATCH
+                .scope((current.to_owned(), id), launch)
+                .await
+        }
+        None => launch.await,
+    }
+}
+
+pub(crate) struct ActiveChild {
+    pub tracker: std::sync::Arc<crate::agents::background_tracker::BackgroundAgentTracker>,
+    pub request_id: String,
+    pub session: String,
+    pub strict: bool,
+}
+
+impl ActiveChild {
+    pub(crate) fn before_dial(
+        &self,
+        session: &str,
+        provider: &str,
+        model: Option<&str>,
+    ) -> std::io::Result<()> {
+        if session != self.session {
+            return Ok(());
+        }
+        self.tracker
+            .store()
+            .update_binding(&self.request_id, |record| {
+                let binding = record
+                    .binding
+                    .as_mut()
+                    .ok_or_else(|| std::io::Error::other("missing child binding"))?;
+                if binding.provider == provider && binding.model.as_deref() == model {
+                    return Ok(false);
+                }
+                if self.strict {
+                    return Err(std::io::Error::other("restored child route changed"));
+                }
+                binding.provider = provider.to_owned();
+                binding.model = model.map(str::to_owned);
+                Ok(true)
+            })
+    }
+}
+
 /// One background sub-agent as recorded on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<ChildBinding>,
+    // An inherited route is not evidence of a dial. Promote it only after validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_binding: Option<ChildBinding>,
     pub request_id: String,
     /// Owning top-level session key, used to scope [`lookup`] exactly the way
     /// the live tracker's addressing face is scoped. Without it a request_id
@@ -293,7 +374,9 @@ impl BackgroundRunStore {
                     .ended_ms
                     .is_some_and(|t| now.saturating_sub(t) > RECORD_RETENTION_MS)
             {
-                if let Err(e) = std::fs::remove_dir_all(dir.join(slug(&record.request_id))) {
+                if let Err(e) = crate::session::continuity::export::remove_journal_entry(
+                    &dir.join(slug(&record.request_id)),
+                ) {
                     tracing::debug!(
                         error = %e,
                         request_id = %record.request_id,
@@ -592,6 +675,47 @@ impl BackgroundRunStore {
             .unwrap();
     }
 
+    fn update_binding(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut PersistedRun) -> std::io::Result<bool>,
+    ) -> std::io::Result<()> {
+        let Some(dir) = self.store_dir() else {
+            return Ok(());
+        };
+        let mut index = self.index_lock();
+        let current = index
+            .get_mut(id)
+            .filter(|record| record.phase == RunPhase::Running)
+            .ok_or_else(|| std::io::Error::other("child dispatch no longer current"))?;
+        let mut next = current.clone();
+        if update(&mut next)? {
+            write_state_checked(&dir, &next, false)?;
+            *current = next;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_child(
+        &self,
+        id: &str,
+        parent: &str,
+        binding: ChildBinding,
+    ) -> std::io::Result<()> {
+        self.update_binding(id, |record| {
+            if record.root_session != parent
+                || record.agent != binding.role.id
+                || record.binding.is_some()
+            {
+                return Err(std::io::Error::other("child intent identity changed"));
+            }
+            record.pending_binding = None;
+            record.binding = Some(binding);
+            Ok(true)
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn record_intent(
         &self,
         request_id: &str,
@@ -601,12 +725,35 @@ impl BackgroundRunStore {
         generation: Option<aleph_protocol::subagents_provider::GenerationId>,
         require_new: bool,
     ) -> std::io::Result<()> {
+        self.record_dispatch_intent(
+            request_id,
+            root_session,
+            task,
+            agent,
+            generation,
+            require_new,
+            None,
+        )
+        .map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_dispatch_intent(
+        &self,
+        request_id: &str,
+        root_session: &str,
+        task: &str,
+        agent: &str,
+        generation: Option<aleph_protocol::subagents_provider::GenerationId>,
+        require_new: bool,
+        prior: Option<&str>,
+    ) -> std::io::Result<Option<ChildBinding>> {
         let Some(dir) = self.store_dir() else {
-            return match generation {
-                Some(_) => Err(std::io::Error::other(
+            return match (generation, prior) {
+                (None, None) => Ok(None),
+                _ => Err(std::io::Error::other(
                     "subagent intent storage is unavailable",
                 )),
-                None => Ok(()),
             };
         };
         let started_ms = now_ms();
@@ -616,7 +763,34 @@ impl BackgroundRunStore {
                 "empty subagent request ID",
             ));
         }
+        let mut index = self.index_lock();
+        let restored = prior
+            .map(|id| {
+                let previous = index
+                    .get(id)
+                    .filter(|run| run.root_session == root_session && run.agent == agent)
+                    .ok_or_else(|| {
+                        std::io::Error::other("Interrupted child identity unavailable")
+                    })?;
+                match previous.phase {
+                    RunPhase::Abandoned => previous
+                        .binding
+                        .as_ref()
+                        .or(previous.pending_binding.as_ref()),
+                    RunPhase::Settled
+                        if previous.outcome.as_deref() == Some("effect_outcome_unknown") =>
+                    {
+                        previous.pending_binding.as_ref()
+                    }
+                    _ => None,
+                }
+                .cloned()
+                .ok_or_else(|| std::io::Error::other("Interrupted child binding unavailable"))
+            })
+            .transpose()?;
         let record = PersistedRun {
+            pending_binding: restored.clone(),
+            binding: None,
             request_id: request_id.to_string(),
             root_session: root_session.to_string(),
             // The task text is model-authored and can quote a credential it was
@@ -634,7 +808,6 @@ impl BackgroundRunStore {
             announce_attempts: 0,
             announced_boot: None,
         };
-        let mut index = self.index_lock();
         // A supervised dispatch ID is allocated by the caller before launch.
         // An incumbent means this attempt cannot prove that no child ran.
         if require_new
@@ -646,9 +819,9 @@ impl BackgroundRunStore {
                 "subagent dispatch intent already exists",
             ));
         }
-        write_state_checked(&dir, &record)?;
+        write_state_checked(&dir, &record, true)?;
         index.insert(record.request_id.clone(), record);
-        Ok(())
+        Ok(restored)
     }
 
     /// Append one activity line to a run's trail. No-op when persistence is off or
@@ -716,7 +889,7 @@ impl BackgroundRunStore {
         if !final_text.trim().is_empty() {
             append_trail_checked(&dir, request_id, final_text)?;
         }
-        write_state_checked(&dir, &record)?;
+        write_state_checked(&dir, &record, false)?;
         *current = record;
         Ok(())
     }
@@ -867,7 +1040,7 @@ impl BackgroundRunStore {
         self.store_lock().clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     pub(crate) fn enable_for_test(&self, dir: PathBuf) {
         std::fs::create_dir_all(&dir).expect("test store dir");
         *self.store_lock() = Some(dir);
@@ -915,16 +1088,29 @@ fn mask_line(text: &str) -> String {
 }
 
 fn write_state(dir: &Path, record: &PersistedRun) {
-    if let Err(error) = write_state_checked(dir, record) {
+    if let Err(error) = write_state_checked(dir, record, false) {
         tracing::debug!(%error, "background_persistence: state write failed");
     }
 }
 
-fn write_state_checked(dir: &Path, record: &PersistedRun) -> std::io::Result<()> {
+fn write_state_checked(dir: &Path, record: &PersistedRun, creating: bool) -> std::io::Result<()> {
     let run_dir = dir.join(slug(&record.request_id));
     std::fs::create_dir_all(&run_dir)?;
     let bytes = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
-    crate::utils::atomic_io::write_atomic(&run_dir.join(STATE_FILE), &bytes)
+    use crate::session::continuity::{export::FileChange, PublicFact, Source};
+    FileChange {
+        source: Source::Child,
+        native_id: &record.request_id,
+        session: &record.root_session,
+        creating,
+        payload: PublicFact::ChildRun {
+            phase: record.phase,
+            agent: record.agent.clone(),
+        },
+    }
+    .write(&run_dir, &bytes, |bytes| {
+        crate::utils::atomic_io::write_atomic(&run_dir.join(STATE_FILE), bytes)
+    })
 }
 
 fn append_trail(dir: &Path, request_id: &str, text: &str) {
@@ -1485,4 +1671,62 @@ mod tests {
         assert_eq!(slug(""), "_");
         assert!(!slug("a/b").contains('/'));
     }
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn write_recovery_fixture(root: PathBuf, session: &str) {
+    let store = BackgroundRunStore::default();
+    store.init_and_reconcile(root);
+    store
+        .record_dispatch_intent("child", session, "secret-canary", "agent", None, true, None)
+        .unwrap();
+    store
+        .record_terminal("child", None, "completed", "secret-canary", false)
+        .unwrap();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn write_bound_recovery_fixture(
+    root: PathBuf,
+    session: &str,
+    id: &str,
+    binding: ChildBinding,
+    generation: Option<aleph_protocol::subagents_provider::GenerationId>,
+) {
+    let store = BackgroundRunStore::default();
+    if generation.is_some() {
+        // Keep both running records intact until the read-only boot checks their generations.
+        store.enable_for_test(root);
+    } else {
+        store.init_and_reconcile(root);
+    }
+    store
+        .record_dispatch_intent(
+            id,
+            session,
+            "secret-canary",
+            &binding.role.id,
+            generation,
+            true,
+            None,
+        )
+        .unwrap();
+    store.bind_child(id, session, binding).unwrap();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn write_pending_recovery_fixture(root: PathBuf, session: &str, prior: &str) {
+    let store = BackgroundRunStore::default();
+    store.init_and_reconcile(root);
+    store
+        .record_dispatch_intent(
+            "pending",
+            session,
+            "private input",
+            "agent",
+            None,
+            true,
+            Some(prior),
+        )
+        .unwrap();
 }

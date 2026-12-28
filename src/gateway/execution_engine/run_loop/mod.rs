@@ -680,27 +680,14 @@ pub(super) fn hook_stop_receipt(
     events
 }
 
-/// One batch, best-effort: a stop that could not be journaled still stops
-/// the run; the warn is the trace. Mirrors
-/// `harness_bridge::callback::record_input_block`, the guardrail twin.
-///
-/// What "best-effort" costs is NOT the same on the two arms that call this:
-/// - **deny** (`return Err`): the user sees a `RunError` from the `Err`
-///   regardless (`execute.rs`'s failure arm); a lost receipt loses the
-///   reload, not the report.
-/// - **prevent_continuation** (`return Ok(stop_msg)`): `execute.rs` binds
-///   the loop's `Ok` string as `_response` and drops it — no
-///   `ResponseChunk`, no `RunComplete` — so the receipt's projected row
-///   ("Stopped by hook: …") IS the report. A refused or absent journal there
-///   is a silent stop: no error, no text, the turn gone (the pre-receipt
-///   behaviour). Logged, not escalated — escalating would change the arm's
-///   contract, which is not this writer's call.
-///
-/// Resolves the process-global service and delegates to
-/// [`journal_hook_stop_with`], which is the testable half.
-pub(super) async fn journal_hook_stop(request: &RunRequest, outcome: RunOutcome, text: &str) {
+/// Do not send a final hook response unless its entire receipt was saved.
+pub(super) async fn journal_hook_stop(
+    request: &RunRequest,
+    outcome: RunOutcome,
+    text: &str,
+) -> Result<(), ExecutionError> {
     let svc = crate::session::service::global_session_service();
-    journal_hook_stop_with(svc.as_deref(), request, outcome, text).await;
+    journal_hook_stop_with(svc.as_deref(), request, outcome, text).await
 }
 
 async fn emit_hook_stop_completion<E: EventEmitter + Send + Sync>(
@@ -730,28 +717,21 @@ pub(super) async fn journal_hook_stop_with(
     request: &RunRequest,
     outcome: RunOutcome,
     text: &str,
-) {
-    let Some(svc) = svc else {
-        warn!(
-            session_key = %request.session_key.to_key_string(),
-            "session/service capability absent; hook stop not journaled — see `al doctor`"
-        );
-        return;
-    };
-    if let Err(e) = svc
-        .emit_batch(
-            &request.session_key,
-            hook_stop_receipt(request, outcome, text),
-            None,
-        )
-        .await
-    {
-        warn!(
-            session_key = %request.session_key.to_key_string(),
-            error = %e,
-            "hook stop receipt append failed"
-        );
-    }
+) -> Result<(), ExecutionError> {
+    let svc = svc.ok_or_else(|| {
+        ExecutionError::Failed("Session service unavailable for hook receipt".into())
+    })?;
+    svc.emit_batch(
+        &request.session_key,
+        hook_stop_receipt(request, outcome, text),
+        None,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| {
+        warn!(%error, "hook stop receipt append failed");
+        ExecutionError::Failed("Could not save hook receipt".into())
+    })
 }
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
@@ -817,7 +797,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     if let Some(cancellation) = chat_cancellation {
                         cancellation.begin_terminal_commit()?;
                     }
-                    journal_hook_stop(request, RunOutcome::Errored, &reason).await;
+                    journal_hook_stop(request, RunOutcome::Errored, &reason).await?;
                     return Err(ExecutionError::Failed(format!(
                         "BeforeAgentStart hook aborted the run: {reason}"
                     )));
@@ -850,7 +830,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     if let Some(cancellation) = chat_cancellation {
                         cancellation.begin_terminal_commit()?;
                     }
-                    journal_hook_stop(request, RunOutcome::Cancelled, &stop_msg).await;
+                    journal_hook_stop(request, RunOutcome::Cancelled, &stop_msg).await?;
                     emitter
                         .emit_response_chunk(run_id, &stop_msg, &stop_msg, 0, true, false)
                         .await;
@@ -1227,7 +1207,9 @@ mod hook_stop_tests {
         let mut req = request("hi", false);
         req.session_key = crate::routing::session_key::SessionKey::ephemeral("hook-stop");
 
-        journal_hook_stop(&req, RunOutcome::Cancelled, "halted by policy").await;
+        journal_hook_stop(&req, RunOutcome::Cancelled, "halted by policy")
+            .await
+            .unwrap();
 
         let records = svc
             .get_events(&req.session_key, None, None)
@@ -1249,18 +1231,20 @@ mod hook_stop_tests {
         assert_eq!(r.disposition, RunDisposition::Clean);
     }
 
-    /// The best-effort contract as behaviour: a refused batch and an absent
-    /// service both come back normally, so the arm's `return` that follows
-    /// the call runs unconditionally (`journal_hook_stop_with` returns `()`;
-    /// there is nothing an arm could branch on). What each arm LOSES when
-    /// this happens differs and is stated in `journal_hook_stop`'s doc. This
-    /// goes red the day someone `expect`s the batch result inside.
     #[tokio::test]
-    async fn a_refused_or_absent_journal_returns_normally() {
+    async fn a_refused_or_absent_journal_refuses_a_hook_receipt() {
         let refusing = super::super::tests::RefusingSessionService;
         let req = request("hi", false);
-        journal_hook_stop_with(Some(&refusing), &req, RunOutcome::Cancelled, "halted").await;
-        journal_hook_stop_with(None, &req, RunOutcome::Errored, "denied").await;
+        assert!(
+            journal_hook_stop_with(Some(&refusing), &req, RunOutcome::Cancelled, "halted")
+                .await
+                .is_err()
+        );
+        assert!(
+            journal_hook_stop_with(None, &req, RunOutcome::Errored, "denied")
+                .await
+                .is_err()
+        );
     }
 
     #[test]

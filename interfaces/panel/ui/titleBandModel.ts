@@ -136,10 +136,22 @@ export function watchWindowChrome(): void {
   });
 }
 
+const acceptedScheme = signal<"light" | "dark" | null>(null);
+export const windowScheme = () => acceptedScheme();
+
 export function reportWindowScheme(scheme: () => "light" | "dark"): void {
   if (platform.os === "web" || !host.available()) return;
   effect(() => {
-    void host.call("aleph.windowScheme", { scheme: scheme() }).catch(() => {});
+    const next = scheme();
+    let active = true;
+    // Keep the opaque fallback until the host accepts this exact scheme.
+    void host.call("aleph.windowScheme", { scheme: next }).then(() => {
+      if (active) acceptedScheme.set(next);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      acceptedScheme.set(null);
+    };
   });
 }
 
@@ -167,6 +179,7 @@ export function claimBandTitle(title: () => string): void {
 }
 
 export type BandWorkspace = {
+  floatingChat?: () => boolean;
   mainHandlesWindowDrag?: () => boolean;
   onMainInsets?: (left: number, right: number) => void;
   onOverlayInsets?: (left: number, right: number) => void;

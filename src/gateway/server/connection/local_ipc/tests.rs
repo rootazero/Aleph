@@ -34,27 +34,11 @@ use crate::gateway::{
 };
 use crate::scope::{with_scope, ScopeAttribution};
 
-fn fixture() -> (tempfile::TempDir, PathBuf) {
-    #[cfg(unix)]
-    {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let endpoint = root.path().join("gateway.sock");
-        (root, endpoint)
-    }
-    #[cfg(windows)]
-    {
-        let endpoint = PathBuf::from(format!(r"\\.\pipe\aleph-s1b-{}", uuid::Uuid::new_v4()));
-        (tempfile::tempdir().unwrap(), endpoint)
-    }
-}
-
-async fn try_connect(endpoint: &Path) -> std::io::Result<TestStream> {
-    #[cfg(unix)]
-    return TestStream::connect(endpoint).await;
-    #[cfg(windows)]
-    aleph_client::local_ipc::windows::connect_for_pid(endpoint, Some(std::process::id())).await
-}
+use crate as core_api;
+#[path = "../../../../../tests/gateway_chat_common/guided_ipc.rs"]
+mod guided_ipc;
+mod peer;
+use peer::{connect, fixture, hello, receive, send, try_connect};
 
 async fn assert_retired(endpoint: &Path) {
     #[cfg(unix)]
@@ -83,27 +67,6 @@ async fn assert_retired(endpoint: &Path) {
     }
 }
 
-async fn connect(endpoint: &Path) -> TestStream {
-    timeout(Duration::from_secs(2), async {
-        loop {
-            if let Ok(stream) = try_connect(endpoint).await {
-                return stream;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("Gateway should mount the explicit local endpoint")
-}
-
-async fn send(stream: &mut TestStream, value: Value) {
-    write_frame(stream, &value.to_string()).await.unwrap();
-}
-
-async fn receive(stream: &mut TestStream) -> Value {
-    serde_json::from_str(&read_frame(stream).await.unwrap().expect("response frame")).unwrap()
-}
-
 async fn assert_closed(stream: &mut TestStream) {
     match read_frame(stream).await {
         Ok(None) => {}
@@ -113,14 +76,6 @@ async fn assert_closed(stream: &mut TestStream) {
                 == Some(windows_sys::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED as i32) => {}
         result => panic!("expected peer EOF or a disconnected pipe, got {result:?}"),
     }
-}
-
-fn hello(id: u32, major: u32) -> Value {
-    json!({"jsonrpc":"2.0","method":"system.hello","id":id,"params":{
-        "protocol":{"major":major,"minor":9},
-        "client":{"name":"fixture","version":"1","platform":std::env::consts::OS,"ui_runtime":"test"},
-        "features":["event_replay"],
-    }})
 }
 
 #[tokio::test]
@@ -1988,4 +1943,33 @@ async fn voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutd
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn model_policy_desktop_ipc_get_and_update() {
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let (_root, endpoint) = fixture();
+    let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
+    super::super::mount_model_policy_fixture(&mut gateway);
+    let (stop, shutdown) = oneshot::channel();
+    let path = endpoint.clone();
+    let task =
+        tokio::spawn(async move { gateway.run_with_desktop_ipc(shutdown, Some(&path)).await });
+    timeout(Duration::from_secs(10), async {
+        let mut stream = connect(&endpoint).await;
+        send(&mut stream, hello(1, 1)).await;
+        assert!(receive(&mut stream).await.get("result").is_some());
+        send(&mut stream, json!({"jsonrpc":"2.0","method":"providers.model_policy.get","id":2})).await;
+        let response = receive(&mut stream).await;
+        assert_eq!(response["result"]["mode"], "auto", "{response}");
+        let mut params = response["result"].clone();
+        params["mode"] = json!("default");
+        params["idempotency_key"] = json!(uuid::Uuid::new_v4());
+        send(&mut stream, json!({"jsonrpc":"2.0","method":"providers.model_policy.update","id":3,"params":params})).await;
+        let response = receive(&mut stream).await;
+        assert_eq!(response["result"]["mode"], "default", "{response}");
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }).await.unwrap();
 }

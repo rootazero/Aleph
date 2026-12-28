@@ -27,11 +27,14 @@ pub enum FlowInput {
     /// carry `blocks` referencing images, files, or other non-text payloads;
     /// the harness delegates interpretation to the LLM provider.
     Multimodal(Vec<MessageContent>),
-    /// Convert incoming attachments only after the runner binds a model.
+    /// The runner and this turn's subagent tool share ownership of the pending media.
+    /// Only the bound runner issues references for inputs the parent cannot consume.
     PendingAttachments {
         message: MessageContent,
         media: std::sync::Arc<crate::media::processor::PendingMedia>,
     },
+    /// Continue a directory phase in the same run without seeding another message.
+    ResumeWithAttachments(std::sync::Arc<crate::media::processor::PendingMedia>),
     /// Resume an interrupted run. Carries no input: the session event log
     /// already holds the full trajectory (including the original
     /// `UserMessage`). `seed_session` treats this as a no-op so replay is

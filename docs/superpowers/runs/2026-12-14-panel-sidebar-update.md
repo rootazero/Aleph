@@ -21,7 +21,7 @@ Linux NSH 0.8.0 开发宿主在隔离的 Wayland 会话中渲染两版 Panel。�
 | 1024 × 768 | 230 px | 更新 / Update | 226 / 282 | 344 / 166 |
 | 520 × 660 | 64 px | 更新 / ↑ (`Update`) | 165 / 359 | 344 / 361 |
 
-两组都从宽屏直接缩窄，截图前未打开确认框。逐像素比较左栏右侧的 RGB 值，所有差异都在[语音动画](../../../interfaces/panel/modules/chat/VoiceOrb.tsx)的同一块 22 × 22 区域内。主区其余像素没有变化。 / Both captures resized directly before opening the dialog. Every RGB difference to the right of the sidebar fell within the same 22 × 22 animated voice control in the baseline repeat and the candidate comparison. All other pixels there matched.
+两组都从宽屏直接缩窄，截图前未打开确认框。逐像素比较左栏右侧的 RGB 值，所有差异都在[语音动画](../../../interfaces/panel/modules/chat/ComposerIcons.tsx)的同一块 22 × 22 区域内。主区其余像素没有变化。 / Both captures resized directly before opening the dialog. Every RGB difference to the right of the sidebar fell within the same 22 × 22 animated voice control in the baseline repeat and the candidate comparison. All other pixels there matched.
 
 ## 并发检查 / Concurrent checks
 

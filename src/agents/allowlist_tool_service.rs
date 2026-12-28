@@ -25,11 +25,32 @@ use crate::tools::service::{ToolDefinition, ToolError, ToolService};
 pub struct AllowlistToolService {
     inner: Arc<dyn ToolService>,
     agent_def: Arc<AgentDef>,
+    guided_child: Option<crate::gateway::execution_engine::shell_native::GuidedChild>,
 }
 
 impl AllowlistToolService {
     pub fn new(inner: Arc<dyn ToolService>, agent_def: Arc<AgentDef>) -> Self {
-        Self { inner, agent_def }
+        Self {
+            inner,
+            agent_def,
+            guided_child: None,
+        }
+    }
+    pub(super) async fn with_guided_child(mut self, child: String, turn: String) -> Self {
+        if self.is_allowed("bash") && self.inner.describe("bash").await.is_some() {
+            self.guided_child =
+                crate::gateway::execution_engine::shell_native::GuidedChild::discover(child, turn)
+                    .await;
+        }
+        self
+    }
+    fn advertise_guided(&self, mut definition: ToolDefinition) -> ToolDefinition {
+        if definition.name == "bash" {
+            if let Some(child) = &self.guided_child {
+                child.advertise(&mut definition);
+            }
+        }
+        definition
     }
 
     /// The single policy answer for every face of this service.
@@ -135,12 +156,36 @@ impl ToolService for AllowlistToolService {
         .await
     }
 
+    async fn execute_protected_input(
+        &self,
+        name: &str,
+        input: Value,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        if let Some(child) = &self.guided_child {
+            if name == "bash"
+                && self.allows_call(name, &input)
+                && !cancel.is_cancelled()
+                && child.request(&input).await.is_ok()
+            {
+                return Ok(ToolOutput {
+                    value: serde_json::json!({"status":"needs_operator","next_action":"wait_for_parent"}),
+                    metadata: Default::default(),
+                });
+            }
+        }
+        Err(ToolError::PermissionDenied {
+            name: name.into(),
+            reason: "fixed JSONL input requires an eligible paired Bash call".into(),
+        })
+    }
     async fn list(&self) -> Vec<ToolDefinition> {
         self.inner
             .list()
             .await
             .into_iter()
             .filter(|d| self.is_allowed(&d.name))
+            .map(|d| self.advertise_guided(d))
             .collect()
     }
 
@@ -157,6 +202,7 @@ impl ToolService for AllowlistToolService {
             .await
             .into_iter()
             .filter(|d| self.is_allowed(&d.name))
+            .map(|d| self.advertise_guided(d))
             .collect()
     }
 
@@ -164,7 +210,10 @@ impl ToolService for AllowlistToolService {
         if !self.is_allowed(name) {
             return None;
         }
-        self.inner.describe(name).await
+        self.inner
+            .describe(name)
+            .await
+            .map(|d| self.advertise_guided(d))
     }
 
     /// Forwarded unchanged: this wrapper narrows WHICH tools a child may call,

@@ -8,8 +8,11 @@ build_release_binaries() {
         set -- --config 'profile.release.package.alephcore.opt-level="s"' \
             --config 'profile.release.package.alephcore.codegen-units=64' "$@"
     fi
+    if [ "$platform" != windows ]; then
+        set -- --bin aleph-release-info-package "$@"
+    fi
     cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider \
+        -p alephcore -p aleph-desktop --bin aleph-install-helper -p aleph-terminal-provider -p aleph-computer-use-provider \
         -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider \
         -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider -p aleph-voice-provider -p aleph-mcp-provider \
         --bin aleph-server --bin aleph-terminal-provider --bin aleph-computer-use-provider \

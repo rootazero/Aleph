@@ -39,6 +39,11 @@ pub(super) fn register_packaged_ui_sets() {
 }
 
 pub(crate) fn register_components(components: &Components) {
+    // Packaged runners and explicit renderer overrides may bypass main().
+    // Do not ask GTK for backdrop downloads unless Vulkan is disabled.
+    if std::env::var("GDK_DISABLE").as_deref() != Ok("vulkan") {
+        aleph_panel_ui::block_backdrop_sampling();
+    }
     components.register(SURFACE, Rc::new(make_surface));
 }
 

@@ -799,7 +799,8 @@ mod tests {
         ));
         vault.generate_token().unwrap();
         vault.store_secret(key, "old-fixture").unwrap();
-        let mut provider = ProviderConfig::test_config("org/model");
+        // Failover needs a known context window to admit even a text-only request.
+        let mut provider = ProviderConfig::test_config("gpt-4o-mini");
         let server = MockServer::start().await;
         let endpoint = format!("{}/v1", server.uri());
         Mock::given(method("POST"))
@@ -822,10 +823,13 @@ mod tests {
         config.providers.insert(PROVIDER.into(), provider.clone());
         config.fallback_provider = Some(crate::config::FallbackProviderToml {
             chain: vec![PROVIDER.into()],
-            provider: None,
             max_retries: Some(0),
+            ..Default::default()
         });
         provider.base_url = Some("http://127.0.0.1:1/v1".into());
+        config
+            .providers
+            .insert("fixture-primary".into(), provider.clone());
         let primary = crate::providers::create_provider("fixture-primary", provider).unwrap();
         let registry = Arc::new(MultiProviderRegistry::new(
             "fixture-primary".into(),
@@ -847,9 +851,27 @@ mod tests {
         };
         let original = exact_transport();
         config.providers.get_mut(PROVIDER).unwrap().api_key = None;
-        let available = BTreeSet::from([PROVIDER.to_string()]);
-        let snapshot =
-            SelectableModelsSnapshot::from_config(&config, available.clone(), &available, |_| true);
+        // Publish both live routes and authorize only the fixture's fallback mount.
+        let available = BTreeSet::from([PROVIDER.to_string(), "fixture-primary".to_string()]);
+        let publish = |cfg: &Config| {
+            SelectableModelsSnapshot::from_config(cfg, available.clone(), &available, |_| true)
+                .with_mounted_routes(&chain.chain, |name| {
+                    registry
+                        .provider_binding(name)
+                        .map(|binding| binding.provider.clone())
+                })
+        };
+        let authorize_fallback = |cfg: &mut Config| {
+            let mount = publish(cfg).mount(PROVIDER).unwrap().to_owned();
+            cfg.fallback_provider.as_mut().unwrap().manual_grants =
+                Some(vec![crate::config::types::ManualGrant {
+                    provider: PROVIDER.into(),
+                    model: None,
+                    mount,
+                }]);
+            publish(cfg)
+        };
+        let snapshot = authorize_fallback(&mut config);
         let config = Arc::new(RwLock::new(config));
         let state = Arc::new(RwLock::new(Some(OAuthTokenCache {
             access_token: "old-fixture".into(),
@@ -904,7 +926,7 @@ mod tests {
             }).await);
             config.write().await.providers.get_mut(PROVIDER).unwrap().protocol = Some("openai".into());
             let session = crate::gateway::router::AgentRouter::new().route(None, None, None, None).await;
-            let queued = build_run_request("retry-fixture".into(), &session, serde_json::from_value(json!({"input": "hi", "model_override": {"kind": "qualified", "provider": PROVIDER, "model": "org/model"}})).unwrap(), Some(&config), None, &crate::gateway::agent_instance::AgentInstanceConfig::default()).await.unwrap();
+            let queued = build_run_request("retry-fixture".into(), &session, serde_json::from_value(json!({"input": "hi", "model_override": {"kind": "qualified", "provider": PROVIDER, "model": "gpt-4o-mini"}})).unwrap(), Some(&config), None, &crate::gateway::agent_instance::AgentInstanceConfig::default()).await.unwrap();
             let (fetch_started, fetching) = tokio::sync::oneshot::channel();
             let (waiter_ready, wait_for_waiter) = tokio::sync::oneshot::channel();
             let fetch = refresh_with(&state, &config, &vault, PROVIDER, &refresher, None, |mut token| {
@@ -933,7 +955,12 @@ mod tests {
             assert_eq!(vault.get_secret(key).unwrap().unwrap().expose(), "new-fixture");
             queued.validate_dispatch_model().unwrap();
             let messages = [UnifiedMessage::user("hi")];
-            chain.chain.process(RequestPayload::new(&messages)).await.unwrap();
+            // Rotation changes the mount. The previous fallback grant must not transfer.
+            assert!(chain.chain.process(RequestPayload::new(&messages)).await.is_err());
+            let renewed_snapshot = authorize_fallback(&mut *config.write().await);
+            with_test_selectable_models(Some(renewed_snapshot), async {
+                chain.chain.process(RequestPayload::new(&messages)).await.unwrap();
+            }).await;
 
             let blob_key = oauth_blob_key(PROVIDER);
             let renewed_blob = vault.get_secret(&blob_key).unwrap().unwrap();

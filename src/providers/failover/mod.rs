@@ -62,6 +62,7 @@ pub use health::{
 /// have materialised differently — re-exporting it offers that shortcut back.
 #[cfg(test)]
 pub(crate) use provider::effective_fallback_names;
+pub(crate) use provider::execute_exact_stream;
 pub use provider::FailoverProvider;
 
 /// Name of the sentinel node that wraps a whole *nested* chain rather than a
@@ -95,9 +96,8 @@ pub const NESTED_CHAIN_NODE: &str = "__global_chain__";
 /// **It is not the chain-terminal predicate.** That one is
 /// `EmissionGuard::has_emitted`, which also latches on tool-call deltas; this
 /// marker rides only on `has_shown_user_output`. A stream cut after tool-call
-/// deltas alone is still terminal for the *chain* and still carries no marker,
-/// because the screen is blank and the gateway's fresh attempt is the right
-/// recovery.
+/// deltas alone carries [`TOOL_DELTA_EMITTED`] so the gateway cannot replay
+/// the call even when the screen is blank.
 ///
 /// It must survive `Display`, because that is what the bridge classifies —
 /// `AlephError::ProviderError` renders `message` only and drops `suggestion`
@@ -125,6 +125,15 @@ pub(crate) fn mark_partial_output_emitted(
         message: format!("{PARTIAL_OUTPUT_EMITTED}; the stream then failed: {err}"),
         suggestion: err.suggestion().map(str::to_string),
     }
+}
+
+/// Tool arguments commit the stream even before text becomes visible.
+pub(crate) const TOOL_DELTA_EMITTED: &str = "tool delta already delivered";
+
+pub(crate) fn mark_tool_delta_emitted(err: &crate::error::AlephError) -> crate::error::AlephError {
+    crate::error::AlephError::provider(format!(
+        "{TOOL_DELTA_EMITTED}; the stream then failed: {err}"
+    ))
 }
 
 /// Consecutive failures at which a provider's circuit breaker opens.

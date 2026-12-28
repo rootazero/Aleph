@@ -1,5 +1,12 @@
+#[cfg(windows)]
+use super::EnrollmentEndpoint;
 use super::{IdentityError, PeerRole, VerifiedLocalPeer, VerifiedRelease, Wire};
+#[cfg(unix)]
 use crate::shell_auth::identity::launch_peer_pid;
+#[cfg(windows)]
+fn launch_peer_pid(stream: &EnrollmentEndpoint) -> Result<u32, IdentityError> {
+    stream.launch_pid()
+}
 use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::Arc;
 

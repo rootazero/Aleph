@@ -78,6 +78,10 @@ pub struct BindingKey {
 pub enum Purpose {
     Install,
     Unlock(String),
+    SshConnect {
+        host: String,
+        account: String,
+    },
     Login {
         host: String,
         account: String,
@@ -90,6 +94,10 @@ impl Purpose {
         use aleph_desktop::shell_auth::NativeRequest;
         match &target.operation {
             NativeRequest::Install(_) => Purpose::Install,
+            NativeRequest::SshConnect { host, account } => Purpose::SshConnect {
+                host: host.as_str().into(),
+                account: account.as_str().into(),
+            },
             NativeRequest::Unlock { purpose } => Purpose::Unlock(purpose.as_str().to_owned()),
             NativeRequest::GitHubLogin {
                 host,
@@ -113,6 +121,7 @@ impl Purpose {
         use aleph_desktop::shell_auth::enrollment::EnrollmentPurpose;
         match self {
             Self::Install => EnrollmentPurpose::Install,
+            Self::SshConnect { host, account } => EnrollmentPurpose::SshConnect { host, account },
             Self::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
             Self::Login {
                 host,
@@ -130,6 +139,7 @@ impl Purpose {
     fn scope_columns(&self) -> (&str, &str, &str) {
         match self {
             Self::Install => ("install", "", ""),
+            Self::SshConnect { host, account } => ("ssh_connect", host, account),
             Self::Unlock(target) => ("unlock", target, ""),
             Self::Login { host, account, .. } => ("login", host, account),
         }
@@ -243,6 +253,23 @@ pub(super) fn active_binding(conn: &Connection, key: &BindingKey) -> Result<Bind
     )
     .optional()?
     .ok_or(BindingError::Stale)
+}
+
+pub(super) fn check_guided_binding(
+    conn: &Connection,
+    key: &BindingKey,
+    generation: u64,
+    operator: &str,
+    account: &str,
+) -> Result<(), BindingError> {
+    let active = active_binding(conn, key)?;
+    if active.generation != generation
+        || active.operator_id != operator
+        || active.os_account_incarnation != account
+    {
+        return Err(BindingError::Stale);
+    }
+    Ok(())
 }
 
 pub(crate) enum EnrollmentDevice {
@@ -396,6 +423,10 @@ impl SecurityStore {
         while let Some(row) = rows.next()? {
             let purpose = match row.get::<_, String>(1)?.as_str() {
                 "install" => Purpose::Install,
+                "ssh_connect" => Purpose::SshConnect {
+                    host: row.get(2)?,
+                    account: row.get(3)?,
+                },
                 "unlock" => Purpose::Unlock(row.get(2)?),
                 "login" => Purpose::Login {
                     host: row.get(2)?,
@@ -500,6 +531,7 @@ impl SecurityStore {
             .optional()?
             .ok_or(BindingError::Occupied)?;
         validity.commit(tx, &operator_id)?;
+        crate::gateway::execution_engine::shell_native::guided_changed();
         Ok(Binding {
             key,
             operator_id,
@@ -537,6 +569,7 @@ impl SecurityStore {
             retire_binding(&tx, binding.generation)?;
         }
         validity.commit(tx, &operator_id)?;
+        crate::gateway::execution_engine::shell_native::guided_changed();
         Ok(binding)
     }
 

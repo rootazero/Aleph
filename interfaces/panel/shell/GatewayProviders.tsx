@@ -1,10 +1,11 @@
 import { MessageError, resolveMessage, type MessageRef, type Translator } from "../i18n";
-import { cleanup, openUrl, signal, Text, View } from "nsh";
+import { cleanup, openUrl, signal, Text, View, type ViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
   AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow,
   ProviderPresetPicker, ProviderSectionTitle, type ModelSettingsPresentation,
 } from "./ModelSettingsLayout";
+import { ModelPolicySettings } from "./ModelPolicySettings";
 import { ProviderModelOverrides, modelDefinitions, type ModelOverride } from "./ProviderModelOverrides";
 import { PanelAction, PanelCheck, PanelDialog, PanelEmpty, PanelInput, PanelPopover, PanelRow, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
@@ -71,11 +72,12 @@ function providerDraft(row: Provider): Draft {
 
 function ProviderProtocolPicker(props: { protocol: string; t: Translator; disabled: boolean; select: (protocol: string) => void }) {
   const open = signal(false);
+  let trigger: ViewRef | undefined;
   const current = () => protocols.find(([protocol]) => protocol === props.protocol)?.[1] ?? props.protocol;
   return <View class="gap-1">
     <Text class="text-sm text-foreground">{props.t("providers.panel.providers_protocol")}</Text>
-    <PanelPopover open={open()} setOpen={next => open.set(next)} class="w-64"
-      trigger={<PanelAction label={`${current()} ▾`} accessibilityLabel={props.t("providers.panel.providers_choose_provider_protocol")}
+    <PanelPopover selector returnFocus={() => trigger} open={open()} setOpen={next => open.set(next)} class="w-64"
+      trigger={<PanelAction ref={node => { trigger = node; }} label={`${current()} ▾`} accessibilityLabel={props.t("providers.panel.providers_choose_provider_protocol")}
         disabled={props.disabled} />}>
       <Each of={protocols} key={([protocol]) => protocol}>{(option) => <PanelAction tone="quiet" label={option()[1]}
         accessibilityLabel={props.t("providers.panel.providers_use_value1_protocol", { value1: String(option()[1]) })}
@@ -453,7 +455,9 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   const requestBack = () => navigate(closeDetail);
 
   void list();
+  const policyOpen = signal(false);
   const directory = () => <View class="gap-4">
+    <PanelAction label={t.locale() === "zh-Hans" ? "模型策略" : "Model policy"} disabled={locked() || !providers()} onPress={() => navigate(() => policyOpen.set(true))} />
     <If when={catalogUnavailable()}><Text class="text-sm text-muted-foreground">{t("providers.panel.providers_provider_presets_are_unavailable")}</Text></If>
     <If when={!providers() && busy()}><Text class="text-sm text-muted-foreground">{t("providers.panel.providers_loading_model_providers")}</Text></If>
     <ProviderPresetPicker expanded={browse()} disabled={locked()} title={t("providers.panel.providers_browse_provider_presets")}
@@ -651,8 +655,10 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
   }
 
   return <View class="min-h-0 flex-1">
-    <ModelSettingsLayout page="providers" t={props.t} wide={props.wide} detailOpen={detailOpen}
-      onBack={requestBack} backLabel={backLabel} backDisabled={locked} list={directory} detail={detail} />
+    <If when={policyOpen()} else={<ModelSettingsLayout page="providers" t={props.t} wide={props.wide} detailOpen={detailOpen}
+      onBack={requestBack} backLabel={backLabel} backDisabled={locked} list={directory} detail={detail} />}>
+      <ModelPolicySettings sdk={sdk} chinese={() => t.locale() === "zh-Hans"} back={() => policyOpen.set(false)} />
+    </If>
     <If when={status()}>{(notice) => <View class="border-t border-border px-6 py-2">
       <PanelStatus error={notice().error} message={noticeText(notice())} />
     </View>}</If>

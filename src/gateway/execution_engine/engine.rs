@@ -190,7 +190,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let Some(store) = &self.session_manager else {
             return (requested, stored);
         };
-        if let Some(choice) = super::knob_to_stamp(requested, stored, request.is_resume()) {
+        if let Some(choice) =
+            super::knob_to_stamp(requested, stored, request.carries_run_settings())
+        {
             let value = id(choice);
             let patch = SessionPatch {
                 metadata: Some(serde_json::json!({ (key): value })),

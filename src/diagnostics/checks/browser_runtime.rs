@@ -448,6 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn always_reports_chromium_node_and_managed_findings() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let check = BrowserRuntimeCheck::new();
         let findings = check.run(Posture::Inspect).await;
         // Chromium + Node + managed probes always emit exactly one finding
@@ -467,6 +468,7 @@ mod tests {
     /// problem.
     #[tokio::test]
     async fn the_managed_finding_agrees_with_the_tool_gate() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let provisioned = crate::tools::probes::browser::managed_cli_path().is_some();
         let findings = BrowserRuntimeCheck::new().run(Posture::Inspect).await;
         let reported = findings
@@ -491,6 +493,7 @@ mod tests {
     #[tokio::test]
     async fn the_doctor_claims_a_withheld_family_only_when_the_gate_withholds_it() {
         const MARKER: &str = "are currently withheld from the model";
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
 
         // Both arms of the sentence, driven directly — neither depends on how
         // this host happens to be provisioned.
@@ -541,6 +544,7 @@ mod tests {
 
     #[tokio::test]
     async fn never_repairs_in_fix_posture() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         // Installing a browser/Node is a network download, never a mechanical
         // repair — Fix posture must leave every finding non-repairable and
         // produce no repair outcome.
@@ -552,6 +556,7 @@ mod tests {
 
     #[tokio::test]
     async fn prerequisite_findings_are_advisory_never_gating() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         // The browser is an optional subsystem; a missing PREREQUISITE must
         // never flip `aleph doctor`'s exit gate (which keys off
         // `Finding::is_problem`), so every finding about one is Info-level.

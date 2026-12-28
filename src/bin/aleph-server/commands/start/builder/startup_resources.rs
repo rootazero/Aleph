@@ -307,9 +307,9 @@ impl StartupResources {
             self.policy(),
             self.sandbox_provider.clone(),
         ));
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let enrollment = super::super::shell_enrollment::EnrollmentLaunch::start(
-            args.desktop_enrollment.as_deref(),
+            super::super::private_enrollment_endpoint(args),
             server.authorization().clone(),
             request.enrollment_lifetime(),
         );
@@ -333,7 +333,7 @@ impl StartupResources {
                 (result, terminal)
             }
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(enrollment) = enrollment {
             enrollment.shutdown().await;
         }

@@ -173,6 +173,11 @@ pub(super) async fn commit(
     g: &CompiledLaunch,
 ) -> Result<MaterializedWorkflow> {
     let (ids, tasks) = g.resolve()?;
+    crate::session::continuity::export::mark_source(
+        &g.root,
+        crate::session::continuity::Source::Task,
+    )
+    .map_err(db_err)?;
     // The immutable request determines identity. Strategy and other generated
     // task annotations belong to the first successful commit only.
     let identity = match (

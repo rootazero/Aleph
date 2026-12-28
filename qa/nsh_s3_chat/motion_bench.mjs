@@ -1,10 +1,10 @@
 // Node-only controller replay. No rendering, IPC or Markdown work is measured here.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 
-const root = process.argv[2] ?? new URL('../../', import.meta.url).pathname;
+const root = process.argv[2] ?? fileURLToPath(new URL('../../', import.meta.url));
 const moduleURL = file => pathToFileURL(resolve(root, 'interfaces/panel/modules/chat', file));
 const { createLiveTextReveal } = await import(moduleURL('liveTextReveal.ts'));
 const { createTranscriptFollow } = await import(moduleURL('transcriptFollow.ts'));

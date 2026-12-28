@@ -133,6 +133,17 @@ struct OllamaError {
 }
 
 impl OllamaProvider {
+    const CHAT_PATH: &'static str = "/api/chat";
+
+    pub(crate) fn model_mount(&self) -> crate::providers::model_policy::ModelMount {
+        crate::providers::model_policy::ModelMount::new(
+            &self.name,
+            self.endpoint.strip_suffix(Self::CHAT_PATH),
+            &self.protocol(),
+            None,
+        )
+    }
+
     /// Create new Ollama provider
     ///
     /// # Errors
@@ -160,7 +171,7 @@ impl OllamaProvider {
             || DEFAULT_OLLAMA_URL.to_string(),
             |s| s.trim_end_matches('/').to_string(),
         );
-        let endpoint = format!("{base_url}/api/chat");
+        let endpoint = format!("{base_url}{}", Self::CHAT_PATH);
 
         info!(
             model = %config.default_model(),

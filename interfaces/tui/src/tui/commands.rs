@@ -689,6 +689,7 @@ pub(super) async fn execute_local_command(
         }
         LocalCommand::Knob { knob, value } => execute_knob(state, client, knob, value).await,
         LocalCommand::Sessions => execute_sessions(state, client).await,
+        LocalCommand::ResumeContinue => continue_interrupted(state, client).await,
         LocalCommand::Providers { query } => execute_providers(state, client, query).await,
         LocalCommand::PickModel { query } => execute_pick_model(state, client, query).await,
         LocalCommand::Agents => execute_agents(state, client).await,
@@ -1704,7 +1705,178 @@ fn apply_history(state: &mut AppState, result: &Value, mode: AttachMode) {
     apply_history_settings(state, result, true);
 }
 
+fn recovery_notice(view: &aleph_protocol::sessions::RecoveryView) -> String {
+    fn binding(provider: Option<&str>, model: Option<&str>, pending: bool) -> String {
+        match (provider, model) {
+            (Some(provider), Some(model)) if !pending => {
+                format!("Confirmed · {provider} / {model}")
+            }
+            _ if pending => "Model binding pending".into(),
+            _ => "Model binding unavailable".into(),
+        }
+    }
+    let mut lines = vec![format!(
+        "Recovery · {} · revision {}/{}",
+        view.incarnation, view.revision.visibility, view.revision.session
+    )];
+    if let Some(reason) = &view.reason {
+        if reason == "seed_confirmation_required" {
+            lines.push(
+                "Confirm the original model and settings before resubmitting this input".into(),
+            );
+        } else {
+            lines.push(format!("Needs verification · {reason}"));
+        }
+    }
+    fn append_run(lines: &mut Vec<String>, run: &aleph_protocol::sessions::RecoveryRun) {
+        let model = binding(run.model_provider.as_deref(), run.model.as_deref(), false);
+        lines.push(format!("{} · {model}", run.run_id));
+        for (setting, value) in [
+            ("mode", &run.session_mode),
+            ("effort", &run.think_level),
+            ("tier", &run.exec_tier),
+            ("memory", &run.memory_mode),
+        ] {
+            if let Some(value) = value {
+                lines.push(format!("{setting} · {value}"));
+            }
+        }
+    }
+    if let Some(run) = &view.run {
+        append_run(&mut lines, run);
+    }
+    for child in &view.children {
+        let model = binding(
+            child.model_provider.as_deref(),
+            child.model.as_deref(),
+            child.binding_pending,
+        );
+        let mut fields = vec![child.request_id.clone(), child.phase.clone(), model];
+        if let Some(parent) = &child.parent_run_id {
+            fields.push(format!("parent {parent}"));
+        }
+        if let Some(mode) = &child.session_mode {
+            fields.push(format!("mode {mode}"));
+        }
+        if let Some(level) = &child.think_level {
+            fields.push(format!("effort {level}"));
+        }
+        if let Some(secs) = child.timeout_secs {
+            fields.push(format!("{secs}s"));
+        }
+        lines.push(fields.join(" · "));
+    }
+    for task in &view.tasks {
+        let mut line = format!("{} · {}", task.task_id, task.status);
+        if !task.dependencies.is_empty() {
+            line.push_str(&format!(" · Depends on {}", task.dependencies.join(", ")));
+        }
+        if let Some(status) = &task.run_status {
+            line.push_str(&format!(" · {status}"));
+        }
+        lines.push(line);
+        if let Some(run) = &task.run {
+            append_run(&mut lines, run);
+        } else {
+            lines.push("No verified run binding".into());
+        }
+    }
+    for lag in &view.lag {
+        let mut line = format!(
+            "{} · covered {} · pending {}",
+            lag.source, lag.covered, lag.pending
+        );
+        if let Some(ms) = lag.oldest_at_ms {
+            line.push_str(&format!(" · oldest {ms} ms"));
+        }
+        if let Some(error) = &lag.error_code {
+            line.push_str(&format!(" · {error}"));
+        }
+        lines.push(line);
+    }
+    if view.actions.iter().any(|action| action == "continue") {
+        lines.push("To continue this interrupted run, enter /resume continue".into());
+    }
+    lines.join("\n")
+}
+
+async fn continue_interrupted(state: &mut AppState, client: &AlephClient) {
+    let key = state.session_key.clone();
+    let inspected = state
+        .session_snapshot
+        .as_mut()
+        .filter(|s| s.session_key == key && state.current_run.is_none())
+        .and_then(|s| s.recovery.take())
+        .filter(|view| view.actions.iter().any(|action| action == "continue"));
+    let Some(inspected) = inspected else {
+        state.add_system_message(
+            "Select an interrupted session with /resume before continuing.".into(),
+        );
+        return;
+    };
+    let read = || {
+        client.call::<_, Value>(
+            "chat.history",
+            Some(json!({"session_key": key, "limit": 1})),
+        )
+    };
+    let selected = |history: &Value| {
+        if history.get("session_key")?.as_str()? != key || !history.get("active_run")?.is_null() {
+            return None;
+        }
+        let snapshot: SessionSnapshot =
+            serde_json::from_value(history.get("session")?.clone()).ok()?;
+        if snapshot.session_key != key {
+            return None;
+        }
+        snapshot.recovery
+    };
+    let current = read().await.ok().as_ref().and_then(selected);
+    if current.as_ref() != Some(&inspected) {
+        state.add_system_message(
+            "Recovery state changed or is unavailable. Review /resume again.".into(),
+        );
+        return;
+    }
+    let params = json!({"session_key":key, "incarnation":inspected.incarnation, "revision":inspected.revision});
+    let result = client
+        .call::<_, aleph_protocol::ResumeReceipt>("agent.resume", Some(params))
+        .await;
+    let message = match result {
+        Ok(receipt) if receipt.session_key.as_deref() == Some(&key) => {
+            match receipt.status.as_str() {
+                aleph_protocol::ResumeReceipt::EFFECT_CONFIRMED => {
+                    "Receipt confirmed. The run is still open.".to_owned()
+                }
+                aleph_protocol::ResumeReceipt::RESUMED => "Continuation requested.".to_owned(),
+                _ => format!(
+                    "Recovery · {}",
+                    receipt
+                        .refused
+                        .first()
+                        .map_or(&receipt.status, |entry| &entry.reason)
+                ),
+            }
+        }
+        _ => "Unable to verify the result. Review /resume before retrying.".to_owned(),
+    };
+    state.add_system_message(message);
+    if let Ok(history) = read().await {
+        if history.get("session_key").and_then(Value::as_str) == Some(&key)
+            && history
+                .pointer("/session/session_key")
+                .and_then(Value::as_str)
+                == Some(&key)
+        {
+            apply_history_settings(state, &history, true);
+        }
+    }
+}
+
 fn apply_history_settings(state: &mut AppState, result: &Value, options_are_current: bool) {
+    if let Some(snapshot) = state.session_snapshot.as_mut() {
+        snapshot.recovery = None;
+    }
     // Restore the conversation's durable settings. Absent on an older
     // gateway — read as "I was not told", so the caption falls back to
     // the install default rather than to a value this client made up.
@@ -1764,6 +1936,24 @@ fn apply_history_settings(state: &mut AppState, result: &Value, options_are_curr
         state.add_system_message(notice);
     }
 
+    if let Some(view) = state
+        .session_snapshot
+        .as_ref()
+        .and_then(|s| s.recovery.as_ref())
+        .filter(|view| {
+            view.actions.iter().any(|action| action == "inspect")
+                && (view.run.is_some()
+                    || view.reason.is_some()
+                    || !view.tasks.is_empty()
+                    || !view.children.is_empty()
+                    || view
+                        .lag
+                        .iter()
+                        .any(|row| row.pending > 0 || row.error_code.is_some()))
+        })
+    {
+        state.add_system_message(recovery_notice(view));
+    }
     state.scroll_to_bottom();
 }
 
@@ -3862,6 +4052,70 @@ mod tests {
             textarea.insert_str("draft to keep");
             execute_local_command(state, &mut textarea, &h.client, cmd).await;
             assert_eq!(textarea.lines(), ["draft to keep"]);
+        }
+
+        #[tokio::test]
+        async fn resume_browses_then_explicitly_continues_only_the_inspected_version() {
+            let history = json!({"session_key":"s-1","messages":[],"active_run":null,
+            "session":{"session_key":"s-1", "model":"preference", "recovery":{
+                "incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15","revision":{"visibility":"1","session":"9007199254740993","task":"5","child":"1","queue":"0","process":"0","members":[]},
+                "history_complete":true,"authority_complete":true,"protocol_ready":true,
+                "reason":null,"actions":["inspect","continue"],"lag":[],
+                "run":{"run_id":"r1","model_provider":"actual","model":"parent","think_level":"high"},
+                "children":[{"request_id":"child","parent_run_id":"r1","phase":"waiting","model_provider":"other","model":"small"},
+                    {"request_id":"pending","phase":"queued","binding_pending":true,"model":"requested"},
+                    {"request_id":"unbound","phase":"interrupted"}],
+                "tasks":[{"task_id":"27","status":"blocked","dependencies":["26"],"run":{"run_id":"member-1","model_provider":"first","model":"one","exec_tier":"plan","memory_mode":"off"}},
+                    {"task_id":"26","status":"completed","dependencies":[],"run":{"run_id":"member-2","model_provider":"second","model":"two","think_level":"max"}}]
+            }}});
+            let mut reply = history.clone();
+            let h = scripted_gateway(move |method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "chat.history" => Ok(reply.clone()),
+                "agent.resume" => {
+                    reply["session"]["recovery"]["revision"] = json!(43);
+                    Ok(json!({"status":"effect_confirmed","session_key":"s-1"}))
+                }
+                _ => Err("unplanned call"),
+            })
+            .await;
+            let mut state = AppState::new("s-1".into(), "default".into());
+            apply_history(&mut state, &history, AttachMode::Replace);
+            let visible = |state: &AppState, needle: &str| {
+                state.messages.iter().any(|entry| matches!(entry, app::TranscriptEntry::SystemNotice { text, .. } if text.contains(needle)))
+            };
+            for needle in [
+                "actual / parent",
+                "first / one",
+                "second / two",
+                "tier · plan",
+                "memory · off",
+                "other / small",
+                "binding pending",
+                "binding unavailable",
+                "27 · blocked",
+                "26",
+                "/resume continue",
+            ] {
+                assert!(visible(&state, needle), "missing {needle}");
+            }
+            assert!(!visible(&state, "requested"));
+            assert!(rpcs(&h.log, "agent.resume").is_empty());
+            let slash::ParsedInput::Local(cmd) = slash::parse_input("/resume continue") else {
+                panic!()
+            };
+            let mut draft = TextArea::default();
+            execute_local_command(&mut state, &mut draft, &h.client, cmd.clone()).await;
+            assert!(visible(&state, "run is still open"));
+            apply_history(&mut state, &history, AttachMode::Replace);
+            execute_local_command(&mut state, &mut draft, &h.client, cmd).await;
+            assert_eq!(
+                rpcs(&h.log, "agent.resume"),
+                [
+                    json!({"session_key":"s-1","incarnation":"54d28a90-62c1-40a4-81f2-7a32276a5e15","revision":{"visibility":"1","session":"9007199254740993","task":"5","child":"1","queue":"0","process":"0","members":[]}})
+                ]
+            );
+            assert!(rpcs(&h.log, "agent.run").is_empty());
         }
 
         #[tokio::test]
