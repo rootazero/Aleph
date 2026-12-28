@@ -313,18 +313,30 @@ def compare(before: Path, after: Path, out: Path) -> int:
     return int(not report.get('comparable', False))
 
 
+def client_identity(record):
+    pid, created = record.get('pid'), record.get('created_filetime')
+    if type(pid) is not int or pid <= 0 or type(created) is not int or not 0 < created < 2**64:
+        raise ValueError('客户端进程无效')
+    return pid, created
+
+
+def launch_path(folder, entry):
+    pid, created = client_identity(entry)
+    return folder / f'launch-{pid}-{created}.json'
+
+
 def validate_cold_clients(rows, launches):
+    expected = [('cold', client_identity(row)) for row in rows if row['scenario'] == 'cold']
     for group, scenarios in (('drag', ('drag',)), ('sheet', ('edit', 'update', 'burst', 'switch'))):
-        pids = {row['pid'] for row in rows if row['scenario'] in scenarios}
-        if pids:
-            group_launches = [entry for entry in launches if entry.get('group') == group]
-            if len(pids) != 1 or len(group_launches) != 1 or group_launches[0]['pid'] not in pids:
-                raise ValueError('场景组中途更换浏览器或缺少启动记录')
-    clients = [r['pid'] for r in rows if r['scenario'] == 'cold']
-    cold = [entry for entry in launches if entry.get('group', 'cold') == 'cold']
-    if (len(clients) != len(set(clients)) or len(clients) != len(cold)
-            or set(clients) != {entry['pid'] for entry in cold}
-            or any(not entry['paired'] or not entry['ready'] or 204 not in entry['http'] for entry in launches)):
+        clients = {client_identity(row) for row in rows if row['scenario'] in scenarios}
+        if len(clients) > 1:
+            raise ValueError('场景组中途更换浏览器')
+        if clients:
+            expected.append((group, clients.pop()))
+    if (len({client for _, client in expected}) != len(expected) or len(expected) != len(launches)
+            or set(expected) != {(entry.get('group'), client_identity(entry)) for entry in launches}
+            or any(entry.get('paired') is not True or entry.get('ready') is not True
+                   or 204 not in entry.get('http', []) for entry in launches)):
         raise ValueError('Web 冷开必须有独立进程和真实配对记录')
 
 
@@ -414,7 +426,7 @@ def validate_clients(run):
     rows = run['rows']
     cold = sorted((r for r in rows if r['scenario'] == 'cold'), key=lambda r: r['seq'])
     preparation = run['preparation']
-    if (len(cold) != LOAD['cold'] or len({r['pid'] for r in cold}) != len(cold)
+    if (len(cold) != LOAD['cold'] or len({client_identity(r) for r in cold + preparation}) != len(cold) + len(preparation)
             or [r['seq'] for r in preparation] != [LOAD['cold'] + 1, LOAD['cold'] + 2]
             or any(r['scenario'] != 'prepare' for r in preparation)):
         raise ValueError('冷开进程重复或缺少分组准备')
@@ -438,13 +450,10 @@ def validate_clients(run):
     if any(not isfinite(t) or t < 0 for t in timeline) or any(a > b for a, b in pairwise(timeline)):
         raise ValueError('操作、通知或采样帧超出分组资源时间范围')
     for row in rows + preparation:
-        pid = row['pid']
-        if type(pid) is not int or pid <= 0:
-            raise ValueError('客户端进程无效')
         scenario = row['scenario']
         if scenario not in ('cold', 'prepare'):
             owner = cold[-1] if scenario == 'warm' else drag if scenario == 'drag' else sheet
-            if owner['pid'] != pid or row['start_ms'] < owner['visible_ms']:
+            if client_identity(owner) != client_identity(row) or row['start_ms'] < owner['visible_ms']:
                 raise ValueError('客户端或操作时序不符')
     revision = 102 + LOAD['update']
     doc = run['final_document']
@@ -480,8 +489,9 @@ def validate_operation(row, folder, host):
     if scenario in ('cold', 'warm', 'prepare'):
         if scenario == 'cold':
             receipt = read(folder / f"cold-{row['seq']}-input.json")
-            identity = {k: row[k] for k in ('start_ms', 'pid', 'run', 'revision')}
-            if not 0 <= row['launch_ms'] < start or receipt != identity | {'bounds': row['input_bounds']}:
+            identity = {k: row[k] for k in ('start_ms', 'pid', 'created_filetime', 'run', 'revision')}
+            if (not 0 <= row['launch_ms'] < start or client_identity(receipt) != client_identity(row)
+                    or receipt != identity | {'bounds': row['input_bounds']}):
                 raise ValueError('冷开输入不符')
         first = row['first_workspace']
         preparing_drag = scenario == 'prepare' and row['seq'] == LOAD['cold'] + 1
@@ -848,6 +858,7 @@ class Panel:
         else:
             raise RuntimeError(f'没有唯一 Aleph 窗口，进程退出码 {child.poll()}')
         self.pid = child.pid
+        self.created_filetime = process_created_filetime(child._handle)
         self.hwnd = handles[0]
         self.window = Desktop(backend='uia').window(handle=self.hwnd).wrapper_object()
         self.check()
@@ -974,7 +985,8 @@ class Panel:
         path = self.folder / f'{scenario}-{seq}.png'
         image.save(path, compress_level=1)
         row = dict(run=self.run['run'], revision=self.run['revision'], device=self.run['conditions']['device'],
-                   pid=self.pid, scenario=scenario, seq=seq, start_ms=start, visible_ms=end,
+                   pid=self.pid, created_filetime=self.created_filetime, scenario=scenario, seq=seq,
+                   start_ms=start, visible_ms=end,
                    bounds=rect, shot=str(path.relative_to(self.folder.parent)), sha256=digest(path),
                    correct=True, **fields)
         if scenario == 'prepare':
@@ -1080,7 +1092,8 @@ class Panel:
         start = self.activate(opener, names)
         if scenario == 'cold':
             save(self.folder / f'cold-{seq}-input.json', {'start_ms': start, 'bounds': opener,
-                 'pid': self.pid, 'run': self.run['run'], 'revision': self.run['revision']})
+                 'pid': self.pid, 'created_filetime': self.created_filetime,
+                 'run': self.run['run'], 'revision': self.run['revision']})
         self.locate(*CLOSE_FILES, *CLOSE_CANVAS, *CLOSE_WORKSPACE)
         rows = self.tree()
         first, expected = workspace_state(rows)
@@ -1282,7 +1295,7 @@ class Panel:
         if 'failure' in timings or not stamp or not hit or position != target:
             event.setdefault('failure', 'geometry_mismatch' if position != target else 'missing_frame')
             event.update(seq=seq, run=self.run['run'], revision=self.run['revision'], pid=self.pid,
-                         capture_bounds=[x, top, width, h])
+                         created_filetime=self.created_filetime, capture_bounds=[x, top, width, h])
             self.run['errors'].append(f"drag {seq}: {event['failure']}")
             save(self.folder / f'drag-failed-{seq}.json', event)
             if last is not None:
@@ -1442,6 +1455,17 @@ class Panel:
             raise RuntimeError('切换后残留旧表格')
 
 
+def process_created_filetime(process):
+    import ctypes
+
+    # Keep all 100 ns ticks; converting through datetime loses precision.
+    created, exited, kernel, user = (ctypes.c_uint64() for _ in range(4))
+    if not ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(process)), ctypes.byref(created),
+                                                ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+        raise ctypes.WinError()
+    return created.value
+
+
 def counters(process):
     import ctypes
 
@@ -1595,12 +1619,19 @@ def web_reads(start, end):
 class WebPanel(Panel):
 
     def __init__(self, gateway, browser, page, folder, run):
+        import win32api
+
         self.gateway, self.browser, self.page, self.folder, self.run = gateway, browser, page, folder, run
         self.traffic = WebTraffic()
         self.page.on('websocket', self.listen)
         self.capture_session = page.context.new_cdp_session(page)
         self.session = browser.new_browser_cdp_session()
         self.pid = next(p['id'] for p in self.session.send('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'browser')
+        handle = win32api.OpenProcess(0x1000, False, self.pid)
+        try:
+            self.created_filetime = process_created_filetime(handle)
+        finally:
+            handle.Close()
 
     def listen(self, socket):
         if not socket.url.endswith('/v1/ws'):
@@ -1841,8 +1872,9 @@ def web_client(gateway, server, root, env, port, folder, run, group):
             page = context.pages[0]
             page.set_default_timeout(30000)
             panel = WebPanel(gateway, browser, page, folder, run)
-            progress = {'pid': panel.pid, 'group': group, 'paired': False, 'http': []}
-            diag = folder / f'launch-{panel.pid}.json'
+            progress = {'pid': panel.pid, 'created_filetime': panel.created_filetime,
+                        'group': group, 'paired': False, 'http': []}
+            diag = launch_path(folder, progress)
             def response(reply):
                 if reply.status >= 400 or reply.url.endswith('/v1/session'):
                     progress['http'].append(reply.status)
@@ -2058,7 +2090,8 @@ def session(server, host, identity, web, folder, run, counting=False):
                             run[group + '_finished'] = panel.resources()
                             continue
                         panel.expand('cold', seq)
-                        save(folder / 'progress.json', {'cold': seq, 'pid': panel.pid})
+                        save(folder / 'progress.json', {'cold': seq, 'pid': panel.pid,
+                                                        'created_filetime': panel.created_filetime})
                         run['rows'][-1]['launch_ms'] = launch
                         if seq != LOAD['cold']:
                             continue

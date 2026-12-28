@@ -44,10 +44,10 @@ def complete_evidence(folder, run):
         start = {'cold': seq*100, 'warm': 2000+seq*100, 'prepare': 15000 if seq == LOAD['cold']+1 else 50500,
                  'drag': 20000+seq*300, 'edit': 51000, 'update': 52000+seq*100, 'burst': 64000, 'switch': 66000}[name]
         bounds = [0, 0, 180, 50]
-        row.update(pid=pid, start_ms=start, visible_ms=start+duration, bounds=bounds, input_bounds=bounds)
+        row.update(pid=pid, created_filetime=1000+pid, start_ms=start, visible_ms=start+duration, bounds=bounds, input_bounds=bounds)
         if name == 'cold':
             row['launch_ms'] = start-5
-            save(path.with_name(f'cold-{seq}-input.json'), {k: row[k] for k in ('start_ms', 'pid', 'run', 'revision')} | {'bounds': bounds})
+            save(path.with_name(f'cold-{seq}-input.json'), {k: row[k] for k in ('start_ms', 'pid', 'created_filetime', 'run', 'revision')} | {'bounds': bounds})
         if name in ('cold', 'warm', 'prepare'):
             row.update(first_workspace='files', actions=['open'], expected='Conversationfiles', picker_available=False)
             if name == 'prepare' and seq == LOAD['cold'] + 1:
@@ -244,6 +244,7 @@ class AdaptiveTests(unittest.TestCase):
         with temporary() as tmp:
             panel = Panel.__new__(Panel)
             panel.pid, panel.folder = 7, Path(tmp)
+            panel.created_filetime = 1001
             panel.run = {'run': 'test', 'revision': 'sample', 'conditions': {'device': 'd'}, 'rows': []}
             panel.tree = Mock(return_value=[{'name': '关闭工作区', 'role': 'Button', 'id': 'workspace-close'},
                                             {'name': 'sample-sheet', 'role': 'Button', 'id': 'workspace-title'},
@@ -287,6 +288,7 @@ class AdaptiveTests(unittest.TestCase):
         with temporary() as tmp:
             panel = Panel.__new__(Panel)
             panel.pid, panel.folder = 7, Path(tmp)
+            panel.created_filetime = 1001
             panel.run = {'run': 'test', 'revision': 'sample', 'conditions': {'device': 'd'}}
             image = Image.new('RGB', (800, 440), 'white')
             ImageDraw.Draw(image).text((24, 24), 'files', fill='black')
@@ -747,6 +749,12 @@ class AdaptiveTests(unittest.TestCase):
                 panel.expand('cold', 1)
                 panel.collapse()
                 self.assertFalse(page.locator('#pane').is_visible())
+                receipt = json.loads((Path(tmp) / 'cold-1-input.json').read_text(encoding='utf8'))
+                self.assertIs(type(panel.created_filetime), int)
+                self.assertGreater(panel.created_filetime, 0)
+                for record in (receipt, run['rows'][0]):
+                    self.assertEqual(record['created_filetime'], panel.created_filetime)
+                    self.assertEqual(record['pid'], panel.pid)
                 self.assertIn('Conversationfiles', run['rows'][0]['observed'])
                 self.assertEqual(run['rows'][0]['actions'], ['open', 'files'])
             finally:
@@ -789,14 +797,32 @@ class AdaptiveTests(unittest.TestCase):
         with self.assertRaises(COMError):
             panel.tree()
 
-    def test_web_cold_clients_use_distinct_pid_and_fresh_pairing(self):
+    def test_web_cold_clients_preserve_pairing_when_pid_is_reused(self):
+        import adaptive as a
+        rows = [{'scenario': 'cold', 'pid': 10, 'created_filetime': t} for t in (1001, 1002)]
+        launches = [{'group': 'cold', 'pid': 10, 'created_filetime': t, 'ready': True,
+                     'paired': True, 'http': [204]} for t in (1001, 1002)]
+        a.validate_cold_clients(rows, launches)
+        with temporary() as tmp:
+            for entry in launches:
+                a.save(a.launch_path(Path(tmp), entry), entry)
+            self.assertCountEqual([a.read(f) for f in Path(tmp).glob('launch-*.json')], launches)
+        for issue in ({'pid': 11}, {'created_filetime': 1001}, {'created_filetime': 1002.0},
+                      {'paired': False}, {'http': [429]}, {'ready': False}, {'group': 'sheet'}):
+            with self.subTest(issue=issue), self.assertRaises(ValueError):
+                a.validate_cold_clients(rows, [launches[0], launches[1] | issue])
+        with self.assertRaises(ValueError):
+            a.validate_cold_clients(rows, launches[:1])
+        with self.assertRaises(ValueError):
+            a.validate_cold_clients(rows[:1]*2, launches[:1]*2)
+
+    def test_group_launch_must_match_process_creation_time(self):
         from adaptive import validate_cold_clients
-        rows = [{'scenario': 'cold', 'pid': 10}, {'scenario': 'cold', 'pid': 20}, {'scenario': 'warm', 'pid': 20}]
-        launches = [{'pid': pid, 'ready': True, 'paired': True, 'http': [204]} for pid in (10, 20)]
-        validate_cold_clients(rows, launches)
-        for issue in ({'pid': 10}, {'paired': False}, {'http': [429]}, {'ready': False}):
-            with self.assertRaises(ValueError):
-                validate_cold_clients(rows, [launches[0], launches[1] | issue])
+        row = {'scenario': 'edit', 'pid': 10, 'created_filetime': 101}
+        launch = {'group': 'sheet', 'pid': 10, 'created_filetime': 102,
+                  'ready': True, 'paired': True, 'http': [204]}
+        with self.assertRaises(ValueError):
+            validate_cold_clients([row], [launch])
 
     def test_windows_runtime_manifest_missing_is_stock_but_explicit_values_must_be_complete(self):
         from adaptive import windows_runtime
@@ -939,6 +965,7 @@ class AdaptiveTests(unittest.TestCase):
                 panel = Panel.__new__(Panel)
                 panel.folder = Path(tmp)
                 panel.pid, panel.title = 5, [100, 0, 220, 20]
+                panel.created_filetime = 1001
                 panel.run = {'run': 'x', 'revision': 'y', 'errors': []}
                 panel.hit, panel.mouse = Mock(), Mock()
                 panel.locate = Mock(return_value=[99, 10, 2, 10])
@@ -1003,6 +1030,7 @@ class AdaptiveTests(unittest.TestCase):
                 panel = a.WebPanel.__new__(a.WebPanel)
                 panel.run = {'rows': [], 'run': 'r', 'revision': 'v', 'conditions': {'device': 'd'}}
                 panel.folder, panel.pid = Path(tmp), 3
+                panel.created_filetime = 1001
                 panel.locate = Mock(side_effect=[[199, 0, 2, 10], [210, 0, 160, 10], [final-1, 0, 2, 10]])
                 panel.page, panel.capture_session = Mock(), Mock()
                 panel.tree = Mock(return_value=[{'name': 'Close conversation files', 'role': 'Button'}])
@@ -1080,6 +1108,32 @@ class AdaptiveTests(unittest.TestCase):
         panel.expand('warm', 2)
         self.assertEqual(panel.visible.call_args.kwargs['actions'], ['open'])
 
+    def test_cold_reuse_requires_distinct_instances_and_exact_input_receipts(self):
+        from unittest.mock import patch
+
+        import adaptive as a
+        with patch.dict(a.LOAD, cold=2, warm=1, drag=1, update=1), temporary() as tmp:
+            run = {'conditions': {'host': 'windows'}, 'run': 'sample', 'revision': 'v', 'workbench_get': {},
+                   'rows': [{'scenario': name, 'seq': 1, 'start_ms': 10, 'visible_ms': 30,
+                             'run': 'sample', 'revision': 'v'} for name in a.LOAD]}
+            first = next(r for r in run['rows'] if r['scenario'] == 'cold')
+            second = first | {'seq': 2}
+            run['rows'].append(second)
+            complete_evidence(Path(tmp), run)
+            folder = Path(tmp) / 'sample'
+            path = folder / 'cold-1-input.json'
+            receipt = a.read(path)
+            a.validate_operation(first, folder, 'windows')
+            for value in (second['created_filetime'], float(first['created_filetime'])):
+                a.save(path, receipt | {'created_filetime': value})
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    a.validate_operation(first, folder, 'windows')
+            first['pid'] = second['pid']
+            a.validate_clients(run)
+            first['created_filetime'] = second['created_filetime']
+            with self.assertRaises(ValueError):
+                a.validate_clients(run)
+
     def test_validate_clients_binds_group_windows_and_last_drag_frame(self):
         from unittest.mock import patch
 
@@ -1090,7 +1144,11 @@ class AdaptiveTests(unittest.TestCase):
                              'run': 'sample', 'revision': 'v'} for name in a.LOAD]}
             complete_evidence(Path(tmp), run)
             rows = {r['scenario']: r for r in run['rows']}
-            for target, key, value in [(run['sheet_finished'], 'time_ms', 11000),
+            for target, key, value in [(rows['warm'], 'created_filetime', 9001),
+                                       (rows['drag'], 'created_filetime', 9002),
+                                       (run['preparation'][1], 'created_filetime', 9003),
+                                       (rows['edit'], 'created_filetime', None),
+                                       (run['sheet_finished'], 'time_ms', 11000),
                                        (run['drag_opened'], 'time_ms', 20400),
                                        (run['preparation'][1], 'start_ms', 40000),
                                        (rows['edit'], 'input_ms', 49000),
@@ -1106,7 +1164,13 @@ class AdaptiveTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         a.validate_clients(run)
                     target[key] = old
+            for row in run['rows'] + run['preparation']:
+                row['pid'] = 10
             a.validate_clients(run)
+            for row in run['rows'] + run['preparation']:
+                row.pop('created_filetime')
+            with self.assertRaises(ValueError):
+                a.validate_clients(run)
 
     def test_driver_only_cannot_claim_client_delivery_or_latency_ratios(self):
         from unittest.mock import patch
