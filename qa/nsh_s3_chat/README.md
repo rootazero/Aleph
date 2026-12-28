@@ -8,6 +8,21 @@ no provider, so Core runs the simulated engine and streams real `stream.*` frame
 在 macOS 上对一个隔离 Gateway 驱动 TSX Chat 模块：桌面壳走 Desktop IPC，Chrome 走 Web v1。Gateway 无
 provider，Core 使用模拟引擎推送真实 `stream.*` 帧。使用 `--rich` 时改用临时回环脚本模型；写入和编辑仍由真实 Core 工具执行。
 
+<a id="clear-live"></a>
+## 真实服务清空回归
+
+在独立测试环境使用与检出版本匹配的 `aleph-server`、私有 HOME 和合成会话。以下命令从仓库根目录运行。Unix 夹具会在 `/tmp` 下创建短路径，限制树外写入时使用已隔离的测试机和私有短路径。没有设置 `ALEPH_TEST_SERVER` 时，真实服务用例会跳过。
+
+```bash
+export ALEPH_TEST_SERVER="$PWD/target/debug/aleph-server"
+test -x "$ALEPH_TEST_SERVER" && PYTHONPATH=qa:qa/nsh_s3_chat python3 -B -m unittest -v \
+  test_handoff_live.LiveTests.test_clear_discards_queued_message \
+  test_handoff_live.LiveTests.test_send_after_clear_while_old_model_is_held \
+  test_handoff_live.LiveTests.test_clear_preserves_other_session
+```
+
+分别核对 file 和 sqlite 子用例。前两项在旧模型挂起时立即清空，检查队列与新发送。第三项从 Gateway 两次清空同一会话，用 Desktop IPC 复查两份历史。首次应有退役事件，再次应为零，另一会话内容始终不变。Windows 的连接方式以夹具实际支持为准。详见[实测和限制](../../docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-7-clear.md)。
+
 ## 玻璃实窗与设备验收
 
 - `glass_macos.py` 和 `glass_scenes.py` 默认按 macOS 系统侧栏检查。系统侧栏与玻璃分列，聊天常规、弹窗、关闭共 10、11、10 个原生玻璃视图。旧版玻璃侧栏宿主加 `--v2`，通透场景保留旧计数。标准模式为零。

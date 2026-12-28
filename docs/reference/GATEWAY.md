@@ -186,6 +186,13 @@ model. State the fact; let it judge.
 | `session.compact` | Summarize older turns and drop them from the live context (`context::compact::manual`; soft-retires the event log, deletes nothing) | `session_key`, `instructions?` |
 | `sessions.delete` | Delete session / 删除会话 | `session_key` |
 
+<a id="chat-clear"></a>
+#### 清空当前会话
+
+`chat.clear` 接收 `session_key`。成功返回同一 `session_key`、`cleared` 和 `events_retired`。重置历史有变化或本次有事件退役时，`cleared` 为真。`events_retired` 只计算本次新退役的事件数。会话已空且没有新写入时，再次清空可以成功返回 `false` 和 `0`。
+
+[副本保护](WORK_CONTINUITY.md#clear-replica)无法确认时，服务会返回错误。客户端应保留错误提示并重新读取当前会话历史，不能根据一次失败推断所有步骤均已回滚。详见[真实服务回归](../../qa/nsh_s3_chat/README.md#clear-live)。
+
 #### Chat activity and read receipts / 对话状态与已读
 
 [Core](../../src/gateway/handlers/session/db_handlers/activity.rs) 在列表行的 `activity.kind` 中返回 `waiting`、`running`、`queued`、`failed` 或 `completed`。可处理的提问或审批优先。后两种附带 `result`，字段 `generation`、`run_id` 和 `seq` 均为字符串。取消、已读或无法判断时省略标记。旧客户端仍可使用 `gateway.metrics.run_concurrency` 的 `running_sessions`。该快照与 `stream.running_set_changed` 的 `registrations` 按可见会话键提供运行 ID 和阶段。
