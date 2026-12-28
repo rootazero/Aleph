@@ -1,0 +1,437 @@
+use super::*;
+use crate::sandbox::{
+    NetworkPolicy, SandboxCapabilities, SandboxCommand, SandboxConfig, SandboxError,
+};
+use aleph_slot_api::sandbox::{CoreFrame, Mode, PolicyFeature, RejectionReason};
+use tokio::time::{sleep, timeout, Duration, Instant};
+use tokio_util::sync::CancellationToken;
+
+fn peer(case: &str) -> Fixture {
+    let f = Fixture::new();
+    static PEER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let binary = PEER.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = root
+            .join("target/qa/native-sandbox/community_process")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        compile_fixture(&root.join("qa/sandbox/community_process.rs"), &path);
+        path
+    });
+    fs::copy(binary, f.package.join("program.exe")).unwrap();
+    fs::write(
+        f.package.join("control"),
+        format!("{case}\n{}", f._temp.path().display()),
+    )
+    .unwrap();
+    let manifest = Manifest {
+        id: "demo".into(),
+        protocol: aleph_slot_api::sandbox::PROTOCOL.into(),
+        entry: "program.exe".into(),
+        modes: vec![Mode::Bash, Mode::CodeExec],
+        policy_features: vec![
+            PolicyFeature::Filesystem,
+            PolicyFeature::ProtectedPaths,
+            PolicyFeature::Subprocess,
+            PolicyFeature::ResourceLimits,
+            PolicyFeature::Environment,
+            PolicyFeature::Stdin,
+            PolicyFeature::NetworkNone,
+            PolicyFeature::NetworkAllowHosts,
+            PolicyFeature::NetworkAllowAll,
+            PolicyFeature::NetworkLoopbackPorts,
+            PolicyFeature::LocalBinding,
+        ],
+    };
+    fs::write(
+        f.package.join("adapter.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    f
+}
+
+fn request(f: &Fixture) -> CommunityRequest {
+    CommunityRequest {
+        mode: Mode::Bash,
+        command: SandboxCommand {
+            session_id: crate::routing::session_key::SessionKey::ephemeral("never-export"),
+            tool_name: "bash".into(),
+            program: "fixture-only".into(),
+            args: vec!["a b".into(), "$(false)".into()],
+            env: Default::default(),
+            stdin: None,
+            cwd: None,
+            capabilities: SandboxCapabilities::session_baseline(),
+            timeout: None,
+        },
+        cwd: f.workspace.clone(),
+        policy_root: f.workspace.clone(),
+        config: SandboxConfig {
+            max_output_bytes: 8,
+            ..Default::default()
+        },
+        deadline: Instant::now() + Duration::from_secs(10),
+    }
+}
+
+async fn run(f: &Fixture, request: CommunityRequest) -> Result<CommunityReceipt, CommunityError> {
+    f.store
+        .execute(
+            &f.select(),
+            request,
+            CancellationToken::new(),
+            CancellationToken::new(),
+        )
+        .await
+}
+
+async fn wait_for(f: &Fixture, ready: impl Fn() -> bool) {
+    timeout(Duration::from_secs(8), async {
+        while !ready() {
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("peer timeout: {:?}", f.store.status()));
+}
+
+fn reaped(f: &Fixture, blocked: bool) {
+    let status = f.store.status().unwrap();
+    assert!(status.running.is_empty());
+    assert_eq!(status.cleanup_unconfirmed.contains("demo"), blocked);
+    #[cfg(unix)]
+    {
+        let pid = fs::read_to_string(f._temp.path().join("pid"))
+            .unwrap()
+            .parse::<i32>()
+            .unwrap();
+        // Signal zero checks existence without sending a signal.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_preserves_subdirectory_and_drains_truncated_output() {
+    let f = peer("ok");
+    f.register();
+    let mut req = request(&f);
+    let sub = f.workspace.join("sub");
+    fs::create_dir(&sub).unwrap();
+    req.cwd = sub.clone();
+    req.policy_root = sub;
+    req.command.cwd = Some(req.cwd.clone());
+    req.command.stdin = Some(vec![0, 255]);
+    req.config.deny_read_globs.push("**/.env".into());
+    let receipt = run(&f, req).await.unwrap();
+    let CoreFrame::Execute(sent) =
+        serde_json::from_slice(&fs::read(f._temp.path().join("request")).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(sent.execution_id, receipt.execution_id.to_string());
+    assert_eq!(receipt.adapter_id, "demo");
+    assert!(sent.remaining_ms.get() < 10_000);
+    assert_eq!(sent.program, "fixture-only");
+    assert_eq!(sent.args, ["a b", "$(false)"]);
+    assert_eq!(sent.cwd, "sub");
+    assert_eq!(sent.filesystem.read, ["sub"]);
+    assert_eq!(sent.filesystem.write, ["sub"]);
+    assert_eq!(
+        sent.filesystem.protected_write_paths,
+        ["sub/.git", "sub/.aleph", "sub/.codex", "sub/.agents"]
+    );
+    assert_eq!(sent.filesystem.deny_read_globs, ["**/.env"]);
+    assert!(sent.env.is_empty());
+    assert_eq!(sent.stdin_base64.as_deref(), Some("AP8="));
+    let out = receipt.output;
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(out.stdout, b"abcd");
+    assert_eq!(out.stderr, [0, 255]);
+    assert_eq!(out.stdout_truncated_bytes, 766);
+    assert!(out.truncated);
+    assert!(out.denial_hint.is_none());
+    reaped(&f, false);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_rejection_and_bad_handshake_never_leave_jobs() {
+    for case in ["reject", "mismatch"] {
+        let f = peer(case);
+        f.register();
+        let error = run(&f, request(&f)).await.unwrap_err();
+        if case == "reject" {
+            assert!(matches!(
+                error,
+                CommunityError::Rejected(RejectionReason::UnsupportedPolicy)
+            ));
+        } else {
+            assert!(!f._temp.path().join("request").exists());
+        }
+        reaped(&f, false);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_invalid_frames_or_uncertain_completion_block_until_ack() {
+    for case in [
+        "wrong",
+        "order",
+        "duplicate",
+        "disconnect",
+        "oversize",
+        "chunk",
+        "trailing",
+        "unconfirmed",
+        "hang",
+    ] {
+        let f = peer(case);
+        f.register();
+        let result = timeout(Duration::from_secs(6), run(&f, request(&f)))
+            .await
+            .expect(case);
+        assert!(result.is_err(), "{case}");
+        reaped(&f, true);
+        assert!(f.store.resolve(&f.workspace).is_err());
+        f.store
+            .ack_cleanup("demo", f.store.status().unwrap().revision)
+            .unwrap();
+        assert!(f.store.resolve(&f.workspace).unwrap().is_some());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_cancel_drop_shutdown_revoke_timeout_and_unresponsive_peer() {
+    for case in [
+        "cancel",
+        "drop",
+        "shutdown",
+        "revoke",
+        "timeout",
+        "ignore",
+        "handshake",
+    ] {
+        let f = peer(match case {
+            "ignore" | "handshake" => case,
+            _ => "wait",
+        });
+        f.register();
+        let mut req = request(&f);
+        let ticket = f.select();
+        let registry = f.store.clone();
+        let cancel = CancellationToken::new();
+        let shutdown = CancellationToken::new();
+        let tokens = (cancel.clone(), shutdown.clone());
+        if matches!(case, "timeout" | "handshake") {
+            req.deadline = Instant::now() + Duration::from_secs(2);
+        }
+        let call =
+            tokio::spawn(async move { registry.execute(&ticket, req, tokens.0, tokens.1).await });
+        let marker = if case == "handshake" {
+            "pid"
+        } else {
+            "request"
+        };
+        wait_for(&f, || f._temp.path().join(marker).exists()).await;
+        match case {
+            "shutdown" => shutdown.cancel(),
+            "drop" => call.abort(),
+            "revoke" => f.store.revoke("demo").unwrap(),
+            "timeout" | "handshake" => (),
+            _ => cancel.cancel(),
+        }
+        let result = timeout(Duration::from_secs(7), call).await.expect(case);
+        if case == "drop" {
+            assert!(result.unwrap_err().is_cancelled());
+        } else {
+            assert!(result.unwrap().is_err(), "{case}");
+        }
+        wait_for(&f, || f.store.status().unwrap().running.is_empty()).await;
+        assert_eq!(
+            f._temp.path().join("cancelled").exists(),
+            case != "handshake",
+            "{case}"
+        );
+        reaped(&f, case == "ignore");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_denies_lossy_requests_before_launch_and_requires_each_feature() {
+    let f = peer("ok");
+    f.register();
+    let selection = f.select();
+    selection.validate_request(&request(&f)).unwrap();
+    for case in [
+        "secret", "proxy", "host", "native", "cwd", "socket", "frame", "disabled", "tool",
+    ] {
+        let mut req = request(&f);
+        match case {
+            "secret" => {
+                req.command.env.insert("TOKEN".into(), "secret".into());
+            }
+            "proxy" => {
+                req.command
+                    .env
+                    .insert("HTTP_PROXY".into(), "localhost".into());
+            }
+            "host" => req.command.capabilities.fs_read.push(f.package.clone()),
+            "native" => req.config.linux.require_landlock = true,
+            "cwd" => req.cwd = f.package.clone(),
+            "socket" => req.config.dangerously_allow_all_unix_sockets = true,
+            "frame" => req.command.args.push("x".repeat(1024 * 1024)),
+            "disabled" => req.config.enabled = false,
+            _ => req.command.tool_name = "code_check".into(),
+        }
+        assert!(
+            f.store
+                .execute(
+                    &selection,
+                    req,
+                    CancellationToken::new(),
+                    CancellationToken::new()
+                )
+                .await
+                .is_err(),
+            "{case}"
+        );
+    }
+    assert!(!f._temp.path().join("pid").exists());
+    for feature in &selection.manifest().policy_features {
+        let mut req = request(&f);
+        req.command.stdin = Some(vec![]);
+        req.command
+            .env
+            .insert("ALEPH_TOOL_NAME".into(), "bash".into());
+        req.config.allow_local_binding = true;
+        req.command.capabilities.network = match feature {
+            PolicyFeature::NetworkAllowAll => NetworkPolicy::AllowAll,
+            PolicyFeature::NetworkAllowHosts => NetworkPolicy::AllowHosts {
+                hosts: vec!["example.test".into()],
+            },
+            PolicyFeature::NetworkLoopbackPorts => {
+                NetworkPolicy::LoopbackPorts { ports: vec![8080] }
+            }
+            _ => NetworkPolicy::None,
+        };
+        selection.validate_request(&req).unwrap();
+        let mut manifest = selection.manifest().clone();
+        manifest.policy_features.retain(|x| x != feature);
+        fs::write(
+            f.package.join("adapter.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        f.register();
+        let limited = f.select();
+        assert!(
+            matches!(
+                limited.validate_request(&req),
+                Err(SandboxError::UnsupportedPolicy { .. })
+            ),
+            "{feature:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn community_process_requires_an_explicit_windows_handle_list() {
+    let f = peer("ok");
+    f.register();
+    assert!(matches!(
+        run(&f, request(&f)).await,
+        Err(CommunityError::Sandbox(
+            SandboxError::UnsupportedPolicy { .. }
+        ))
+    ));
+    assert!(!f._temp.path().join("pid").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_code_exec_inherits_only_standard_descriptors() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let null = fs::File::open("/dev/null").unwrap();
+    // F_DUPFD deliberately clears CLOEXEC for this harmless descriptor.
+    let raw = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD, 64) };
+    assert!(raw >= 64);
+    let _fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let f = peer(&format!("fd-{raw}"));
+    f.register();
+    let mut req = request(&f);
+    req.mode = Mode::CodeExec;
+    req.command.tool_name = "code_exec:python".into();
+    req.command
+        .env
+        .insert("ALEPH_TOOL_NAME".into(), req.command.tool_name.clone());
+    run(&f, req).await.unwrap();
+    reaped(&f, false);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn community_process_plugin_disable_and_uninstall_cancel_the_original_peer() {
+    use crate::extension::{
+        default_plugins_dir, marketplace::installer::install_plugin_from_git_or_local,
+        plugin_state::PluginsConfig,
+    };
+    for uninstall in [false, true] {
+        let f = peer("wait");
+        let home = f.workspace.with_file_name("home");
+        fs::create_dir(&home).unwrap();
+        let _home = crate::runtimes::post_install::HomeEnvGuards::acquire_and_set(&home, &home);
+        let root = default_plugins_dir();
+        fs::write(
+            f.package.join("aleph.plugin.toml"),
+            "sandbox_adapter='adapter.json'\n[plugin]\nid='demo'\nname='demo'\nversion='1.0.0'\n",
+        )
+        .unwrap();
+        install_plugin_from_git_or_local(f.package.to_str().unwrap(), &root).unwrap();
+        let f = Fixture {
+            store: CommunityRegistry::open().unwrap(),
+            ..f
+        };
+        let store = f.store.clone();
+        let ticket = f.select();
+        let req = request(&f);
+        let call = tokio::spawn(async move {
+            store
+                .execute(
+                    &ticket,
+                    req,
+                    CancellationToken::new(),
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        wait_for(&f, || f._temp.path().join("request").exists()).await;
+        if uninstall {
+            fs::remove_dir_all(root.join("demo")).unwrap();
+            crate::extension::plugin_state::forget_plugin_sidecars("demo").await;
+        } else {
+            let mut cfg = PluginsConfig::default();
+            cfg.set_enabled("demo", false);
+            cfg.save(&PluginsConfig::default_path().unwrap())
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            timeout(Duration::from_secs(6), call)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(CommunityError::Unavailable)
+        ));
+        assert!(f._temp.path().join("cancelled").exists());
+        reaped(&f, false);
+    }
+}

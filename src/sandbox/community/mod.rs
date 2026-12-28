@@ -2,8 +2,11 @@
 mod dispatch;
 mod executable;
 mod plugin;
+mod process;
+mod request;
 mod snapshot;
 mod state;
+mod transport;
 
 use aleph_slot_api::sandbox::Manifest;
 use anyhow::{ensure, Context, Result};
@@ -16,6 +19,8 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub use dispatch::{Dispatch, Selection};
+pub use process::{CommunityError, CommunityReceipt};
+pub use request::CommunityRequest;
 pub use snapshot::Directory;
 pub use state::AuditEvent;
 

@@ -30,24 +30,28 @@ pub(crate) fn executable() -> &'static Path {
             "fn main() { panic!(\"never launch during inspection\"); }",
         )
         .unwrap();
-        let mut rustc = std::process::Command::new("rustc");
-        if cfg!(target_os = "linux") {
-            rustc.args([
-                "-C",
-                "target-feature=+crt-static",
-                "-C",
-                "relocation-model=static",
-            ]);
-        }
-        assert!(rustc
-            .arg(source)
-            .arg("-o")
-            .arg(&binary)
-            .status()
-            .unwrap()
-            .success());
+        compile_fixture(&source, &binary);
         binary
     })
+}
+
+fn compile_fixture(source: &Path, binary: &Path) {
+    let mut rustc = std::process::Command::new("rustc");
+    if cfg!(target_os = "linux") {
+        rustc.args([
+            "-C",
+            "target-feature=+crt-static",
+            "-C",
+            "relocation-model=static",
+        ]);
+    }
+    assert!(rustc
+        .arg(source)
+        .arg("-o")
+        .arg(binary)
+        .status()
+        .unwrap()
+        .success());
 }
 
 impl Fixture {
@@ -505,3 +509,5 @@ async fn committed_disable_still_withdraws_runtime_if_registry_write_fails() {
     );
     assert!(f.store.begin(&selected).is_err());
 }
+
+mod process;
