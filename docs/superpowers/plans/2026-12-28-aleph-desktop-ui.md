@@ -30,9 +30,9 @@
 
 ## Task 2 — 新对话和工具栏
 
-- [ ] 在 `interfaces/panel/App.test.tsx` 与 `interfaces/panel/ui/chatColumn.test.ts` 增加断言。`expect(dock.y - hero.y - hero.height).toBeLessThan(48)`，快捷填入及开合右栏仍显示原稿，首发后输入区回到底部。`expect(chatToolDisplay("tier", 430, 1)).toBe("label")`，校验大字号递减次序。用 `nsh test interfaces/panel/ui/chatColumn.test.ts interfaces/panel/App.test.tsx --filter 'desktop composer'` 复现旧行为。
-- [ ] 在 `interfaces/panel/ui/chatColumn.ts` 提供 `chatToolDisplay(tool: "directory" | "model" | "mode" | "tier" | "reasoning", width: number, fontFactor: number): "label" | "icon"`。在 `interfaces/panel/modules/Chat.tsx` 接入，复用 `interfaces/panel/ui/GrowingComposer.tsx` 与 `interfaces/panel/modules/chat/ChatHero.tsx`。仅空白桌面对话聚拢，正文保留原有滚动与发送行为。
-- [ ] 在 `interfaces/panel/modules/chat/ComposerIcons.tsx` 静态呈现待机麦克风，保留活动状态和减少动画。复跑前述测试及 `nsh test interfaces/panel/ui/GrowingComposer.test.tsx`，确认通过并提交。
+- [x] 在 `interfaces/panel/App.test.tsx` 与 `interfaces/panel/ui/chatColumn.test.ts` 增加断言。`expect(dock.y - hero.y - hero.height).toBeLessThan(48)`，快捷填入及开合右栏仍显示原稿，首发后输入区回到底部。`expect(chatToolDisplay("tier", 430, 1)).toBe("label")`，校验大字号递减次序。用 `nsh test interfaces/panel/ui/chatColumn.test.ts interfaces/panel/App.test.tsx --filter 'desktop composer'` 复现旧行为。
+- [x] 在 `interfaces/panel/ui/chatColumn.ts` 提供 `chatToolDisplay(tool: "directory" | "model" | "mode" | "tier" | "reasoning", width: number, fontFactor: number): "label" | "icon"`。在 `interfaces/panel/modules/Chat.tsx` 接入，复用 `interfaces/panel/ui/GrowingComposer.tsx` 与 `interfaces/panel/modules/chat/ChatHero.tsx`。仅空白桌面对话聚拢，正文保留原有滚动与发送行为。
+- [x] 在 `interfaces/panel/modules/chat/ComposerIcons.tsx` 静态呈现待机麦克风，保留活动状态和减少动画。复跑前述测试及 `nsh test interfaces/panel/ui/GrowingComposer.test.tsx`，确认通过并提交。
 
 ## Task 3 — 项目、设置、画布与整体验收
 

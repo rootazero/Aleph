@@ -1,5 +1,5 @@
 import type { Translator } from "../../i18n";
-import { Text, View } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { AlephMark } from "../../ui/AlephMark";
 import { PanelAction, PanelHeading } from "../../ui";
@@ -27,24 +27,26 @@ const STARTERS = [
   },
 ] as const;
 
-export function ChatHero(props: { t: Translator; seed: (prompt: string) => void }) {
+export function ChatHero(props: { grouped: boolean; t: Translator; seed: (prompt: string) => void }) {
   return (
-    <View class="flex-1 items-center justify-center gap-3 px-4 pb-28" testID="desktop-chat-hero">
+    <Scroll class={props.grouped ? "min-h-0 shrink mb-6" : "flex-1 min-h-0"}
+      contentClass={props.grouped ? "items-center gap-2 px-4" : "grow items-center justify-center gap-2 px-4 pb-28"}
+      testID="desktop-chat-hero" scrollbar>
       <AlephMark class="mb-2 size-13" />
       <PanelHeading level={1}>{props.t("chat.panel.welcome_title")}</PanelHeading>
-      <Text class="text-sm text-muted-foreground">
+      <Text class="text-center text-sm text-muted-foreground">
         {props.t("chat.panel.welcome_hint")}
       </Text>
-      <View class="mt-2 flex-row flex-wrap justify-center gap-1.5">
+      <View class="mt-3 flex-row flex-wrap justify-center gap-2">
         <Each of={STARTERS} key={(starter) => starter.icon}>
           {(starter) => {
-            return <PanelAction class="flex-row gap-1.5" onPress={() => props.seed(starter().prompt(props.t))}>
-              <WorkbenchIcon name={starter().icon} color="muted-foreground" size={14} />
+            return <PanelAction tone="quiet" class="min-h-8 flex-row gap-2" onPress={() => props.seed(starter().prompt(props.t))}>
+              <WorkbenchIcon name={starter().icon} color="muted-foreground" />
               <Text class="text-xs text-foreground">{starter().label(props.t)}</Text>
             </PanelAction>;
           }}
         </Each>
       </View>
-    </View>
+    </Scroll>
   );
 }

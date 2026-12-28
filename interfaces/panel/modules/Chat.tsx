@@ -18,7 +18,7 @@ import { readAgentBinding, type AgentBinding, HOST_UNAVAILABLE, RESOURCE_NOT_FOU
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
-import { chatColumnWidth } from "../ui/chatColumn";
+import { chatColumnWidth, chatToolDisplay } from "../ui/chatColumn";
 import { TranscriptList } from "./chat/TranscriptList";
 import { openPublishedBrowser } from "./chat/publishedBrowser";
 import { defaultKey, deviceActions } from "../shell/commands";
@@ -45,7 +45,7 @@ import {
   acceptContextProgress, contextDetail, endContextProgress, interruptContextProgress, pendingContextFrame, restoreContextProgress,
   acceptRequestWindow, windowDetail, type RequestWindow, type ContextState, type PendingContextFrame,
 } from "./chat/contextProgress";
-import { SendArrow, VoiceOrb } from "./chat/ComposerIcons";
+import { SendArrow, VoiceIcon } from "./chat/ComposerIcons";
 import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
@@ -2469,6 +2469,8 @@ export function Chat(props: {
   const titleInsets = signal({ left: 0, right: 0 });
   const onMainInsets = (left: number, right: number) => titleInsets.set({ left, right });
   const showHero = () => desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen();
+  const groupComposer = () => fullTranscript() && showHero() && historyReady() && !loading()
+    && !(props.welcome?.() && !draft());
   const bottomFade = () => fullTranscript() && !glass() && historyReady() && !loading() && !showHero() ? dockHeight() + 64 : 0;
   const edgeColor = () => paneBackdrop() ? token("pane") : token("pane").slice(0, 7);
   const narrowTask = () => !!taskId && paneWidth() < 500 * props.fontFactor();
@@ -2703,11 +2705,11 @@ export function Chat(props: {
     const snapshot = directory.snapshot();
     return fullTranscript() && sessionKey() && snapshot?.state === "default" ? snapshot.cwd : undefined;
   };
-  const toolDisplay = () => !fullTranscript() ? undefined
-    : chatColumnWidth(paneWidth()) < 560 * props.fontFactor() ? "icon" : "label";
+  const toolDisplay = (tool: Parameters<typeof chatToolDisplay>[0]) => fullTranscript()
+    ? chatToolDisplay(tool, chatColumnWidth(paneWidth()), props.fontFactor()) : undefined;
   const pickWorkingDirectory = () => <If when={!projectConversation()}>
     <Each of={[sessionKey() ?? ""]}>
-      {(key) => <ComposerProjects toolDisplay={toolDisplay()} sdk={sdk} t={props.t} workingDirectory={{
+      {(key) => <ComposerProjects toolDisplay={toolDisplay("directory")} sdk={sdk} t={props.t} workingDirectory={{
         selected: selectedDirectory(), defaultPath: defaultDirectoryPath(),
         draft: sessionKey() === null, disabled: workingDirectoryDisabled(),
         select: (choice) => {
@@ -2774,10 +2776,7 @@ export function Chat(props: {
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
   const sharedButton = floatingToolClass("composer");
-  // On GTK, spinning over the sampled composer invalidates the backdrop
-  // even when nothing is happening. Keep the busy indicator animated.
-  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} state={voiceIconState()}
-    reducedMotion={reduceMotion() || (platform.os === "linux" && glass() && voiceIconState() === "idle")} />;
+  const voiceIcon = () => <VoiceIcon size={sharedAction() ? 36 : 20} state={voiceIconState()} reducedMotion={reduceMotion()} />;
   const voiceTrigger = composerTrigger();
   // Keep the live voice session mounted while its trigger doubles as the run's stop control.
   const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
@@ -2788,7 +2787,7 @@ export function Chat(props: {
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" || sharedAction() ?
     <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
-      class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
+      class={sharedAction() ? `${sharedButton} bg-muted hover:bg-accent active:bg-primary/15 disabled:opacity-40` : composerToolbarIconClass()}
       accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
       <If when={voiceRun()} else={voiceIcon}><Text class="text-sm text-foreground">■</Text></If>
@@ -2941,14 +2940,14 @@ export function Chat(props: {
       </View>
     </ComposerPopover>
   </If>;
-  const pickModel = () => <ModelPicker toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+  const pickModel = () => <ModelPicker toolDisplay={taskId ? "label" : toolDisplay("model")} sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} t={props.t} />;
-  const pickReasoning = () => <ReasoningPicker toolDisplay={toolDisplay()} state={thinking} compact={wideComposer()} t={props.t}
+  const pickReasoning = () => <ReasoningPicker toolDisplay={toolDisplay("reasoning")} state={thinking} compact={wideComposer()} t={props.t}
     disabled={composersBlocked() || savingSessionOption()} />;
-  const pickMode = () => <ChatSessionOptions toolDisplay={toolDisplay()} sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
+  const pickMode = () => <ChatSessionOptions toolDisplay={toolDisplay("mode")} sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} t={props.t} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
-  const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
+  const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay("tier")} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} t={props.t} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon glass={glass} testID={glass() ? "chat-glass-attach" : undefined}
     class={fullTranscript() ? floatingToolClass("attachment", glass()) : composerToolbarIconClass()}
@@ -3284,6 +3283,7 @@ export function Chat(props: {
         <If when={loading()}>
           <Text class="text-muted-foreground" style={{ marginTop: topInset(), marginLeft: columnInset() }}>{props.t("chat.panel.loading_conversation")}</Text>
         </If>
+        <If when={groupComposer()}><View class="flex-1" style={{ marginTop: topInset() }} /></If>
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
@@ -3305,7 +3305,7 @@ export function Chat(props: {
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
             diff={diff} />}>
-            <If when={props.welcome?.() && !draft()} else={<ChatHero t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
+            <If when={props.welcome?.() && !draft()} else={<ChatHero grouped={groupComposer()} t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
               <View class="flex-1 items-center justify-center gap-3 px-4">
                 <Text role="header" class="text-xl font-semibold text-foreground">{props.t("chat.panel.ai_connected")}</Text>
                 <Text class="text-muted-foreground">{props.t("chat.panel.welcome_choice")}</Text>
@@ -3329,7 +3329,7 @@ export function Chat(props: {
         <If when={transcriptAtWindowTop()}>
           <PanelTitleDragMargins width={columnInset()} />
         </If>
-        <GrowingComposer floating={fullTranscript()} stackActions={stackedComposer()} width={paneWidth()} viewport={paneHeight()}
+        <GrowingComposer grouped={groupComposer()} floating={fullTranscript()} stackActions={stackedComposer()} width={paneWidth()} viewport={paneHeight()}
           fontFactor={props.fontFactor()} onDockHeight={dockHeight.set}
           inlineClass={fullscreen() ? "hidden" : wideComposer()
             ? `${panelCard()} gap-1.5 px-3 py-2` : stackedComposer() ? "gap-1" : "flex-row items-end gap-2"}
@@ -3616,6 +3616,7 @@ export function Chat(props: {
             }} />
         </If>
         </GrowingComposer>
+        <If when={groupComposer()}><View class="flex-1 mb-6" /></If>
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(closeWorkspace),

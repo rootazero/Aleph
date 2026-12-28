@@ -3283,7 +3283,7 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`selector gl
   });
   const app = await openPanel({ storage: {}, host: { handlers }, platform, width: 1200, height: 815, reducedMotion: true });
   await app.waitFor("Chat with Aleph");
-  const trigger = "id:chat-glass-galaxy";
+  const trigger = "id:chat-glass-mode";
   const option = "label:Mode Work";
   await app.press(trigger);
   await app.waitFor(option);
@@ -3328,7 +3328,7 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`floating ch
   expect(app.count("id:chat-glass-left >> label:Hide sidebar")).toBe(1);
   expect(app.count("id:chat-glass-right >> id:panel-workspace-toggle")).toBe(1);
   expect(app.count("id:chat-glass-right >> label:Alerts")).toBe(1);
-  for (const name of ["attach", "projects", "capabilities", "galaxy", "check", "more"]) {
+  for (const name of ["attach", "projects", "capabilities", "mode", "check", "more"]) {
     expect(app.count(`id:chat-composer-tools >> id:chat-glass-${name}`)).toBe(1);
   }
   expect(app.count("label:Attach files")).toBe(1);
@@ -3347,7 +3347,7 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`glass deskt
   expect(app.count(send)).toBe(0);
   const box = app.layout(voice)!;
   expect([box.width, box.height]).toEqual([36, 36]);
-  expect(app.layout("id:chat-voice-orb")?.width).toBe(36);
+  expect(app.layout("id:chat-voice-mic")?.width).toBe(36);
   const neighbor = app.layout("label:Force insert")!.x;
   for (const text of [" ", "杭州"]) {
     await app.type("label:Message", text);
@@ -3419,13 +3419,13 @@ test("desktop light floating composer aligns with the transcript and reflows sel
   expect(Math.abs(capsule().width - 758.4)).toBeLessThan(2);
   expect(Math.abs(capsule().x - app.layout("text:Earlier answer")!.x)).toBeLessThan(1);
   expect(capsule().y + capsule().height).toBe(791);
-  expect(capsule().y - tools.y - tools.height).toBe(9);
+  expect(capsule().y - tools.y - tools.height).toBe(8);
   const attach = app.layout("label:Attach files")!;
   expect([attach.width, attach.height]).toEqual([32, 32]);
   expect(attach.y).toBeLessThan(capsule().y);
   expect(app.count("id:chat-pixel-companion")).toBe(0);
   const directory = app.layout("label:Choose working directory")!;
-  expect(directory.x - attach.x - attach.width).toBe(5);
+  expect(directory.x - attach.x - attach.width).toBe(4);
   expect(app.layout("label:Voice conversation")!.x).toBeLessThan(app.layout("label:Send")!.x);
   expectComposerActions(app, false, true);
   const text = "这里验证中文软换行".repeat(12);
@@ -14373,6 +14373,51 @@ test("desktop light repair saved drafts show distinct summaries and leave space 
 const directHistory = (agent_id = "main", revision = 3) => ({
   session_key: "s-1", session: { agent_id: "main", agent_binding: { agent_id, revision } },
   messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: "old", author_agent_id: "main" }],
+});
+
+test("desktop composer stays with starters through a draft and workspace changes, then docks on send", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ width: 1180, height: 800, storage: {}, host: { handlers } });
+  await app.waitFor("Chat with Aleph");
+  const checkGroup = () => {
+    const last = app.layout("text:Recall context")!;
+    const dock = app.layout("id:chat-dock")!;
+    const gap = dock.y - last.y - last.height;
+    expect(gap).toBeGreaterThanOrEqual(16);
+    expect(gap).toBeLessThan(48);
+    expect(dock.y + dock.height).toBeLessThan(680);
+  };
+  checkGroup();
+  await app.press("Search the web");
+  const draft = app.value("label:Message");
+  expect(draft).toContain("Search today's tech headlines");
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Collapse workspace");
+  checkGroup();
+  expect(app.shows("text:Permissions · Default")).toBe(true);
+  expect(app.value("label:Message")).toBe(draft);
+  await app.press("label:Collapse workspace");
+  checkGroup();
+  expect(app.value("label:Message")).toBe(draft);
+  await app.submit("label:Message");
+  await app.waitFor("id:chat-transcript");
+  expect(rpcParams(app, "chat.send")[0].message).toBe(draft);
+  expect(app.shows("id:desktop-chat-hero")).toBe(false);
+  const sent = app.layout("id:chat-dock")!;
+  expect(sent.y + sent.height).toBe(776);
+});
+
+test("desktop composer leaves editing space for long drafts in a short window", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ width: 980, height: 480, storage: {}, host: { handlers } });
+  await app.waitFor("Chat with Aleph");
+  const draft = "逐行核对中文输入与草稿\n".repeat(8);
+  await app.type("label:Message", draft);
+  const dock = app.layout("id:chat-dock")!;
+  expect(dock.y).toBeGreaterThan(32);
+  expect(dock.y + dock.height).toBeLessThanOrEqual(464);
+  expect(app.layout("label:Message")!.clipped).toBe(false);
+  expect(app.value("label:Message")).toBe(draft);
 });
 
 test("desktop brand keeps the sidebar and empty chat marks in their original frames", async () => {

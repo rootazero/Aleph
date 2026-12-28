@@ -56,7 +56,7 @@ export function rowActionClass(target: "row" | "icon") {
 
 export function floatingToolClass(display: "attachment" | "icon" | "label" | "composer", glass = false) {
   if (display === "composer") return "size-9 shrink-0 items-center justify-center rounded-full border border-(--edge) focus-visible:border-ring";
-  const geometry = display === "attachment" ? "size-8" : display === "icon" ? "size-8" : "min-h-8 max-w-48 flex-row gap-1 px-2";
+  const geometry = display === "attachment" ? "size-8" : display === "icon" ? "size-7" : "min-h-8 max-w-48 flex-row gap-1 px-2";
   return `self-center shrink-0 rounded-(--radius) ${glass ? "" : "border-border bg-(--float)"} ${geometry}`;
 }
 
