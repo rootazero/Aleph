@@ -282,6 +282,35 @@ class Refraction(unittest.TestCase):
         import glass_platform
         return glass_platform.compare(self.raw, frames, 1)["refracted"]
 
+    def test_single_frame_shift(self):
+        from glass_platform import check_silhouettes, silhouette
+        bare = np.zeros((140, 300, 3), dtype=np.uint8)
+        expected = (24, 20, 276, 116)
+        boxes = []
+        for i in range(16):
+            frame = bare.copy()
+            offset = int(i == 14)
+            frame[20 + offset:116 + offset, 24:276] = 8
+            boxes.append(silhouette(frame, bare, expected, 10))
+        self.assertEqual(boxes[14], (24, 21, 276, 117))
+        with self.assertRaisesRegex(ValueError, '14'):
+            check_silhouettes(boxes, expected)
+        boxes[14] = expected
+        check_silhouettes(boxes, expected)
+        for bad in (boxes[:-1], boxes + [expected], [None] * 16):
+            with self.assertRaises(ValueError):
+                check_silhouettes(bad, expected)
+
+    def test_empty_silhouette(self):
+        from glass_platform import silhouette
+        frame = np.zeros((140, 300, 3), dtype=np.uint8)
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            silhouette(frame, frame, (24, 20, 276, 116), 10)
+        with self.assertRaisesRegex(ValueError, 'clipped'):
+            silhouette(frame, frame, (24, 20, 276, 136), 10)
+        with self.assertRaises(ValueError):
+            silhouette(frame, frame[:-1], (24, 20, 276, 116), 10)
+
     def test_profile_bounds_at_fractional_scale(self):
         from glass_platform import profile_bounds
         rect = dict(x=24, y=176, width=1080 / 2.625 - 48, height=96)
@@ -311,6 +340,21 @@ class Refraction(unittest.TestCase):
         outward[:, :10] = self.tint[:, np.maximum(0, np.arange(10) - 4)]
         outward[:, -10:] = self.tint[:, np.minimum(95, np.arange(86, 96) + 4)]
         self.assertFalse(self.check_profile(outward))
+
+    def test_both_edges_need_gain_even_when_shifts_pass(self):
+        from glass_platform import compare
+        # A near-linear texture also matches the unshifted strip very closely.
+        raw = self.raw.copy()
+        raw[:, :24] = (np.arange(24)[None, :, None] + np.arange(5)[:, None, None] * 30
+                       + raw[:, :24] * .001)
+        lens = raw.copy()
+        lens[:, :10] = raw[:, 5:15]
+        lens[:, -10:] = raw[:, -13:-3]
+        result = compare(raw, lens, 1)
+        self.assertEqual((result['top']['shift'], result['bottom']['shift']), (5, 3))
+        self.assertLessEqual(result['top']['gain'], .05)
+        self.assertGreater(result['bottom']['gain'], .05)
+        self.assertFalse(result['refracted'])
 
     def test_desktop_frames_cannot_be_reported_as_android(self):
         import json
