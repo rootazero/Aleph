@@ -11364,9 +11364,15 @@ for (const compact of [false, true]) test(`Agent settings workspace confirms ori
     await app.waitUntil(() => app.enabled("Retry Agent settings confirmation"));
     await app.press("Retry Agent settings confirmation");
     await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
-    if (compact) await app.press("All agents");
+    if (compact) {
+      await app.press("All agents");
+      await app.waitFor("label:Agent directory");
+    }
     expect(app.shows("label:Open agent Release reviewer draft")).toBe(true);
-    if (compact) await app.press("label:Open agent Release reviewer draft");
+    if (compact) {
+      await app.press("label:Open agent Release reviewer draft");
+      await app.waitFor("label:Agent name");
+    }
     expect(app.value("label:Agent name")).toBe("Release reviewer draft");
     expect(rpcCalls(app, "agents.update")).toBe(1);
   } finally { held.resolve(); await save; }
