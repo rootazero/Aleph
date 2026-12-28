@@ -14,6 +14,16 @@ class Picker(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 stable_target(bad, bad)
 
+    def test_threshold_before_readability(self):
+        frames = [[0, 1, 0, False], [2, 3, 249, False],
+                  [4, 5, 250, False], [6, 7, 250, True]]
+        self.assertEqual(frame_bounds(frames), {
+            'pixel': [0, 3], 'threshold': [2, 5], 'readable': [4, 7],
+        })
+        self.assertEqual(frame_bounds(frames[:1]), {
+            'pixel': None, 'threshold': None, 'readable': None,
+        })
+
     def test_faint_frame(self):
         frames = [(0, 4, 0, False), (8, 12, 2, False), (16, 20, 250, False), (24, 28, 500, True)]
         self.assertEqual(frame_bounds(frames), {'pixel': [0, 12], 'threshold': [8, 20], 'readable': [16, 28]})
