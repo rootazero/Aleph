@@ -22,7 +22,7 @@ class WorkbenchDocs(unittest.TestCase):
         self.assertEqual(len(projected_ids), 13)
         branches = chat.split('render={{', 1)[1].split('\n      }} />', 1)[0]
         rendered_ids = re.findall(r'^\s*(\w+): \(\) =>', branches, re.M)
-        # Workbench maps the local context tab to Core's files view.
+        # The workspace picker offers context under Core's files authorization.
         self.assertNotIn('context', projected_ids)
         self.assertCountEqual(rendered_ids, [*projected, 'context'])
 
@@ -40,6 +40,11 @@ class WorkbenchDocs(unittest.TestCase):
         entry = locator.split('### 对话右栏工作台')[1].split('\n#')[0]
         for token in LEGACY + ['模拟交易', 'Desktop IPC', 'Windows', 'Auto', '六个固定模式']:
             self.assertIn(token, entry)
+        context = next((p for p in entry.split('\n\n') if '上下文' in p), '')
+        self.assertIn('搜索工作区', context)
+        self.assertNotIn('本地标签', context)
+        self.assertRegex(context, r'完整对话[^。]*`files`\s*可用')
+        self.assertRegex(context, r'`files`[^。]*授权')
         links = re.findall(r'\]\(([^)]+)\)', entry)
         for path in ['MODE_SYSTEM.md', 'DESKTOP_SHELL.md', '../../qa/workbench_dual.py',
                      '../superpowers/runs/2026-12-17-workbench.md']:
