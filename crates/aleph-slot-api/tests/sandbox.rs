@@ -253,3 +253,58 @@ fn sandbox_rejects_positional_frames_and_direct_manifest_deserialization() {
     let json = r#"["reference","aleph.sandbox.v1","bin",["bash"],["filesystem"]]"#;
     assert!(Manifest::deserialize(&mut serde_json::Deserializer::from_str(json)).is_err());
 }
+
+const FINISHED: &str = r#"{"type":"finished","execution_id":"case-1","status":{"type":"exited","exit_code":0},"cleanup":"confirmed","stdout_truncated_bytes":0,"stderr_truncated_bytes":0,"drain_incomplete":false}"#;
+
+#[test]
+fn sandbox_execute_requires_string_network_tag_in_raw_frame() {
+    let raw = EXECUTE.replace(r#"{"type": "none"}"#, r#"{"type":1}"#);
+    assert!(
+        serde_json::from_slice::<CoreFrame>(raw.as_bytes()).is_err(),
+        "accepted network ordinal 1"
+    );
+    let duplicate = EXECUTE.replace(
+        r#"{"type": "none"}"#,
+        r#"{"type":"none","type":"allow_all"}"#,
+    );
+    assert!(serde_json::from_slice::<CoreFrame>(duplicate.as_bytes()).is_err());
+    let valid = EXECUTE.replace(r#"{"type": "none"}"#, r#"{"type":"allow_all"}"#);
+    assert!(serde_json::from_slice::<CoreFrame>(valid.as_bytes()).is_ok());
+}
+
+#[test]
+fn sandbox_finished_requires_string_status_tag_in_raw_frame() {
+    let raw = FINISHED.replace(r#""exited""#, "0");
+    assert!(
+        serde_json::from_slice::<AdapterFrame>(raw.as_bytes()).is_err(),
+        "accepted status ordinal 0"
+    );
+    let duplicate = FINISHED.replace(r#""exited""#, r#""exited","type":"exited""#);
+    assert!(serde_json::from_slice::<AdapterFrame>(duplicate.as_bytes()).is_err());
+    assert!(serde_json::from_slice::<AdapterFrame>(FINISHED.as_bytes()).is_ok());
+}
+
+#[test]
+fn sandbox_other_frame_and_enum_tags_reject_numeric_ordinals() {
+    for raw in [
+        EXECUTE.replace(r#""execute""#, "1"),
+        EXECUTE.replace(r#""bash""#, "0"),
+    ] {
+        assert!(
+            serde_json::from_slice::<CoreFrame>(raw.as_bytes()).is_err(),
+            "accepted {raw}"
+        );
+    }
+    for raw in [
+        FINISHED.replace(r#""finished""#, "4"),
+        FINISHED.replace(r#""confirmed""#, "0"),
+        FINISHED.replace(r#""exited","exit_code":0"#, r#""failed","reason":0"#),
+        r#"{"type":"output","execution_id":"case-1","stream":0,"bytes_base64":"AQ=="}"#.into(),
+        r#"{"type":"rejected","execution_id":"case-1","reason":0,"cleanup":"not_started"}"#.into(),
+        r#"{"type":"rejected","execution_id":"case-1","reason":"unsupported_policy","cleanup":0}"#.into(),
+        r#"{"type":"ready","id":"reference","protocol":"aleph.sandbox.v1","modes":[0],"policy_features":["filesystem"]}"#.into(),
+        r#"{"type":"ready","id":"reference","protocol":"aleph.sandbox.v1","modes":["bash"],"policy_features":[0]}"#.into(),
+    ] {
+        assert!(serde_json::from_slice::<AdapterFrame>(raw.as_bytes()).is_err(), "accepted {raw}");
+    }
+}

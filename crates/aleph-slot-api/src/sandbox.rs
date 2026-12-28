@@ -3,7 +3,9 @@
 //! A valid frame alone proves neither authorization nor execution order.
 
 use serde::{
-    de::{value::MapAccessDeserializer, Error, MapAccess, Visitor},
+    de::{
+        value::MapAccessDeserializer, DeserializeSeed, Error, IntoDeserializer, MapAccess, Visitor,
+    },
     Deserialize, Deserializer, Serialize,
 };
 use std::{
@@ -59,9 +61,42 @@ wire_strings!(RejectionReason {
 });
 wire_strings!(FailureReason { ExecutionFailed => "execution_failed", BackendLost => "backend_lost" });
 
+// Serde can interpret buffered numeric tags as variant indices. Read `type`
+// as a string first, forwarding each entry so duplicate keys remain visible.
+struct StringTagMap<M> {
+    inner: M,
+    is_tag: bool,
+}
+
+impl<'de, M: MapAccess<'de>> MapAccess<'de> for StringTagMap<M> {
+    type Error = M::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, M::Error> {
+        let Some(key) = self.inner.next_key::<String>()? else {
+            return Ok(None);
+        };
+        self.is_tag = key == "type";
+        seed.deserialize(key.into_deserializer()).map(Some)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, M::Error> {
+        if self.is_tag {
+            let tag = self.inner.next_value::<String>()?;
+            seed.deserialize(tag.into_deserializer())
+        } else {
+            self.inner.next_value_seed(seed)
+        }
+    }
+}
+
 // Derived records and tagged enums also accept positional arrays. Require a
 // map before invoking the generated decoder, keeping duplicate keys visible.
 macro_rules! wire_object {
+    (@map struct $map:ident) => { $map };
+    (@map enum $map:ident) => { StringTagMap { inner: $map, is_tag: false } };
     ($(#[$attr:meta])* pub $kind:ident $name:ident $body:tt) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
         $(#[$attr])*
@@ -82,6 +117,7 @@ macro_rules! wire_object {
                         f.write_str("a JSON object")
                     }
                     fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<$name, M::Error> {
+                        let map = wire_object!(@map $kind map);
                         Wire::deserialize(MapAccessDeserializer::new(map))
                     }
                 }
