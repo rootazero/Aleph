@@ -33,10 +33,10 @@ fn main() {
     }
     let directory = PathBuf::from(directory);
     fs::write(directory.join("pid"), std::process::id().to_string()).unwrap();
-    let mut input = io::stdin().lock().lines();
-    let mut receive = || input.next().unwrap().unwrap();
+    let mut input = io::stdin().lock();
+    let receive = |stream: &mut io::StdinLock<'_>| stream.lines().next().unwrap().unwrap();
     assert_eq!(
-        receive(),
+        receive(&mut input),
         r#"{"type":"hello","protocol":"aleph.sandbox.v1","id":"demo"}"#
     );
     let stall = || thread::sleep(Duration::from_secs(30));
@@ -63,7 +63,13 @@ fn main() {
         io::stdout().flush().unwrap();
         fs::write(directory.join("ready"), "").unwrap();
     }
-    let execution = receive();
+    if case == "pause-after-prefix" {
+        io::stdout().flush().unwrap();
+        assert!(!input.fill_buf().unwrap().is_empty());
+        fs::write(directory.join("prefix"), "").unwrap();
+        return stall();
+    }
+    let execution = receive(&mut input);
     fs::write(directory.join("request"), &execution).unwrap();
     let id = execution
         .split_once("\"execution_id\":\"")
@@ -107,7 +113,7 @@ fn main() {
     let mut status = r#"{"type":"exited","exit_code":0}"#;
     if matches!(case, "wait" | "ignore") {
         assert_eq!(
-            receive(),
+            receive(&mut input),
             format!(r#"{{"type":"cancel","execution_id":"{id}"}}"#)
         );
         fs::write(directory.join("cancelled"), id).unwrap();

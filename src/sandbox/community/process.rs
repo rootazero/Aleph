@@ -10,7 +10,7 @@ use aleph_slot_api::sandbox::{Cleanup, CoreFrame, FailureReason, RejectionReason
 use std::{future::Future, num::NonZeroU64, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, BufReader},
-    process::{Child, Command},
+    process::{Child, ChildStdin, Command},
     time::{sleep_until, timeout, timeout_at, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -106,20 +106,56 @@ struct Finalization {
 }
 
 impl Finalization {
+    fn record_write(&mut self, result: std::io::Result<usize>) -> Result<Option<usize>> {
+        match result {
+            Ok(0) => Err(Protocol),
+            Ok(written) => {
+                self.cleanup = Cleanup::Unconfirmed;
+                Ok(Some(written))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(_) => Err(Protocol),
+        }
+    }
+
     async fn send_execution(
         &mut self,
-        stopped: impl Future<Output = CommunityError>,
-        write: impl Future<Output = Result<()>>,
-    ) -> Result<()> {
-        tokio::select! {
-            biased;
-            error = stopped => Err(error),
-            sent = async {
-                // A polled write might have delivered the request even if it
-                // never reports success. An unpolled one cannot have done so.
-                self.cleanup = Cleanup::Unconfirmed;
-                write.await
-            } => sent,
+        job: &Dispatch,
+        control: &Control,
+        mut input: ChildStdin,
+        frame: &CoreFrame,
+    ) -> Result<ChildStdin> {
+        let mut line = transport::encode(frame)?;
+        loop {
+            let active = control.clone();
+            let guard = control.clone();
+            // Do not race this await against cancellation. The owner must
+            // account for a completed write even when the caller drops out.
+            let attempt = job
+                .with_current(
+                    move || active.check().is_ok(),
+                    move || {
+                        guard.check()?;
+                        let result = transport::try_write(&mut input, &line);
+                        Ok::<_, CommunityError>((input, line, result))
+                    },
+                )
+                .await
+                .map_err(|_| control.check().err().unwrap_or(Unavailable))??;
+            let progress;
+            (input, line, progress) = attempt;
+            let Some(written) = self.record_write(progress)? else {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            };
+            if written < line.len() {
+                tokio::select! {
+                    biased;
+                    error = control.stopped(job) => return Err(error),
+                    sent = transport::write_remaining(&mut input, &line[written..]) => sent?,
+                }
+            }
+            return Ok(input);
         }
     }
 
@@ -281,7 +317,10 @@ async fn run(
             error = control.stopped(job) => return Err(error),
             ready = transport::handshake(&mut input, &mut output, manifest) => ready?,
         }
-        current().await?;
+        let checked = current().await;
+        #[cfg(all(test, unix))]
+        super::tests::process::pause_after_check().await;
+        checked?;
         let CoreFrame::Execute(execution) = &mut prepared.frame else {
             return Err(Protocol);
         };
@@ -289,10 +328,7 @@ async fn run(
         let remaining = req.deadline.saturating_duration_since(Instant::now());
         execution.remaining_ms = NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX))
             .ok_or(TimedOut)?;
-        finish.send_execution(
-            control.stopped(job),
-            transport::send(&mut input, &prepared.frame),
-        ).await?;
+        let mut input = finish.send_execution(job, &control, input, &prepared.frame).await?;
         let (terminal, stop, until) = {
             let replies = transport::collect(&mut output, &id, &mut capture);
             tokio::pin!(replies);
@@ -368,32 +404,18 @@ async fn run(
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn execute_write_marks_cleanup_uncertain_only_after_the_first_poll() {
-    use std::future::{pending, ready};
+#[test]
+fn execute_write_marks_cleanup_uncertain_only_after_progress() {
     let mut finish = Finalization {
         cleanup: Cleanup::Confirmed,
         until: None,
     };
-    let result = finish
-        .send_execution(ready(Cancelled), async { panic!("unexpected write") })
-        .await;
-    assert!(matches!(result, Err(Cancelled)));
+    assert!(finish
+        .record_write(Err(std::io::ErrorKind::WouldBlock.into()))
+        .unwrap()
+        .is_none());
+    assert!(matches!(finish.record_write(Ok(0)), Err(Protocol)));
     assert_eq!(finish.cleanup, Cleanup::Confirmed);
-
-    let interrupted = CancellationToken::new();
-    let result = finish
-        .send_execution(
-            async {
-                interrupted.cancelled().await;
-                Cancelled
-            },
-            async {
-                interrupted.cancel();
-                pending().await
-            },
-        )
-        .await;
-    assert!(matches!(result, Err(Cancelled)));
+    assert_eq!(finish.record_write(Ok(1)).unwrap(), Some(1));
     assert_eq!(finish.cleanup, Cleanup::Unconfirmed);
 }

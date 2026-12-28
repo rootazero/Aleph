@@ -132,18 +132,29 @@ impl Dispatch {
             &self.registry,
             &self.selection,
             self.job,
-            self.registry.lock()?,
+            &self.registry.lock()?,
         )
     }
 
     pub(super) async fn check_current_async(&self) -> Result<()> {
+        self.with_current(|| true, || ()).await
+    }
+
+    /// The operation must be nonblocking. Revocation and the first byte of
+    /// an execution compete for the same registry lock, including across Core
+    /// processes. A successful check returned to Tokio is not a write permit.
+    pub(super) async fn with_current<T: Send + 'static>(
+        &self,
+        active: impl Fn() -> bool + Clone + Send + 'static,
+        operation: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
         let selection = self.selection.clone();
         let job = self.job;
         self.registry
-            .with_lock(
-                || true,
-                move |registry, locked| Self::check_locked(registry, &selection, job, locked),
-            )
+            .with_lock(active, move |registry, locked| {
+                Self::check_locked(registry, &selection, job, &locked)?;
+                Ok(operation())
+            })
             .await
     }
 
@@ -151,7 +162,7 @@ impl Dispatch {
         registry: &CommunityRegistry,
         selection: &Selection,
         job: Uuid,
-        locked: state::Locked,
+        locked: &state::Locked,
     ) -> Result<()> {
         let state = &locked.state;
         let binding = &selection.binding;

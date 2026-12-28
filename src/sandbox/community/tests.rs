@@ -36,7 +36,17 @@ pub(crate) fn executable() -> &'static Path {
 }
 
 fn compile_fixture(source: &Path, binary: &Path) {
-    let mut rustc = std::process::Command::new("rustc");
+    // Tests may swap HOME while a fixture is compiling. Bypass the rustup
+    // proxies on PATH and use the same local toolchain that built this test.
+    let cargo = Path::new(env!("CARGO")).canonicalize().unwrap();
+    let tool = |name: &str| cargo.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let compiler = tool("rustc").canonicalize().unwrap();
+    let proxy = tool("rustup");
+    assert_ne!(compiler.file_stem(), Some(std::ffi::OsStr::new("rustup")));
+    if proxy.try_exists().unwrap() {
+        assert!(!same_file::is_same_file(&compiler, proxy).unwrap());
+    }
+    let mut rustc = std::process::Command::new(compiler);
     if cfg!(target_os = "linux") {
         rustc.args([
             "-C",
@@ -52,6 +62,25 @@ fn compile_fixture(source: &Path, binary: &Path) {
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+fn fixture_compiles_without_installing_a_toolchain_in_temporary_home() {
+    let qa = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
+    fs::create_dir_all(&qa).unwrap();
+    let temp = tempfile::tempdir_in(qa).unwrap();
+    let home = temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let _home = crate::runtimes::post_install::HomeEnvGuards::acquire_and_set(&home, &home);
+    let source = temp.path().join("fixture.rs");
+    let binary = temp
+        .path()
+        .join("fixture")
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    fs::write(&source, "fn main() {}").unwrap();
+    compile_fixture(&source, &binary);
+    assert!(binary.is_file());
+    assert!(!home.join(".rustup").exists());
 }
 
 impl Fixture {
@@ -510,4 +539,4 @@ async fn committed_disable_still_withdraws_runtime_if_registry_write_fails() {
     assert!(f.store.begin(&selected).is_err());
 }
 
-mod process;
+pub(super) mod process;

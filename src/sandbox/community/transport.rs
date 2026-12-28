@@ -15,13 +15,47 @@ use CommunityError::Protocol;
 type Result<T> = std::result::Result<T, CommunityError>;
 type Reader = BufReader<ChildStdout>;
 
-pub(super) async fn send(input: &mut ChildStdin, frame: &CoreFrame) -> Result<()> {
+pub(super) fn encode(frame: &CoreFrame) -> Result<Vec<u8>> {
     let mut line = serde_json::to_vec(frame).map_err(|_| Protocol)?;
     if line.len() > MAX_FRAME_BYTES {
         return Err(Protocol);
     }
     line.push(b'\n');
-    input.write_all(&line).await.map_err(|_| Protocol)?;
+    Ok(line)
+}
+
+// The caller owns the pipe exclusively. Never wait for capacity under the
+// registry lock, even if a future launcher changes the descriptor flags.
+#[cfg(unix)]
+pub(super) fn try_write(input: &mut ChildStdin, bytes: &[u8]) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    let fd = input.as_raw_fd();
+    // SAFETY: input owns fd for both calls, and bytes remains live for write.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if flags & libc::O_NONBLOCK == 0 {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let count = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+    if count < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(count as usize)
+}
+
+#[cfg(not(unix))]
+pub(super) fn try_write(_: &mut ChildStdin, _: &[u8]) -> std::io::Result<usize> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+pub(super) async fn send(input: &mut ChildStdin, frame: &CoreFrame) -> Result<()> {
+    write_remaining(input, &encode(frame)?).await
+}
+
+pub(super) async fn write_remaining(input: &mut ChildStdin, bytes: &[u8]) -> Result<()> {
+    input.write_all(bytes).await.map_err(|_| Protocol)?;
     input.flush().await.map_err(|_| Protocol)
 }
 

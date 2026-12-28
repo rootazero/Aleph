@@ -642,3 +642,147 @@ fn pending_revocation_poll_does_not_hold_the_registry_lock_on_tokio() {
     });
     job.finish(Cleanup::Confirmed).unwrap();
 }
+
+// The current-thread test and its spawned owner share this single-use gate.
+#[cfg(unix)]
+type CheckGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+#[cfg(unix)]
+thread_local! {
+    static AFTER_CHECK: std::cell::Cell<Option<CheckGate>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+pub(in crate::sandbox::community) async fn pause_after_check() {
+    if let Some((arrived, resume)) = AFTER_CHECK.take() {
+        arrived.send(()).unwrap();
+        resume.await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn revoke_before_consuming_the_ready_check_prevents_execution() {
+    use tokio::sync::oneshot;
+    for cancel_before_send in [false, true] {
+        let f = peer("wait");
+        f.register();
+        let (arrive, reached) = oneshot::channel();
+        let (resume, resumed) = oneshot::channel();
+        AFTER_CHECK.set(Some((arrive, resumed)));
+        let ticket = f.select();
+        let cancel = CancellationToken::new();
+        let execution = f.store.execute(
+            &ticket,
+            request(&f),
+            cancel.clone(),
+            CancellationToken::new(),
+        );
+        let interrupt = async {
+            timeout(Duration::from_secs(5), reached)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!f._temp.path().join("request").exists());
+            if cancel_before_send {
+                cancel.cancel();
+            } else {
+                f.store.revoke("demo").unwrap();
+            }
+            resume.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(execution, interrupt);
+        assert!(
+            !f._temp.path().join("request").exists(),
+            "execution after withdrawal"
+        );
+        if cancel_before_send {
+            assert!(matches!(result, Err(CommunityError::Cancelled)));
+        } else {
+            assert!(matches!(result, Err(CommunityError::Unavailable)));
+        }
+        reaped(&f, false);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn large_execute_continues_after_the_exact_written_prefix() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let f = peer("ok");
+    f.register();
+    let mut req = request(&f);
+    let bytes = vec![0x5a; 512 * 1024];
+    let expected = STANDARD.encode(&bytes);
+    req.command.stdin = Some(bytes);
+    run(&f, req).await.unwrap();
+    let CoreFrame::Execute(sent) =
+        serde_json::from_slice(&fs::read(f._temp.path().join("request")).unwrap()).unwrap()
+    else {
+        panic!("expected one complete execution")
+    };
+    assert_eq!(sent.stdin_base64.as_deref(), Some(expected.as_str()));
+    reaped(&f, false);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pending_execute_suffix_releases_the_registry_and_retains_uncertain_cleanup() {
+    use fs2::FileExt;
+    for drop_caller in [false, true] {
+        let f = peer("pause-after-prefix");
+        f.register();
+        let mut req = request(&f);
+        req.command.stdin = Some(vec![0; 512 * 1024]);
+        let ticket = f.select();
+        let store = f.store.clone();
+        let call = tokio::spawn(async move {
+            store
+                .execute(
+                    &ticket,
+                    req,
+                    CancellationToken::new(),
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        wait_for(&f, || f._temp.path().join("prefix").exists()).await;
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(f.store.root.join("registry.lock"))
+            .unwrap();
+        timeout(Duration::from_secs(1), async {
+            loop {
+                match FileExt::try_lock_exclusive(&lock) {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        sleep(Duration::from_millis(10)).await
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+        .await
+        .expect("registry held during blocked suffix");
+        FileExt::unlock(&lock).unwrap();
+        if drop_caller {
+            call.abort();
+            assert!(call.await.unwrap_err().is_cancelled());
+        } else {
+            f.store.revoke("demo").unwrap();
+            assert!(matches!(
+                timeout(Duration::from_secs(3), call)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Err(CommunityError::Unavailable)
+            ));
+        }
+        wait_for(&f, || f.store.status().unwrap().running.is_empty()).await;
+        reaped(&f, true);
+    }
+}
