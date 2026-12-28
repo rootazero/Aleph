@@ -19348,6 +19348,26 @@ test("Context restores trigger focus and ignores replies after closing or changi
   expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
 });
 
+test("assistant reading keeps table rows compact and copies only the fenced source", async () => {
+  const source = "    const title = '三体';";
+  const history = ["Earlier answer", "", "### 书籍索引", "", "| 书籍 | 存储池 |", "| --- | ---: |",
+    "| 三体 | pool-001 |", "| 史记 | pool-002 |", "", "```ts", source, "```", "", "```", "```"].join("\n");
+  const { handlers } = chatGateway({ "chat.history": () => ({
+    session_key: "s-1", messages: [{ role: "assistant", content: history, timestamp: "t0" }], active_run: null,
+  }) });
+  const app = await openChat(handlers, { platform: "windows", width: 900, height: 900, reducedMotion: true });
+  const body = "id:chat-assistant-body >> ";
+  await app.waitFor(body + "text:pool-002");
+  const rowHeight = app.layout(body + "text:pool-002")!.y - app.layout(body + "text:pool-001")!.y;
+  expect(Math.abs(app.layout(body + "text:史记")!.x - app.layout("id:chat-assistant-body")!.x)).toBeLessThan(2);
+  expect(Math.abs(rowHeight - 37)).toBeLessThan(3);
+  expect(app.shows(body + "text:ts")).toBe(true);
+  await app.hover(body + "text:ts");
+  expect(app.count(body + "label:Copy")).toBe(2);
+  await app.press(body + "label:Copy >> nth=0");
+  expect(app.clipboard()?.trimEnd()).toBe(source);
+});
+
 test("assistant Markdown uses callouts and bounded Mermaid with source fallback", async () => {
   const history = [
     "Earlier answer", "", "> [!NOTE]", "> Read the docs.", "", "https://example.com/manual", "",

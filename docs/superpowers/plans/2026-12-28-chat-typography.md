@@ -14,14 +14,14 @@
 
 只改中间对话内容，保留 15 点正文基准和等宽代码。重点检查窄列长路径、中文与英文混排、空和未闭合围栏、深色流程图、自定义字号。列表行距约 26，单行表格约 37 逻辑像素。
 
-## 任务一　对话正文、表格和代码
+### Task 1: 对话正文、表格和代码
 
 - [ ] 在 `interfaces/panel/App.test.tsx` 复用 `chatGateway` 与 `openChat`，加入 `assistant reading` 用例，覆盖混排、窄表、长代码、复制和空围栏。核查 `expect(app.clipboard().trimEnd()).toBe(source)`、`expect(Math.abs(rowHeight - 37)).toBeLessThan(3)`，代码保留缩进。
 - [ ] 用 `nsh test interfaces/panel/App.test.tsx --filter 'assistant reading'` 记录修改前缺少复制操作的失败和排版基线。
 - [ ] 在 `interfaces/panel/modules/chat/MessageBody.tsx` 配置 `TextView` 的 `classes`、`styles` 和 `codeBlockActions`，保持 `MessageBody` 签名、`selectable` 和流式扩展条件。
 - [ ] 重跑新用例及 `assistant Markdown`、`open live Mermaid`、`contain fenced code`、`font size reaches`，通过后提交正文及测试。
 
-## 任务二　消息图标、流程图与验收
+### Task 2: 消息图标、流程图与验收
 
 - [ ] 在 `qa/nsh_s3_chat/` 复用展示夹具，核对浅深色图与横向留白同底色、箭头可辨，记录修改前固定色问题。检查窄栏和放大字号时消息操作可触达。
 - [ ] 在 `MessageBody.tsx` 的 `Flowchart` 中让画布使用主题和细线，在 `interfaces/panel/modules/chat/TranscriptList.tsx` 调整 `action` 笔触，保留标签、命中区、源码回退和整条复制。
