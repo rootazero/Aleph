@@ -520,11 +520,9 @@ async fn outer_native_approval_cannot_follow_a_switch_into_an_owned_tool_task() 
     let f = peer("ok");
     f.register();
     let native = Arc::new(Native::default());
-    let sandbox = server(&f, native.clone());
-    let route = with_exec_workspace(Some(f.workspace.clone()), async {
-        ApprovalRoute::capture(CancellationToken::new()).unwrap()
-    })
-    .await;
+    let provider = SandboxProvider::new(Default::default());
+    let sandbox = host(&f, native.clone(), Some(provider.clone()), None);
+    let route = outer_approval(&f, provider).await;
     f.select();
     let (out, f) = route
         .scope(async {
@@ -545,4 +543,142 @@ async fn outer_native_approval_cannot_follow_a_switch_into_an_owned_tool_task() 
     );
     assert!(!f._temp.path().join("pid").exists());
     assert_eq!(native.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn panel_queue_revocation_or_directory_replacement_prevents_adapter_launch() {
+    use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+    use tokio::sync::{Mutex, Notify};
+    #[derive(Default)]
+    struct Panel {
+        queue: Arc<Mutex<()>>,
+        queued: Notify,
+        submissions: AtomicUsize,
+    }
+    impl ShellSubmission for Panel {
+        fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+            self.submissions.fetch_add(1, Ordering::SeqCst);
+            send();
+        }
+        fn panel_shell_queue(&self) -> Option<&Arc<Mutex<()>>> {
+            self.queued.notify_one();
+            Some(&self.queue)
+        }
+    }
+    for revoke in [true, false] {
+        let f = peer("ok");
+        f.register();
+        f.select();
+        let sub = f.workspace.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let panel = Arc::new(Panel::default());
+        let hold = panel.queue.lock().await;
+        let native = Arc::new(Native::default());
+        let call = SHELL_SUBMISSION.scope(
+            Some(panel.clone()),
+            bash(
+                &f,
+                server(&f, native.clone()),
+                json!({"cmd":"echo sample","working_dir":"sub"}),
+            ),
+        );
+        let (out, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(call, async {
+                panel.queued.notified().await;
+                sleep(Duration::from_millis(25)).await;
+                if revoke {
+                    f.store.revoke("demo").unwrap();
+                } else {
+                    fs::rename(&sub, f.workspace.join("old")).unwrap();
+                    fs::create_dir(&sub).unwrap();
+                }
+                drop(hold);
+            })
+        })
+        .await
+        .unwrap();
+        assert!(!out.success, "{out:?}");
+        assert!(!f._temp.path().join("pid").exists());
+        assert_eq!(panel.submissions.load(Ordering::SeqCst), 0);
+        assert_eq!(native.0.load(Ordering::SeqCst), 0);
+        assert!(f.store.status().unwrap().running.is_empty());
+    }
+}
+
+async fn outer_approval(
+    f: &Fixture,
+    provider: Arc<SandboxProvider>,
+) -> crate::sandbox::workspace::ApprovalRoute {
+    use crate::capability::{ownership::OwnershipTree, zahir_facade::ZahirFacade};
+    use crate::sandbox::workspace::ApprovalRoute;
+    let facade = ZahirFacade::new(
+        crate::tools::ToolHandlerRegistry::new(),
+        Arc::new(OwnershipTree::new()),
+    );
+    facade.mount_sandbox(provider);
+    with_exec_workspace(Some(f.workspace.clone()), async {
+        ApprovalRoute::capture(CancellationToken::new(), Some(&f.store), || {
+            facade.sandbox_owner()
+        })
+        .unwrap()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn outer_approval_requires_unchanged_grant_and_provider_generation() {
+    use crate::sandbox::workspace::ApprovalRoute;
+    for change in [
+        "unchanged",
+        "reauthorize",
+        "disable-enable",
+        "revision",
+        "owner",
+    ] {
+        let f = peer("ok");
+        f.register();
+        f.select();
+        let native = Arc::new(Native::default());
+        let provider = SandboxProvider::new(Default::default());
+        let route = outer_approval(&f, provider.clone()).await;
+        let executing = match change {
+            "reauthorize" => {
+                f.select();
+                provider.clone()
+            }
+            "disable-enable" => {
+                provider.apply_selection(false, None).await.unwrap();
+                provider.apply_selection(true, None).await.unwrap();
+                provider.clone()
+            }
+            "revision" => {
+                provider
+                    .apply_selection(true, Some("revision-2"))
+                    .await
+                    .unwrap();
+                provider.clone()
+            }
+            "owner" => SandboxProvider::new(Default::default()),
+            _ => provider.clone(),
+        };
+        assert!(executing.community_admission().is_ok());
+        let sandbox = host(&f, native.clone(), Some(executing), None);
+        let (out, f) = route
+            .scope(async {
+                tokio::spawn(ApprovalRoute::carry(CancellationToken::new(), async move {
+                    let out = bash(&f, sandbox, json!({"cmd":"echo sample"})).await;
+                    (out, f)
+                }))
+                .await
+                .unwrap()
+            })
+            .await;
+        assert_eq!(out.success, change == "unchanged", "{change}: {out:?}");
+        assert_eq!(native.0.load(Ordering::SeqCst), 0);
+        if change == "unchanged" {
+            reaped(&f, false);
+        } else {
+            assert!(!f._temp.path().join("pid").exists(), "{change}");
+        }
+    }
 }

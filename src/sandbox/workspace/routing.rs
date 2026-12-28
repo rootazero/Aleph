@@ -1,7 +1,7 @@
 //! The workspace identity comes from Core. Tool arguments never select a backend.
 use super::{approval, SandboxCommand, SandboxError, WorkspaceSandbox};
 use crate::sandbox::{
-    community::{Binding, CommunityError, CommunityRegistry, CommunityRequest},
+    community::{Binding, CommunityError, CommunityRegistry, CommunityRequest, Directory},
     context::{self, ExecWorkspace},
     provider::SandboxProvider,
     ForegroundCommand, ForegroundResult, Sandbox, SandboxConfig,
@@ -42,28 +42,70 @@ pub(super) fn verify_native(registry: &CommunityRegistry, root: &Path) -> Result
 
 // Tool-level approvals can precede the sandbox's own capability gate.
 #[derive(Clone)]
+enum ApprovedRoot {
+    Directory(PathBuf),
+    // The native policy resolves an owned checkout's parent aliases.
+    Owned(Directory),
+}
+
+#[derive(Clone)]
 pub(crate) struct ApprovalRoute {
-    expected: Option<(PathBuf, Option<Binding>)>,
+    expected: Option<(ApprovedRoot, Option<Binding>)>,
+    admission: Option<(Arc<SandboxProvider>, CancellationToken)>,
     cancel: CancellationToken,
 }
 tokio::task_local! { static APPROVAL_ROUTE: ApprovalRoute; }
 impl ApprovalRoute {
-    pub(crate) fn capture(cancel: CancellationToken) -> Result<Self, SandboxError> {
+    pub(crate) fn capture(
+        cancel: CancellationToken,
+        registry: Option<&CommunityRegistry>,
+        owner: impl FnOnce() -> Option<Arc<SandboxProvider>>,
+    ) -> Result<Self, SandboxError> {
         let Some(workspace) = context::current_exec_workspace_binding() else {
             return Ok(Self {
                 expected: None,
+                admission: None,
                 cancel,
             });
         };
         let root = workspace.root();
-        let binding = CommunityRegistry::open()
-            .and_then(|store| store.binding_at(root))
+        let binding = registry
+            .ok_or_else(unavailable)?
+            .binding_at(root)
             .map_err(|_| unavailable())?;
+        let admission = if binding.is_some() {
+            let provider = owner().ok_or_else(unavailable)?;
+            let generation = provider.community_admission()?;
+            Some((provider, generation))
+        } else {
+            None
+        };
+        let approved = if workspace.is_owned_worktree() {
+            ApprovedRoot::Owned(Directory::read(root).map_err(|_| unavailable())?)
+        } else {
+            ApprovedRoot::Directory(root.to_owned())
+        };
         Ok(Self {
-            expected: Some((root.to_owned(), binding)),
+            expected: Some((approved, binding)),
+            admission,
             cancel,
         })
     }
+
+    fn community_admission(
+        provider: &Arc<SandboxProvider>,
+    ) -> Result<CancellationToken, SandboxError> {
+        APPROVAL_ROUTE
+            .try_with(|route| {
+                let (owner, generation) = route.admission.as_ref().ok_or_else(unavailable)?;
+                if !Arc::ptr_eq(owner, provider) || generation.is_cancelled() {
+                    return Err(unavailable());
+                }
+                Ok(generation.clone())
+            })
+            .unwrap_or_else(|_| provider.community_admission())
+    }
+
     pub(crate) fn carry<F: std::future::Future>(
         cancel: CancellationToken,
         operation: F,
@@ -86,7 +128,15 @@ impl ApprovalRoute {
         let matches = APPROVAL_ROUTE
             .try_with(|route| match &route.expected {
                 None => current.is_none(),
-                Some((path, binding)) => root == path && binding.as_ref() == current,
+                Some((approved, binding)) => {
+                    binding.as_ref() == current
+                        && match approved {
+                            ApprovedRoot::Directory(path) => root == path,
+                            ApprovedRoot::Owned(directory) => {
+                                Directory::read(root).as_ref().ok() == Some(directory)
+                            }
+                        }
+                }
             })
             .unwrap_or(true);
         if !matches {
@@ -156,7 +206,7 @@ impl WorkspaceSandbox {
             return Err(unsupported("workspace provenance"));
         }
         let (cfg, provider) = self.community.as_ref().ok_or_else(unavailable)?;
-        let shutdown = provider.community_admission()?;
+        let shutdown = ApprovalRoute::community_admission(provider)?;
         let cancel = APPROVAL_ROUTE
             .try_with(|route| route.cancel.clone())
             .unwrap_or_default();

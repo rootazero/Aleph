@@ -13,7 +13,7 @@ pub struct Directory {
 }
 
 impl Directory {
-    pub(super) fn read(path: &Path) -> Result<Self> {
+    pub(in crate::sandbox) fn read(path: &Path) -> Result<Self> {
         ensure!(
             fs::symlink_metadata(path)?.is_dir(),
             "expected real directory"

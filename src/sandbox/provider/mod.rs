@@ -424,7 +424,13 @@ impl SandboxProvider {
         let result = self.apply_selection_locked(enabled, revision).await;
         {
             let mut owner = self.owner.state();
-            if owner.community_admission.is_cancelled() && !self.owner.shutdown.is_cancelled() {
+            // A failed disable can leave selected_enabled at its previous value.
+            // Only a successful enable may reopen a withdrawn admission.
+            if enabled
+                && result.is_ok()
+                && owner.community_admission.is_cancelled()
+                && !self.owner.shutdown.is_cancelled()
+            {
                 owner.community_admission = CancellationToken::new();
             }
         }
@@ -1587,6 +1593,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_stop_timeout_blocks_reenable() {
         let provider = SandboxProvider::new(SandboxConfig::default());
+        let admitted = provider.community_admission().unwrap();
         let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Starting);
         let mut first_disable = std::pin::pin!(provider.apply_selection(false, None));
         assert!(futures::poll!(&mut first_disable).is_pending());
@@ -1610,6 +1617,8 @@ mod tests {
             .unwrap();
         let residual = first_disable.await.unwrap_err().to_string();
         assert!(residual.contains("did not confirm scope cleanup"));
+        assert!(admitted.is_cancelled());
+        assert!(provider.community_admission().is_err());
         for result in [
             second_disable.await,
             reenable.await,
@@ -1627,6 +1636,7 @@ mod tests {
             Some("sandbox provider did not confirm scope cleanup")
         );
         assert!(provider.ensure_ready().await.is_err());
+        assert!(provider.community_admission().is_err());
     }
 
     #[tokio::test]

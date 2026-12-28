@@ -3360,7 +3360,16 @@ mod tests {
                 alias.join("checkout"),
                 real_parent,
             )),
-            sandbox.execute(workspace_probe_command(Some("src".into()))),
+            async {
+                ApprovalRoute::capture(
+                    tokio_util::sync::CancellationToken::new(),
+                    sandbox.registry.as_ref(),
+                    || None,
+                )
+                .unwrap()
+                .scope(sandbox.execute(workspace_probe_command(Some("src".into()))))
+                .await
+            },
         )
         .await
         .unwrap();

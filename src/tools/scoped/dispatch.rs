@@ -1187,12 +1187,17 @@ impl ScopedToolService {
         // Config-tier authorization gate — suspended for live operator approval.
         let route = if matches!(name, "bash" | "code_exec") {
             Some(
-                crate::sandbox::workspace::ApprovalRoute::capture(cancel.clone()).map_err(
-                    |error| ToolError::PermissionDenied {
-                        name: name.into(),
-                        reason: error.to_string(),
-                    },
-                )?,
+                crate::sandbox::workspace::ApprovalRoute::capture(
+                    cancel.clone(),
+                    crate::sandbox::community::CommunityRegistry::open()
+                        .ok()
+                        .as_ref(),
+                    || self.canonical_facade.as_ref()?.sandbox_owner(),
+                )
+                .map_err(|error| ToolError::PermissionDenied {
+                    name: name.into(),
+                    reason: error.to_string(),
+                })?,
             )
         } else {
             None

@@ -160,13 +160,7 @@ impl Finalization {
                             NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX))
                                 .ok_or(TimedOut)?;
                         let line = transport::encode(&prepared.frame)?;
-                        for expected in &prepared.paths {
-                            let current =
-                                Directory::read(&expected.path).map_err(|_| Unavailable)?;
-                            if &current != expected {
-                                return Err(Unavailable);
-                            }
-                        }
+                        check_paths(&prepared.paths)?;
                         guard.check()?;
                         let result = guard.submit(|| {
                             guard.check()?;
@@ -284,14 +278,14 @@ impl CommunityRegistry {
 }
 
 #[cfg(windows)]
-fn launch(job: &Dispatch) -> Result<Child> {
-    super::windows::launch(job.entry()).map_err(|_| Launch)
+fn launch(entry: &std::path::Path) -> Result<Child> {
+    super::windows::launch(entry).map_err(|_| Launch)
 }
 
 #[cfg(not(windows))]
-fn launch(job: &Dispatch) -> Result<Child> {
-    let mut cmd = Command::new(job.entry());
-    cmd.current_dir(job.entry().parent().ok_or(Launch)?)
+fn launch(entry: &std::path::Path) -> Result<Child> {
+    let mut cmd = Command::new(entry);
+    cmd.current_dir(entry.parent().ok_or(Launch)?)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -332,6 +326,15 @@ fn launch(job: &Dispatch) -> Result<Child> {
     cmd.spawn().map_err(|_| Launch)
 }
 
+fn check_paths(paths: &[Directory; 2]) -> Result<()> {
+    for expected in paths {
+        if Directory::read(&expected.path).map_err(|_| Unavailable)? != *expected {
+            return Err(Unavailable);
+        }
+    }
+    Ok(())
+}
+
 async fn run(
     job: &Dispatch,
     mut prepared: Prepared,
@@ -348,7 +351,6 @@ async fn run(
         }
         control.check()
     };
-    current().await?;
     let turn = crate::sandbox::context::panel_shell_turn(
         control.submission.as_deref(),
         control.deadline,
@@ -359,10 +361,27 @@ async fn run(
         error = control.stopped(job) => return Err(error),
         turn = turn => turn.map_err(|_|Unavailable)?,
     };
-    let mut child = control.submit(|| {
-        control.check()?;
-        launch(job)
-    })?;
+    // Queueing grants no execution authority. Order the actual spawn against
+    // revocation under the same registry lock as the first write. The blocking
+    // closure owns no async waits, and we always collect a spawned child.
+    let active = control.clone();
+    let guard = control.clone();
+    let entry = job.entry().to_owned();
+    let approved = paths.clone();
+    let mut child = job
+        .with_current(
+            move || active.check().is_ok(),
+            move || {
+                guard.check()?;
+                check_paths(&approved)?;
+                guard.submit(|| {
+                    guard.check()?;
+                    launch(&entry)
+                })
+            },
+        )
+        .await
+        .map_err(|_| control.check().err().unwrap_or(Unavailable))??;
     let mut capture = Capture::new(req.config.max_output_bytes);
     let id = job.execution_id().to_string();
     let result = async {

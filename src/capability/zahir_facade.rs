@@ -2113,7 +2113,7 @@ impl ZahirFacade {
         .expect("startup Sandbox binding");
     }
 
-    pub(crate) fn sandbox_status(&self) -> Option<SandboxProviderStatus> {
+    fn sandbox_binding(&self) -> Option<(RegistrationToken, Arc<SandboxProvider>)> {
         if self.adapter.registry.is_closed() {
             return None;
         }
@@ -2127,7 +2127,19 @@ impl ZahirFacade {
         let ResourceSource::Sandbox(owner) = binding.source else {
             return None;
         };
-        self.sample_sandbox_status(&binding.token, &owner)
+        entry
+            .provider
+            .same_instance(owner.handle())
+            .then_some((binding.token, owner))
+    }
+
+    pub(crate) fn sandbox_owner(&self) -> Option<Arc<SandboxProvider>> {
+        self.sandbox_binding().map(|(_, owner)| owner)
+    }
+
+    pub(crate) fn sandbox_status(&self) -> Option<SandboxProviderStatus> {
+        let (token, owner) = self.sandbox_binding()?;
+        self.sample_sandbox_status(&token, &owner)
     }
 
     pub(crate) fn sample_sandbox_status(
