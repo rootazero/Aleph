@@ -90,7 +90,9 @@ NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust`
 
 Windows、Linux 的 `tsx-panel` 启用 NSH 的 `shader` 功能。组件通过 `sample_backdrop` 读取下层画面，设备拒绝管线时整套组件回退。GTK 滚动按整点偏移更新背景。空闲语音球在 Linux 玻璃模式下静止，忙碌时保留反馈。Debian 13 上 GTK 4.18 配合软件 Vulkan 下载纹理会卡住。[Linux 可执行入口](../../desktop/nsh-shell/src/main.rs)在未显式指定 GDK_DISABLE 和 GSK_RENDERER 时仅为进程设置 `GDK_DISABLE=vulkan`。[GTK 适配层](../../desktop/nsh-shell/src/panel_surface/linux.rs)对未确认禁用 Vulkan 的启动方式（包括直接使用 NSH 打包运行器）停用背景采样。设置仍保留用户选择并提示当前回退。详见[三期设备记录](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-3.md) · [四期系统侧栏、跨端计时和 Android 折射限制](../superpowers/runs/2026-12-26-nsh-liquid-glass-phase-4.md)。
 
-左栏由 `PaneFrame` 的导航列统一承载。选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。回到原文或重启提醒出现时提问消隐。离开消息末尾时，`chat-bottom` 显示一枚向下箭头。开启玻璃的桌面浮动聊天使用独立的 36 点玻璃圆钮，实色使用浮层底色。快捷键与新增消息数显示在悬停提示中，按钮名称和消息计数通过辅助功能提供。回到底部后按钮消失。
+[模型选择器](../../interfaces/panel/modules/chat/ModelPicker.tsx)打开后向 Core 请求 `chat.models.list`。Windows 与 Linux 的[实窗采集](../../qa/nsh_s3_chat/glass_desktop.py)在计时结束后复核目录。首个像素变化、首行可辨和实际选中是三个不同事件。Linux 软件渲染下，提前发出的单击可能排队，测量结果见[第六轮实测](../superpowers/runs/2026-12-28-nsh-liquid-glass-phase-6.md)。
+
+左栏由 `PaneFrame` 的导航列统一承载。 选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。[聊天页](../../interfaces/panel/modules/Chat.tsx)仅在完整记录已就绪、关闭玻璃且没有加载或欢迎页时设置非零 `bottomFade`。玻璃模式下，[记录列表](../../interfaces/panel/modules/chat/TranscriptList.tsx)不添加这层底部遮罩。回到原文或重启提醒出现时提问消隐。离开消息末尾时，`chat-bottom` 显示一枚向下箭头。开启玻璃的桌面浮动聊天使用独立的 36 点玻璃圆钮，实色使用浮层底色。快捷键与新增消息数显示在悬停提示中，按钮名称和消息计数通过辅助功能提供。回到底部后按钮消失。
 
 macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linux 的独立弹出层保留可读底色。自定义选择器给 `PanelPopover` 传入 `selector`，并提供触发器引用。外点和焦点转移由新目标接管，关闭后立即重开会取消上次的焦点恢复。普通卡片、动作菜单和内嵌补全保持原状。[二期实拍与例外清单](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)
 

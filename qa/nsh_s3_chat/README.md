@@ -12,14 +12,14 @@ provider，Core 使用模拟引擎推送真实 `stream.*` 帧。使用 `--rich` 
 
 - `glass_macos.py` 和 `glass_scenes.py` 默认按 macOS 系统侧栏检查。系统侧栏与玻璃分列，聊天常规、弹窗、关闭共 10、11、10 个原生玻璃视图。旧版玻璃侧栏宿主加 `--v2`，通透场景保留旧计数。标准模式为零。
 - Windows 和 Linux 用 `glass_desktop.py` 采集每个新进程的 6 次滚动、20 键输入和 3 次模型弹窗。只点窗口内唯一的“选择对话模型”。`response.json` 保留每次注入、抓图起止、变化像素和首次过阈时间。首像素包含采样开销，不能代表可操作时间或显示帧率。另用 `--record` 录像。
-- Linux 在临时西湖会话上加 `--model-fixture` 启用本地回环提供方。计时后经同一 Gateway 查询 `chat.models.list` 并写 `catalog.json`，检查 UI 与 Core 是否一致。运行前先打包并编译带 TSX 的宿主，再执行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle interfaces/panel/out-bundle/bundle.js --shell "$shell"`。在隔离目录和独立 X11 会话中按下例采集，去掉 `--model-fixture` 并更换输出路径可复测无提供方的对照。
+- Linux 和 Windows 在临时西湖会话上加 `--model-fixture` 启用本地回环提供方。除 `--record` 录像外，计时结束后经同一服务查询 `chat.models.list`，写入 `catalog.json` 和 `response.json`。页面与 Core 的结果须一致，开启夹具时还必须有可选模型。运行前先打包并编译带 TSX 的宿主，再执行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle interfaces/panel/out-bundle/bundle.js --shell "$shell"`。在隔离目录和独立 X11 会话中按下例采集。Windows 在已登录、解锁且可获得焦点的用户桌面上直接运行下方 Python 命令，使用本机路径和相应的引号。去掉 `--model-fixture` 并更换输出路径可复测无提供方的对照。
   ```sh
   LIGHT_XVFB=1 xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- \
     python3 -B qa/nsh_s3_chat/glass_desktop.py --server "$server" --shell "$shell" \
     --out "$out" --material frosted --expect-floating --model-fixture
   ```
-- `glass_desktop.py --summary` 后依次传入同版本、同材质、同结果的各轮 response.json。错误、空列表、可选列表和无分类的旧档分开复算。`popup_ms` 记录像素过阈的可见延迟。加载中只可通过 `summarize(runs, diagnostic=True)` 诊断，普通采集与汇总拒收。可选列表只识别合成的 `qa-s3` 提供方。每次通过“关闭模型选择”按钮关闭并复查触发器位置。启动后直接首开和实际选中另轮记录，见五期证据目录 `.superpowers/verification/phase5/direct.py` 和 `linux/data/direct-choice1/after.json`。首次操作始终进入总分位。`repeat` 只含每轮扣除前两键、第一次滚动或第一次弹窗后的对应样本。
-- 仅在已隔离的 API 36 ARM64 模拟器上运行 `python3 -B qa/nsh_s3_chat/glass_android.py --avd "$AVD" --serial "$ANDROID_SERIAL"`。预先设置 ANDROID_HOME、ANDROID_AVD_HOME、PATH、ANDROID_SERIAL 和独立 ADB_SERVER_SOCKET。PATH 中首先匹配的 adb 和 emulator 必须分别位于该 SDK 的 `platform-tools` 与 `emulator` 目录，Windows 使用 `.exe`。按[组件说明](../../packages/nsh-liquid-glass/README.md)分两次采集。每个目录单独执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --folder "$folder"`。保留非零退出码及原图。
+- `glass_desktop.py --summary` 后依次传入同版本、同材质、同结果的各轮 response.json。错误、空列表、可选列表和无分类的旧档分开复算。`popup_ms` 记录像素过阈的可见延迟。加载中只可通过 `summarize(runs, diagnostic=True)` 诊断，普通采集与汇总拒收。可选列表只识别合成的 `qa-s3` 提供方。每次通过“关闭模型选择”按钮关闭并复查触发器位置。带 `catalog_required` 的新档须通过内嵌目录校验。启动直开、输入滚动后首开和同进程热开另用独立进程做单击试验。用 [glass_picker.py](glass_picker.py) 核对请求代际、稳定矩形和首次画面区间。按注入操作的实际起止时间报告，复查选中标签、关窗和重开状态。步骤和证据边界见[第六轮实测](../../docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-6.md)。首次操作始终进入总分位。`repeat` 只含每轮扣除前两键、第一次滚动或第一次弹窗后的对应样本。
+- 仅在已隔离的 API 36 ARM64 模拟器上运行 `python3 -B qa/nsh_s3_chat/glass_android.py --avd "$AVD" --serial "$ANDROID_SERIAL"`。预先设置 ANDROID_HOME、ANDROID_AVD_HOME、PATH、ANDROID_SERIAL 和独立 ADB_SERVER_SOCKET。PATH 中首先匹配的 adb 和 emulator 必须分别位于该 SDK 的 `platform-tools` 与 `emulator` 目录，Windows 使用 `.exe`。按[组件说明](../../packages/nsh-liquid-glass/README.md)分两次采集。每个目录单独执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --verify-geometry --folder "$folder"`。原场景的 16 对轮廓须全部通过。另查 `refracted` 和两侧的位移、相关及增益，保留非零退出码、标准错误和原图。
 
 ## Run / 运行
 
