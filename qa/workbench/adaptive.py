@@ -325,6 +325,16 @@ def launch_path(folder, entry):
     return folder / f'launch-{pid}-{created}.json'
 
 
+def read_launches(folder):
+    launches = []
+    for path in folder.glob('launch-*.json'):
+        entry = read(path)
+        if path.name != launch_path(folder, entry).name:
+            raise ValueError('Web 启动记录文件名与进程实例不符')
+        launches.append(entry)
+    return launches
+
+
 def validate_cold_clients(rows, launches):
     expected = [('cold', client_identity(row)) for row in rows if row['scenario'] == 'cold']
     for group, scenarios in (('drag', ('drag',)), ('sheet', ('edit', 'update', 'burst', 'switch'))):
@@ -610,7 +620,7 @@ def validated(folder):
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', run['run']) or (folder / run['run']).resolve() != folder.resolve() / run['run']:
         raise ValueError('无效运行号')
     if conditions['host'] == 'web':
-        validate_cold_clients(run['rows'], [read(f) for f in (folder / run['run']).glob('launch-*.json')])
+        validate_cold_clients(run['rows'], read_launches(folder / run['run']))
     if any(row['scenario'] not in LOAD for row in run['rows']):
         raise ValueError('未知场景')
     for row in run['rows'] + run['preparation']:
@@ -2114,7 +2124,7 @@ def session(server, host, identity, web, folder, run, counting=False):
             finally:
                 s2.stop(gateway)
         if web:
-            validate_cold_clients(run['rows'], [read(f) for f in folder.glob('launch-*.json')])
+            validate_cold_clients(run['rows'], read_launches(folder))
         if counting:
             raw = native_log(root / 'profile').read_text(encoding='utf-8', errors='replace')
             (folder / 'metrics.log').write_text('\n'.join(line for line in raw.splitlines()

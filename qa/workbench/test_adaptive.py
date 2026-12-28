@@ -804,9 +804,20 @@ class AdaptiveTests(unittest.TestCase):
                      'paired': True, 'http': [204]} for t in (1001, 1002)]
         a.validate_cold_clients(rows, launches)
         with temporary() as tmp:
+            folder = Path(tmp)
             for entry in launches:
-                a.save(a.launch_path(Path(tmp), entry), entry)
-            self.assertCountEqual([a.read(f) for f in Path(tmp).glob('launch-*.json')], launches)
+                a.save(a.launch_path(folder, entry), entry)
+            self.assertCountEqual(a.read_launches(folder), launches)
+            first, second = [a.launch_path(folder, entry) for entry in launches]
+            a.save(first, launches[1])
+            a.save(second, launches[0])
+            with self.subTest(issue='swapped'), self.assertRaises(ValueError):
+                a.validate_cold_clients(rows, a.read_launches(folder))
+            a.save(first, launches[0])
+            a.save(second, launches[1])
+            first.rename(folder / 'launch-renamed.json')
+            with self.subTest(issue='renamed'), self.assertRaises(ValueError):
+                a.validate_cold_clients(rows, a.read_launches(folder))
         for issue in ({'pid': 11}, {'created_filetime': 1001}, {'created_filetime': 1002.0},
                       {'paired': False}, {'http': [429]}, {'ready': False}, {'group': 'sheet'}):
             with self.subTest(issue=issue), self.assertRaises(ValueError):
