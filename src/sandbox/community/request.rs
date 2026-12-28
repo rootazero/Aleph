@@ -243,7 +243,7 @@ pub(super) struct Prepared {
 }
 
 impl CommunityRequest {
-    pub(super) fn paths(&self) -> Result<[Directory; 2], SandboxError> {
+    pub(in crate::sandbox) fn paths(&self) -> Result<[Directory; 2], SandboxError> {
         if !self.cwd.starts_with(&self.policy_root) {
             return Err(unsupported("cwd outside policy root"));
         }

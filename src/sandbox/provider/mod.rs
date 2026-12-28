@@ -65,6 +65,7 @@ struct Owner {
 struct OwnerState {
     selected_revision: Option<String>,
     selected_enabled: bool,
+    community_admission: CancellationToken,
     prepared: Option<transport::LaunchTarget>,
     launch: Option<Launch>,
     residual: Option<String>,
@@ -244,6 +245,7 @@ impl SandboxProvider {
                     )
                     .map(str::to_owned),
                     selected_enabled: config.enabled,
+                    community_admission: CancellationToken::new(),
                     prepared: None,
                     launch: None,
                     residual: None,
@@ -339,8 +341,25 @@ impl SandboxProvider {
             || self.handle().state() == ProviderState::Failed
     }
 
+    /// Shares the live enable switch without acquiring a native process lease.
+    pub(crate) fn community_admission(&self) -> Result<CancellationToken, SandboxError> {
+        let owner = self.owner.state();
+        if !owner.selected_enabled
+            || self.owner.shutdown.is_cancelled()
+            || owner.community_admission.is_cancelled()
+            || owner
+                .pending_apply
+                .as_ref()
+                .is_some_and(|done| !*done.borrow())
+        {
+            return Err(SandboxError::Disabled);
+        }
+        Ok(owner.community_admission.child_token())
+    }
+
     pub fn seal_admission(&self) {
-        let _owner = self.owner.state();
+        let owner = self.owner.state();
+        owner.community_admission.cancel();
         self.owner.shutdown.cancel();
         let next = match self.handle().state() {
             ProviderState::Cold => ProviderState::Disabled,
@@ -368,7 +387,16 @@ impl SandboxProvider {
         revision: Option<String>,
     ) -> tokio::task::JoinHandle<Result<(), SandboxError>> {
         let (done, completed) = watch::channel(false);
-        let prior = self.owner.state().pending_apply.replace(completed);
+        let prior = {
+            let mut owner = self.owner.state();
+            if owner.selected_enabled != enabled
+                || owner.selected_revision.as_deref()
+                    != explicit_provider_revision(revision.as_deref())
+            {
+                owner.community_admission.cancel();
+            }
+            owner.pending_apply.replace(completed)
+        };
         let provider = self.clone();
         tokio::spawn(async move {
             if let Some(mut prior) = prior {
@@ -387,7 +415,19 @@ impl SandboxProvider {
     ) -> Result<(), SandboxError> {
         let _apply = self.owner.apply.lock().await;
         let revision = explicit_provider_revision(revision);
+        {
+            let owner = self.owner.state();
+            if owner.selected_enabled != enabled || owner.selected_revision.as_deref() != revision {
+                owner.community_admission.cancel();
+            }
+        }
         let result = self.apply_selection_locked(enabled, revision).await;
+        {
+            let mut owner = self.owner.state();
+            if owner.community_admission.is_cancelled() && !self.owner.shutdown.is_cancelled() {
+                owner.community_admission = CancellationToken::new();
+            }
+        }
         if let Err(error) = &result {
             let mut owner = self.owner.state();
             if owner.residual.is_none() {

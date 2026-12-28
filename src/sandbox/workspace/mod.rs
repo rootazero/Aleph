@@ -37,6 +37,8 @@ use crate::sandbox::Sandbox;
 use crate::session::service::SessionId;
 
 mod approval;
+mod routing;
+pub(crate) use routing::ApprovalRoute;
 mod env;
 mod path;
 mod prepare;
@@ -52,6 +54,8 @@ pub(crate) use proxy::ActiveProxy;
 
 /// Lazy per-session workspace + capability-aware sandbox implementation.
 pub struct WorkspaceSandbox {
+    registry: Option<super::community::CommunityRegistry>,
+    community: Option<(super::SandboxConfig, Arc<super::provider::SandboxProvider>)>,
     workspace_root: PathBuf,
     sessions: Arc<RwLock<HashMap<(SessionId, PathBuf), Arc<SessionWorkspace>>>>,
     os_driver: Arc<dyn OsSandboxDriverTrait>,
@@ -68,7 +72,7 @@ pub struct WorkspaceSandbox {
 struct SessionWorkspace {
     cwd: PathBuf,
     baseline: SandboxCapabilities,
-    granted_elevations: RwLock<HashSet<SandboxCapabilities>>,
+    granted_elevations: RwLock<HashSet<(Option<uuid::Uuid>, SandboxCapabilities)>>,
 }
 
 impl WorkspaceSandbox {
@@ -81,6 +85,8 @@ impl WorkspaceSandbox {
         hooks: SandboxHooks,
     ) -> Self {
         Self {
+            registry: super::community::CommunityRegistry::open().ok(),
+            community: None,
             workspace_root,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             os_driver,
@@ -200,6 +206,7 @@ impl Sandbox for WorkspaceSandbox {
 
         self.os_driver.check_admission().ok()?;
         let workspace = super::context::current_exec_workspace_binding();
+        self.check_native_mode("summary").ok()?;
         let root = match workspace.as_ref() {
             Some(binding) if binding.is_owned_worktree() => resolve_owned_root(binding.root()).ok(),
             Some(binding) => Some(binding.root().to_path_buf()),
@@ -224,10 +231,30 @@ impl Sandbox for WorkspaceSandbox {
             .await
     }
 
+    async fn execute_foreground(
+        &self,
+        request: super::ForegroundCommand<'_>,
+    ) -> super::ForegroundResult {
+        self.route_foreground(request)
+            .await
+            .unwrap_or_else(|error| Err(error).into())
+    }
+
+    fn check_native_mode(&self, mode: &'static str) -> Result<(), SandboxError> {
+        let workspace = super::context::current_exec_workspace_binding();
+        if let Some(workspace) = workspace {
+            self.require_native(workspace.root(), mode)?;
+        } else if let Some(session) = super::context::current_session() {
+            self.require_native(&self.jail_root_for(&session, None), mode)?;
+        }
+        Ok(())
+    }
+
     async fn open_automation_log(
         &self,
         path: PathBuf,
     ) -> Result<super::automation_log::AutomationLog, SandboxError> {
+        self.check_native_mode("automation log")?;
         self.os_driver.check_admission()?;
         let session =
             super::context::current_session().ok_or_else(|| SandboxError::CapabilityDenied {
@@ -244,6 +271,7 @@ impl Sandbox for WorkspaceSandbox {
         }
         let root = self.jail_root_for(&session, workspace.as_ref());
         self.for_session(&session, root.clone(), false).await?;
+        self.require_native(&root, "automation log")?;
         super::automation_log::open(root, path)
             .await
             .map_err(|error| SandboxError::CapabilityDenied {
@@ -256,6 +284,7 @@ impl Sandbox for WorkspaceSandbox {
         cmd: SandboxCommand,
         lifecycle: &super::shell_lifecycle::ShellLifecycle,
     ) -> Result<SandboxOutput, SandboxError> {
+        self.check_native_mode("controlled execution")?;
         if !self.os_driver.supports_shell_lifecycle() {
             return Err(SandboxError::UnsupportedPolicy {
                 platform: self.os_driver.platform(),
@@ -269,14 +298,17 @@ impl Sandbox for WorkspaceSandbox {
 
     #[cfg(target_os = "linux")]
     fn fixed_jsonl_policy(&self) -> Option<Arc<super::shell_policy::ShellPolicy>> {
+        self.check_native_mode("fixed JSONL").ok()?;
         self.shell_policy.clone()
     }
 
     #[cfg(target_os = "linux")]
     fn can_run_fixed_jsonl(&self, config: &crate::Config) -> bool {
-        self.shell_policy
-            .as_ref()
-            .is_some_and(|policy| policy.matches_config(config))
+        self.check_native_mode("fixed JSONL").is_ok()
+            && self
+                .shell_policy
+                .as_ref()
+                .is_some_and(|policy| policy.matches_config(config))
             && self.os_driver.can_run_fixed_jsonl()
     }
 
@@ -289,6 +321,7 @@ impl Sandbox for WorkspaceSandbox {
         deadline: tokio::time::Instant,
     ) -> Result<SandboxOutput, SandboxError> {
         use super::shell_input::{JSONL_ARGS, JSONL_PROGRAM};
+        self.require_native(workspace.path(), "fixed JSONL")?;
 
         if tokio::time::Instant::now() >= deadline {
             return Err(fixed_jsonl_startup_expired());
@@ -326,11 +359,14 @@ impl Sandbox for WorkspaceSandbox {
     }
 
     fn terminal_adapters(&self) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        if self.check_native_mode("terminal").is_err() {
+            return Vec::new();
+        }
         self.os_driver.terminal_adapters()
     }
 
     fn can_run_git(&self, root: &std::path::Path) -> bool {
-        self.os_driver.can_run_git(root)
+        self.require_native(root, "fixed Git").is_ok() && self.os_driver.can_run_git(root)
     }
 
     async fn prepare_git(
@@ -339,6 +375,7 @@ impl Sandbox for WorkspaceSandbox {
         session_id: crate::session::service::SessionId,
         timeout: std::time::Duration,
     ) -> Result<PreparedGit, SandboxError> {
+        self.require_native(workspace.path(), "fixed Git")?;
         if !self.can_run_git(workspace.path())
             || !super::context::current_exec_workspace_binding().is_some_and(|binding| {
                 !binding.is_owned_worktree()
@@ -397,6 +434,7 @@ impl Sandbox for WorkspaceSandbox {
     }
 
     fn managed_preflight(&self) -> Result<(), SandboxError> {
+        self.check_native_mode("managed execution")?;
         self.os_driver.managed_spawn_preflight()
     }
 
@@ -408,6 +446,7 @@ impl Sandbox for WorkspaceSandbox {
         &self,
         cmd: SandboxCommand,
     ) -> Result<crate::sandbox::managed::ManagedSpawn, SandboxError> {
+        self.require_native(&self.command_root(&cmd), "managed execution")?;
         if cmd.stdin.is_some() {
             return Err(SandboxError::Other(
                 "managed spawn takes no pre-baked stdin: the owner writes the launch secret".into(),
@@ -478,6 +517,7 @@ impl WorkspaceSandbox {
             #[cfg(target_os = "linux")]
             WorkspaceExecution::FixedJsonl { control, .. } => Some(control),
         };
+        self.require_native(&self.command_root(&cmd), "native execution")?;
         self.os_driver.execution_preflight()?;
         // Only admission is safe to drop. Once in `run`, the driver must
         // retain ownership until it can confirm cleanup.
@@ -632,6 +672,7 @@ impl WorkspaceSandbox {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DispatchPaths {
+    native_registry: Option<super::community::CommunityRegistry>,
     workspace_root: PathBuf,
     requested_cwd: PathBuf,
     approved_cwd: PathBuf,
@@ -640,6 +681,9 @@ pub(crate) struct DispatchPaths {
 
 impl DispatchPaths {
     pub(crate) fn revalidate(&self) -> Result<PathBuf, SandboxError> {
+        if let Some(registry) = &self.native_registry {
+            routing::verify_native(registry, &self.workspace_root)?;
+        }
         if let Some((path, root)) = &self.owned_root {
             if resolve_owned_root(path)? != *root {
                 return Err(SandboxError::CapabilityDenied {
@@ -734,7 +778,8 @@ impl WorkspaceSandbox {
         startup_deadline: Option<tokio::time::Instant>,
         admission: Admission<'_>,
     ) -> Result<PreparedCommand, SandboxError> {
-        let (ws, paths, confirmation) = self.prepare_workspace(&cmd).await?;
+        self.require_native(&self.command_root(&cmd), "native execution")?;
+        let (ws, paths, confirmation) = self.prepare_workspace(&cmd, true).await?;
         let managed = matches!(admission, Admission::Managed);
         if let Admission::FixedGit(pending) = admission {
             if !cmd.capabilities.is_within(&ws.baseline) {
@@ -754,9 +799,10 @@ impl WorkspaceSandbox {
                 )
                 .await?;
             }
-            self.approve_elevation(&cmd, &ws).await?;
+            self.approve_elevation(&cmd, &ws, None).await?;
         }
 
+        self.require_native(&paths.workspace_root, "native execution")?;
         let active_proxy = self.prepare_environment(&mut cmd, managed).await?;
         self.prepare_dispatch(cmd, paths, startup_deadline, active_proxy)
             .await

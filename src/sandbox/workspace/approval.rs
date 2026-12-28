@@ -16,6 +16,7 @@ impl WorkspaceSandbox {
         &self,
         cmd: &SandboxCommand,
         ws: &SessionWorkspace,
+        authorization: Option<uuid::Uuid>,
     ) -> Result<(), SandboxError> {
         if cmd.capabilities.is_within(&ws.baseline) {
             return Ok(());
@@ -23,7 +24,9 @@ impl WorkspaceSandbox {
         let normalized_caps = cmd.capabilities.normalized();
         let already_granted = {
             let granted = ws.granted_elevations.read().await;
-            granted.iter().any(|g| normalized_caps.is_within(g))
+            granted
+                .iter()
+                .any(|(source, g)| *source == authorization && normalized_caps.is_within(g))
         };
         if already_granted {
             return Ok(());
@@ -101,7 +104,7 @@ impl WorkspaceSandbox {
         let outcome = if response.outcome.is_approved() {
             let mut granted = ws.granted_elevations.write().await;
             crate::sandbox::context::with_shell_submission(|| {
-                granted.insert(normalized_caps);
+                granted.insert((authorization, normalized_caps));
                 response.outcome
             })
             .unwrap_or(ApprovalOutcome::Unavailable)

@@ -60,8 +60,17 @@ impl State {
         Ok(())
     }
     pub fn binding(&self, workspace: &Directory) -> Result<Option<&Binding>> {
+        Binding::for_directory(&self.bindings, workspace)
+    }
+}
+
+impl Binding {
+    pub(super) fn for_directory<'a>(
+        bindings: &'a [Self],
+        workspace: &Directory,
+    ) -> Result<Option<&'a Self>> {
         let mut matching = None;
-        for binding in &self.bindings {
+        for binding in bindings {
             if binding.workspace.overlaps(workspace) {
                 ensure!(
                     matching.is_none() && binding.workspace == *workspace,

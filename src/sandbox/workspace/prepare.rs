@@ -17,6 +17,7 @@ impl WorkspaceSandbox {
     pub(super) async fn prepare_workspace(
         &self,
         cmd: &SandboxCommand,
+        native: bool,
     ) -> Result<(Arc<SessionWorkspace>, DispatchPaths, Option<String>), SandboxError> {
         let workspace = context::current_exec_workspace_binding();
         let owned_path = workspace
@@ -86,6 +87,7 @@ impl WorkspaceSandbox {
         };
 
         let paths = DispatchPaths {
+            native_registry: if native { self.registry.clone() } else { None },
             workspace_root: ws.cwd.clone(),
             requested_cwd,
             approved_cwd,

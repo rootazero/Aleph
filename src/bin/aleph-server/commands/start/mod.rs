@@ -659,10 +659,10 @@ async fn start_server_body(
     };
 
     let sandbox: Arc<dyn alephcore::sandbox::Sandbox> = {
-        use alephcore::sandbox::build_workspace_sandbox;
+        use alephcore::sandbox::build_server_sandbox;
         use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 
-        build_workspace_sandbox(
+        build_server_sandbox(
             &loaded_app_config.sandbox,
             sandbox_provider.clone(),
             approval_gate.clone(),

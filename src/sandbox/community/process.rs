@@ -61,12 +61,22 @@ type Result<T> = std::result::Result<T, CommunityError>;
 
 #[derive(Clone)]
 struct Control {
+    submission: Option<std::sync::Arc<dyn crate::sandbox::context::ShellSubmission>>,
     cancel: CancellationToken,
     shutdown: CancellationToken,
     deadline: Instant,
 }
 
 impl Control {
+    fn submit<T>(&self, effect: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Some(source) = self.submission.as_ref() else {
+            return effect();
+        };
+        let mut committed = None;
+        source.submit(Box::new(|| committed = Some(effect())));
+        committed.unwrap_or(Err(Unavailable))
+    }
+
     fn check(&self) -> Result<()> {
         if self.cancel.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(Cancelled);
@@ -158,7 +168,10 @@ impl Finalization {
                             }
                         }
                         guard.check()?;
-                        let result = transport::try_write(&mut input, &line);
+                        let result = guard.submit(|| {
+                            guard.check()?;
+                            Ok(transport::try_write(&mut input, &line))
+                        })?;
                         Ok((input, prepared, line, result))
                     },
                 )
@@ -212,10 +225,12 @@ impl CommunityRegistry {
         }
         let cancel = cancel.child_token();
         let _on_drop = cancel.clone().drop_guard();
+        let submission = crate::sandbox::context::shell_submission();
         let registry = self.clone();
         let selection = selection.clone();
         tokio::spawn(async move {
             let control = Control {
+                submission,
                 cancel,
                 shutdown,
                 deadline: req.deadline,
@@ -334,7 +349,20 @@ async fn run(
         control.check()
     };
     current().await?;
-    let mut child = launch(job)?;
+    let turn = crate::sandbox::context::panel_shell_turn(
+        control.submission.as_deref(),
+        control.deadline,
+        &control.cancel,
+    );
+    let turn = tokio::select! {
+        biased;
+        error = control.stopped(job) => return Err(error),
+        turn = turn => turn.map_err(|_|Unavailable)?,
+    };
+    let mut child = control.submit(|| {
+        control.check()?;
+        launch(job)
+    })?;
     let mut capture = Capture::new(req.config.max_output_bytes);
     let id = job.execution_id().to_string();
     let result = async {
@@ -355,6 +383,7 @@ async fn run(
         };
         execution.execution_id = id.clone();
         let mut input = finish.send_execution(job, &control, input, prepared).await?;
+        drop(turn);
         let (terminal, stop, until) = {
             let replies = transport::collect(&mut output, &id, &mut capture);
             tokio::pin!(replies);

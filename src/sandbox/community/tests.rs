@@ -10,17 +10,32 @@ struct Fixture {
     package: PathBuf,
 }
 
+// rustc places object files beside the output. OnceLock only serializes callers
+// inside one test process, so simultaneous test binaries need distinct paths.
+fn fixture_build_dir() -> &'static Path {
+    static BUILD: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let qa = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
+            fs::create_dir_all(&qa).unwrap();
+            tempfile::Builder::new()
+                .prefix("community-build-")
+                .tempdir_in(qa)
+                .unwrap()
+        })
+        .path()
+}
+
 pub(crate) fn executable() -> &'static Path {
     static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BINARY.get_or_init(|| {
-        let qa = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
-        fs::create_dir_all(&qa).unwrap();
         let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/debug/examples/sandbox_reference")
             .with_extension(std::env::consts::EXE_EXTENSION);
         if reference.is_file() && cfg!(target_os = "macos") {
             return reference;
         }
+        let qa = fixture_build_dir();
         let source = qa.join("community_fixture.rs");
         let binary = qa
             .join("community_fixture")

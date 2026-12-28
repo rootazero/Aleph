@@ -1,0 +1,266 @@
+//! The workspace identity comes from Core. Tool arguments never select a backend.
+use super::{approval, SandboxCommand, SandboxError, WorkspaceSandbox};
+use crate::sandbox::{
+    community::{Binding, CommunityError, CommunityRegistry, CommunityRequest},
+    context::{self, ExecWorkspace},
+    provider::SandboxProvider,
+    ForegroundCommand, ForegroundResult, Sandbox, SandboxConfig,
+};
+use aleph_slot_api::sandbox::RejectionReason;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+fn unavailable() -> SandboxError {
+    SandboxError::BackendUnavailable {
+        platform: "community",
+        reason: "third-party sandbox selection unavailable or changed".into(),
+    }
+}
+
+fn unsupported(feature: &str) -> SandboxError {
+    SandboxError::UnsupportedPolicy {
+        platform: "community",
+        feature: feature.into(),
+        reason: "the selected third-party sandbox cannot serve this mode or policy".into(),
+    }
+}
+
+pub(super) fn verify_native(registry: &CommunityRegistry, root: &Path) -> Result<(), SandboxError> {
+    if registry
+        .binding_at(root)
+        .map_err(|_| unavailable())?
+        .is_some()
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+// Tool-level approvals can precede the sandbox's own capability gate.
+#[derive(Clone)]
+pub(crate) struct ApprovalRoute {
+    expected: Option<(PathBuf, Option<Binding>)>,
+    cancel: CancellationToken,
+}
+tokio::task_local! { static APPROVAL_ROUTE: ApprovalRoute; }
+impl ApprovalRoute {
+    pub(crate) fn capture(cancel: CancellationToken) -> Result<Self, SandboxError> {
+        let Some(workspace) = context::current_exec_workspace_binding() else {
+            return Ok(Self {
+                expected: None,
+                cancel,
+            });
+        };
+        let root = workspace.root();
+        let binding = CommunityRegistry::open()
+            .and_then(|store| store.binding_at(root))
+            .map_err(|_| unavailable())?;
+        Ok(Self {
+            expected: Some((root.to_owned(), binding)),
+            cancel,
+        })
+    }
+    pub(crate) fn carry<F: std::future::Future>(
+        cancel: CancellationToken,
+        operation: F,
+    ) -> impl std::future::Future<Output = F::Output> {
+        let route = APPROVAL_ROUTE.try_with(Clone::clone).ok();
+        async move {
+            match route {
+                Some(mut route) => {
+                    route.cancel = cancel;
+                    route.scope(operation).await
+                }
+                None => operation.await,
+            }
+        }
+    }
+    pub(crate) async fn scope<T>(self, operation: impl std::future::Future<Output = T>) -> T {
+        APPROVAL_ROUTE.scope(self, operation).await
+    }
+    fn verify(root: &Path, current: Option<&Binding>) -> Result<(), SandboxError> {
+        let matches = APPROVAL_ROUTE
+            .try_with(|route| match &route.expected {
+                None => current.is_none(),
+                Some((path, binding)) => root == path && binding.as_ref() == current,
+            })
+            .unwrap_or(true);
+        if !matches {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+}
+
+impl WorkspaceSandbox {
+    #[cfg(test)]
+    pub(crate) fn with_registry(mut self, registry: CommunityRegistry) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
+    pub(crate) fn with_community(
+        mut self,
+        cfg: SandboxConfig,
+        provider: Arc<SandboxProvider>,
+    ) -> Self {
+        self.community = Some((cfg, provider));
+        self
+    }
+
+    pub(super) fn command_root(&self, cmd: &SandboxCommand) -> PathBuf {
+        self.jail_root_for(
+            &cmd.session_id,
+            context::current_exec_workspace_binding().as_ref(),
+        )
+    }
+
+    fn binding(&self, root: &Path) -> Result<Option<Binding>, SandboxError> {
+        let binding = self
+            .registry
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .binding_at(root)
+            .map_err(|_| unavailable())?;
+        ApprovalRoute::verify(root, binding.as_ref())?;
+        Ok(binding)
+    }
+
+    pub(super) fn require_native(&self, root: &Path, mode: &str) -> Result<(), SandboxError> {
+        if let Some(binding) = self.binding(root)? {
+            return Err(if binding.grant.is_none() {
+                unavailable()
+            } else {
+                unsupported(mode)
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) async fn route_foreground(
+        &self,
+        request: ForegroundCommand<'_>,
+    ) -> Result<ForegroundResult, SandboxError> {
+        let root = self.command_root(&request.command);
+        let Some(binding) = self.binding(&root)? else {
+            return Ok(self.execute(request.into_native()).await.into());
+        };
+        if !matches!(
+            context::current_exec_workspace_binding(),
+            Some(ExecWorkspace::Directory(_))
+        ) {
+            return Err(unsupported("workspace provenance"));
+        }
+        let (cfg, provider) = self.community.as_ref().ok_or_else(unavailable)?;
+        let shutdown = provider.community_admission()?;
+        let cancel = APPROVAL_ROUTE
+            .try_with(|route| route.cancel.clone())
+            .unwrap_or_default();
+        let registry = self.registry.as_ref().ok_or_else(unavailable)?;
+        let grant = binding.grant.as_ref().ok_or_else(unavailable)?;
+        let budget = request
+            .command
+            .timeout
+            .or_else(|| {
+                request
+                    .command
+                    .capabilities
+                    .timeout_secs
+                    .map(std::time::Duration::from_secs)
+            })
+            .unwrap_or(self.default_timeout);
+        let deadline = Instant::now()
+            .checked_add(budget)
+            .ok_or_else(|| unsupported("deadline"))?;
+        let prepare = async {
+            let ticket = registry
+                .resolve_for_approval(root)
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(unavailable)?;
+            if ticket.binding() != &binding {
+                return Err(unavailable());
+            }
+            let (ws, paths, confirmation) = self.prepare_workspace(&request.command, false).await?;
+            let cwd = paths.revalidate()?;
+            let mut config = cfg.clone();
+            config.enabled = true; // The live provider, not the startup snapshot, owns the switch.
+            config.max_output_bytes = self.max_output_bytes;
+            let mut req = CommunityRequest {
+                mode: request.mode,
+                command: request.command,
+                policy_root: cwd.clone(),
+                cwd,
+                config,
+                deadline,
+            };
+            req.command.cwd = Some(req.cwd.clone());
+            ticket.validate_request(&req)?;
+            let pinned = req.paths()?;
+            if let Some(reason) = confirmation {
+                approval::confirm_command(
+                    &self.approval_gate,
+                    &req.command,
+                    &req.cwd,
+                    reason,
+                    None,
+                )
+                .await?;
+            }
+            self.approve_elevation(&req.command, &ws, Some(grant.authorization))
+                .await?;
+            if paths.revalidate()? != req.cwd || req.paths()? != pinned {
+                return Err(unavailable());
+            }
+            Ok((ticket, req))
+        };
+        let timed_out = || SandboxError::Timeout {
+            elapsed_ms: budget.as_millis().try_into().unwrap_or(u64::MAX),
+            partial_stdout: vec![],
+            partial_stderr: vec![],
+            drain_incomplete: false,
+        };
+        let (ticket, req) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(SandboxError::ExecutionFailed("third-party sandbox cancelled".into())),
+            _ = shutdown.cancelled() => return Err(SandboxError::Disabled),
+            result = tokio::time::timeout_at(deadline,prepare) => result.map_err(|_| timed_out())??,
+        };
+        let session = req.command.session_id.clone();
+        let result = registry.execute(&ticket, req, cancel, shutdown).await;
+        let (output, report) = match result {
+            Ok(receipt) => (
+                Ok(receipt.output),
+                format!(
+                    "third-party sandbox report: {} execution {}",
+                    receipt.adapter_id, receipt.execution_id
+                ),
+            ),
+            Err(error) => {
+                let report = format!("third-party sandbox {}: {error}", binding.id);
+                let error = match error {
+                    CommunityError::Sandbox(error) => error,
+                    CommunityError::Rejected(RejectionReason::UnsupportedPolicy) => {
+                        unsupported("adapter policy")
+                    }
+                    CommunityError::Unavailable
+                    | CommunityError::Launch
+                    | CommunityError::Rejected(
+                        RejectionReason::BackendUnavailable | RejectionReason::LaunchFailed,
+                    ) => unavailable(),
+                    other => SandboxError::ExecutionFailed(other.to_string()),
+                };
+                (Err(error), report)
+            }
+        };
+        tracing::info!(target:"capability_ledger", session_id=?session, adapter=%binding.id, success=output.is_ok(), %report,"sandbox.execute");
+        Ok(ForegroundResult {
+            output,
+            report: Some(report),
+        })
+    }
+}

@@ -10,10 +10,9 @@ pub(in crate::sandbox::community) fn peer_binary() -> &'static Path {
     static PEER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PEER.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let path = root
-            .join("target/qa/native-sandbox/community_process")
+        let path = fixture_build_dir()
+            .join("community_process")
             .with_extension(std::env::consts::EXE_EXTENSION);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
         compile_fixture(&root.join("qa/sandbox/community_process.rs"), &path);
         path
     })
@@ -873,3 +872,5 @@ async fn pending_execute_suffix_releases_the_registry_and_retains_uncertain_clea
         reaped(&f, true);
     }
 }
+
+mod workspace_dispatch;

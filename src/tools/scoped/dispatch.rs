@@ -1185,6 +1185,18 @@ impl ScopedToolService {
         self.check_shell_ingress(name, is_shell_invocation(name, &input))
             .await?;
         // Config-tier authorization gate — suspended for live operator approval.
+        let route = if matches!(name, "bash" | "code_exec") {
+            Some(
+                crate::sandbox::workspace::ApprovalRoute::capture(cancel.clone()).map_err(
+                    |error| ToolError::PermissionDenied {
+                        name: name.into(),
+                        reason: error.to_string(),
+                    },
+                )?,
+            )
+        } else {
+            None
+        };
         let mut approved_by_operator_gate = self.check_operator_gate(name, &input, &cancel).await?;
 
         // Confirmation gate — user-approval for destructive / gated tools.
@@ -1445,9 +1457,8 @@ impl ScopedToolService {
         let admission = Arc::new(GateAdmissionToken::new(approved_by_operator_gate));
 
         let journaled = ExecutionJournal::current().is_some();
-        let mut result = match tokio::time::timeout(
-            budget,
-            self.route_and_execute(
+        let mut result = match tokio::time::timeout(budget, async {
+            let run = self.route_and_execute(
                 routing,
                 name,
                 &effective_input,
@@ -1455,8 +1466,12 @@ impl ScopedToolService {
                 deadline,
                 descriptor,
                 admission,
-            ),
-        )
+            );
+            match route {
+                Some(route) => route.scope(run).await,
+                None => run.await,
+            }
+        })
         .await
         {
             Ok(result) => result,
@@ -2075,6 +2090,7 @@ impl ScopedToolService {
                         ),
                         cancel: settlement_cancel.clone(),
                     });
+            let interest = settlement_cancel.clone();
             let _caller_interest = settlement_cancel.clone().drop_guard();
             use crate::builtin_tools::desktop::operator_approval::{
                 DesktopApprovalCapture, DesktopApprovalInvocation,
@@ -2464,6 +2480,7 @@ impl ScopedToolService {
             }));
             // Dropping the waiter's JoinHandle never aborts this effect owner.
             // Policy's retained reservation is the shutdown drain authority.
+            let owned = crate::sandbox::workspace::ApprovalRoute::carry(interest, owned);
             let _owner = tokio::spawn(crate::tools::result_processing::carry_result_capture(owned));
             tokio::select! {
                 biased;

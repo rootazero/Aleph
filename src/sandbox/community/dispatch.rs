@@ -10,6 +10,10 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub(crate) fn binding(&self) -> &Binding {
+        &self.binding
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -42,21 +46,72 @@ impl CommunityRegistry {
         Ok(())
     }
 
+    /// Registry writes use atomic replacement. This read is also used at the
+    /// synchronous native submission fence, where waiting for flock is unsafe.
+    pub(crate) fn binding_at(&self, root: &Path) -> Result<Option<Binding>> {
+        let path = self.root.join("registry.json");
+        match fs::symlink_metadata(&self.root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            other => ensure!(other?.is_dir(), "invalid sandbox registry"),
+        }
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            other => ensure!(other?.is_file(), "invalid sandbox state"),
+        }
+        // Do not materialize audit history, installed packages or running jobs
+        // on the native path. A selected route still needs full locked admission.
+        #[derive(Deserialize)]
+        struct Routes {
+            bindings: Vec<Binding>,
+        }
+        let state: Routes = serde_json::from_reader(std::io::BufReader::new(File::open(path)?))?;
+        if state.bindings.is_empty() {
+            return Ok(None);
+        }
+        if !root.try_exists()? {
+            // New session roots can be absent before for_session creates them.
+            // Refuse missing selected roots and descendants, including aliases.
+            let candidate = crate::sandbox::protected_paths::normalize_read_path(root)
+                .context("cannot resolve sandbox workspace")?;
+            ensure!(
+                state.bindings.iter().all(|binding| {
+                    !candidate.starts_with(&binding.workspace.path)
+                        && !binding.workspace.path.starts_with(&candidate)
+                }),
+                "sandbox workspace missing"
+            );
+            return Ok(None);
+        }
+        Ok(Binding::for_directory(&state.bindings, &Directory::read(root)?)?.cloned())
+    }
+
     /// The caller supplies the authenticated workspace root, never the cwd.
     /// Only Ok(None) permits the native route. All errors are terminal.
     pub fn resolve(&self, workspace: &Path) -> Result<Option<Selection>> {
         if !self.root.try_exists()? {
             return Ok(None);
         }
-        let locked = self.lock()?;
-        if locked.state.bindings.is_empty() {
+        self.resolve_locked(workspace, &self.lock()?.state)
+    }
+
+    /// Never leave a blocking registry waiter behind after a cancelled tool call.
+    pub(crate) async fn resolve_for_approval(&self, root: PathBuf) -> Result<Option<Selection>> {
+        self.with_lock(
+            || true,
+            move |registry, locked| registry.resolve_locked(&root, &locked.state),
+        )
+        .await
+    }
+
+    fn resolve_locked(&self, workspace: &Path, state: &State) -> Result<Option<Selection>> {
+        if state.bindings.is_empty() {
             return Ok(None);
         }
         let workspace = Directory::read(workspace)?;
-        let Some(binding) = locked.state.binding(&workspace)? else {
+        let Some(binding) = state.binding(&workspace)? else {
             return Ok(None);
         };
-        let snapshot = self.authorized(&locked.state, binding)?;
+        let snapshot = self.authorized(state, binding)?;
         Ok(Some(Selection {
             binding: binding.clone(),
             manifest: snapshot.manifest,

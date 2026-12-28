@@ -78,6 +78,7 @@ pub enum Language {
     /// Python (uses python3)
     Python,
     /// JavaScript (uses node)
+    #[serde(alias = "javascript")]
     JavaScript,
     /// Shell script (uses bash)
     Shell,
@@ -290,7 +291,47 @@ pub struct CodeExecTool {
     sandbox: Option<Arc<dyn Sandbox>>,
 }
 
+impl crate::sandbox::ForegroundCommand<'_> {
+    pub(crate) fn into_native(self) -> SandboxCommand {
+        let mut command = self.command;
+        let env = &mut command.env;
+        let session_id = &command.session_id;
+        for name in self.pass_env {
+            if name == "PATH" {
+                if let Ok(enhanced) = crate::runtimes::ledger::build_enhanced_path() {
+                    env.insert("PATH".to_string(), enhanced);
+                    continue;
+                }
+            }
+            if let Ok(value) = std::env::var(name) {
+                env.insert(name.clone(), value);
+            }
+        }
+
+        // Inject Aleph session context into the child environment so any
+        // shell / python / node script the model spawns can self-identify.
+        // `ALEPH_SESSION_ID` mirrors the per-session workspace key the
+        // sandbox already targets — same value, surfaced for the script.
+        // `ALEPH_TOOL_NAME` lets a script detect that it is running under
+        // Aleph (vs. a plain interactive shell) and opt into defensive
+        // paths (e.g. `[[ -n "$ALEPH_SESSION_ID" ]] && rm -rf build/`).
+        // Both are sourced from task-locals already on this stack, so there
+        // is no extra IPC cost; values are stable for the call.
+        env.insert(
+            "ALEPH_SESSION_ID".to_string(),
+            serde_json::to_string(&session_id).unwrap_or_else(|_| format!("{session_id:?}")),
+        );
+        env.insert("ALEPH_TOOL_NAME".to_string(), command.tool_name.clone());
+        command
+    }
+}
+
 impl CodeExecTool {
+    pub(super) fn check_native_mode(&self, mode: &'static str) -> Option<CodeExecOutput> {
+        let error = self.sandbox.as_ref()?.check_native_mode(mode).err()?;
+        Some(sandbox_result_to_output(Err(error), "shell".into(), 0))
+    }
+
     pub(super) async fn open_automation_log(
         &self,
         path: std::path::PathBuf,
@@ -458,37 +499,6 @@ out.
 
         let cwd = validate_working_dir(args.working_dir.as_deref());
 
-        let mut env = HashMap::new();
-        for name in &self.pass_env {
-            if name == "PATH" {
-                if let Ok(enhanced) = crate::runtimes::ledger::build_enhanced_path() {
-                    env.insert("PATH".to_string(), enhanced);
-                    continue;
-                }
-            }
-            if let Ok(value) = std::env::var(name) {
-                env.insert(name.clone(), value);
-            }
-        }
-
-        // Inject Aleph session context into the child environment so any
-        // shell / python / node script the model spawns can self-identify.
-        // `ALEPH_SESSION_ID` mirrors the per-session workspace key the
-        // sandbox already targets — same value, surfaced for the script.
-        // `ALEPH_TOOL_NAME` lets a script detect that it is running under
-        // Aleph (vs. a plain interactive shell) and opt into defensive
-        // paths (e.g. `[[ -n "$ALEPH_SESSION_ID" ]] && rm -rf build/`).
-        // Both are sourced from task-locals already on this stack, so there
-        // is no extra IPC cost; values are stable for the call.
-        env.insert(
-            "ALEPH_SESSION_ID".to_string(),
-            serde_json::to_string(&session_id).unwrap_or_else(|_| format!("{session_id:?}")),
-        );
-        // One derivation, two readers. The child script reads it out of its
-        // environment to self-identify; the sandbox admission hooks read it off
-        // `SandboxCommand::tool_name` to bucket and audit. Computing it twice
-        // would be two answers to "which tool is this", and the pair is already
-        // pinned by `bash_child_env_carries_aleph_session_and_tool_name`.
         let tool_name = if automation.is_some() {
             "automation"
         } else {
@@ -499,14 +509,13 @@ out.
             }
         }
         .to_string();
-        env.insert("ALEPH_TOOL_NAME".to_string(), tool_name.clone());
 
         let cmd = SandboxCommand {
             session_id,
             tool_name,
             program: invocation.program,
             args: invocation.args,
-            env,
+            env: HashMap::new(),
             stdin: invocation.stdin,
             cwd,
             capabilities: args.as_capabilities(),
@@ -520,10 +529,22 @@ out.
         // byte-identical to its pre-justification form. Setting it innermost
         // (right around `execute`) means the background path inherits it too,
         // since `spawn_background` re-enters this method inside its task.
+        let request = crate::sandbox::ForegroundCommand {
+            command: cmd,
+            mode: match args.language {
+                Language::Shell => aleph_slot_api::sandbox::Mode::Bash,
+                _ => aleph_slot_api::sandbox::Mode::CodeExec,
+            },
+            pass_env: &self.pass_env,
+        };
         let launch = async {
             match lifecycle {
-                Some(control) => sandbox.execute_controlled(cmd, control).await,
-                None => sandbox.execute(cmd).await,
+                Some(control) => sandbox
+                    .execute_controlled(request.into_native(), control)
+                    .await
+                    .into(),
+                None if automation.is_some() => sandbox.execute(request.into_native()).await.into(),
+                None => sandbox.execute_foreground(request).await,
             }
         };
         let result = match args
@@ -539,11 +560,9 @@ out.
             }
             None => launch.await,
         };
-        Ok(sandbox_result_to_output(
-            result,
-            language_label,
-            timeout_secs,
-        ))
+        let mut output = sandbox_result_to_output(result.output, language_label, timeout_secs);
+        output.advisory = merge_advisory(output.advisory.take(), result.report);
+        Ok(output)
     }
 }
 

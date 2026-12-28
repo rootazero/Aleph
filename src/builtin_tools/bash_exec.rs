@@ -475,6 +475,9 @@ impl AlephTool for BashExecTool {
         };
 
         if args.background || yield_window.is_some() {
+            if let Some(output) = self.inner.check_native_mode("background or yield_ms") {
+                return Ok(output);
+            }
             if crate::sandbox::context::current_exec_workspace_binding()
                 .is_some_and(|workspace| workspace.is_owned_worktree())
             {
