@@ -39,6 +39,8 @@ class GlassIsolation(unittest.TestCase):
         for path in ('packages/nsh-liquid-glass/**', 'qa/nsh_s3_chat/*glass_platform.py',
                      'qa/nsh_s3_chat/glass_desktop.py', 'qa/nsh_s3_chat/glass_load.py'):
             self.assertEqual(workflow.count(f"- '{path}'"), 2, path)
+        self.assertEqual(workflow.count("'qa/nsh_s3_chat/*glass_picker.py'"), 2)
+        self.assertIn("'test_glass_picker'", workflow)
         self.assertIn("'test_glass_platform'", workflow)
 
     def test_ci_checks_standalone_changes(self):

@@ -1,4 +1,5 @@
 """Capture an isolated Windows NSH window and replay its raw evidence offline."""
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 import json
@@ -139,7 +140,8 @@ def sample(gateway, child, server, shell, scene, out, exercise=None):
         exercise(child.pid, window, snapshot, bounds)
 
 
-def capture_raw(server, shell, out, scene, theme, *, exercise=None, translucency=None):
+def capture_raw(server, shell, out, scene, theme, *, exercise=None, translucency=None,
+                model_fixture=False, check_catalog=None):
     if sys.platform != 'win32' or shell.name != 'aleph-nsh-shell.exe' or server.name != 'aleph-server.exe':
         raise ValueError('Expected Windows with aleph-nsh-shell.exe and aleph-server.exe')
     import win32ts
@@ -155,12 +157,14 @@ def capture_raw(server, shell, out, scene, theme, *, exercise=None, translucency
     if not previous:
         raise OSError('Unable to select per-monitor DPI coordinates')
     try:
-        run_isolated(server, shell, scene, theme, out, digests, exercise=exercise, translucency=translucency)
+        run_isolated(server, shell, scene, theme, out, digests, exercise=exercise, translucency=translucency,
+                     model_fixture=model_fixture, check_catalog=check_catalog)
     finally:
         active(wintypes.HANDLE(previous))
 
 
-def run_isolated(server, shell, scene, theme, out, digests, *, exercise=None, translucency=None):
+def run_isolated(server, shell, scene, theme, out, digests, *, exercise=None, translucency=None,
+                 model_fixture=False, check_catalog=None):
     import win32api
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
@@ -168,7 +172,7 @@ def run_isolated(server, shell, scene, theme, out, digests, *, exercise=None, tr
     finally:
         sys.path.pop(0)
 
-    with tempfile.TemporaryDirectory(prefix='winqa-', dir=out) as tmp, (out / 'shell.log').open('w') as log:
+    with tempfile.TemporaryDirectory(prefix='winqa-', dir=out) as tmp, (out / 'shell.log').open('w') as log, ExitStack() as cleanup:
         root = Path(tmp)
         home, profile = root / 'home', root / 'profile'
         for path in (home, profile, home / 'roaming', home / 'local', home / 'tmp'):
@@ -178,6 +182,12 @@ def run_isolated(server, shell, scene, theme, out, digests, *, exercise=None, tr
         with (profile / 'config.toml').open('a', encoding='utf-8') as config:
             config.write('\n[general]\nlanguage = "zh-Hans"\n')
         seed_scene(profile, scene)
+        if model_fixture:
+            from fixture_provider import install
+            provider = install(profile, root / 'ready', root / 'release', root / 'web-release',
+                               out / 'provider.log', alternate_model='qa-s3-alt')
+            cleanup.callback(provider.server_close)
+            cleanup.callback(provider.shutdown)
         appearance = profile / 'appearance/desktop.json'
         appearance.parent.mkdir()
         save(appearance, appearance_record(scene, theme, translucency))
@@ -202,15 +212,17 @@ def run_isolated(server, shell, scene, theme, out, digests, *, exercise=None, tr
         try:
             wait_for(gateway, listening, 100)
             with established_peer(pipe, gateway, digests[str(server)]):
-                pass
-            child = subprocess.Popen([shell], cwd=root, env={**env, 'ALEPH_SHELL_PANEL_IPC': pipe},
-                                     stdout=log, stderr=subprocess.STDOUT)
-            try:
-                check_windows_image(ctypes.WinDLL('kernel32', use_last_error=True), child, digests[str(shell)])
-                sample(gateway, child, server, shell, scene, out, exercise)
-                shutil.copyfile(appearance, out / 'appearance.json')
-            finally:
-                s2.stop(child)
+                child = subprocess.Popen([shell], cwd=root, env={**env, 'ALEPH_SHELL_PANEL_IPC': pipe},
+                                         stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    check_windows_image(ctypes.WinDLL('kernel32', use_last_error=True), child, digests[str(shell)])
+                    sample(gateway, child, server, shell, scene, out, exercise)
+                    if check_catalog is not None:
+                        with s2.desktop_rpc(pipe, name='glass-model-qa', child=gateway, expected=digests[str(server)]) as call:
+                            check_catalog(call)
+                    shutil.copyfile(appearance, out / 'appearance.json')
+                finally:
+                    s2.stop(child)
         finally:
             try:
                 # The desktop shutdown protocol ignores EOF and requires this byte.

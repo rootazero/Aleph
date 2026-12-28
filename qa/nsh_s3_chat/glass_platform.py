@@ -28,6 +28,34 @@ def profile_bounds(rect: dict, width: float, shape: tuple) -> tuple[slice, slice
     return slice(y, bottom), slice(x, end)
 
 
+def silhouette(lens, bare, expected: tuple, pad: int) -> tuple:
+    """Locate the mobile lens independently of the sampling strip, with room for drift."""
+    if lens.shape != bare.shape or lens.ndim != 3 or lens.shape[2] != 3:
+        raise ValueError('Mismatched RGB captures')
+    left, top, right, bottom = expected
+    height, width = lens.shape[:2]
+    if (pad < 1 or left >= right or top >= bottom
+            or min(left, top, width - right, height - bottom) < pad):
+        raise ValueError('Invalid or clipped lens search area')
+    area = np.s_[top-pad:bottom+pad, left-pad:right+pad]
+    # Ignore small color differences and sparse highlights outside the rounded corners.
+    changed = np.abs(lens[area].astype(np.int16) - bare[area].astype(np.int16)).max(axis=2) > 3
+    rows = np.flatnonzero(changed.mean(axis=1) > .4)
+    cols = np.flatnonzero(changed.mean(axis=0) > .3)
+    if not rows.size or not cols.size:
+        raise ValueError('Missing lens silhouette')
+    return (left - pad + int(cols[0]), top - pad + int(rows[0]),
+            left - pad + int(cols[-1]) + 1, top - pad + int(rows[-1]) + 1)
+
+
+def check_silhouettes(boxes: list, expected: tuple) -> None:
+    if len(boxes) != 16:
+        raise ValueError('Need exactly 16 mobile lens pairs')
+    for index, box in enumerate(boxes):
+        if box is None or box != expected:
+            raise ValueError(f'Lens frame {index}: expected {expected}, observed {box}')
+
+
 def compare(raw, lens, scale):
     """Measure inward displacement on both sides, in logical points."""
     if (not np.isfinite(scale) or scale <= 0 or raw.ndim != 3 or raw.shape[1] != round(96 * scale)
@@ -64,7 +92,9 @@ def steps(platform=None):
     print(fixture.read_text(encoding="utf-8"), end="")
 
 
-def measure(folder, platform):
+def measure(folder, platform, *, verify_geometry=False):
+    if verify_geometry and platform != 'android':
+        raise ValueError('Silhouette validation requires the Android capture fixture')
     log = (folder / "capture.log").read_text(encoding="utf8", errors="replace")
     records = [json.loads(line.split("GLASS ", 1)[1]) for line in log.splitlines() if "GLASS {" in line]
     if len(records) != 2 or not records[-1].get("interactions"):
@@ -99,19 +129,27 @@ def measure(folder, platform):
     rows, cols = profile_bounds(rect, width, first.shape)
     scale = first.shape[1] / width
 
-    def profile(name):
-        pixels = image(name)
-        if pixels.shape != first.shape:
-            raise ValueError("Capture dimensions changed")
-        return pixels[rows, cols].mean(axis=1)
-
-    result = compare(*(np.stack([profile(f"{kind}{i}") for i in range(16)])
-                       for kind in ("bare", "lens")), scale)
     edge = max(1, round(rect["x"] * scale / 3))
-    def outside(name):
-        return image(name)[rows, edge]
-    mismatch = max(float(np.abs(outside(f"lens{i}") - outside(f"bare{i}")).mean())
-                   for i in range(16))
+    expected = (round(rect['x'] * scale), rows.start,
+                round((rect['x'] + rect['width']) * scale), rows.stop)
+    profiles = [[], []]
+    boxes = []
+    mismatch = 0.
+    for i in range(16):
+        bare, lens = image(f'bare{i}'), first if i == 0 else image(f'lens{i}')
+        for samples, pixels in zip(profiles, (bare, lens)):
+            if pixels.shape != first.shape:
+                raise ValueError('Capture dimensions changed')
+            samples.append(pixels[rows, cols].mean(axis=1))
+        mismatch = max(mismatch, float(np.abs(lens[rows, edge] - bare[rows, edge]).mean()))
+        if verify_geometry:
+            boxes.append(silhouette(lens, bare, expected, round(10 * scale)))
+        del bare, lens
+    if verify_geometry:
+        check_silhouettes(boxes, expected)
+    result = compare(*(np.stack(samples) for samples in profiles), scale)
+    if verify_geometry:
+        result['silhouettes'] = boxes
     if mismatch > 2:
         raise ValueError(f"Unmatched scroll positions (MAE {mismatch:.2f})")
     button = records[0]["count"]
@@ -134,12 +172,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", action="store_true")
     parser.add_argument("--platform", choices=["macos", "linux", "windows", "android"])
+    parser.add_argument('--verify-geometry', action='store_true', help='Check every Android lens outline')
     parser.add_argument("--folder", type=Path)
     args = parser.parse_args()
     if args.steps:
         steps(args.platform)
     elif args.folder and args.platform:
-        result = measure(args.folder, args.platform)
+        result = measure(args.folder, args.platform, verify_geometry=args.verify_geometry)
         print(json.dumps(result, indent=2))
         if not result["refracted"]:
             raise SystemExit("Refraction was not demonstrated")
