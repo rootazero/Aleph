@@ -10,14 +10,14 @@
 
 **设计**　[批准稿 9c9cf1e046](../specs/2026-12-28-nsh-liquid-glass-phase-6-design.md)。执行前同时阅读设计与本计划。
 
-## 全局约束
+## Global Constraints
 
 - 起点 `22bd639e305418894ccc38024e69317509367163`。只在 `.worktrees/nsh-glass-trace` 分支 `feat/nsh-glass-trace`，按路径本地提交，禁用签名，不合并、推送或发布。中文文档、英文注释。
 - 从新树执行 `. target/qa/env.sh`，`Q=target/qa`、`E=.superpowers/verification/phase6` 均由该脚本设置绝对路径。虚拟机按 owner 和清单隔离。禁止加载共享 Android 环境或连接共享 ADB。树外仅用获准的 macOS 私有 `0700` 短路径 IPC。
 - 图谱、构建、实窗、模拟器串行。先读 `qa/harness/README.md`。macOS 重任务用 `bash target/qa/guard.sh <唯一标签> <命令及参数>`，审查命令、采样、result.json 及退出码，75 查原因。`CARGO_BUILD_JOBS=1`，`nsh test` 一律 `-j 1`。
 - NSH、vendor、渲染器、Core、Gateway、包材质与原生实现只读。临时标记仅在隔离副本。保留动画、Vulkan 保护、共享 WGSL、失败回退和权限检查。禁止预热、常驻重绘、全屏 CPU 读回和移动取样。保留设计中全部体验不变量。
 
-## 重点反例
+## Review Focus
 
 1. 旧请求在重开后完成，日志须保留原操作序号，不能归到新弹窗。
 2. 采集期间弹窗移动一像素，拒收位置过期的单击。
@@ -27,7 +27,7 @@
 
 ---
 
-### 任务 1　首次画面与单击记录
+### Task 1 首次画面与单击记录
 
 **文件与接口**　新增 `qa/nsh_s3_chat/glass_picker.py`、`qa/nsh_s3_chat/test_glass_picker.py`。复用 `glass_desktop.py` 的 `model_trigger`、`picker_button`、`popup_outcome`、`changed_pixels`。`target/qa/select_once.py` 为既有采集入口，产出 `shot.json` 及截图。
 
@@ -47,7 +47,7 @@ with self.assertRaises(ValueError):
 - [ ] 在 `target/qa/select_once.py` 延长抓取至可辨稳定态，独立保存选中反馈采样。先检 PID、可执行路径、窗口、焦点、具名控件，再校准两次和复验重开。校验初始静止序列。单击与抓图分轮，热开只允许规定的预备开合。
 - [ ] 重跑定向测试及旧样本。通过后 `git add -- qa/nsh_s3_chat/{glass_picker,test_glass_picker}.py && git commit --no-gpg-sign -m 'test: 区分弹窗变化、可辨时间和点选位置' -- qa/nsh_s3_chat/{glass_picker,test_glass_picker}.py`。
 
-### 任务 2　Linux 应用阶段与因果对照
+### Task 2 Linux 应用阶段与因果对照
 
 **文件与接口**　`target/qa/deb.sh` 调用 Debian 独立目录的 `measure.sh`。新增 `target/qa/trace.py` 操作独立导出的 `interfaces/panel/modules/chat/ModelPicker.tsx`、`interfaces/panel/ui/Layout.tsx`、`interfaces/panel/ui/Surface.tsx` 副本。每行 `P6_PICKER` 后接 JSON，字段 `open`、`request`、`stage`、`ms`，缺单调时钟用 null。输出 `$E/linux/`。
 
@@ -66,7 +66,7 @@ with self.assertRaises(ValueError):
 - [ ] 以 `measure.sh`、`series.sh` 分开跑标准、磨砂零块、单块、多块、恢复多块。保存实际生效块数与回退，分别测直开、六滚二十键后首开和热开，25、100、250、450、600 ms 各至少三进程，混合区加点。报告未观测到的设备、管线、GTK、合成、呈现阶段。对重试核验新请求，复跑 `nsh test interfaces/panel -j 1 --filter 'model'` 验证空、加载、旧回执、切换和恢复。
 - [ ] 只有单变量重复改善且启动、输入、热开及资源无转移时才在 `interfaces/panel/App.test.tsx` 固化复现并最小修复对应 Panel 源文件。否则保留最小复现、上下界和下一实验。用 `git grep -n P6_PICKER -- interfaces` 和正式 bundle 检查无探针。按任务 1 路径提交时序校验，实证有效的产品修复另按文件提交。
 
-### 任务 3　Android 每帧几何与独立包
+### Task 3 Android 每帧几何与独立包
 
 **文件与接口**　`qa/nsh_s3_chat/glass_platform.py` 复用 `profile_bounds` 和 `compare`，`test_glass_platform.py` 补 `Refraction` 用例。`target/qa/geometry.py` 与 `target/qa/calibrate.py` 负责独立轮廓与离线对照，输出 `$E/geometry.json` 和 `$E/calibration.json`。
 
@@ -83,7 +83,7 @@ with self.assertRaises(ValueError):
 - [ ] 冻结后 `git archive "$candidate:packages/nsh-liquid-glass" --format=zip -o "$E/nsh-liquid-glass.zip"`，解压独立副本，运行 `nsh check example`、`nsh test example -j 1`、`nsh build example/Mobile.tsx -o mobile`。核验设计中的夹具哈希、源码 `.text` 和签名。按 `target/qa/android-build.sh`、`device-run.sh` 串行采集 `host`、`swiftshader` 各两档，核实驱动不同。核对 41 图、日志、短视频、首击、输入、返回、旋转、恢复、系统栏、1.35 字号、深浅及四视口。其余环境按设计分别报告。
 - [ ] 每档执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --folder "$folder"`。保留退出码、逐项指标与未达标结果。上下缘各 ≥3 点、增益 >0.05、相关 >0.58，中心绝对位移 ≤2 点、相关 >0.65，运动标准差 >2，外部 MAE ≤2，文字对比度 ≥4.5∶1。按路径提交测量检查。若底层未定，交本地复现，不发送上游。
 
-### 任务 4　桌面夹具与实窗
+### Task 4 桌面夹具与实窗
 
 **文件与接口**　`qa/nsh_s3_chat/glass_desktop.py`、`desktop_light_windows.py`、`test_glass_platform.py`，复用 `fixture_provider.py` 与 `desktop_light_linux.py`。`windows(..., *, model_fixture=False)` 和 `capture_raw(..., model_fixture=False)` 保持默认行为。`glass_macos.py`、`glass_scenes.py`、`glass_load.py` 沿用现有接口。
 
@@ -100,7 +100,7 @@ for args in [('choices','error',True), ('error','error',True), ('error','choices
 - [ ] 用户桌面可用时优先核对输入、开合、移动、缩放、嵌入通知、焦点。Windows 与 Linux 只在 `interfaces/panel/modules/chat/TranscriptList.tsx` 副本切换 mask。固定文本和编辑器坐标，逐行差分，`assert np.all(delta == 0)` 验同图，错开一像素必须拒收。分列标准与磨砂上下端。
 - [ ] macOS 七场景按设计逐项实测，模式和日历各开合三次，保存首画面与稳定态。核对磨砂聊天 10→11→10、设置 0→1→0，通透 11→12→11、1→2→1，标准 0，系统侧栏独计。复发保留时间线。复核 `Chat.tsx`、`Recovery.tsx`、`AgentSettings.tsx`、`App.test.tsx` 的恢复、改派、禁用和回执，逐项核对设计中外观及交互清单。
 
-### 任务 5　冻结、回归与配对
+### Task 5 冻结、回归与配对
 
 **输入与输出**　记录 `candidate=$(git rev-parse HEAD)`、产物 SHA-256 与 `$E/logs/` 的命令和退出码。构建脚本与 CI 以当前树为准。
 
@@ -109,7 +109,7 @@ for args in [('choices','error',True), ('error','error',True), ('error','choices
 - [ ] 按 `qa/harness/README.md` 在同一匹配构建上分别实测 Desktop IPC 和 Gateway。分别按同一工具链打包构建起点与候选，即使产品相同仍做三对。每轮先查嵌包，缺样重做整对。每个可用桌面按设计分组，Linux/Windows 错误页和可选页各三对，直开另测。`python3 -B qa/nsh_s3_chat/glass_desktop.py --summary "$run/response.json"` 通过且键、滚动、开合分别 20、6、3。录像另轮。报告每对差值、首键、前两键、首开、热开、NumPy 线性 P50/P95、帧间隔与资源，缺时间戳留未知。
 - [ ] 独立审查起点到冻结版完整变更。修正发现并按路径提交，若影响实测则重新冻结、复测。
 
-### 任务 6　资料、复算和回收
+### Task 6 资料、复算和回收
 
 **文件**　`docs/reference/FEATURE_LOCATOR.md`、`docs/reference/DESKTOP_SHELL.md`、`docs/reference/DEVELOPMENT.md`、`qa/nsh_s3_chat/README.md`、`packages/nsh-liquid-glass/README.md`（含 `example/MobileCapture.fixture.tsx` 使用说明）、`docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-6.md` 与 `$E/README.md`。
 
