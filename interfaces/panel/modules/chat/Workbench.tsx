@@ -393,7 +393,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     const view = controller.visible();
     return view ? [{ view, instance: controller.instance() }] : [];
   };
-  const notices = () => <View class="shrink-0">
+  const notices = () => <View class="shrink-0 gap-1 px-3">
     <If when={controller.error()}>{(message) => <PanelStatus message={message()} />}</If>
     <If when={controller.retry()}>{key => <PanelAction label={props.t("workbench.panel.retry")}
       onPress={() => controller.openResource(key())} />}</If>
@@ -413,7 +413,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
       </View>}>
       <If when={controller.visible() !== null}>
         {notices()}
-        <View class="shrink-0 border-b border-border px-2">
+        <View class="shrink-0 border-b border-border px-3">
           <PanelTabs label={props.t("workbench.panel.workspace_views")} items={tabs()}
             selected={controller.visible() ?? "canvas"} select={controller.select} />
         </View>

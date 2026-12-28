@@ -95,7 +95,7 @@ export function SettingsOverview(props: {
   const status = (section: SettingsSection): Status => statuses()[section] ?? (sdk ? "loading" : "offline");
   const title = () => props.t("settings.panel.settings_overview_settings_overview");
   claimBandTitle(title);
-  return <View class="gap-3">
+  return <View class="gap-4">
     <If when={touchLayout()}>
       <View accessible accessibilityLabel={title()}>
         <PanelHeading level={1}>{title()}</PanelHeading>
@@ -103,18 +103,18 @@ export function SettingsOverview(props: {
     </If>
     <PanelSection gap="gap-0">
       <Each of={CHECKS} key={(check) => check.section}>
-        {(check) => <View class={`min-h-10 flex-row items-center gap-2.5 ${check().section === CHECKS[0].section ? "" : "border-t border-border"}`}>
+        {(check) => <View class={`min-h-11 flex-row items-center gap-3 ${check().section === CHECKS[0].section ? "" : "border-t border-border"}`}>
           <View accessibilityElementsHidden class={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[status(check().section)]}`} />
           <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{check().title(props.t)}</Text>
           <Text class="text-xs text-muted-foreground">{STATUS_TEXT[status(check().section)](props.t)}</Text>
           <PanelAction tone="quiet" accessibilityLabel={check().action(props.t)} onPress={() => props.openSection(check().section)}
-            class="-mr-1.5">
-            <Text class="text-xs text-primary">{props.t("settings.panel.settings_overview_set_up")}</Text>
+            class="-mr-2">
+            <Text class="text-sm text-foreground">{props.t("settings.panel.settings_overview_set_up")}</Text>
           </PanelAction>
         </View>}
       </Each>
     </PanelSection>
-    <View class="flex-row flex-wrap items-center gap-x-1 gap-y-1">
+    <View class="flex-row flex-wrap items-center gap-1">
       <Text class="mr-1 text-xs text-muted-foreground">{props.t("settings.panel.settings_overview_help")}</Text>
       <Each of={HELP} key={(item) => item.url}>
         {(item) => <PanelAction tone="quiet" accessibilityLabel={item().label(props.t)} onPress={() => void openHelp(item().url)}>

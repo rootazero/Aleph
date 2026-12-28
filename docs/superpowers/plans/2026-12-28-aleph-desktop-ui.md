@@ -36,6 +36,6 @@
 
 ## Task 3 — 项目、设置、画布与整体验收
 
-- [ ] 在 `interfaces/panel/App.test.tsx` 验证 `await app.press('id:projects-empty-create')` 后出现同一创建表单，取消后回到空态，非空列表无该入口。运行 `nsh test interfaces/panel/App.test.tsx --filter 'empty project'` 确认旧实现缺少入口。
-- [ ] 在 `interfaces/panel/modules/Projects.tsx` 共用原有创建事件和禁用条件，梳理 `interfaces/panel/shell/SettingsOverview.tsx` 和 `interfaces/panel/modules/chat/{Workbench,CanvasLibrary}.tsx` 的标题与操作。保持键盘焦点、长列表和工作区开合。
-- [ ] 运行 `just panel-tsx-test`、`just i18n-check`、`git diff --check`。用 `just panel-tsx-bundle` 与 `cargo build --locked --offline -p aleph-nsh-shell --features tsx-panel`、`just panel-tsx-web` 构建两端。复用 `qa/nsh_s2_shell` 与 `qa/nsh_s3_chat` 隔离实例核对实屏、首发、草稿、可见标签和窗口变化，修正偏差，提交并复核分支。
+- [x] 在 `interfaces/panel/App.test.tsx` 验证 `await app.press('id:projects-empty-create')` 后出现同一创建表单，取消后回到空态，非空列表无该入口。运行 `nsh test interfaces/panel/App.test.tsx --filter 'empty project'` 确认旧实现缺少入口。
+- [x] 在 `interfaces/panel/modules/Projects.tsx` 共用原有创建事件和禁用条件，梳理 `interfaces/panel/shell/SettingsOverview.tsx` 和 `interfaces/panel/modules/chat/{Workbench,CanvasLibrary}.tsx` 的标题与操作。保持键盘焦点、长列表和工作区开合。
+- [x] 运行 `just panel-tsx-test`、`just i18n-check`、`git diff --check`。用 `just panel-tsx-bundle` 与 `cargo build --locked --offline -p aleph-nsh-shell --features tsx-panel`、`just panel-tsx-web` 构建两端。复用 `qa/nsh_s2_shell` 与 `qa/nsh_s3_chat` 隔离实例核对实屏、首发、草稿、可见标签和窗口变化，修正偏差，提交并复核分支。

@@ -6,7 +6,7 @@ function ChatHeroFixture() {
   const { t } = createPanelI18n(locale);
   const draft = signal("");
   return <View class="flex-1">
-    <ChatHero t={t} seed={(prompt) => draft.set(prompt)} />
+    <ChatHero grouped t={t} seed={(prompt) => draft.set(prompt)} />
     <Text>{draft()}</Text>
   </View>;
 }

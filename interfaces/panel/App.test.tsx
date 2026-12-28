@@ -4460,6 +4460,27 @@ test("desktop Hub filters the Core catalog from the workbench sidebar", async ()
   await app.waitFor("label:Aleph Hub");
 });
 
+test("desktop empty project opens one creation form and returns on cancel", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [] }),
+  }) } });
+  await openModuleTab(app, "Projects");
+  await app.waitFor("No visible projects");
+  const start = "id:projects-empty-create";
+  expect(app.count("id:panel-main-pane >> id:projects-empty-create")).toBe(1);
+  await app.press(start);
+  expect(app.count("label:New project name")).toBe(1);
+  expect(app.shows(start)).toBe(false);
+  await app.type("label:New project name", "城市调研");
+  await app.press("Cancel creation");
+  expect(app.shows(start)).toBe(true);
+  expect(app.shows("label:New project name")).toBe(false);
+  expect(rpcCalls(app, "projects.create")).toBe(0);
+});
+
 test("desktop project directory stays in the workbench when switching projects", async () => {
   const first = { id: "first", name: "First project", status: "active", workspace_path: null, member_ids: [], owner_user_id: null, manageable: false };
   const second = { ...first, id: "second", name: "Second project" };
@@ -4475,6 +4496,7 @@ test("desktop project directory stays in the workbench when switching projects",
   await app.press(switcher);
   await app.press("label:More: Projects");
   await app.waitFor("id:project-directory-sidebar");
+  expect(app.shows("id:projects-empty-create")).toBe(false);
   const directory = app.layout("id:project-directory-sidebar")!;
   const main = app.layout("id:panel-main-pane")!;
   expect(directory.x + directory.width).toBeLessThanOrEqual(main.x);
