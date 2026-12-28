@@ -1,5 +1,7 @@
 //! The spawned owner outlives its caller so even a dropped future can cancel
 //! the external job, reap the local peer and persist the final disposition.
+#[cfg(windows)]
+use super::windows::{Child, ChildStdin};
 use super::{
     request::Prepared,
     transport::{self, Capture, Terminal},
@@ -7,10 +9,13 @@ use super::{
 };
 use crate::sandbox::{SandboxError, SandboxOutput};
 use aleph_slot_api::sandbox::{Cleanup, CoreFrame, FailureReason, RejectionReason, Status};
-use std::{future::Future, num::NonZeroU64, process::Stdio, time::Duration};
+#[cfg(not(windows))]
+use std::process::Stdio;
+use std::{future::Future, num::NonZeroU64, time::Duration};
+#[cfg(not(windows))]
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::{
     io::{AsyncReadExt, BufReader},
-    process::{Child, ChildStdin, Command},
     time::{sleep_until, timeout, timeout_at, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -263,6 +268,12 @@ impl CommunityRegistry {
     }
 }
 
+#[cfg(windows)]
+fn launch(job: &Dispatch) -> Result<Child> {
+    super::windows::launch(job.entry()).map_err(|_| Launch)
+}
+
+#[cfg(not(windows))]
 fn launch(job: &Dispatch) -> Result<Child> {
     let mut cmd = Command::new(job.entry());
     cmd.current_dir(job.entry().parent().ok_or(Launch)?)
@@ -336,7 +347,7 @@ async fn run(
             ready = transport::handshake(&mut input, &mut output, manifest) => ready?,
         }
         let checked = current().await;
-        #[cfg(all(test, unix))]
+        #[cfg(all(test, any(unix, windows)))]
         super::tests::process::pause_after_check().await;
         checked?;
         let CoreFrame::Execute(execution) = &mut prepared.frame else {

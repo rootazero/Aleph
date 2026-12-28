@@ -6,18 +6,22 @@ use aleph_slot_api::sandbox::{CoreFrame, Mode, PolicyFeature, RejectionReason};
 use tokio::time::{sleep, timeout, Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-fn peer(case: &str) -> Fixture {
-    let f = Fixture::new();
+pub(in crate::sandbox::community) fn peer_binary() -> &'static Path {
     static PEER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let binary = PEER.get_or_init(|| {
+    PEER.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let path = root
             .join("target/qa/native-sandbox/community_process")
             .with_extension(std::env::consts::EXE_EXTENSION);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         compile_fixture(&root.join("qa/sandbox/community_process.rs"), &path);
         path
-    });
-    fs::copy(binary, f.package.join("program.exe")).unwrap();
+    })
+}
+
+fn peer(case: &str) -> Fixture {
+    let f = Fixture::new();
+    fs::copy(peer_binary(), f.package.join("program.exe")).unwrap();
     fs::write(
         f.package.join("control"),
         format!("{case}\n{}", f._temp.path().display()),
@@ -99,14 +103,16 @@ fn reaped(f: &Fixture, blocked: bool) {
     let status = f.store.status().unwrap();
     assert!(status.running.is_empty());
     assert_eq!(status.cleanup_unconfirmed.contains("demo"), blocked);
+    let pid = fs::read_to_string(f._temp.path().join("pid"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    #[cfg(windows)]
+    super::super::windows::tests::assert_reaped(pid);
     #[cfg(unix)]
     {
-        let pid = fs::read_to_string(f._temp.path().join("pid"))
-            .unwrap()
-            .parse::<i32>()
-            .unwrap();
         // Signal zero checks existence without sending a signal.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
         assert_eq!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
@@ -114,7 +120,7 @@ fn reaped(f: &Fixture, blocked: bool) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn community_process_preserves_subdirectory_and_drains_truncated_output() {
     let f = peer("ok");
@@ -158,7 +164,7 @@ async fn community_process_preserves_subdirectory_and_drains_truncated_output() 
     reaped(&f, false);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn community_process_rejection_and_bad_handshake_never_leave_jobs() {
     for case in ["reject", "mismatch"] {
@@ -177,7 +183,7 @@ async fn community_process_rejection_and_bad_handshake_never_leave_jobs() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn community_process_invalid_frames_or_uncertain_completion_block_until_ack() {
     for case in [
@@ -206,7 +212,7 @@ async fn community_process_invalid_frames_or_uncertain_completion_block_until_ac
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn community_process_cancel_drop_shutdown_revoke_timeout_and_unresponsive_peer() {
     for case in [
@@ -251,7 +257,16 @@ async fn community_process_cancel_drop_shutdown_revoke_timeout_and_unresponsive_
         if case == "drop" {
             assert!(result.unwrap_err().is_cancelled());
         } else {
-            assert!(result.unwrap().is_err(), "{case}");
+            let error = result.unwrap().unwrap_err();
+            match case {
+                "handshake" | "timeout" => assert!(matches!(
+                    error,
+                    CommunityError::Sandbox(SandboxError::Timeout { .. })
+                )),
+                "ignore" => assert!(matches!(error, CommunityError::CleanupUnconfirmed)),
+                "revoke" => assert!(matches!(error, CommunityError::Unavailable)),
+                _ => assert!(matches!(error, CommunityError::Cancelled)),
+            }
         }
         wait_for(&f, || f.store.status().unwrap().running.is_empty()).await;
         assert_eq!(
@@ -263,7 +278,7 @@ async fn community_process_cancel_drop_shutdown_revoke_timeout_and_unresponsive_
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn community_process_denies_lossy_requests_before_launch_and_requires_each_feature() {
     let f = peer("ok");
@@ -340,20 +355,6 @@ async fn community_process_denies_lossy_requests_before_launch_and_requires_each
             "{feature:?}"
         );
     }
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn community_process_requires_an_explicit_windows_handle_list() {
-    let f = peer("ok");
-    f.register();
-    assert!(matches!(
-        run(&f, request(&f)).await,
-        Err(CommunityError::Sandbox(
-            SandboxError::UnsupportedPolicy { .. }
-        ))
-    ));
-    assert!(!f._temp.path().join("pid").exists());
 }
 
 #[cfg(unix)]
@@ -728,18 +729,18 @@ fn pending_revocation_poll_does_not_hold_the_registry_lock_on_tokio() {
 }
 
 // The current-thread test and its spawned owner share this single-use gate.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 type CheckGate = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 thread_local! {
     static AFTER_CHECK: std::cell::Cell<Option<CheckGate>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(in crate::sandbox::community) async fn pause_after_check() {
     if let Some((arrived, resume)) = AFTER_CHECK.take() {
         arrived.send(()).unwrap();
@@ -747,7 +748,7 @@ pub(in crate::sandbox::community) async fn pause_after_check() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn revoke_before_consuming_the_ready_check_prevents_execution() {
     use tokio::sync::oneshot;
@@ -792,7 +793,7 @@ async fn revoke_before_consuming_the_ready_check_prevents_execution() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn large_execute_continues_after_the_exact_written_prefix() {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -812,7 +813,7 @@ async fn large_execute_continues_after_the_exact_written_prefix() {
     reaped(&f, false);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn pending_execute_suffix_releases_the_registry_and_retains_uncertain_cleanup() {
     use fs2::FileExt;
@@ -843,7 +844,9 @@ async fn pending_execute_suffix_releases_the_registry_and_retains_uncertain_clea
             loop {
                 match FileExt::try_lock_exclusive(&lock) {
                     Ok(()) => break,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(error)
+                        if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                    {
                         sleep(Duration::from_millis(10)).await
                     }
                     Err(error) => panic!("{error}"),

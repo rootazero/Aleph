@@ -103,11 +103,6 @@ impl Selection {
         if !cfg.enabled {
             return Err(SandboxError::Disabled);
         }
-        // std::process does not guarantee a Windows handle allowlist. The
-        // native provider's restricted launcher is private to that process.
-        if cfg!(windows) {
-            return Err(unsupported("Windows adapter handle isolation"));
-        }
         if !self.manifest().modes.contains(&req.mode)
             || !matches!(
                 (req.mode, cmd.tool_name.as_str()),

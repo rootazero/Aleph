@@ -7,6 +7,8 @@ mod request;
 mod snapshot;
 mod state;
 mod transport;
+#[cfg(windows)]
+mod windows;
 
 use aleph_slot_api::sandbox::Manifest;
 use anyhow::{ensure, Context, Result};

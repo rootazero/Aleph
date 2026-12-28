@@ -1,4 +1,8 @@
 //! One LF-delimited sandbox v1 exchange. Adapter stderr is never a report.
+#[cfg(windows)]
+pub(super) use super::windows::try_write;
+#[cfg(windows)]
+use super::windows::{ChildStdin, ChildStdout};
 use super::{CommunityError, Manifest};
 use crate::sandbox::SandboxOutput;
 use aleph_slot_api::sandbox::{
@@ -6,8 +10,10 @@ use aleph_slot_api::sandbox::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::VecDeque;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+#[cfg(not(windows))]
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::AsyncWriteExt,
     process::{ChildStdin, ChildStdout},
 };
 
@@ -45,7 +51,7 @@ pub(super) fn try_write(input: &mut ChildStdin, bytes: &[u8]) -> std::io::Result
     Ok(count as usize)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(super) fn try_write(_: &mut ChildStdin, _: &[u8]) -> std::io::Result<usize> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
@@ -54,6 +60,14 @@ pub(super) async fn send(input: &mut ChildStdin, frame: &CoreFrame) -> Result<()
     write_remaining(input, &encode(frame)?).await
 }
 
+#[cfg(windows)]
+pub(super) async fn write_remaining(input: &mut ChildStdin, bytes: &[u8]) -> Result<()> {
+    super::windows::write_remaining(input, bytes)
+        .await
+        .map_err(|_| Protocol)
+}
+
+#[cfg(not(windows))]
 pub(super) async fn write_remaining(input: &mut ChildStdin, bytes: &[u8]) -> Result<()> {
     input.write_all(bytes).await.map_err(|_| Protocol)?;
     input.flush().await.map_err(|_| Protocol)

@@ -47,13 +47,12 @@ fn compile_fixture(source: &Path, binary: &Path) {
         assert!(!same_file::is_same_file(&compiler, proxy).unwrap());
     }
     let mut rustc = std::process::Command::new(compiler);
+    // Keep the fixture independent of external CRT DLLs outside the PE allowlist.
+    if cfg!(any(target_os = "linux", all(windows, target_env = "msvc"))) {
+        rustc.args(["-C", "target-feature=+crt-static"]);
+    }
     if cfg!(target_os = "linux") {
-        rustc.args([
-            "-C",
-            "target-feature=+crt-static",
-            "-C",
-            "relocation-model=static",
-        ]);
+        rustc.args(["-C", "relocation-model=static"]);
     }
     assert!(rustc
         .arg(source)
