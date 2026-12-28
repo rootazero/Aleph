@@ -1,0 +1,97 @@
+# Native Sandbox Capability Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 让原生 Sandbox 以真实运行时资源接入统一目录，收敛预检与命令准备逻辑，为工具提供可识别的失败原因。
+
+**Architecture:** `SandboxProvider` 持有执行权威，`OwnedResource` 绑定同一注册及实时来源。`WorkspaceSandbox` 保留命令准备与审批，Provider 独立验证并调用各系统的原生隔离能力。
+
+**Tech Stack:** Rust、Tokio、Serde、Zahir、Python 3、macOS Seatbelt、Linux bubblewrap/seccomp/Landlock、Windows AppContainer 与 Job Object。
+
+**Spec:** [原生方案](../specs/2026-12-28-native-sandbox-capability-design.md)。[社区 API](../specs/2026-12-28-community-sandbox-api-design.md) 单独评审，原生功能不依赖社区包。
+
+## Global Constraints
+
+- 在 `.worktrees/sandbox-20261228/` 的 `refactor/sandbox-20261228` 分支执行。基线 `5761f947c0`。锁定依赖，所有构建和临时输出在本工作树 `target/`，保留证据放 `.superpowers/verification/`。代码注释英文、文档中文。
+- 内置和默认只能使用系统原生后端。保留协议 5、`aleph/resources/sandbox`、`sandbox:native`、`sandbox.enabled`、Runtime owner 与 lifetime、ProviderLifecycle、Bridge、真实句柄及 schema 版本 1。保留原有可见性、授权、审计、代理、取消、超时、回收与更新顺序。禁止按失败自动换后端或升级权限。
+- 先用同一输入记录缺陷或行为差异，再改代码并复验。每步只提交当步列出的实际改动，检查 `git diff --cached --check`。不得借迁移删除测试、历史记录或兼容入口。以下断言中的变量由相邻测试的 fixture 提供。
+
+## Review Focus
+
+1. 冷态和禁用状态可描述，但状态读取不能启动程序或颁发可执行租约（任务 2）。
+2. 描述采样期间同 ID 来源被替换，旧状态不能挂在新注册上（任务 2）。
+3. Linux 两端共享规则，执行时仍重查本地条件，任一专属检查失败均拒绝（任务 3）。
+4. 审批等待中取消或配置换代，旧请求不得生效，资源按原语义释放（任务 4）。
+5. 普通命令的 stderr 恰好含相同文本，不能产生可信的沙箱错误分类（任务 5）。
+
+---
+
+## 文件分工与实施顺序
+
+### 任务 1　建立可复跑的测量入口
+
+**文件**　新增 `qa/sandbox/bench_receipts.py`、`qa/sandbox/test_bench_receipts.py`，复用 `crates/aleph-sandbox-provider/tests/process.rs` 的 release 测量以及 `qa/sandbox/bench_live_tail.py`。输入为每轮 `receipt,pair,sequence,allowed,staged,grant,total` 纳秒记录，输出为分组后的 JSON。
+
+- [ ] 写 `test_nearest_rank_and_invalid_samples`，断言 `percentile(list(range(1, 21)), 95) == 19`、`statistics.median([1, 2]) == 1.5`。`test_incomplete_or_duplicate_pair` 对空输入、重复序号、缺失配对、负耗时或阶段之和超过总耗时断言 `self.assertRaises(ValueError)`。
+- [ ] 运行 `python3 -m unittest discover -s qa/sandbox -p test_bench_receipts.py`，确认缺少目标模块时失败。
+- [ ] 实现 `percentile(values: list[int], p: int) -> int` 与 `summarize(logs: list[Path]) -> dict`。每轮验证 35 对、每对一次放行一次拒绝，忽略非记录日志，合并原始样本。分别输出样本量、准备加握手、授权后回执与总耗时 P50/P95 毫秒，保留每轮结果。参数为按顺序传入的日志路径。
+- [ ] 测试通过后，采用无图谱负载的可比窗口，从当前未改产品代码的提交采集基线。设 `QA="$PWD/target/qa/native-sandbox"`，`mkdir -p "$QA/base" "$QA/new"`，下列命令先取 `arm=base`，任务 6 改为 `arm=new`。保留 CPU、OS、Rust 版本、提交版本及每轮原始记录。
+
+```bash
+set -e
+arm=base
+for i in 1 2 3; do
+  cargo test --locked --release -p aleph-sandbox-provider --test process shell_channel_measure_spawn_receipts -- --exact --ignored --nocapture >"$QA/$arm/$i.log" 2>&1
+done
+python3 qa/sandbox/bench_receipts.py "$QA/$arm/"*.log >"$QA/$arm/receipts.json"
+cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocapture >"$QA/$arm/discovery.log" 2>&1
+```
+
+- [ ] 确认两组各 105 条、挂载测量确有执行。按路径提交 `test(sandbox): 脚本化原生执行回执基线`。
+
+### 任务 2　真实句柄与受管资源目录
+
+**文件**　`src/capability/{owned_resource,provider_registry,zahir_facade,projection_host}.rs`、`src/sandbox/provider/mod.rs`、`src/gateway/handlers/capabilities.rs` 及其 `resource_probe/discovery/mounted.rs`、`src/capability/settings.rs`、`src/config/patcher.rs`。复用既有 `ProviderRegistration`、`OwnedDelta` 与 `SandboxProvider::status()`。
+
+- [ ] 先用 `sandbox_capability_reads_are_passive` 固定基线的描述符、schema 字节指纹、顺序、过滤和诊断快照。新增 `sandbox_owned_binding_is_passive`，断言 `assert_eq!(owned.len(), 1)`、`assert!(entry.provider.same_instance(owner.handle()))`、`assert_eq!(owner.status().generation, before.generation)`、`assert!(cold_lease.is_err())`。分别覆盖禁用、运维、成员和空来源。
+- [ ] `cargo test --locked -p alephcore --lib sandbox_owned_binding_is_passive` 应因当前受管目录没有这一项而失败。
+- [ ] 新增 `ResourceOrder::Sandbox` 于 `Network` 前，`ResourceSource::Sandbox(Arc<SandboxProvider>)` 保留真实来源。新增 `OwnedResource::sandbox(owner: Arc<SandboxProvider>) -> Self`，从 `owner.registration()` 取得真实 ID 和句柄，核对 `same_instance`，按原描述符保留指纹，受众 `Operator`。借用 `ResourceSource` 匹配，兼容原有 Static、Status 和 Channel 分支。
+- [ ] 由现有 `mount_sandbox` 通过 `replace_owned_resources` 一次绑定。`ProjectionHost` 在最后一次等待后按授权取行，释放目录锁后调用 `status()`，用原令牌再次核实有效性与来源同一性，再将当前读数转为已有 `ResourceSource::Status`。`diagnostic_status` 通过同一绑定读取类型化状态。删专用 OnceLock、描述特判、手工双注册及 Gateway 独立拼装，Browser 保持原位。保留 `resolve_provider_entry` 对真实代际的校验，不缓存启动时的代际。
+- [ ] 新增 `sandbox_replaced_during_projection`，用同步屏障在读取期间更换同 ID 来源，断言 `assert!(!published_old_status)`、`assert!(facade.validate_lease(&old_lease).is_err())`（沿现有 Zahir 租约校验入口）。`sandbox_catalog_publication_count` 断言 `assert_eq!(notifications, 1)`、`assert_eq!(revision_after_reads, published_revision)`。重复注册失败不得改变原绑定。复查禁用、重启、旧代完成、关闭、成员可见性、失败后保留配置和两个游标来源。
+- [ ] 分别运行 `cargo test --locked -p alephcore --lib` 加过滤词 `sandbox`、`capability::zahir_facade`、`gateway::handlers::capabilities::`、`capability_settings`，再执行 `cargo test --locked -p alephcore --example zahir_projection_probe` 和 `python3 scripts/capability_wiring_audit.py`。确认测试非空、无失败、审计无新增断线。按路径提交 `refactor(capability): 以真实生命周期发布 Sandbox 资源`。
+
+### 任务 3　共享 Linux 模式判断
+
+**文件**　`crates/aleph-sandbox-provider-ipc/src/linux_preflight.rs`、`src/sandbox/provider/mod.rs`、`crates/aleph-sandbox-provider/src/sandbox/platforms/linux/bwrap.rs` 与 `bwrap/jsonl.rs`。
+
+- [ ] 新增 `mode_requirements_matrix`，以当前两端的可用配置为对照，断言 `assert!(valid.git_configured())`、`assert!(!zero_quota.jsonl_configured())`、`assert!(!zero_pids.jsonl_configured())`、`assert!(!denied_globs.git_configured())`。分别关闭每个必要选项，验证一个模式专有条件不影响另一个模式。用既有宿主测试覆盖 Provider 初始化文件不可用、Core 安装件不可用和受保护路径不符。
+- [ ] 在 Linux 运行 `cargo test --locked -p aleph-sandbox-provider-ipc mode_requirements_matrix`，先确认共享类型缺失。其他系统不能用零条测试代替。
+- [ ] 实现 `ModeRequirements` 仅持有原配置值和 `deny_read_globs` 是否为空，提供 `git_configured(&self) -> bool`、`jsonl_configured(&self) -> bool`、`git_available(&self) -> bool`、`jsonl_available(&self) -> bool`。前两项为纯配置判断，后两项短路后实时调用已有宿主检查。两端各自构造参数，保持固定程序常量唯一。保留各自的安装件解析、工作区检查、`open_jsonl_sandbox_init()` 和派发时复核，删除冗余判断。
+- [ ] Linux 运行 `cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider` 及 `cargo test --locked -p alephcore --lib fixed_jsonl`。确认前后同一输入结果一致并记录实际运行条数。按路径提交 `refactor(sandbox): 共享 Linux 执行模式前置条件`。
+
+### 任务 4　整理准备与审批顺序
+
+**文件**　`src/sandbox/workspace/mod.rs`、`src/sandbox/workspace/approval.rs`，新增 `src/sandbox/workspace/prepare.rs`。保留 `prepare_command(&self, cmd: SandboxCommand, startup_deadline: Option<tokio::time::Instant>, admission: Admission<'_>) -> Result<PreparedCommand, SandboxError>`。
+
+- [ ] 用现有测试驱动记录普通、固定 Git、固定 JSONL、受管四条路径。新增 `prepare_preserves_stage_order`，断言 `assert_eq!(events, ["before", "approval", "prepare_execution", "run"])`，延后确认的 Git 在正式确认前不得进入 `run`。新增 `prepare_cancellation_releases_guards`，断言 `assert_eq!(dispatch_count, 0)` 和 `assert_eq!(live_guards, 0)`。分别覆盖空工作区、隐式目录、审批中换代和截止时间已过。
+- [ ] `cargo test --locked -p alephcore --lib sandbox::workspace` 记录重构前行为。若有差异，先确定可复现根因，保留相同断言复验。纯提取要求旧行为测试先通过。
+- [ ] 在 `approval.rs` 提取 `WorkspaceSandbox::approve_elevation(&self, cmd: &SandboxCommand, ws: &SessionWorkspace) -> Result<(), SandboxError>`，原样保留基线、拒绝记录、审批落账、会话缓存与取消守卫。`prepare.rs` 负责工作区和派发准备，现有 `DispatchPaths::revalidate` 继续在等待完成后与最终派发时调用。用 `prepare_environment(&self, cmd: &mut SandboxCommand, managed: bool) -> Result<Option<ActiveProxy>, SandboxError>` 封装代理、DNS 和受管规则。原入口只编排步骤和所有权转移，保留截止时间起点、收尾钩子与特殊 Git 确认。删除旧实现与不再必要的复杂度豁免。
+- [ ] 复跑该套件与 `cargo test --locked -p alephcore --lib sandbox::provider`，核对成功、拒绝、审批取消、代理释放、工作区、超时与跨代用例。按路径提交 `refactor(sandbox): 分离工作区准备、审批与派发`。
+
+### 任务 5　按类型保留失败类别
+
+**文件**　`src/builtin_tools/{code_exec,bash_exec,process_registry}.rs`。复用 `sandbox_result_to_output(result: Result<SandboxOutput, SandboxError>, language: String, timeout_secs: u64) -> CodeExecOutput` 和 `merge_advisory`。
+
+- [ ] 新增 `sandbox_advisory_only_for_typed_failures`，断言 `assert!(backend.advisory.unwrap().starts_with("sandbox.backend_unavailable"))`、`assert!(policy.advisory.unwrap().starts_with("sandbox.unsupported_policy"))`。对相同文本的非零退出、普通错误、拒绝和超时断言 `assert!(!has_trusted_code)`，仍保留原退出码、部分输出、截断量和 stderr。
+- [ ] 执行 `cargo test --locked -p alephcore --lib sandbox_advisory_only_for_typed_failures`，预期原通用错误没有分类。
+- [ ] 在共用映射内实现 `sandbox_error_advisory(error: &SandboxError) -> Option<String>`，只对两个变体返回固定标识与说明，无路径、命令或凭据。按原语义合并重复提示。`src/builtin_tools/bash_exec.rs` 写自动化日志失败时调用同一 `merge_advisory`，保留原提示在前。新增 `automation_log_error_preserves_sandbox_advisory`，同时验证 `assert!(note.contains("sandbox.backend_unavailable"))` 和 `assert!(note.contains("Automation log write failed"))`。新增 `sandbox_advisory_survives_poll` 验证 `assert_eq!(advisory.matches(code).count(), 1)`，历史缺失数据不补猜类别。
+- [ ] 分别用 `cargo test --locked -p alephcore --lib` 运行 `code_exec`、`bash_exec`、`process_registry`，通过后按路径提交 `feat(sandbox): 为工具保留后端与策略错误分类`。
+
+### 任务 6　原生验收与文档同步
+
+**文件**　更新 `docs/reference/{FEATURE_LOCATOR,SANDBOX,ARCHITECTURE,CAPABILITY_SETTINGS,SUBSYSTEM_ROUTING}.md`。验收资料与代码分开归档。使用任务 1 的 `summarize` 结果和仓库发行流程生成的隔离安装件，`SERVER` 指向已配套安装 Provider 的测试 `aleph-server`，不得改动用户正式安装。
+
+- [ ] 在相同平台、参数和负载下复跑任务 1 的 `new` 组。执行 `python3 qa/sandbox/bench_live_tail.py 5761f947c0 HEAD --shell`。逐项对比冷启动、短请求、目录争用与大输出；仅对稳定重复出现的热点调整代码，每个调整单独加测试和复测，收益不足则撤回该项。按相同目录统计生产、测试与文档净变化，注明未达到的目标。
+- [ ] 每个可用平台运行 `python3 qa/sandbox/release_lifecycle.py --server "$SERVER" --native --receipt "$QA/new/native.json"` 及 `python3 qa/sandbox/gateway_execution.py --server "$SERVER" --work-root "$QA/new/exec" --receipt "$QA/new/gateway.json"`。核对 macOS Seatbelt、Linux 模式矩阵和 Windows 令牌与 Job 证据的实际边界，记录失败、缺失和不适用。
+- [ ] 运行 `python3 qa/sandbox/shell_interaction.py policy --binary "$SERVER" --out "$QA/new/policy"`，验证 Desktop IPC 和 Gateway 两端。以 `python3 qa/sandbox/gateway_startup.py --baseline "$BASE_SERVER" --candidate "$SERVER" --work-root "$QA/new/startup" --receipt "$QA/new/startup.json" --samples 5` 交替测量两份隔离安装。该脚本只对候选执行冷态断言；将 `BASE_SERVER` 单独作为 `--candidate`、另用独立目录与回执复验基线状态。检查冷态查询、目录、设置、首跑复用、取消、部分输出和退出结果，缺失某端时单列。
+- [ ] 更新五份文档中的当前入口、状态、限制、验证命令及目录锁描述；对新增相对链接断言 `assert (document.parent / target).is_file()`，用 `rg` 复核实际符号，保留已标注的历史路径。重新运行接线审计、相关 Rust 测试和 `git diff --check 5761f947c0`。按路径提交 `docs(sandbox): 校对原生执行链与 Capability 验收入口`，交付逐平台结果与残留差距。
