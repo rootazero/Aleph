@@ -4620,6 +4620,8 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 ### 桌面聊天验证
 
+模型选择器打开后看不清、早点击关窗或选中未保持时，先核对 [ModelPicker](../../interfaces/panel/modules/chat/ModelPicker.tsx) 的目录请求和会话，再用[画面区间](../../qa/nsh_s3_chat/glass_picker.py)与[单击轨迹](../../qa/nsh_s3_chat/glass_picker_trace.py)分别检查可辨时间、按下目标和重开结果。见[Linux 实测](../superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7-linux-picker.md)。
+
 [桌面宿主验证入口](DESKTOP_SHELL.md#桌面聊天验证)区分样例测试、实窗采集和控制器回放。三端共用[聊天场景](../../qa/nsh_s3_chat/desktop_light_scene.json)和[本地会话写入逻辑](../../qa/nsh_s3_chat/desktop_light_fixture.py)。排查截图与布局差异时，从[验收脚本](../../qa/nsh_s3_chat/desktop_light.py)进入对应平台的采集器。
 
 ### 对话右栏工作台

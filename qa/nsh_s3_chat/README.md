@@ -36,6 +36,12 @@ test -x "$ALEPH_TEST_SERVER" && PYTHONPATH=qa:qa/nsh_s3_chat python3 -B -m unitt
 - `glass_desktop.py --summary` 后依次传入同版本、同材质、同结果的各轮 response.json。错误、空列表、可选列表和无分类的旧档分开复算。`popup_ms` 记录像素过阈的可见延迟。加载中只可通过 `summarize(runs, diagnostic=True)` 诊断，普通采集与汇总拒收。可选列表只识别合成的 `qa-s3` 提供方。每次通过“关闭模型选择”按钮关闭并复查触发器位置。带 `catalog_required` 的新档须通过内嵌目录校验。启动直开、输入滚动后首开和同进程热开另用独立进程做单击试验。用 [glass_picker.py](glass_picker.py) 核对请求代际、稳定矩形和首次画面区间。按注入操作的实际起止时间报告，复查选中标签、关窗和重开状态。步骤和证据边界见[第六轮实测](../../docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-6.md)。首次操作始终进入总分位。`repeat` 只含每轮扣除前两键、第一次滚动或第一次弹窗后的对应样本。
 - 仅在已隔离的 API 36 ARM64 模拟器上运行 `python3 -B qa/nsh_s3_chat/glass_android.py --avd "$AVD" --serial "$ANDROID_SERIAL"`。预先设置 ANDROID_HOME、ANDROID_AVD_HOME、PATH、ANDROID_SERIAL 和独立 ADB_SERVER_SOCKET。PATH 中首先匹配的 adb 和 emulator 必须分别位于该 SDK 的 `platform-tools` 与 `emulator` 目录，Windows 使用 `.exe`。按[组件说明](../../packages/nsh-liquid-glass/README.md)分两次采集。每个目录单独执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --verify-geometry --folder "$folder"`。原场景的 16 对轮廓须全部通过。另查 `refracted` 和两侧的位移、相关及增益，保留非零退出码、标准错误和原图。
 
+### Linux 模型选择器单击与画面复算
+
+在仓库根运行 `python3 -B -m unittest discover -s qa/nsh_s3_chat -p 'test_glass_picker*.py'`。用 [frame_bounds](glass_picker.py) 分开计算首次变化、250 像素过阈、首行与关闭按钮可辨区间。没有真实显示时间戳时，只报告抓屏区间。
+
+[assess_click](glass_picker_trace.py) 分别返回注入是否准时、最终选择结果和按下归因。用同一单调时钟记录动作，每次点击独立启动。按实际注入开始落在 `[d,d+1)` 毫秒分组。按下缺样或位置变化时保留结果，归因记为未知。重开核对提供方与模型，采集结束后再读目录。`summarize_matrix` 按场景、延迟和轮次配对，拒收后整对补测。原始事件、诊断副本与离线复算方法见[第七轮实测](../../docs/superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7-linux-picker.md)。
+
 ## Run / 运行
 
 ```sh
