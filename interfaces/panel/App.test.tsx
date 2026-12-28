@@ -16297,6 +16297,33 @@ test("team paste of the same handwritten handle keeps Enter on send", async () =
   expect(rpcParams(app, "teams.chat.send").map(({ message }) => message)).toEqual(["@ops"]);
 });
 
+test("team mention restores the deferred caret inside a sentence only for the original draft", () => {
+  const input = createTeamDraftInput();
+  input.changeText("@qa hello");
+  const result = input.choose(matchMention(input.draft(), 3, false)!, "qa", "ops (qa)");
+  expect(input.draft()).toBe("@ops (qa) hello");
+  const positions: number[] = [];
+  const composer = { setSelection: (start: number) => { positions.push(start); } };
+  input.selectionChanged({ start: 15, end: 15 });
+  input.applyMentionCaret(result, composer);
+  expect(positions).toEqual([10]);
+  input.changeText("new draft");
+  input.applyMentionCaret(result, composer);
+  expect(positions).toEqual([10]);
+});
+
+for (const [start, end] of [[0, 10], [1, 4]]) {
+  test(`team mention preserves selection ${start}..${end} before the deferred caret runs`, () => {
+    const input = createTeamDraftInput();
+    input.changeText("@qa");
+    const result = input.choose(matchMention(input.draft(), 3, false)!, "qa", "ops (qa)");
+    input.selectionChanged({ start, end });
+    const positions: number[] = [];
+    input.applyMentionCaret(result, { setSelection: (position) => { positions.push(position); } });
+    expect(positions).toEqual([]);
+  });
+}
+
 function selectedTeamAlias(display = "ops") {
   const input = createTeamDraftInput();
   input.changeText("@qa");
