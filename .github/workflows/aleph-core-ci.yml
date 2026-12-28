@@ -12,6 +12,7 @@ on:
   push:
     paths:
       - 'rust-toolchain.toml'
+      - 'qa/nsh_s3_chat/*glass_picker.py'
       - 'qa/nsh_s3_chat/glass_android.py'
       - 'qa/nsh_s3_chat/glass_desktop.py'
       - 'qa/nsh_s3_chat/glass_load.py'
@@ -118,6 +119,7 @@ on:
   pull_request:
     paths:
       - 'rust-toolchain.toml'
+      - 'qa/nsh_s3_chat/*glass_picker.py'
       - 'qa/nsh_s3_chat/glass_android.py'
       - 'qa/nsh_s3_chat/glass_desktop.py'
       - 'qa/nsh_s3_chat/glass_load.py'
@@ -400,6 +402,7 @@ jobs:
               'test_handoff_live.OracleTests', 'test_handoff_lifecycle.LifecycleOracleTests',
               'test_fixture_provider', 'test_handoff_sampling.SyntheticSessionTests',
               'test_desktop_light', 'test_desktop_light_linux', 'test_desktop_light_macos', 'test_desktop_light_windows',
+              'test_glass_picker',
               'test_desktop_light_handoff_linux', 'test_sidebar_reverse_linux', 'test_glass_macos', 'test_glass_platform',
           ):
               suite = unittest.defaultTestLoader.loadTestsFromName(name)
