@@ -110,6 +110,13 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 以独立样例进程先测正常返回、拒绝、错误 ID、帧乱序、重复终态、超长无换行、输出截断、提前断线和取消超时。实现增补设计“公开接口与生命周期”全过程。以已核实快照启动，清理环境和无关句柄，限制工作目录、数据范围和传输，禁止无损表达不了的请求。执行前复验，握手计入时限，不能重试。
 - [ ] 对调用丢弃、停用、卸载、超时和关闭走同一有界清理流程，回收本机进程，清理未确认时阻塞来源并记录。对显式策略特性逐项验证，不能推断隔离事实。执行 `cargo test --locked -p alephcore --lib sandbox::community` 及真实子进程测试，核查撤销、无残余进程、阻塞和恢复，提交。
 
+### Task 5w　补齐 Windows 社区适配器的受限启动与回收
+
+**文件**　`src/sandbox/community/` 的平台启动、管道、进程管理和相关测试，必要时更新根清单中的 Windows API 特性。只处理 5c 的 Windows 实现。
+
+- [ ] 先添加 Windows 专用行为测试，验证仅继承指定的三个标准句柄、环境和工作目录受控，能完成真实握手和正常输出，拒绝启动时无遗留进程。沿用已有 Windows API 依赖，显式指定句柄继承列表，并以 Job 管理本机进程生命周期，启动失败时回收。保持原生 Provider 独立。
+- [ ] 保留首次写入与最终验权共用锁、阻塞时不派发、锁外续写和有界回收。验证取消、超时、清理未确认，所有失败均禁止自动换后端或重放。重跑本机社区套件。Windows 无实机时至少对实际启动模块及其测试交叉编译检查，记录检查范围和未实测项，提交。
+
 ### Task 5d　接入本机运维、Capability 与真实工具调用
 
 **文件**　`interfaces/cli/`、`src/bin/aleph-server/`、本机管理接口、`src/{sandbox,capability,builtin_tools,gateway}/` 对应入口及其测试、`qa/sandbox/`。
