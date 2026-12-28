@@ -14442,6 +14442,37 @@ test("desktop composer leaves editing space for long drafts in a short window", 
   expect(app.value("label:Message")).toBe(draft);
 });
 
+test("desktop composer keeps ten attachments reachable above a long draft in a short window", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ width: 980, height: 480, storage: {}, host: { handlers } });
+  await app.waitFor("Chat with Aleph");
+  const draft = "逐行核对中文输入与草稿\n".repeat(8);
+  await app.type("label:Message", draft);
+  app.onPick(() => Array.from({ length: 10 }, (_, index) => ({
+    name: `note-${index + 1}.txt`, type: "text/plain", data: new Uint8Array([65]),
+  })));
+  await app.press("label:Attach files");
+  await app.waitFor("note-1.txt");
+  for (const control of ["label:Message", "label:Send"]) {
+    const box = app.layout(control)!;
+    expect(box.y + box.height).toBeLessThanOrEqual(464);
+    expect(box.clipped).toBe(false);
+  }
+  await app.scroll("label:Remove note-1.txt", 800);
+  await app.press("label:Remove note-10.txt");
+  await app.scroll("label:Remove note-9.txt", -800);
+  app.onPick(() => [{ name: "large.txt", type: "text/plain", data: new Uint8Array(512 * 1024 + 1) }]);
+  await app.press("label:Attach files");
+  const warning = "Some files exceed the limit of 10 attachments and 512 KiB per message.";
+  await app.waitFor(warning);
+  expect(app.layout(`text:${warning}`)!.clipped).toBe(false);
+  expect(app.layout("label:Send")!.clipped).toBe(false);
+  expect(app.value("label:Message")).toBe(draft);
+  await app.press("label:Send");
+  await app.waitFor("id:chat-transcript");
+  expect(rpcParams(app, "chat.send")[0].attachments).toHaveLength(9);
+});
+
 test("desktop brand keeps the sidebar and empty chat marks in their original frames", async () => {
   const app = await openPanel({ storage: {}, host: { handlers: gateway() } });
   await app.waitFor("label:Message");

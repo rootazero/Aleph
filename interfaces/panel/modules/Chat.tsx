@@ -3501,31 +3501,31 @@ export function Chat(props: {
               </If>
             </View>
           </Scroll>
-          <View class="gap-1">
-            <If when={attachments.files().length > 0}>
+          <If when={attachments.files().length > 0}>
+            <Scroll class={paneHeight() < 640 ? "max-h-24 shrink-0" : "max-h-36 shrink-0"} contentClass="gap-1" scrollbar>
               <Text class="text-xs text-muted-foreground">{props.t("chat.panel.attachment_limit")}</Text>
-            </If>
-            <Each of={attachments.files()} key={(entry) => entry.id}>
-              {(entry) => (
-                <View class="flex-row items-center gap-2">
-                  <If when={draftAttachmentImage(entry())}>{(src) => (
-                    <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
-                      accessibilityLabel={props.t("chat.panel.element_screenshot")} />
-                  )}</If>
-                  <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
-                  <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
-                    <PanelAction disabled={pinningDraft()}
-                      accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
-                      label={props.t("chat.panel.pin")} />
-                  </If>
-                  <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
-                    onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
-                </View>
-              )}
-            </Each>
-            <If when={attachments.error()}>{(error) => <PanelStatus error
-              message={error() === ATTACHMENT_LIMIT_ERROR ? props.t(attachmentLimit) : error()} />}</If>
-          </View>
+              <Each of={attachments.files()} key={(entry) => entry.id}>
+                {(entry) => (
+                  <View class="flex-row items-center gap-2">
+                    <If when={draftAttachmentImage(entry())}>{(src) => (
+                      <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
+                        accessibilityLabel={props.t("chat.panel.element_screenshot")} />
+                    )}</If>
+                    <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
+                    <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                      <PanelAction disabled={pinningDraft()}
+                        accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
+                        label={props.t("chat.panel.pin")} />
+                    </If>
+                    <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
+                      onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          </If>
+          <If when={attachments.error()}>{(error) => <PanelStatus error
+            message={error() === ATTACHMENT_LIMIT_ERROR ? props.t(attachmentLimit) : error()} />}</If>
         </If>
         <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() && !reservedTask() ? sessionKey() : null}>
           {(key) => <RunActivity sdk={sdk} session={key()} t={props.t} recovery={recovery.view()} revision={workflowRevision()} projectId={roomProjectId()}
