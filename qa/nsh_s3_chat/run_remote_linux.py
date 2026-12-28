@@ -12,7 +12,7 @@ import tempfile
 from gi.repository import Gio, GLib
 import pyatspi
 
-from run_linux import exercise, fixture_provider, is_button, observe, one_window, s2, xdotool
+from run_linux import is_connected, exercise, fixture_provider, is_button, observe, one_window, s2, xdotool
 from tls_fixture import fixture_config
 
 
@@ -49,7 +49,7 @@ def enter(pid, label, value):
 
 
 def connected(pid, label):
-    observe(pid, lambda node: node.name == 'Connection: Connected', label)
+    observe(pid, is_connected, label)
 
 
 def switch_targets(pid, marker, origin):

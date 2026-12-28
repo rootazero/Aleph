@@ -1,4 +1,5 @@
 """Replay a single Linux picker attempt. External outcomes survive incomplete traces."""
+import math
 import re
 from collections import Counter, defaultdict
 
@@ -40,11 +41,13 @@ def _attribute(row, reasons):
         stage, clock, time = event['stage'], event['clock'], event['time']
         if event['run'] != row['run']:
             raise ValueError('Unrelated picker process')
-        if type(time) is not int or time < last.get(clock, 0):
+        valid = (type(time) in (int, float) and math.isfinite(time)
+                 if clock == 'panel_ms' else type(time) is int)
+        if not valid or time < last.get(clock, 0):
             raise ValueError('Invalid picker timestamp')
         last[clock] = time
         if stage in ('open', 'request', 'success', 'failure', 'discard', 'pick', 'close'):
-            app.append(dict(event, ms=None))
+            app.append(dict(event, ms=time if clock == 'panel_ms' else None))
         if stage == 'success' and event['open'] == row['open'] and event['request'] != row['request']:
             raise ValueError('Stale picker response applied')
         if stage == 'pick' and event['open'] != row['open']:
@@ -59,14 +62,23 @@ def _attribute(row, reasons):
 
     required = ('success', 'layout', 'receive', 'down', 'release', 'pick', 'close')
     reasons.extend(name for name in required if len(phases.get(name, [])) != 1)
+    # Check a fully received history even when a swapped response left
+    # the current open without its own success. Missing events stay unknown.
+    requested = Counter((e['open'], e['request']) for e in app if e['stage'] == 'request')
+    completed = Counter((e['open'], e['request']) for e in app
+                        if e['stage'] in ('success', 'failure', 'discard'))
+    if not reasons or ('sequence' not in reasons and requested and requested == completed
+                       and len(phases.get('open', [])) == 1):
+        validate_trace(app, row['open'])
     if reasons:
         return 'unknown'
-    validate_trace(app, row['open'])
     evidence = [phases[name][0] for name in required]
-    if any(a['seq'] >= b['seq'] for a, b in zip(evidence, evidence[1:])):
+    ready, layout, receive, down, release, pick, close = evidence
+    pre_catalog = receive['seq'] < down['seq'] < ready['seq'] < layout['seq'] < release['seq']
+    if (not pre_catalog and any(a['seq'] >= b['seq'] for a, b in zip(evidence, evidence[1:]))
+            or not release['seq'] < pick['seq'] < close['seq']):
         reasons.append('order')
         return 'unknown'
-    ready, layout, receive, down, release, pick, _ = evidence
     if any(e['clock'] != 'monotonic_ns' for e in (receive, down, release)):
         reasons.append('clock')
     if any(e['request'] != row['request'] for e in (receive, down, release)):
@@ -82,7 +94,33 @@ def _attribute(row, reasons):
         return 'unknown'
     if any(e.get('model') != row['expected'] for e in (layout, pick)):
         reasons.append('model')
-    if not layout.get('node') or any(e.get('node') != layout['node'] for e in (down, release, pick)):
+    # A changed press target is itself evidence. Do not demand the later
+    # row's geometry from a default item or an explicitly recorded blank.
+    new_node = layout.get('node')
+    blank = down.get('blank') is True and down.get('node') is None and down['model'] is None
+    if not new_node or any(e.get('node') != new_node for e in (release, pick)):
+        reasons.append('node')
+    generations = [e.get('generation') for e in (down, release, pick)]
+    if any(g is not None for g in generations) and (
+            any(type(g) is not int for g in generations[1 if blank else 0:])
+            or generations[1] != generations[2]):
+        reasons.append('generation')
+    if ready['clock'] == 'panel_ms':
+        # The log timestamp bounds the JS event from above only.
+        receipt = ready.get('received_ns')
+        if type(receipt) is not int or receipt > layout['time']:
+            reasons.append('clock')
+        elif pre_catalog and ready.get('sent_ns', 0) <= down['time']:
+            reasons.append('catalog_order')
+        elif not pre_catalog and receipt > row['inject_ns']:
+            reasons.append('queue_order')
+    elif ready['clock'] != 'monotonic_ns':
+        reasons.append('clock')
+    if not reasons and (down.get('node') or blank):
+        if (down['model'] != pick['model'] or generations[0] != generations[2]
+                or pre_catalog and down.get('node') != new_node):
+            return 'retargeted'
+    if pre_catalog or down.get('node') != new_node:
         reasons.append('node')
     if any(e.get('enabled') is not True for e in (layout, down)):
         reasons.append('disabled')
@@ -96,8 +134,6 @@ def _attribute(row, reasons):
             reasons.append(key)
     if reasons:
         return 'unknown'
-    if down['model'] != pick['model']:
-        return 'retargeted'
     if ready['clock'] == 'monotonic_ns' and row['inject_ns'] < ready['time'] <= receive['time']:
         return 'queued'
     return 'matched'
@@ -164,6 +200,8 @@ def summarize_matrix(samples: list[dict]) -> dict:
             elif any(not isinstance(s['run'], str) or not s['run'] or type(s['pid']) is not int
                      or s['pid'] < 1 or runs[s['run']] != 1 or pids[s['pid']] != 1 for s in rows):
                 reason = 'process'
+            elif any(type(s.get('dropped')) is not int or s['dropped'] != 0 for s in rows):
+                reason = 'dropped'
             elif rows[0]['expected'] != rows[1]['expected']:
                 reason = 'identity'
             else:

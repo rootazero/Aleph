@@ -63,6 +63,12 @@ class ClickTrace(unittest.TestCase):
         self.assertTrue(fixed['complete'])
         self.assertEqual(len(fixed['rejected']), 2)
         self.assertEqual(len(summarize_matrix(full+more)['extra']), 2)
+        dropped = [full[0], dict(full[1], dropped=1), *full[2:]]
+        self.assertFalse(summarize_matrix(dropped)['complete'])
+        replaced = summarize_matrix(dropped + more)
+        self.assertTrue(replaced['complete'])
+        self.assertEqual(replaced['rejected'], [dict(run=f'r{i}', reason='dropped') for i in (0, 1)])
+        self.assertEqual(replaced['pairs'][2]['trial'], 4)
 
     def test_click_result_and_attribution(self):
         self.assertEqual(assess_click(sample())['attribution'], 'matched')
@@ -83,6 +89,70 @@ class ClickTrace(unittest.TestCase):
         self.assertEqual(assess_click(cleanup)['attribution'], 'unknown')
         self.assertFalse(assess_click(dict(sample(), inject_ns=26_000_000))['on_time'])
         self.assertTrue(assess_click(dict(sample(), inject_ns=25_999_999))['on_time'])
+
+    def test_retargeting_after_press_before_catalog(self):
+        for old_node, old_model in [(17, None), (None, None), (23, ['other', 'alt']),
+                                    (31, ['qa', 'alt'])]:
+            with self.subTest(node=old_node):
+                row = sample()
+                stage(row, 'success')['time'] = 32_000_000
+                stage(row, 'layout')['time'] = 34_000_000
+                down = stage(row, 'down')
+                down.update(node=old_node, model=old_model, blank=old_node is None)
+                down.pop('rects')
+                row['events'].sort(key=lambda e: e['time'])
+                for i, event in enumerate(row['events']):
+                    event['seq'] = i
+                self.assertEqual(assess_click(row)['attribution'], 'retargeted')
+                stage(row, 'release')['action'] = 3
+                self.assertEqual(assess_click(row)['attribution'], 'unknown')
+
+    def test_same_node_new_incarnation_during_press(self):
+        row = sample()
+        stage(row, 'down')['generation'] = 1
+        for name in ('release', 'pick'):
+            stage(row, name)['generation'] = 2
+        self.assertEqual(assess_click(row)['attribution'], 'retargeted')
+        stage(row, 'release')['generation'] = 1
+        self.assertEqual(assess_click(row)['attribution'], 'unknown')
+
+    def test_panel_receipt_is_an_upper_bound(self):
+        row = sample()
+        event = stage(row, 'success')
+        event.update(clock='panel_ms', time=20, received_ns=26_000_000)
+        for i, name in enumerate(('open', 'request', 'pick', 'close')):
+            item = stage(row, name)
+            item.update(clock='panel_ms', time=[1, 2, 35, 36][i], received_ns=item['time'])
+        stage(row, 'layout')['time'] = 27_000_000
+        self.assertEqual(assess_click(row)['attribution'], 'unknown')
+        event['received_ns'] = 24_000_000
+        self.assertEqual(assess_click(row)['attribution'], 'matched')
+        stage(row, 'pick')['time'] = 0.5
+        with self.assertRaises(ValueError):
+            assess_click(row)
+
+    def test_reopen_discards_same_model_from_other_provider(self):
+        row = sample()
+        row['open'] = 2
+        for event in row['events']:
+            event['open'] = 2
+        leading = [dict(stage(row, 'open'), stage=name, open=1, request=request, time=0)
+                   for name, request in [('open', 0), ('request', 1), ('failure', 1),
+                                         ('request', 2), ('close', 0)]]
+        late = dict(stage(row, 'success'), open=1, request=2, stage='discard', time=10_000_000,
+                    model=['other', 'alt'])
+        row['events'][2:2] = [late]
+        row['events'][:0] = leading
+        for i, event in enumerate(row['events']):
+            event['seq'] = i
+        self.assertEqual(assess_click(row)['attribution'], 'matched')
+        stage(row, 'pick')['model'] = late['model']
+        self.assertEqual(assess_click(row)['attribution'], 'unknown')
+        stage(row, 'pick')['model'] = row['expected']
+        late.update(open=2, request=1)
+        stage(row, 'success').update(open=1, request=2)
+        with self.assertRaises(ValueError):
+            assess_click(row)
 
     def test_geometry_and_generation(self):
         for key in ('trigger', 'row', 'close'):

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import struct
@@ -131,8 +132,13 @@ def read_run_observation(endpoint, session=None, cursor=None):
         return session, history['run_observation']
 
 
+def is_connected(item):
+    return item.name in ('Connected', 'Connection: Connected') or bool(
+        re.fullmatch(r'Connected · [0-9]+ active sessions?', item.name or ''))
+
+
 def exercise(pid, root, ready, release, observation_endpoint=None, attachment=None, ime=False):
-    observe(pid, lambda item: item.name in ('Connected', 'Connection: Connected'), 'connected')
+    observe(pid, is_connected, 'connected')
     window = one_window(pid)
     window_decimal = str(int(window, 16))
     xdotool('windowactivate', '--sync', window_decimal)
