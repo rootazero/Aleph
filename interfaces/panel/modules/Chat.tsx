@@ -45,7 +45,7 @@ import {
   acceptContextProgress, contextDetail, endContextProgress, interruptContextProgress, pendingContextFrame, restoreContextProgress,
   acceptRequestWindow, windowDetail, type RequestWindow, type ContextState, type PendingContextFrame,
 } from "./chat/contextProgress";
-import { SendArrow, VoiceIcon } from "./chat/ComposerIcons";
+import { SendArrow, VoiceOrb } from "./chat/ComposerIcons";
 import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary, type CanvasTitleDraft } from "./chat/CanvasLibrary";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
@@ -2776,7 +2776,10 @@ export function Chat(props: {
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
   const sharedButton = floatingToolClass("composer");
-  const voiceIcon = () => <VoiceIcon size={sharedAction() ? 36 : 20} state={voiceIconState()} reducedMotion={reduceMotion()} />;
+  // On GTK, spinning over the sampled composer invalidates the backdrop
+  // even when nothing is happening. Keep the busy indicator animated.
+  const voiceIcon = () => <VoiceOrb size={sharedAction() ? 36 : 20} state={voiceIconState()}
+    reducedMotion={reduceMotion() || (platform.os === "linux" && glass() && voiceIconState() === "idle")} />;
   const voiceTrigger = composerTrigger();
   // Keep the live voice session mounted while its trigger doubles as the run's stop control.
   const voiceRun = () => sharedAction() && voiceOpen() && !!activeRun() && !localCommand();
@@ -2787,7 +2790,7 @@ export function Chat(props: {
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" || sharedAction() ?
     <View ref={voiceTrigger.ref} role="button" focusable disabled={!voiceRun() && composersBlocked()}
-      class={sharedAction() ? `${sharedButton} bg-muted hover:bg-accent active:bg-primary/15 disabled:opacity-40` : composerToolbarIconClass()}
+      class={sharedAction() ? `${sharedButton} bg-primary/10 hover:bg-primary/15 active:bg-primary/25 disabled:opacity-40` : composerToolbarIconClass()}
       accessibilityLabel={triggerLabel()} tooltip={triggerLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
       <If when={voiceRun()} else={voiceIcon}><Text class="text-sm text-foreground">■</Text></If>

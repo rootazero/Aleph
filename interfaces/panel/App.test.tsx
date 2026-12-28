@@ -3347,7 +3347,7 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`glass deskt
   expect(app.count(send)).toBe(0);
   const box = app.layout(voice)!;
   expect([box.width, box.height]).toEqual([36, 36]);
-  expect(app.layout("id:chat-voice-mic")?.width).toBe(36);
+  expect(app.layout("id:chat-voice-orb")?.width).toBe(36);
   const neighbor = app.layout("label:Force insert")!.x;
   for (const text of [" ", "杭州"]) {
     await app.type("label:Message", text);
