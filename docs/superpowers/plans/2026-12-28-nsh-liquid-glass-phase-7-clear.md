@@ -27,7 +27,7 @@
 
 ---
 
-### 任务 1　用两个连接锁定回归并统一三处判断
+### Task 1: 用两个连接锁定回归并统一三处判断
 
 **文件**　`tests/work_continuity.rs` 承担真实退役与恢复测试，`src/session/continuity/revocation.rs` 承担判断和私有函数单测。
 
@@ -58,7 +58,7 @@ assert!(has_recovery_bindings(&conn).is_err());
 - [ ] 重跑以上两条命令，核对有效执行数。再运行 `cargo test --locked -p alephcore --features test-helpers --test work_continuity -- --test-threads=1`。核对删表和删行后 `retire_from` 报错、有效事件仍为 1，覆盖注册中断、提交失败、清理重试、重启和离线恢复。检查 `rustfmt --edition 2021 --check src/session/continuity/revocation.rs tests/work_continuity.rs` 与 `git diff --check`。
 - [ ] 通过后按路径提交 `git commit --no-gpg-sign -m "fix: 让清空会话读取当前事务可见的副本绑定表" -- src/session/continuity/revocation.rs tests/work_continuity.rs`。
 
-### 任务 2　验证两路真实服务与失败边界
+### Task 2: 验证两路真实服务与失败边界
 
 **文件**　沿用 `qa/nsh_s3_chat/test_handoff_live.py`、`qa/harness/dual_channel.py`、`qa/work_continuity/acceptance.py` 和 `$E/commands/` 的隔离运行器。仅为没有覆盖的行为增加自动断言。
 
@@ -69,7 +69,7 @@ assert!(has_recovery_bindings(&conn).is_err());
 - [ ] 运行 `python3 -B -m unittest discover -s qa/nsh_s3_chat -p test_handoff_live.py -v` 与双通道夹具。核实旧回执不可见、清空后首发模型上下文只含新消息、切换会话无串扰。缺少覆盖时补 `test_clear_preserves_other_session`，断言非目标会话清空前后历史相同。分别核实 IPC 无 TCP 监听、Gateway 只监听回环，界面 `--rich` 另验。
 - [ ] 运行 `python3 -B -m unittest discover -s qa/work_continuity -p test_acceptance.py -v`、`python3 -B qa/work_continuity/acceptance.py --release --report "$E/recovery/report.json"` 及当前 CI 受影响项。分别记录已有失败、环境限制和跳过。若新增测试，逐路径提交。
 
-### 任务 3　冻结、独立终审与记录
+### Task 3: 冻结、独立终审与记录
 
 **文件**　核对 `docs/reference/{FEATURE_LOCATOR,WORK_CONTINUITY,GATEWAY}.md`、`qa/nsh_s3_chat/README.md`，写入 `docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-7-clear.md`。
 
