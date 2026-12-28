@@ -261,7 +261,7 @@ export function createTranslator(current) {
 //   "aleph.disconnect" null -> retires this Panel's socket
 //   "aleph.connection" null -> the current connection state
 //   "aleph.initialRoute" null -> the current Web navigation intent, if recognized
-//   "aleph.panelLanguage" locale -> mirror the active Panel locale on the document
+//   "aleph.panelLanguage" locale -> use the Panel locale for the document and host messages
 //   "aleph.navigate"    { section, replace? } -> navigates the Web host
 // Host events:
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
@@ -522,7 +522,8 @@ export async function createHost(player, env = globalThis) {
 
 async function initializeHost(player, env) {
   if (env.location?.pathname === VIEWER_ASSET_PATH) return createViewerHost(player, env);
-  const t = createTranslator(() => resolveLocale(env.navigator?.language ?? "en"));
+  let panelLocale;
+  const t = createTranslator(() => panelLocale ?? resolveLocale(env.navigator?.language ?? "en"));
   const cancelledVoiceTurn = () => failure(HOST_UNAVAILABLE, t("web.cancelled"));
   // Without a page origin or WebSocket (an embedding runtime that is not a
   // browser) the host loads, reports "unavailable" and never connects.
@@ -1123,8 +1124,9 @@ async function initializeHost(player, env) {
         case "aleph.appSurface":
           return Promise.resolve("panel");
         case "aleph.panelLanguage":
-          if (env.document?.documentElement && typeof data === "string") {
-            env.document.documentElement.lang = resolveLocale(data);
+          if (typeof data === "string") {
+            panelLocale = resolveLocale(data);
+            if (env.document?.documentElement) env.document.documentElement.lang = panelLocale;
           }
           return Promise.resolve(null);
         case "aleph.canvasFrameOrigin":

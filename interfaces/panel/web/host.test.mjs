@@ -70,15 +70,23 @@ const hello = (maxInflight = 1, featuresOrConnectionId = ["live_events"]) => ({
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("the document follows the resolved browser and panel languages", async () => {
-  const { player, env } = harness();
+test("the document and host errors follow the resolved browser and panel languages", async () => {
+  const { player, env, socket } = harness();
   const document = { documentElement: { lang: "en" } };
   const host = await createHost(player, { ...env, document, navigator: { language: "zh-CN" } });
+  socket().open();
+  const greeting = hello();
+  greeting.result.limits.max_message_bytes = 1024;
+  socket().reply(greeting);
+  const tooLarge = () => host.call("aleph.rpc", { method: "chat.send", params: { message: "a".repeat(1024) } });
   assert.equal(document.documentElement.lang, "zh-Hans");
+  assert.equal((await tooLarge()).error.message, "请求超出当前连接的消息大小限制");
   await host.call("aleph.panelLanguage", "en");
   assert.equal(document.documentElement.lang, "en");
+  assert.equal((await tooLarge()).error.message, "request exceeds the connection's message limit");
   await host.call("aleph.panelLanguage", "zh-Hans");
   assert.equal(document.documentElement.lang, "zh-Hans");
+  assert.equal((await tooLarge()).error.message, "请求超出当前连接的消息大小限制");
 });
 
 test("desktop open-chat goes through the NSH route for the current document", async () => {
