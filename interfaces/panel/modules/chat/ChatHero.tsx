@@ -27,10 +27,10 @@ const STARTERS = [
   },
 ] as const;
 
-export function ChatHero(props: { grouped: boolean; t: Translator; seed: (prompt: string) => void }) {
+export function ChatHero(props: { topInset?: number; dockHeight?: number; t: Translator; seed: (prompt: string) => void }) {
   return (
-    <Scroll class={props.grouped ? "min-h-0 shrink mb-6" : "flex-1 min-h-0"}
-      contentClass={props.grouped ? "items-center gap-2 px-4" : "grow items-center justify-center gap-2 px-4 pb-28"}
+    <Scroll class="flex-1 min-h-0" style={{ marginTop: props.topInset ?? 0, marginBottom: props.dockHeight ?? 0 }}
+      contentClass="grow items-center justify-center gap-2 px-4 py-4"
       testID="desktop-chat-hero" scrollbar>
       <AlephMark class="mb-2 size-13" />
       <PanelHeading level={1}>{props.t("chat.panel.welcome_title")}</PanelHeading>

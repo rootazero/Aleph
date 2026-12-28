@@ -15,7 +15,6 @@ export function composerBounds(width: number, viewport: number, lineHeight: numb
 
 export function GrowingComposer(props: {
   floating: boolean;
-  grouped: boolean;
   stackActions: boolean;
   width: number;
   viewport: number;
@@ -41,10 +40,9 @@ export function GrowingComposer(props: {
   } : undefined;
   const glass = () => chatGlass(props.floating);
   return (
-    <View testID="chat-dock" class={!props.floating ? "gap-2 shrink-0" : props.grouped ? "self-center shrink-0" : "absolute"}
+    <View testID="chat-dock" class={props.floating ? "absolute" : "gap-2 shrink-0"}
       onLayout={({ bounds }) => props.onDockHeight(bounds.size.height)}
-      style={props.floating ? { width: bounds().width, pointerEvents: "box-none",
-        ...(!props.grouped && { left: inset(), bottom: 24 }) } : undefined}>
+      style={props.floating ? { left: inset(), width: bounds().width, bottom: 24, pointerEvents: "box-none" } : undefined}>
       {props.children}
       <If when={props.floating}>
         <View testID="chat-composer-tools" class="flex-row flex-wrap items-center"

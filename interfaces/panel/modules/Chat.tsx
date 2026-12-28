@@ -2469,8 +2469,7 @@ export function Chat(props: {
   const titleInsets = signal({ left: 0, right: 0 });
   const onMainInsets = (left: number, right: number) => titleInsets.set({ left, right });
   const showHero = () => desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen();
-  const groupComposer = () => fullTranscript() && showHero() && historyReady() && !loading()
-    && !(props.welcome?.() && !draft());
+  const dockInset = () => fullTranscript() ? dockHeight() + 24 : 0;
   const bottomFade = () => fullTranscript() && !glass() && historyReady() && !loading() && !showHero() ? dockHeight() + 64 : 0;
   const edgeColor = () => paneBackdrop() ? token("pane") : token("pane").slice(0, 7);
   const narrowTask = () => !!taskId && paneWidth() < 500 * props.fontFactor();
@@ -3286,12 +3285,11 @@ export function Chat(props: {
         <If when={loading()}>
           <Text class="text-muted-foreground" style={{ marginTop: topInset(), marginLeft: columnInset() }}>{props.t("chat.panel.loading_conversation")}</Text>
         </If>
-        <If when={groupComposer()}><View class="flex-1" style={{ marginTop: topInset() }} /></If>
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
             bottomFade={panelGround() === "altitude" ? 0 : bottomFade()}
-            dockHeight={fullTranscript() ? dockHeight() + 24 : 0} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
+            dockHeight={dockInset()} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest} recovering={recovering}
@@ -3308,7 +3306,7 @@ export function Chat(props: {
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
             diff={diff} />}>
-            <If when={props.welcome?.() && !draft()} else={<ChatHero grouped={groupComposer()} t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
+            <If when={props.welcome?.() && !draft()} else={<ChatHero topInset={topInset()} dockHeight={dockInset()} t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
               <View class="flex-1 items-center justify-center gap-3 px-4">
                 <Text role="header" class="text-xl font-semibold text-foreground">{props.t("chat.panel.ai_connected")}</Text>
                 <Text class="text-muted-foreground">{props.t("chat.panel.welcome_choice")}</Text>
@@ -3332,7 +3330,7 @@ export function Chat(props: {
         <If when={transcriptAtWindowTop()}>
           <PanelTitleDragMargins width={columnInset()} />
         </If>
-        <GrowingComposer grouped={groupComposer()} floating={fullTranscript()} stackActions={stackedComposer()} width={paneWidth()} viewport={paneHeight()}
+        <GrowingComposer floating={fullTranscript()} stackActions={stackedComposer()} width={paneWidth()} viewport={paneHeight()}
           fontFactor={props.fontFactor()} onDockHeight={dockHeight.set}
           inlineClass={fullscreen() ? "hidden" : wideComposer()
             ? `${panelCard()} gap-1.5 px-3 py-2` : stackedComposer() ? "gap-1" : "flex-row items-end gap-2"}
@@ -3619,7 +3617,6 @@ export function Chat(props: {
             }} />
         </If>
         </GrowingComposer>
-        <If when={groupComposer()}><View class="flex-1 mb-6" /></If>
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(closeWorkspace),
