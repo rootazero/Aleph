@@ -299,20 +299,49 @@ async function run(fixturePath) {
       await page.getByText('https://example.com/s3-transcript', { exact: true }).first().waitFor();
       await viewport.getByText('变更摘要', { exact: true }).first().waitFor();
       await viewport.getByText('写入', { exact: true }).first().waitFor();
-      await viewport.getByText('typescript', { exact: true }).first().waitFor();
+      const language = viewport.getByText('typescript', { exact: true }).first();
+      await language.waitFor();
       await page.emulateMedia({ colorScheme: 'light' });
       await page.screenshot({ path: shot('rich-markdown') });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      const from = await viewport.getByText('review.ts', { exact: true }).first().boundingBox();
+      const to = await viewport.getByText('检查完成。', { exact: true }).first().boundingBox();
+      await page.mouse.move(from.x + 1, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width - 1, to.y + to.height / 2, { steps: 15 });
+      await page.mouse.up();
+      await page.keyboard.press('ControlOrMeta+c');
+      const selection = await page.evaluate(() => navigator.clipboard.readText());
+      assert.match(selection, /review\.ts[\s\S]*const ready = true;[\s\S]*检查完成/);
+      assert.doesNotMatch(selection, /typescript/);
+      await page.evaluate(() => window.getSelection()?.removeAllRanges());
+      step('code_selection_excludes_language_label');
       const diagram = viewport.getByTestId('chat-diagram').first();
       const diagramBackground = () => diagram.evaluate(node => getComputedStyle(node).backgroundColor);
       const light = await diagramBackground();
       await page.emulateMedia({ colorScheme: 'dark' });
       await waitFor(async () => (await diagramBackground()) !== light, 5000, 'diagram follows system theme');
       await page.screenshot({ path: shot('rich-markdown-dark') });
+      const changeFont = async value => {
+        const input = page.getByPlaceholder('Message Aleph', { exact: true });
+        await input.fill('/config font desktop ' + value);
+        await input.press('Enter');
+      };
+      const face = () => language.evaluate(node => getComputedStyle(node).fontFamily);
+      const originalFace = await face();
+      await changeFont('family "Georgia"');
+      await waitFor(async () => /Georgia/i.test(await face()), 5000, 'custom chat font').catch(async error => {
+        await page.screenshot({ path: shot('font-failure') });
+        throw new Error(`${error.message}: ${originalFace} -> ${await face()}, body ${await page.evaluate(() => getComputedStyle(document.body).fontFamily)}`);
+      });
       await page.setViewportSize({ width: 390, height: 844 });
-      await viewport.getByText('typescript', { exact: true }).first().scrollIntoViewIfNeeded();
+      await language.evaluate(node => node.scrollIntoView({ block: 'center' }));
+      assert.ok((await language.boundingBox()).width > 16, 'visible code language at 390 px');
       await page.screenshot({ path: shot('rich-markdown-compact') });
       await page.emulateMedia({ colorScheme: null });
       await page.setViewportSize({ width: 1100, height: 760 });
+      await changeFont('reset');
+      await waitFor(async () => (await face()) === originalFace, 5000, 'restore system font');
       await page.getByLabel(`Expand Write · ${fixture.file}`, { exact: true }).click();
       await page.getByText('s3 original line', { exact: true }).first().waitFor();
       await page.getByLabel(`Collapse Write · ${fixture.file}`, { exact: true }).click();
@@ -490,7 +519,8 @@ async function run(fixturePath) {
       assert.equal(resolved.length, topics['stream.model_resolved']);
       for (const { params } of resolved) {
         assert.ok(params.run_id && accepted.has(params.run_id), 'model resolution belongs to an accepted run');
-        assert.ok(params.model_info?.provider && params.model_info.model, 'missing resolved provider or model');
+        assert.equal(params.model_info?.provider, 'qa-s3');
+        assert.equal(params.model_info.model, 'qa-s3-model');
       }
       allowed.add('stream.model_resolved');
     }

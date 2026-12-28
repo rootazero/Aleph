@@ -143,7 +143,7 @@ export function MessageBody(props: { t: Translator;
         styles={{ codeBlockCode: { paddingTop: codeInset() } }}
         codeBlockActions={[{ id: "copy", label: props.t("chat.panel.copy") }]} />
       <Text class="absolute top-2.5 left-4 right-12 truncate text-sm font-medium text-muted-foreground"
-        style={{ pointerEvents: "none" }}>{block.language || "</>"}</Text>
+        style={{ pointerEvents: "none", userSelect: "none" }}>{block.language || "</>"}</Text>
     </View>
   );
   const renderDiagram = (node: TextViewCustomNode) => {

@@ -19350,7 +19350,7 @@ test("Context restores trigger focus and ignores replies after closing or changi
 
 test("assistant reading keeps table rows compact and copies only the fenced source", async () => {
   const source = "    const title = '三体';";
-  const history = ["Earlier answer", "", "### 书籍索引", "", "| 书籍 | 存储池 |", "| --- | ---: |",
+  const history = ["Earlier answer", "", "- 已收录", "- 待归档", "", "### 书籍索引", "", "| 书籍 | 存储池 |", "| --- | ---: |",
     "| 三体 | pool-001 |", "| 史记 | pool-002 |", "", "```ts", source, "```", "", "```", "```"].join("\n");
   const { handlers } = chatGateway({ "chat.history": () => ({
     session_key: "s-1", messages: [{ role: "assistant", content: history, timestamp: "t0" }], active_run: null,
@@ -19358,6 +19358,8 @@ test("assistant reading keeps table rows compact and copies only the fenced sour
   const app = await openChat(handlers, { platform: "windows", width: 900, height: 900, reducedMotion: true });
   const body = "id:chat-assistant-body >> ";
   await app.waitFor(body + "text:pool-002");
+  const listStep = app.layout(body + "text:待归档")!.y - app.layout(body + "text:已收录")!.y;
+  expect(Math.abs(listStep - 26)).toBeLessThan(3);
   const rowHeight = app.layout(body + "text:pool-002")!.y - app.layout(body + "text:pool-001")!.y;
   expect(Math.abs(app.layout(body + "text:史记")!.x - app.layout("id:chat-assistant-body")!.x)).toBeLessThan(2);
   expect(Math.abs(rowHeight - 37)).toBeLessThan(3);
@@ -19368,7 +19370,8 @@ test("assistant reading keeps table rows compact and copies only the fenced sour
   expect(app.clipboard()?.trimEnd()).toBe(source);
 });
 
-for (const scale of [1.5, 72 / 15]) test(`assistant reading keeps the code label and copy action apart at ${scale}x`, async () => {
+// Native points and web CSS points (96 px per 72 pt) have distinct upper scales.
+for (const scale of [1.5, 72 / 15, 96 / 15]) test(`assistant reading keeps the code label and copy action apart at ${scale}x`, async () => {
   const source = "let total = 42;";
   const language = "typescript-with-a-long-language-name";
   const { handlers } = chatGateway({ "chat.history": () => ({
@@ -19387,6 +19390,8 @@ for (const scale of [1.5, 72 / 15]) test(`assistant reading keeps the code label
     const lineHeight = app.spanStyle(body + "text:" + source).lineHeight!;
     const firstLine = code.y + code.height - 12 - lineHeight;
     expect(lineHeight).toBeGreaterThan(0);
+    expect(label.width).toBeGreaterThan(16 * scale);
+    expect(label.height).toBeGreaterThan(0);
     expect(label.x + label.width).toBeLessThan(copy.x + 1);
     expect(Math.max(label.y + label.height, copy.y + copy.height)).toBeLessThan(firstLine + 1);
     expect(copy.x + copy.width).toBeLessThan(width + 1);
@@ -20352,6 +20357,32 @@ test("conversation image preview uses scoped bytes and clears when closed", asyn
   expect(rpcParams(app, "artifacts.read_image")).toEqual([{ session_key: "s-1", id: "screenshot" }]);
   await app.press("Back to files");
   expect(app.shows("label:Image preview for screenshot.png")).toBe(false);
+});
+
+test("assistant reading switches a live fence to copyable source only after completion", async () => {
+  const { handlers, complete } = chatGateway();
+  const app = await openChat(handlers, { reducedMotion: true });
+  const source = "const answer = 42;";
+  const start = "```ts\n" + source;
+  const end = "\n```\n\nDone.";
+  const body = "id:chat-assistant-body >> ";
+  await app.type("label:Message", "Show code");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk(start, 1));
+  await app.waitFor("text:" + source);
+  expect(app.shows(body + "text:ts")).toBe(false);
+  await app.host.send("aleph.event", chunk(end, 2));
+  await app.waitFor("text:Done.");
+  expect(app.shows(body + "text:ts")).toBe(false);
+  complete(start + end);
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 3 } });
+  await app.waitFor(body + "text:ts");
+  await app.press(body + "label:Copy");
+  expect(app.clipboard()?.trimEnd()).toBe(source);
+  await app.hover(body + "text:Done.");
+  await app.press("label:Copy message >> nth=" + (app.count("label:Copy message") - 1));
+  expect(app.clipboard()).toBe(start + end);
 });
 
 test("an open live Mermaid fence remains readable code", async () => {

@@ -50,7 +50,7 @@ Use `--continuity` to check same-process Settings restore, native and Chromium s
 
 Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable cards in Chrome. The fixture holds the final provider response for a native screenshot of the live run. Chrome checks recorded changes, tool hover, fullscreen/Escape and keyboard focus return, Markdown, Context, and Jump to bottom. It also sends a separate Write and verifies text → tool → text while the provider response is still open. Set `ALEPH_BROWSER_LIVE_CHROME_PATH` to a local Chrome binary if Playwright's Chromium is not installed.
 
-`--rich` 的同一条回复包含中文标题、表格、行内代码、TypeScript 代码块和 Mermaid 流程图。对照 `desktop-rich-complete.png` 和 `web-rich-markdown.png` 判断首列对齐、横线、复制入口和图底色。`web-rich-markdown-dark.png` 与 `web-rich-markdown-compact.png` 分别记录深色和 390 像素窄窗。运行 `nsh test interfaces/panel/App.test.tsx --filter "assistant reading"` 可检查源码复制、行距和放大字号后的标签位置。
+`--rich` 的同一条回复包含中文标题、表格、行内代码、TypeScript 代码块和 Mermaid 流程图。对照 `desktop-rich-complete.png` 和 `web-rich-markdown.png` 判断首列对齐、横线、复制入口和图底色。Chrome 从表格拖选到代码后的段落，读取剪贴板，检查源码和前后文均保留且没有语言标签。`web-rich-markdown-dark.png` 记录深色主题。`web-rich-markdown-compact.png` 记录 390 像素窄窗下指定 Georgia 后的效果，随后恢复系统字体。浏览器检查声明的字体，缺少 Georgia 的系统可能回退。运行 `nsh test interfaces/panel/App.test.tsx --filter "assistant reading"` 可检查流式围栏完成前后、两种复制操作、列表和表格行距、放大字号后的标签位置。
 
 `--rich` 不联网调用模型，不读写真实工作区。Desktop IPC 驱动真实写入/编辑，在终态前截图。Chrome 重开历史验证变更、悬停、全屏退出与焦点归还、Markdown、Context 和跳到末尾，并单独发起一次真实写入，在完成前断言正文 → 工具 → 正文顺序。可用环境变量指定本机 Chrome。
 
