@@ -28,24 +28,8 @@ const INIT: &str = "/aleph-sandbox-init";
 const STARTUP_LIMIT: Duration = Duration::from_secs(3);
 
 impl BubblewrapDriver {
-    fn fixed_jsonl_configured(&self) -> bool {
-        self.options.no_new_privs
-            && self.options.cgroup_enabled
-            && self.options.include_platform_defaults
-            && self.deny_read_globs.is_empty()
-            && self
-                .options
-                .cpu_quota_percent
-                .is_some_and(|value| value > 0)
-            && self.options.max_pids.is_some_and(|value| value > 0)
-    }
-
     pub(super) fn fixed_jsonl_preflight(&self) -> bool {
-        self.fixed_jsonl_configured()
-            && aleph_sandbox_provider_ipc::linux_preflight::can_delegate()
-            && check_immutable_system_executable(BWRAP).is_ok()
-            && check_immutable_system_executable(JSONL_PROGRAM).is_ok()
-            && self.open_jsonl_sandbox_init().is_ok()
+        self.mode_requirements().jsonl_available() && self.open_jsonl_sandbox_init().is_ok()
     }
 
     pub(super) async fn run_jsonl_consumer(
@@ -57,7 +41,7 @@ impl BubblewrapDriver {
         lifecycle: &ShellLifecycle,
     ) -> Result<SandboxOutput, SandboxError> {
         let start = Instant::now();
-        if !self.fixed_jsonl_configured() || profile.linux_init_policy.is_none() {
+        if !self.mode_requirements().jsonl_configured() || profile.linux_init_policy.is_none() {
             return Err(SandboxError::UnsupportedPolicy {
                 platform: "linux/bwrap",
                 feature: "jsonl_inspect".into(),

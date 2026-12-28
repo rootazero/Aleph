@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use aleph_sandbox_provider_ipc::linux_preflight::ModeRequirements;
 use aleph_sandbox_provider_ipc::{
     capabilities::TerminalAdapter, config::NativeSandboxConfig, ApprovedRoot, Completion,
     ExecutionFailure, ExecutionMode, ExecutionPlan, NativeExecutionEvidence, NativePreflight,
@@ -199,6 +201,19 @@ impl SandboxProvider {
             SandboxConfig::default(),
             transport::Launcher::FixtureInstallation(server),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mode_requirements(&self) -> ModeRequirements {
+        let linux = &self.config.linux;
+        ModeRequirements {
+            no_new_privs: linux.no_new_privs,
+            include_platform_defaults: linux.include_platform_defaults,
+            deny_read_globs_empty: self.config.deny_read_globs.is_empty(),
+            cgroup_enabled: linux.cgroup_enabled,
+            cpu_quota_percent: linux.cpu_quota_percent,
+            max_pids: linux.max_pids,
+        }
     }
 
     fn with_launcher(config: SandboxConfig, launcher: transport::Launcher) -> Arc<Self> {
@@ -938,24 +953,14 @@ impl OsSandboxDriverTrait for SandboxProvider {
             return false;
         }
         #[cfg(target_os = "linux")]
+        if !self.mode_requirements().git_available()
+            || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
+                std::iter::once(_root),
+                &self.config,
+            )
+            .is_err()
         {
-            use aleph_sandbox_provider_ipc::linux_preflight::{
-                check_immutable_system_executable, BWRAP,
-            };
-            if !self.config.linux.no_new_privs
-                || !self.config.linux.include_platform_defaults
-                || !self.config.deny_read_globs.is_empty()
-                || check_immutable_system_executable(BWRAP).is_err()
-                || !aleph_sandbox_provider_ipc::linux_preflight::landlock_available()
-                || check_immutable_system_executable("/usr/bin/git").is_err()
-                || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
-                    std::iter::once(_root),
-                    &self.config,
-                )
-                .is_err()
-            {
-                return false;
-            }
+            return false;
         }
         let revision = {
             let owner = self.owner.state();
@@ -999,9 +1004,6 @@ impl OsSandboxDriverTrait for SandboxProvider {
     #[cfg(target_os = "linux")]
     fn can_run_fixed_jsonl(&self) -> bool {
         use crate::gateway::pty::provider_install::resolve_sandbox_provider;
-        use aleph_sandbox_provider_ipc::linux_preflight::{
-            can_delegate, check_immutable_system_executable, BWRAP, JSONL_PROGRAM,
-        };
         let revision = {
             let owner = self.owner.state();
             if self.admitted(&owner).is_err() {
@@ -1009,16 +1011,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
             }
             owner.selected_revision.clone()
         };
-        let linux = &self.config.linux;
-        linux.no_new_privs
-            && linux.cgroup_enabled
-            && linux.include_platform_defaults
-            && self.config.deny_read_globs.is_empty()
-            && linux.cpu_quota_percent.is_some_and(|quota| quota > 0)
-            && linux.max_pids.is_some_and(|pids| pids > 0)
-            && can_delegate()
-            && check_immutable_system_executable(BWRAP).is_ok()
-            && check_immutable_system_executable(JSONL_PROGRAM).is_ok()
+        self.mode_requirements().jsonl_available()
             && std::env::current_exe()
                 .is_ok_and(|server| resolve_sandbox_provider(&server, revision.as_deref()).is_ok())
     }
