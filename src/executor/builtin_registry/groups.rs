@@ -34,6 +34,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
             "file_write",
             "file_edit",
             "apply_patch",
+            "worktree_manage",
             "bash",
             "shell_access",
             "code_exec",

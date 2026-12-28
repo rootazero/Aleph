@@ -3723,8 +3723,9 @@ mod tests {
     // 67 registered tools. Before surfaces: 112,769 B (workspace_document +5,138 B,
     // twelve other tools net -1,826 B). Surface schemas add 4,028 B to workspace_document.
     // Explicit same-source revision refresh adds 209 B to workspace_document.
-    // worktree_manage adds 4,822 measured bytes for the shared typed commands.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 121_828;
+    // The 20 worktree actions add 1,823 B for their distinct request contracts.
+    // Four context schemas save 402 B net. Neither set adds examples or repeats tool prose.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 123_249;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3771,8 +3772,9 @@ mod tests {
         ("code_worker_start", 859),
         ("code_worker_status", 209),
         ("codemode", 270),
-        ("context_plugin", 638),
-        ("ctx_search", 548),
+        ("context_plugin", 981),
+        ("context_status", 69),
+        ("ctx_search", 373),
         ("desktop", 16617),
         ("file_edit", 2480),
         ("file_ops", 2989),
@@ -3809,7 +3811,7 @@ mod tests {
         ("search", 2411),
         ("self_config", 2931),
         ("self_manage", 328),
-        ("session_decompress", 1101),
+        ("session_decompress", 462),
         ("session_list", 931),
         ("session_send", 827),
         ("shell_access", 521),
@@ -3820,7 +3822,7 @@ mod tests {
         ("voice_mode_set", 717),
         ("web_fetch", 791),
         ("workspace_document", 12047),
-        ("worktree_manage", 4822),
+        ("worktree_manage", 6645),
     ];
 
     /// The tool map with nothing wired — the deterministic half of what the
