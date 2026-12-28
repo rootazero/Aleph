@@ -1,0 +1,367 @@
+use super::*;
+use aleph_slot_api::sandbox::Cleanup;
+use std::fs;
+use tempfile::TempDir;
+
+struct Fixture {
+    _temp: TempDir,
+    store: CommunityRegistry,
+    workspace: PathBuf,
+    package: PathBuf,
+}
+
+fn executable() -> &'static Path {
+    static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BINARY.get_or_init(|| {
+        let qa = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
+        fs::create_dir_all(&qa).unwrap();
+        let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/debug/examples/sandbox_reference")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        if reference.is_file() && cfg!(target_os = "macos") {
+            return reference;
+        }
+        let source = qa.join("community_fixture.rs");
+        let binary = qa
+            .join("community_fixture")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        fs::write(
+            &source,
+            "fn main() { panic!(\"never launch during inspection\"); }",
+        )
+        .unwrap();
+        let mut rustc = std::process::Command::new("rustc");
+        if cfg!(target_os = "linux") {
+            rustc.args([
+                "-C",
+                "target-feature=+crt-static",
+                "-C",
+                "relocation-model=static",
+            ]);
+        }
+        assert!(rustc
+            .arg(source)
+            .arg("-o")
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success());
+        binary
+    })
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let qa = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
+        fs::create_dir_all(&qa).unwrap();
+        let temp = tempfile::tempdir_in(&qa).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let package = root.join("demo");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join("adapter.json"),r#"{"id":"demo","protocol":"aleph.sandbox.v1","entry":"program.exe","modes":["bash"],"policy_features":["filesystem"]}"#).unwrap();
+        fs::copy(executable(), package.join("program.exe")).unwrap();
+        let store = CommunityRegistry::at(root.join("data"));
+        Self {
+            _temp: temp,
+            store,
+            workspace,
+            package,
+        }
+    }
+    fn register(&self) {
+        self.store
+            .register(&self.package.join("adapter.json"))
+            .unwrap();
+    }
+    fn select(&self) -> Selection {
+        let review = self.store.inspect("demo", &self.workspace).unwrap();
+        self.store
+            .select("demo", &self.workspace, &review.digest, review.revision)
+            .unwrap();
+        self.store.resolve(&self.workspace).unwrap().unwrap()
+    }
+}
+
+#[test]
+fn registration_is_not_authorization_and_content_is_bound_in_sorted_order() {
+    let f = Fixture::new();
+    let dep = f.package.join("data");
+    fs::write(&dep, "old").unwrap();
+    f.register();
+    assert!(f.store.resolve(&f.workspace).unwrap().is_none());
+    let first = f.store.inspect("demo", &f.workspace).unwrap();
+    fs::remove_file(&dep).unwrap();
+    fs::write(&dep, "old").unwrap();
+    assert_eq!(
+        first.digest,
+        f.store.inspect("demo", &f.workspace).unwrap().digest
+    );
+    let selected = f.select();
+    fs::write(&dep, "new").unwrap();
+    assert!(f.store.begin(&selected).is_err());
+    assert!(f.store.resolve(&f.workspace).is_err());
+    assert!(f
+        .store
+        .select(
+            "demo",
+            &f.workspace,
+            &first.digest,
+            f.store.status().unwrap().revision
+        )
+        .is_err());
+    fs::write(&dep, "old").unwrap();
+    let dispatch = f.store.begin(&selected).unwrap();
+    assert!(!dispatch.entry().starts_with(&f.package));
+    assert_eq!(
+        fs::read(dispatch.entry()).unwrap(),
+        fs::read(executable()).unwrap()
+    );
+    dispatch.finish(Cleanup::Confirmed).unwrap();
+    let before = f.store.inspect("demo", &f.workspace).unwrap();
+    f.register();
+    assert!(f.store.resolve(&f.workspace).is_err());
+    assert_ne!(
+        before.digest,
+        f.store.inspect("demo", &f.workspace).unwrap().digest
+    );
+    assert!(f
+        .store
+        .select("demo", &f.workspace, &before.digest, before.revision)
+        .is_err());
+}
+
+#[test]
+fn conflict_bad_entry_and_bad_registration_leave_previous_record() {
+    let f = Fixture::new();
+    f.register();
+    let old = f.select();
+    let other = f.package.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    for file in ["adapter.json", "program.exe"] {
+        fs::copy(f.package.join(file), other.join(file)).unwrap();
+    }
+    assert!(f.store.register(&other.join("adapter.json")).is_err());
+    fs::write(other.join("program.exe"), "#!/bin/sh\nexit 0").unwrap();
+    let fresh = CommunityRegistry::at(other.with_file_name("another-store"));
+    assert!(fresh.register(&other.join("adapter.json")).is_err());
+    #[cfg(unix)]
+    {
+        fs::remove_file(other.join("program.exe")).unwrap();
+        std::os::unix::fs::symlink(executable(), other.join("program.exe")).unwrap();
+        assert!(fresh.register(&other.join("adapter.json")).is_err());
+    }
+    f.store
+        .begin(&old)
+        .unwrap()
+        .finish(Cleanup::Confirmed)
+        .unwrap();
+}
+
+#[test]
+fn workspace_identity_overlap_stale_review_and_reset() {
+    let f = Fixture::new();
+    f.register();
+    let old = f.store.inspect("demo", &f.workspace).unwrap();
+    let moved = f.workspace.with_file_name("moved");
+    fs::rename(&f.workspace, &moved).unwrap();
+    fs::create_dir(&f.workspace).unwrap();
+    assert!(f
+        .store
+        .select("demo", &f.workspace, &old.digest, old.revision)
+        .is_err());
+    let selected = f.select();
+    let child = f.workspace.join("sub");
+    fs::create_dir(&child).unwrap();
+    assert!(f.store.inspect("demo", &child).is_err());
+    assert!(f.store.resolve(&child).is_err());
+    assert!(f.store.resolve(&moved).unwrap().is_none());
+    assert!(f.store.reset(&f.workspace, old.revision).is_err());
+    fs::rename(&f.workspace, f.workspace.with_file_name("gone")).unwrap();
+    fs::create_dir(&f.workspace).unwrap();
+    assert!(f.store.begin(&selected).is_err());
+    assert!(f.store.resolve(&f.workspace).is_err());
+}
+
+#[tokio::test]
+async fn independent_registry_withdrawal_and_unconfirmed_cleanup_survive_restart() {
+    let f = Fixture::new();
+    f.register();
+    let selection = f.select();
+    let active = f.store.begin(&selection).unwrap();
+    let other = CommunityRegistry::at(f.package.with_file_name("data"));
+    other.revoke("demo").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), active.revoked())
+        .await
+        .unwrap();
+    assert!(other.resolve(&f.workspace).is_err());
+    let rev = other.status().unwrap().revision;
+    assert!(other.ack_cleanup("demo", rev).is_err());
+    assert!(other.reset(&f.workspace, rev).is_err());
+    active.finish(Cleanup::Unconfirmed).unwrap();
+    let status = other.status().unwrap();
+    assert!(status.cleanup_unconfirmed.contains("demo"));
+    assert!(other.reset(&f.workspace, status.revision).is_err());
+    other.ack_cleanup("demo", status.revision).unwrap();
+    assert!(other.resolve(&f.workspace).is_err());
+    assert!(other.reset(&f.workspace, status.revision).is_err());
+    let status = other.status().unwrap();
+    assert!(status
+        .audit
+        .iter()
+        .any(|event| event.id == "demo" && event.action == "ack-cleanup"));
+    other.reset(&f.workspace, status.revision).unwrap();
+    assert!(f.store.resolve(&f.workspace).unwrap().is_none());
+}
+
+#[test]
+fn dropped_dispatch_blocks_new_jobs_until_operator_acknowledges() {
+    let f = Fixture::new();
+    f.register();
+    let selected = f.select();
+    drop(f.store.begin(&selected).unwrap());
+    assert!(f.store.begin(&selected).is_err());
+    f.store
+        .ack_cleanup("demo", f.store.status().unwrap().revision)
+        .unwrap();
+    f.store
+        .begin(&selected)
+        .unwrap()
+        .finish(Cleanup::Confirmed)
+        .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn external_dynamic_library_and_non_executable_mode_are_rejected() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let entry = f.package.join("program.exe");
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(f.store.register(&f.package.join("adapter.json")).is_err());
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut bytes = fs::read(&entry).unwrap();
+    let offset = bytes.windows(9).position(|w| w == b"/usr/lib/").unwrap();
+    bytes[offset..offset + 9].copy_from_slice(b"/tmp/lib/");
+    fs::write(entry, bytes).unwrap();
+    assert!(f.store.register(&f.package.join("adapter.json")).is_err());
+}
+
+#[tokio::test]
+async fn installed_plugin_updates_disable_and_uninstall_share_grants() {
+    use crate::extension::{
+        default_plugins_dir, marketplace::installer::*, plugin_state::PluginsConfig,
+    };
+    let f = Fixture::new();
+    let home = f.workspace.with_file_name("home");
+    fs::create_dir(&home).unwrap();
+    let _home = crate::runtimes::post_install::HomeEnvGuards::acquire_and_set(&home, &home);
+    let root = default_plugins_dir();
+    let toml =
+        "sandbox_adapter='adapter.json'\n[plugin]\nid='demo'\nname='demo'\nversion='1.0.0'\n";
+    fs::write(f.package.join("aleph.plugin.toml"), toml).unwrap();
+    install_plugin_from_git_or_local(f.package.to_str().unwrap(), &root).unwrap();
+    let store = CommunityRegistry::open().unwrap();
+    assert!(store.resolve(&f.workspace).unwrap().is_none());
+    assert!(store.register(&f.package.join("adapter.json")).is_err());
+    let f = Fixture { store, ..f };
+    let selected = f.select();
+    fs::write(f.package.join("adapter.json"), "{}").unwrap();
+    assert!(update_plugin_from_cache(&f.package, &root, "demo").is_err());
+    f.store
+        .begin(&selected)
+        .unwrap()
+        .finish(Cleanup::Confirmed)
+        .unwrap();
+    fs::copy(
+        root.join("demo/adapter.json"),
+        f.package.join("adapter.json"),
+    )
+    .unwrap();
+    update_plugin_from_cache(&f.package, &root, "demo").unwrap();
+    assert!(f.store.resolve(&f.workspace).is_err());
+    let selected = f.select();
+    let mut config = PluginsConfig::default();
+    let path = PluginsConfig::default_path().unwrap();
+    config.set_enabled("demo", false);
+    config.save(&path).await.unwrap();
+    config.set_enabled("demo", true);
+    config.save(&path).await.unwrap();
+    assert!(f.store.begin(&selected).is_err());
+    let active = f.store.begin(&f.select()).unwrap();
+    fs::remove_dir_all(root.join("demo")).unwrap();
+    crate::extension::plugin_state::forget_plugin_sidecars("demo").await;
+    assert!(f.store.resolve(&f.workspace).is_err());
+    assert!(f.store.inspect("demo", &f.workspace).is_err());
+    let status = f.store.status().unwrap();
+    assert!(status.sources.is_empty());
+    assert!(status.binding_errors.contains_key(&f.workspace));
+    assert!(active.check_current().is_err());
+    assert!(f.store.register(&f.package.join("adapter.json")).is_err());
+    active.finish(Cleanup::Confirmed).unwrap();
+    f.register();
+    assert!(f.store.resolve(&f.workspace).is_err());
+}
+
+#[test]
+fn a_separate_core_can_revoke_a_running_dispatch() {
+    const CHILD: &str = "ALEPH_TEST_COMMUNITY_CHILD_DATA";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let path = PathBuf::from(root);
+        assert!(path.starts_with(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target/qa/native-sandbox")
+                .canonicalize()
+                .unwrap()
+        ));
+        let store = CommunityRegistry::at(path);
+        let status = store.status().unwrap();
+        assert_eq!(status.running.len(), 1);
+        store.revoke("demo").unwrap();
+        return;
+    }
+    let f = Fixture::new();
+    f.register();
+    let selection = f.select();
+    let active = f.store.begin(&selection).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "sandbox::community::tests::a_separate_core_can_revoke_a_running_dispatch",
+        ])
+        .env(CHILD, f.package.with_file_name("data"))
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    assert!(active.check_current().is_err());
+    active.finish(Cleanup::Confirmed).unwrap();
+    assert!(f.store.resolve(&f.workspace).is_err());
+}
+
+#[test]
+fn an_approval_ticket_cannot_be_reused_after_reselection() {
+    let f = Fixture::new();
+    f.register();
+    let old = f.select();
+    f.store.revoke("demo").unwrap();
+    let new = f.select();
+    assert!(f.store.begin(&old).is_err());
+    f.store
+        .begin(&new)
+        .unwrap()
+        .finish(Cleanup::Confirmed)
+        .unwrap();
+    fs::write(f.store.root.join("registry.json"), b"{broken").unwrap();
+    assert!(f.store.resolve(&f.workspace).is_err());
+    assert!(f.store.register(&f.package.join("adapter.json")).is_err());
+    assert_eq!(
+        fs::read(f.store.root.join("registry.json")).unwrap(),
+        b"{broken"
+    );
+}

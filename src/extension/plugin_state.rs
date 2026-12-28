@@ -328,7 +328,15 @@ impl PluginsConfig {
         let content = toml::to_string_pretty(self).map_err(|e| {
             crate::error::AlephError::config(format!("serialize plugins.toml: {e}"))
         })?;
-        crate::utils::atomic_write::atomic_write_file(path, &content).await
+        use crate::sandbox::community::CommunityRegistry;
+        let reconcile = |config| {
+            CommunityRegistry::reconcile_plugins(path, config).map_err(|error| {
+                crate::error::AlephError::config(format!("sandbox plugin state: {error}"))
+            })
+        };
+        reconcile(None)?;
+        crate::utils::atomic_write::atomic_write_file(path, &content).await?;
+        reconcile(Some(self))
     }
 
     /// Whether `plugin_id`, found at `origin`, should load. An id with no
@@ -587,6 +595,14 @@ impl PluginsConfig {
 /// plugin, and wiping its history reports a long-serving plugin as brand new).
 pub async fn forget_plugin_sidecars(plugin_id: &str) {
     crate::tools::usage::forget_plugin(plugin_id);
+    let directory = crate::extension::default_plugins_dir().join(plugin_id);
+    if !directory.exists() {
+        if let Err(error) =
+            crate::sandbox::community::CommunityRegistry::uninstall_plugin(&directory)
+        {
+            tracing::warn!(plugin_id, %error, "Failed to withdraw sandbox plugin");
+        }
+    }
 
     // At most one manager exists per process, so exactly one writer touches
     // `plugins.toml`: the manager when it is up (it also owns the in-memory

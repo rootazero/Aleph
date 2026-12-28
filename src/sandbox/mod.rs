@@ -20,6 +20,7 @@ pub mod automation_log;
 pub mod capabilities;
 pub mod command;
 pub mod command_policy;
+pub mod community;
 pub mod config;
 pub mod context;
 pub mod denial_logger;
