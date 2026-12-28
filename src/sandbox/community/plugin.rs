@@ -9,8 +9,8 @@ use crate::extension::{
 pub(crate) struct PluginPublication(Option<state::Locked>);
 
 impl PluginPublication {
-    pub(crate) fn commit(self) -> Result<(), String> {
-        if let Some(locked) = self.0 {
+    pub(crate) fn commit(&self) -> Result<(), String> {
+        if let Some(locked) = &self.0 {
             locked.save().map_err(|error| error.to_string())?;
         }
         Ok(())
@@ -36,48 +36,60 @@ impl CommunityRegistry {
         Ok(())
     }
 
-    /// Validate and reserve the ID before rename. Keep the registry locked
-    /// through publication so even another Core cannot select the old owner.
-    pub(crate) fn prepare_plugin(
-        candidate: &Path,
-        destination: &Path,
+    /// Stage all IDs in one locked registry image. Only the final successful
+    /// directory rename permits the caller to commit this image.
+    pub(crate) fn prepare_plugins(
+        root: &Path,
+        installs: &[(&Path, &Path)],
     ) -> Result<PluginPublication, String> {
-        Self::prepare_checked(candidate, destination).map_err(|error| error.to_string())
+        Self::prepare_checked(root, installs).map_err(|error| error.to_string())
     }
 
-    fn prepare_checked(candidate: &Path, destination: &Path) -> Result<PluginPublication> {
-        let declaration = snapshot::declaration(candidate)?;
-        let parent = destination.parent().context("missing plugin root")?;
-        if parent != default_plugins_dir() {
+    fn prepare_checked(root: &Path, installs: &[(&Path, &Path)]) -> Result<PluginPublication> {
+        let mut declarations = Vec::new();
+        for &(candidate, destination) in installs {
             ensure!(
-                declaration.is_none(),
+                destination.parent() == Some(root),
+                "invalid plugin destination"
+            );
+            let mut unreadable = Vec::new();
+            let mut candidates = crate::discovery::plugin_candidates(candidate, &mut unreadable);
+            ensure!(unreadable.is_empty(), "unreadable plugin candidates");
+            candidates.sort();
+            for package in candidates {
+                if let Some((plugin, descriptor)) = snapshot::declaration(&package)? {
+                    let installed = destination.join(package.strip_prefix(candidate)?);
+                    declarations.push((package, installed, plugin, descriptor));
+                }
+            }
+        }
+        if root != default_plugins_dir() {
+            ensure!(
+                declarations.is_empty(),
                 "sandbox_adapter requires user installation"
             );
             return Ok(PluginPublication(None));
         }
         let store = Self::open()?;
-        if declaration.is_none() && !store.root.try_exists()? {
+        if declarations.is_empty() && !store.root.try_exists()? {
             return Ok(PluginPublication(None));
         }
-        let path = parent
-            .canonicalize()?
-            .join(destination.file_name().context("missing plugin name")?);
+        let canonical = root.canonicalize()?;
         let mut locked = store.lock()?;
         let state = &mut locked.state;
-        let previous = state
-            .sources
-            .iter()
-            .find(|(_, source)| source.plugin.is_some() && source.root.path == path)
-            .map(|(id, _)| id.clone());
-        if let Some(id) = previous.as_ref() {
-            state.idle(id)?;
-            state.revoke(id);
-            state.sources.remove(id);
-            state.record(id, "plugin-update")?;
+        let initial_revision = state.revision;
+        for &(_, destination) in installs {
+            let path = canonical.join(destination.strip_prefix(root)?);
+            for id in Self::plugin_ids_under(state, &path) {
+                state.idle(&id)?;
+                state.revoke(&id);
+                state.sources.remove(&id);
+                state.record(&id, "plugin-update")?;
+            }
         }
-        if let Some((plugin, descriptor)) = declaration {
+        for (package, installed, plugin, descriptor) in declarations {
             let mut source = Source {
-                root: Directory::read(candidate)?,
+                root: Directory::read(&package)?,
                 descriptor,
                 plugin: Some(plugin),
                 generation: Uuid::new_v4(),
@@ -86,13 +98,22 @@ impl CommunityRegistry {
             let id = snapshot.manifest.id;
             ensure!(!state.sources.contains_key(&id), "sandbox source conflict");
             state.idle(&id)?;
-            source.root.path = path;
+            source.root.path = canonical.join(installed.strip_prefix(root)?);
             state.sources.insert(id.clone(), source);
             state.record(&id, "plugin-install")?;
-        } else if previous.is_none() {
-            return Ok(PluginPublication(None));
         }
-        Ok(PluginPublication(Some(locked)))
+        Ok(PluginPublication(
+            (state.revision != initial_revision).then_some(locked),
+        ))
+    }
+
+    fn plugin_ids_under(state: &State, path: &Path) -> Vec<String> {
+        state
+            .sources
+            .iter()
+            .filter(|(_, source)| source.plugin.is_some() && source.root.path.starts_with(path))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Reconcile both sides of a preference save. A Core that died after
@@ -147,26 +168,27 @@ impl CommunityRegistry {
         if !store.root.try_exists()? {
             return Ok(());
         }
-        let Some(parent) = path.parent() else {
+        let root = default_plugins_dir();
+        let Ok(relative) = path.strip_prefix(&root) else {
             return Ok(());
         };
-        if parent != default_plugins_dir() {
+        if !(1..=2).contains(&relative.components().count())
+            || !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
             return Ok(());
         }
-        let expected = parent
-            .canonicalize()?
-            .join(path.file_name().context("missing plugin directory")?);
+        let expected = root.canonicalize()?.join(relative);
         let mut locked = store.lock()?;
         let state = &mut locked.state;
-        if let Some(id) = state
-            .sources
-            .iter()
-            .find(|(_, s)| s.plugin.is_some() && s.root.path == expected)
-            .map(|(id, _)| id.clone())
-        {
-            state.revoke(&id);
-            state.sources.remove(&id);
-            state.record(&id, "plugin-uninstall")?;
+        let ids = Self::plugin_ids_under(state, &expected);
+        if !ids.is_empty() {
+            for id in ids {
+                state.revoke(&id);
+                state.sources.remove(&id);
+                state.record(&id, "plugin-uninstall")?;
+            }
             locked.save()?;
         }
         Ok(())

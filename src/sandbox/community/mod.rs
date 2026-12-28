@@ -168,7 +168,9 @@ impl CommunityRegistry {
         let mut locked = self.lock()?;
         let state = &mut locked.state;
         state.check_revision(revision)?;
-        let path = workspace.canonicalize()?;
+        // The operator selects the persisted path, which may no longer exist
+        // or may now redirect to a different binding.
+        let path = std::path::absolute(workspace)?;
         let index = state
             .bindings
             .iter()
@@ -181,42 +183,25 @@ impl CommunityRegistry {
     }
 
     pub fn ack_cleanup(&self, id: &str, revision: u64) -> Result<()> {
-        let mut locked = self.lock()?;
+        let mut locked = self.lock_for_review()?;
         let state = &mut locked.state;
         state.check_revision(revision)?;
-        let mut orphaned = Vec::new();
-        for (&job, owner) in &state.jobs {
-            if owner == id {
-                ensure!(!self.running(job)?, "sandbox execution still active");
-                orphaned.push(job);
-            }
-        }
         ensure!(
-            state.cleanup_unconfirmed.remove(id) || !orphaned.is_empty(),
+            !state.jobs.values().any(|owner| owner == id),
+            "sandbox execution still active"
+        );
+        ensure!(
+            state.cleanup_unconfirmed.remove(id),
             "no unconfirmed sandbox cleanup"
         );
-        for job in &orphaned {
-            state.jobs.remove(job);
-        }
         state.record(id, "ack-cleanup")?;
-        locked.save()?;
-        for job in orphaned {
-            let _ = fs::remove_file(self.job_path(job));
-        }
-        Ok(())
+        locked.save()
     }
 
     pub fn status(&self) -> Result<Status> {
-        let locked = self.lock()?;
-        let mut state = locked.state;
-        let mut running = BTreeMap::new();
-        for (job, id) in state.jobs {
-            if self.running(job)? {
-                running.insert(job, id);
-            } else {
-                state.cleanup_unconfirmed.insert(id);
-            }
-        }
+        let locked = self.lock_for_review()?;
+        let state = locked.state;
+        let running = state.jobs;
         let mut unavailable = BTreeMap::new();
         for (id, source) in &state.sources {
             if let Err(error) = self
@@ -273,4 +258,4 @@ impl CommunityRegistry {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

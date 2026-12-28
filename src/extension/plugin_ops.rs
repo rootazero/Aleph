@@ -16,6 +16,8 @@ pub(crate) enum PluginConfigCommitError {
     Persistence(#[from] crate::error::AlephError),
     #[error("Plugin preferences were saved and native call admission was withdrawn, but cleanup is unconfirmed: {0}")]
     NativeCleanup(#[source] anyhow::Error),
+    #[error("Plugin preferences were saved, but sandbox reconciliation failed: {0}")]
+    SandboxReconcile(#[source] anyhow::Error),
 }
 
 impl ExtensionManager {
@@ -1127,7 +1129,13 @@ impl ExtensionManager {
                 path = self.plugins_config_path.display()
             )).into());
         }
-        candidate.save(&self.plugins_config_path).await?;
+        candidate
+            .persist_preferences(&self.plugins_config_path)
+            .await?;
+        let sandbox = crate::sandbox::community::CommunityRegistry::reconcile_plugins(
+            &self.plugins_config_path,
+            Some(&candidate),
+        );
         let policy = candidate.owner_trust_policy();
         let withdrawn = {
             let mut current = self.plugins_config.write().await;
@@ -1147,6 +1155,13 @@ impl ExtensionManager {
         self.set_owner_trust_policy(policy.clone());
         let native = self.revoke_native_locked(&candidate, &policy).await;
         self.revoke_directory_plugins_locked(withdrawn).await;
+        if let Err(error) = sandbox {
+            let error = match native {
+                Ok(()) => error,
+                Err(native) => anyhow::anyhow!("{error}. Native cleanup unconfirmed: {native}"),
+            };
+            return Err(PluginConfigCommitError::SandboxReconcile(error));
+        }
         native.map_err(PluginConfigCommitError::NativeCleanup)
     }
 
@@ -1366,23 +1381,24 @@ impl ExtensionManager {
         };
         // Save even an unchanged candidate: durable success is a fact, not an
         // inference from the in-memory value (the file could have been removed).
-        if let Err(error) = self.commit_plugins_config_locked(candidate).await {
-            match &error {
-                PluginConfigCommitError::Persistence(_) => {
+        let sandbox_error = match self.commit_plugins_config_locked(candidate).await {
+            Ok(()) => None,
+            Err(error @ PluginConfigCommitError::SandboxReconcile(_)) => Some(error.to_string()),
+            Err(error) => {
+                if matches!(error, PluginConfigCommitError::Persistence(_)) {
                     outcome.error_phase = Some(PluginControlPhase::Persistence);
-                }
-                PluginConfigCommitError::NativeCleanup(_) => {
+                } else {
                     outcome.persisted = true;
                     outcome.runtime_outcome = PluginRuntimeOutcome::Failed;
                     outcome.error_phase = Some(PluginControlPhase::Reconcile);
                 }
+                outcome.error = Some(error.to_string());
+                drop(guard);
+                return Err(PluginControlError {
+                    outcome: Box::new(outcome),
+                });
             }
-            outcome.error = Some(error.to_string());
-            drop(guard);
-            return Err(PluginControlError {
-                outcome: Box::new(outcome),
-            });
-        }
+        };
         outcome.persisted = true;
         self.reconcile_plugin_control_locked(instance, enabled, &mut outcome)
             .await;
@@ -1461,6 +1477,15 @@ impl ExtensionManager {
         }
         self.publish_runtime_transition_views().await;
         outcome.actual_state = self.control_actual_state(Some(instance)).await;
+        if let Some(error) = sandbox_error {
+            outcome
+                .error_phase
+                .get_or_insert(PluginControlPhase::Reconcile);
+            outcome.error = Some(match outcome.error {
+                Some(runtime) => format!("{runtime}. {error}"),
+                None => error,
+            });
+        }
         drop(guard);
         if outcome.error.is_some() {
             Err(PluginControlError {

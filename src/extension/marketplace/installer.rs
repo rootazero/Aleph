@@ -54,7 +54,7 @@ impl PreparedInstall {
     }
 
     pub(crate) fn publish(self) -> Result<PathBuf, String> {
-        publish_install(&self.install_dir, &self.candidate, &self.destination)?;
+        publish_installs(&self.install_dir, &[(&self.candidate, &self.destination)])?;
         Ok(self.destination)
     }
 }
@@ -237,7 +237,7 @@ pub(in crate::extension) fn update_checked<T>(
     let verified = check(&candidate)?;
     crate::extension::ensure_plugin_destination_is_safe(install_dir, &dest)?;
 
-    let publication = CommunityRegistry::prepare_plugin(&candidate, &dest)?;
+    let publication = CommunityRegistry::prepare_plugins(install_dir, &[(&candidate, &dest)])?;
     // Move the current install aside so we can roll back on failure.
     // `..` is forbidden in plugin names, so a stable backup can be cleaned
     // on the next attempt without ever removing a live plugin.
@@ -295,18 +295,38 @@ pub(crate) fn new_install_staging(install_dir: &Path) -> Result<tempfile::TempDi
         .map_err(|e| format!("Failed to stage plugin in '{}': {e}", install_dir.display()))
 }
 
-pub(crate) fn publish_install(root: &Path, candidate: &Path, dest: &Path) -> Result<(), String> {
-    crate::extension::ensure_plugin_root_within_authoritative(root, candidate)?;
-    crate::extension::ensure_plugin_destination_is_safe(root, dest)?;
-    if dest.exists() {
-        return Err(format!("Plugin already exists at: {}", dest.display()));
+pub(crate) fn publish_installs(root: &Path, installs: &[(&Path, &Path)]) -> Result<(), String> {
+    for &(candidate, dest) in installs {
+        crate::extension::ensure_plugin_root_within_authoritative(root, candidate)?;
+        crate::extension::ensure_plugin_destination_is_safe(root, dest)?;
+        if dest.exists() {
+            return Err(format!("Plugin already exists at: {}", dest.display()));
+        }
     }
-    let publication = CommunityRegistry::prepare_plugin(candidate, dest)?;
-    std::fs::rename(candidate, dest)
-        .map_err(|e| format!("Failed to finalize install into '{}': {e}", dest.display()))?;
-    publication.commit().inspect_err(|_| {
-        let _ = std::fs::rename(dest, candidate);
-    })
+    let publication = CommunityRegistry::prepare_plugins(root, installs)?;
+    let mut published = 0;
+    let result = installs
+        .iter()
+        .try_for_each(|&(candidate, dest)| {
+            std::fs::rename(candidate, dest).map_err(|e| {
+                format!("Failed to finalize install into '{}': {e}", dest.display())
+            })?;
+            published += 1;
+            Ok::<(), String>(())
+        })
+        .and_then(|()| publication.commit());
+    if let Err(mut error) = result {
+        for &(original, installed) in installs[..published].iter().rev() {
+            if let Err(rollback) = std::fs::rename(installed, original) {
+                error.push_str(&format!(
+                    ". Could not roll back '{}': {rollback}",
+                    installed.display()
+                ));
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Verify the SHA-256 hash of a directory by hashing all files recursively.

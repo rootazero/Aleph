@@ -10,7 +10,7 @@ struct Fixture {
     package: PathBuf,
 }
 
-fn executable() -> &'static Path {
+pub(crate) fn executable() -> &'static Path {
     static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BINARY.get_or_init(|| {
         let qa = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/qa/native-sandbox");
@@ -364,4 +364,144 @@ fn an_approval_ticket_cannot_be_reused_after_reselection() {
         fs::read(f.store.root.join("registry.json")).unwrap(),
         b"{broken"
     );
+}
+
+#[test]
+fn ack_cannot_cover_a_job_lost_after_the_review_even_with_an_existing_residual() {
+    let f = Fixture::new();
+    f.register();
+    let selected = f.select();
+    let first = f.store.begin(&selected).unwrap();
+    let second = f.store.begin(&selected).unwrap();
+    let running = f.store.status().unwrap();
+    assert_eq!(running.running.len(), 2);
+    drop(first);
+    assert!(f.store.ack_cleanup("demo", running.revision).is_err());
+    let one_lost = f.store.status().unwrap();
+    assert!(one_lost.revision > running.revision);
+    assert!(one_lost.cleanup_unconfirmed.contains("demo"));
+    assert_eq!(one_lost.running.len(), 1);
+    assert!(f.store.ack_cleanup("demo", one_lost.revision).is_err());
+    drop(second);
+    assert!(f.store.ack_cleanup("demo", one_lost.revision).is_err());
+    let all_lost = f.store.status().unwrap();
+    assert!(all_lost.revision > one_lost.revision);
+    assert_eq!(f.store.status().unwrap().revision, all_lost.revision);
+    assert!(all_lost.cleanup_unconfirmed.contains("demo"));
+    f.store.ack_cleanup("demo", all_lost.revision).unwrap();
+}
+
+#[test]
+fn a_running_revision_cannot_acknowledge_a_dropped_dispatch() {
+    let f = Fixture::new();
+    f.register();
+    let active = f.store.begin(&f.select()).unwrap();
+    let revision = f.store.status().unwrap().revision;
+    drop(active);
+    assert!(f.store.ack_cleanup("demo", revision).is_err());
+    let status = f.store.status().unwrap();
+    assert!(status.cleanup_unconfirmed.contains("demo"));
+    assert!(status.revision > revision);
+    f.store.ack_cleanup("demo", status.revision).unwrap();
+}
+
+#[test]
+fn reset_uses_the_recorded_root_after_removal_or_rename() {
+    for rename in [false, true] {
+        let f = Fixture::new();
+        f.register();
+        f.select();
+        let revision = f.store.status().unwrap().revision;
+        if rename {
+            fs::rename(&f.workspace, f.workspace.with_file_name("moved")).unwrap();
+        } else {
+            fs::remove_dir(&f.workspace).unwrap();
+        }
+        f.store.reset(&f.workspace, revision).unwrap();
+        assert!(f.store.status().unwrap().bindings.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reset_does_not_follow_a_redirect_to_another_bound_workspace() {
+    let f = Fixture::new();
+    f.register();
+    f.select();
+    let other = f.workspace.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    let review = f.store.inspect("demo", &other).unwrap();
+    f.store
+        .select("demo", &other, &review.digest, review.revision)
+        .unwrap();
+    let revision = f.store.status().unwrap().revision;
+    fs::remove_dir(&f.workspace).unwrap();
+    std::os::unix::fs::symlink(&other, &f.workspace).unwrap();
+    f.store.reset(&f.workspace, revision).unwrap();
+    assert!(f.store.resolve(&other).unwrap().is_some());
+    assert_eq!(f.store.status().unwrap().bindings.len(), 1);
+}
+
+#[tokio::test]
+async fn committed_disable_still_withdraws_runtime_if_registry_write_fails() {
+    use crate::extension::{
+        default_plugins_dir,
+        marketplace::installer::install_plugin_from_git_or_local,
+        plugin_state::{PluginControlPhase, PluginsConfig},
+        ExtensionConfig, ExtensionManager, PluginOrigin,
+    };
+    let f = Fixture::new();
+    let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+    fs::write(f.package.join("aleph.plugin.toml"),"sandbox_adapter='adapter.json'\n[plugin]\nid='demo'\nname='Demo'\nversion='1.0.0'\nkind='static'\n").unwrap();
+    install_plugin_from_git_or_local(f.package.to_str().unwrap(), &default_plugins_dir()).unwrap();
+    let f = Fixture {
+        store: CommunityRegistry::open().unwrap(),
+        ..f
+    };
+    let selected = f.select();
+    let manager = ExtensionManager::new(ExtensionConfig::default())
+        .await
+        .unwrap();
+    manager.load_all().await.unwrap();
+    assert!(manager
+        .get_plugin_record("demo")
+        .await
+        .unwrap()
+        .status
+        .is_active());
+    let error = state::FAIL_REGISTRY_WRITE
+        .scope(
+            f.store.root.join("registry.json"),
+            manager.set_plugin_enabled("demo", false),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.outcome.persisted, "{error}");
+    assert_eq!(
+        error.outcome.error_phase,
+        Some(PluginControlPhase::Reconcile)
+    );
+    assert!(error
+        .to_string()
+        .contains("injected registry write failure"));
+    assert!(
+        !PluginsConfig::load(&PluginsConfig::default_path().unwrap())
+            .unwrap()
+            .is_enabled_for("demo", PluginOrigin::Global)
+    );
+    assert!(!manager
+        .get_plugin_record("demo")
+        .await
+        .unwrap()
+        .status
+        .is_active());
+    assert!(f.store.begin(&selected).is_err());
+    assert!(
+        manager
+            .set_plugin_enabled("demo", true)
+            .await
+            .unwrap()
+            .preference_changed
+    );
+    assert!(f.store.begin(&selected).is_err());
 }

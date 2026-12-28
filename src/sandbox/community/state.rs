@@ -3,6 +3,11 @@ use fs2::FileExt;
 use std::fs::File;
 use std::io::Write;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static FAIL_REGISTRY_WRITE: PathBuf;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub revision: u64,
@@ -85,6 +90,13 @@ impl Locked {
         serde_json::to_writer(&mut temp, &self.state)?;
         temp.flush()?;
         temp.as_file().sync_all()?;
+        #[cfg(test)]
+        if FAIL_REGISTRY_WRITE
+            .try_with(|path| path == &self.path)
+            .unwrap_or(false)
+        {
+            anyhow::bail!("injected registry write failure");
+        }
         temp.persist(&self.path)?;
         #[cfg(unix)]
         if let Err(error) = File::open(parent).and_then(|dir| dir.sync_all()) {
@@ -140,6 +152,37 @@ impl CommunityRegistry {
         })
     }
 
+    /// Sample each job once under the same registry lock used for begin and
+    /// finish. A job still live at this sample must block acknowledgement,
+    /// even if its owner releases the file lock immediately afterwards.
+    pub(super) fn lock_for_review(&self) -> Result<Locked> {
+        let mut locked = self.lock()?;
+        let mut lost = Vec::new();
+        for &job in locked.state.jobs.keys() {
+            if !self.running(job)? {
+                lost.push(job);
+            }
+        }
+        if !lost.is_empty() {
+            for job in &lost {
+                let id = locked
+                    .state
+                    .jobs
+                    .remove(job)
+                    .context("unknown sandbox job")?;
+                locked.state.cleanup_unconfirmed.insert(id.clone());
+                // Each disappearance invalidates the last review, including a
+                // second job lost while its source was already blocked.
+                locked.state.record(&id, "cleanup-unconfirmed")?;
+            }
+            locked.save()?;
+            for job in lost {
+                let _ = fs::remove_file(self.job_path(job));
+            }
+        }
+        Ok(locked)
+    }
+
     pub(super) fn job_path(&self, job: Uuid) -> PathBuf {
         self.root.join(format!("job-{job}"))
     }
@@ -158,7 +201,7 @@ impl CommunityRegistry {
         };
         match FileExt::try_lock_exclusive(&file) {
             Ok(()) => Ok(false),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(true),
+            Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(true),
             Err(e) => Err(e.into()),
         }
     }

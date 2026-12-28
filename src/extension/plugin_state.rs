@@ -325,18 +325,26 @@ impl PluginsConfig {
     /// parses as "no preferences", i.e. it silently re-enables everything the
     /// operator disabled.
     pub async fn save(&self, path: &Path) -> crate::error::Result<()> {
+        self.persist_preferences(path).await?;
+        crate::sandbox::community::CommunityRegistry::reconcile_plugins(path, Some(self)).map_err(
+            |error| {
+                crate::error::AlephError::config(format!(
+                    "Plugin preferences were saved, but sandbox reconciliation failed: {error}"
+                ))
+            },
+        )
+    }
+
+    /// After this succeeds the manager must publish the new preferences even
+    /// if the separate sandbox registry cannot be updated.
+    pub(super) async fn persist_preferences(&self, path: &Path) -> crate::error::Result<()> {
         let content = toml::to_string_pretty(self).map_err(|e| {
             crate::error::AlephError::config(format!("serialize plugins.toml: {e}"))
         })?;
-        use crate::sandbox::community::CommunityRegistry;
-        let reconcile = |config| {
-            CommunityRegistry::reconcile_plugins(path, config).map_err(|error| {
-                crate::error::AlephError::config(format!("sandbox plugin state: {error}"))
-            })
-        };
-        reconcile(None)?;
-        crate::utils::atomic_write::atomic_write_file(path, &content).await?;
-        reconcile(Some(self))
+        crate::sandbox::community::CommunityRegistry::reconcile_plugins(path, None).map_err(
+            |error| crate::error::AlephError::config(format!("sandbox plugin state: {error}")),
+        )?;
+        crate::utils::atomic_write::atomic_write_file(path, &content).await
     }
 
     /// Whether `plugin_id`, found at `origin`, should load. An id with no
