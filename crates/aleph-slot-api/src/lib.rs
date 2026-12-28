@@ -164,6 +164,7 @@ pub mod error_kind;
 pub mod handler;
 pub mod hooks;
 pub mod metadata;
+pub mod sandbox;
 pub mod scope_id;
 pub mod search;
 pub mod slot;
