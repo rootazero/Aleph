@@ -65,7 +65,9 @@ struct Owner {
 struct OwnerState {
     selected_revision: Option<String>,
     selected_enabled: bool,
-    community_admission: CancellationToken,
+    // A revision probe retires the token but retains the enabled selection.
+    // A disable removes it entirely, even if native cleanup later fails.
+    community_admission: Option<CancellationToken>,
     prepared: Option<transport::LaunchTarget>,
     launch: Option<Launch>,
     residual: Option<String>,
@@ -245,7 +247,7 @@ impl SandboxProvider {
                     )
                     .map(str::to_owned),
                     selected_enabled: config.enabled,
-                    community_admission: CancellationToken::new(),
+                    community_admission: config.enabled.then(CancellationToken::new),
                     prepared: None,
                     launch: None,
                     residual: None,
@@ -344,9 +346,13 @@ impl SandboxProvider {
     /// Shares the live enable switch without acquiring a native process lease.
     pub(crate) fn community_admission(&self) -> Result<CancellationToken, SandboxError> {
         let owner = self.owner.state();
+        let admission = owner
+            .community_admission
+            .as_ref()
+            .ok_or(SandboxError::Disabled)?;
         if !owner.selected_enabled
             || self.owner.shutdown.is_cancelled()
-            || owner.community_admission.is_cancelled()
+            || admission.is_cancelled()
             || owner
                 .pending_apply
                 .as_ref()
@@ -354,12 +360,12 @@ impl SandboxProvider {
         {
             return Err(SandboxError::Disabled);
         }
-        Ok(owner.community_admission.child_token())
+        Ok(admission.child_token())
     }
 
     pub fn seal_admission(&self) {
-        let owner = self.owner.state();
-        owner.community_admission.cancel();
+        let mut owner = self.owner.state();
+        owner.withdraw_community_admission();
         self.owner.shutdown.cancel();
         let next = match self.handle().state() {
             ProviderState::Cold => ProviderState::Disabled,
@@ -389,12 +395,10 @@ impl SandboxProvider {
         let (done, completed) = watch::channel(false);
         let prior = {
             let mut owner = self.owner.state();
-            if owner.selected_enabled != enabled
-                || owner.selected_revision.as_deref()
-                    != explicit_provider_revision(revision.as_deref())
-            {
-                owner.community_admission.cancel();
-            }
+            owner.invalidate_community_approvals(
+                enabled,
+                explicit_provider_revision(revision.as_deref()),
+            );
             owner.pending_apply.replace(completed)
         };
         let provider = self.clone();
@@ -415,23 +419,18 @@ impl SandboxProvider {
     ) -> Result<(), SandboxError> {
         let _apply = self.owner.apply.lock().await;
         let revision = explicit_provider_revision(revision);
-        {
-            let owner = self.owner.state();
-            if owner.selected_enabled != enabled || owner.selected_revision.as_deref() != revision {
-                owner.community_admission.cancel();
-            }
-        }
+        self.owner
+            .state()
+            .invalidate_community_approvals(enabled, revision);
         let result = self.apply_selection_locked(enabled, revision).await;
         {
             let mut owner = self.owner.state();
-            // A failed disable can leave selected_enabled at its previous value.
-            // Only a successful enable may reopen a withdrawn admission.
-            if enabled
-                && result.is_ok()
-                && owner.community_admission.is_cancelled()
-                && !self.owner.shutdown.is_cancelled()
-            {
-                owner.community_admission = CancellationToken::new();
+            let renew = match &owner.community_admission {
+                Some(admission) => admission.is_cancelled(),
+                None => result.is_ok(),
+            };
+            if enabled && renew && !self.owner.shutdown.is_cancelled() {
+                owner.community_admission = Some(CancellationToken::new());
             }
         }
         if let Err(error) = &result {
@@ -849,6 +848,22 @@ impl SandboxProvider {
 }
 
 impl OwnerState {
+    fn withdraw_community_admission(&mut self) {
+        if let Some(admission) = self.community_admission.take() {
+            admission.cancel();
+        }
+    }
+
+    fn invalidate_community_approvals(&mut self, enabled: bool, revision: Option<&str>) {
+        if !enabled {
+            self.withdraw_community_admission();
+        } else if self.selected_revision.as_deref() != revision {
+            if let Some(admission) = &self.community_admission {
+                admission.cancel();
+            }
+        }
+    }
+
     fn check_residual(&self) -> Result<(), SandboxError> {
         match &self.residual {
             Some(error) => Err(execution_error(error)),
@@ -1619,14 +1634,12 @@ mod tests {
         assert!(residual.contains("did not confirm scope cleanup"));
         assert!(admitted.is_cancelled());
         assert!(provider.community_admission().is_err());
-        for result in [
-            second_disable.await,
-            reenable.await,
-            replacement.await,
-            provider.close().await,
-        ] {
-            assert_eq!(result.unwrap_err().to_string(), residual);
-        }
+        assert_eq!(second_disable.await.unwrap_err().to_string(), residual);
+        assert_eq!(reenable.await.unwrap_err().to_string(), residual);
+        assert!(provider.community_admission().is_err());
+        assert_eq!(replacement.await.unwrap_err().to_string(), residual);
+        assert!(provider.community_admission().is_err());
+        assert_eq!(provider.close().await.unwrap_err().to_string(), residual);
         assert_eq!(
             provider.handle().snapshot(),
             (ProviderState::Failed, generation)
@@ -1649,6 +1662,7 @@ mod tests {
             },
         );
         let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let admitted = provider.community_admission().unwrap();
         let error = provider
             .apply_selection(true, Some("revision-2"))
             .await
@@ -1656,6 +1670,8 @@ mod tests {
         assert!(error
             .to_string()
             .contains("identity, protocol, generation or modes mismatch"));
+        assert!(admitted.is_cancelled());
+        assert!(!provider.community_admission().unwrap().is_cancelled());
         assert!(!stop.is_cancelled());
         assert_eq!(
             provider.handle().snapshot(),
@@ -1682,13 +1698,17 @@ mod tests {
             },
         );
         let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let admitted = provider.community_admission().unwrap();
         let error = provider
-            .apply_selection(true, Some("blocked"))
+            .submit_selection(true, Some("blocked".into()))
             .await
+            .unwrap()
             .unwrap_err();
         assert!(error
             .to_string()
             .contains("cannot accept any declared mode"));
+        assert!(admitted.is_cancelled());
+        assert!(!provider.community_admission().unwrap().is_cancelled());
         assert!(!stop.is_cancelled());
         let status = provider.status();
         assert_eq!(status.selected_revision, "bundled");
@@ -1739,6 +1759,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_shutdown_seal_prevents_pending_config_from_reopening_admission() {
         let provider = SandboxProvider::new(SandboxConfig::default());
+        let admitted = provider.community_admission().unwrap();
         let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
         let mut disable = std::pin::pin!(provider.apply_selection(false, None));
         assert!(futures::poll!(&mut disable).is_pending());
@@ -1749,6 +1770,8 @@ mod tests {
         finish.send(Ok(())).unwrap();
         disable.await.unwrap();
         assert!(reenable.await.is_err());
+        assert!(admitted.is_cancelled());
+        assert!(provider.community_admission().is_err());
         provider.close().await.unwrap();
         assert_eq!(
             provider.handle().snapshot(),
