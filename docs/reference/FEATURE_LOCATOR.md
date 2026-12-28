@@ -4611,7 +4611,9 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 [引用解析](../../interfaces/panel/modules/chat/workspaceReferences.ts) · [对话集成](../../interfaces/panel/modules/Chat.tsx) · [会话附件](../../interfaces/panel/modules/chat/ConversationFiles.tsx) · [选区草稿](../../interfaces/panel/modules/chat/draftAttachments.ts)。表格、画布、网页和原型选区都须由用户主动发送。
 
-在已打开的会话中选择“展开工作区”。若恢复了最近的内容，点击[工作区标题](../../interfaces/panel/shell/WorkspacePane.tsx)即可切换；也可从“更多工作区操作”选择“打开”。要直接查看文件，可用对话中的“打开会话文件”。宽屏可边看对话边编辑，窄屏可返回对话。恢复时按原资源重新检查权限。用户正在操作其他视图时，新资源显示提示。同一轮手动关闭后不自动重开。
+在已打开的会话中选择“展开工作区”。若恢复了最近的内容，点击[工作区标题](../../interfaces/panel/shell/WorkspacePane.tsx)即可切换；也可从“更多工作区操作”选择“打开”。宽屏可边看对话边编辑，窄屏可返回对话。恢复时按原资源重新检查权限。用户正在操作其他视图时，新资源显示提示。同一轮手动关闭后不自动重开。
+
+要查看会话文件，在工作区列表中选择“文件”。仅在非完整对话布局、非全屏模式下，当前会话的历史工具和 `files` 可用时，对话工具栏才显示“文件”按钮。它的无障碍名称是“打开会话文件”。
 
 在[工作区列表](../../interfaces/panel/modules/chat/WorkspacePicker.tsx)中选择“上下文”，也可在“搜索工作区”中输入名称筛选。仅当[对话](../../interfaces/panel/modules/Chat.tsx)采用完整对话布局且 `files` 可用时，[工作台](../../interfaces/panel/modules/chat/Workbench.tsx)才列出此项。打开时沿用 `files` 的授权。
 
