@@ -1175,7 +1175,7 @@ impl ProjectionHost {
             return Err(Error::Closed);
         }
         let Some((mount, registry)) = mounted else {
-            return Ok(self.inner.facade.describe_owned_resources(scope, audience));
+            return Ok(self.describe_owned_resources(scope, audience).await);
         };
         let current = || {
             if self.inner.closed.load(Ordering::Acquire) {
@@ -1252,23 +1252,29 @@ impl ProjectionHost {
         };
         // Authorize after the last await. Revocation need not change the source revision.
         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
-        if Self::includes_instances(scope, audience) {
-            let mut live: HashMap<_, _> = snapshots
-                .into_iter()
-                .map(|instance| (channel_capability::instance_id(&instance.id), instance))
-                .collect();
-            rows.retain_mut(|row| match row.source {
-                ResourceSource::Static | ResourceSource::Status(_) => true,
-                ResourceSource::Channel(generation) => {
-                    row.status = live
-                        .remove(&row.descriptor.id)
-                        .filter(|instance| instance.generation == generation);
-                    row.status.is_some()
-                }
-            });
-            if self.inner.closed.load(Ordering::SeqCst) {
-                rows.clear();
+        let mut live: HashMap<_, _> = snapshots
+            .into_iter()
+            .map(|instance| (channel_capability::instance_id(&instance.id), instance))
+            .collect();
+        rows.retain_mut(|row| match &row.source {
+            ResourceSource::Static | ResourceSource::Status(_) => true,
+            ResourceSource::Channel(generation) => {
+                row.status = live
+                    .remove(&row.descriptor.id)
+                    .filter(|instance| instance.generation == *generation);
+                row.status.is_some()
             }
+            ResourceSource::Sandbox(owner) => {
+                let Some(status) = self.inner.facade.sample_sandbox_status(&row.token, owner)
+                else {
+                    return false;
+                };
+                row.source = ResourceSource::Status(Arc::new(serde_json::json!(status)));
+                true
+            }
+        });
+        if self.inner.closed.load(Ordering::SeqCst) {
+            rows.clear();
         }
         rows
     }
@@ -1584,11 +1590,7 @@ impl ProjectionHost {
             applied_replacement_count,
             last_replacement_registry_cursor,
             last_replacement_tool_ids,
-            sandbox_provider: self
-                .inner
-                .facade
-                .describe_sandbox(&Scope::default())
-                .map(|(_, status)| status),
+            sandbox_provider: self.inner.facade.sandbox_status(),
         }
     }
 
