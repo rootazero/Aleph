@@ -45,4 +45,4 @@ Debian-test x86_64，同一主机、合成模型、Cargo.lock、单作业 dev �
 
 ## 本地复算
 
-在本工作树根执行 `python3 -B .superpowers/verification/phase7/commands/verify-clear.py`。脚本只读本轮证据，校验五份清单，重建诊断序列、配对数据及分位数，并检查真实用例和两路监听。起点复现、分支定位、冻结配对依次见证据根目录的 `clear-phase7.json`、`probe.json` 和 `frozen.json`。正式逐次日志在 `linux/frozen/logs/`，补采计数和负向对照在其 `review/` 子目录，早期记录见 `linux/{probe,core,compare,live}/`。诊断副本和实验数据库已回收，配对组的 56 个服务和 112 个端口均已释放。匹配的服务与宿主保留给后续平台验证。证据目录仅本地保存。
+在本工作树根执行 `python3 -B .superpowers/verification/phase7/commands/verify-clear.py`。脚本只读本轮证据，校验五份清单，重建诊断序列、配对数据及分位数，并检查真实用例和两路监听。起点复现、分支定位、冻结配对依次见证据根目录的 `clear-phase7.json`、`probe.json` 和 `frozen.json`。正式逐次日志在 `linux/frozen/logs/`，补采计数和负向对照在其 `review/` 子目录，早期记录见 `linux/{probe,core,compare,live}/`。诊断副本和实验数据库已回收，配对组的 56 个服务和 112 个端口均已释放。后续双通道验收已使用匹配产物，随后回收虚拟机私有目录。界面、剪贴板和资源记录见[第七轮汇总](2026-12-29-nsh-liquid-glass-phase-7.md)。证据目录仅本地保存。

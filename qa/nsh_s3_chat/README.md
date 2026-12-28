@@ -140,6 +140,10 @@ python3 qa/nsh_s3_chat/run_remote_macos.py \
 
 ## Linux GTK Local Chat / Linux GTK 本地会话
 
+[run_linux.py](run_linux.py) 的 `is_connected` 供本地、远程和动效采集共用，接受 `Connected`、`Connection: Connected` 和含活动会话数的完整英文标签。控件名缺失、断开或正在连接时继续等待。标签只说明 UI 的连接状态，真实验收还要确认 IPC 健康、交互结果和历史。
+
+第七轮在独立显示器内另用本地夹具组合 GTK 的 `exercise` 与 [Web 阶段](run.py) 验证富文本。下方常规命令没有执行浏览器和剪贴板步骤。实测调用、截图与失败记录见[第七轮汇总](../../docs/superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7.md)。
+
 On a Linux system with the GTK shell build dependencies and `xvfb`, `xauth`, `dbus`, `openbox`, `wmctrl`, `xdotool`, `at-spi2-core`, and `python3-pyatspi`, build the bundle and both binaries with the commands above. Run the native slice inside its own X11 display and session bus. / 在装有 GTK 构建依赖和上述工具的 Linux 上构建 bundle 与两个二进制，在独立的 X11 显示和会话总线中运行。
 
 ```sh
