@@ -81,7 +81,7 @@ export function ChatSidebar(props: MoreModulesProps & {
     </PanelPopover>
   </View>;
   return (
-    <PaneFrame role="navigation" column class="gap-1.5 px-2 pb-1" testID="desktop-chat-sidebar"
+    <PaneFrame role="navigation" column class="gap-2 px-2 pb-1" testID="desktop-chat-sidebar"
       style={{ width: props.rail || 230, marginLeft: -offset() }}>
       <If when={props.rail > 0}>
         <View testID="desktop-rail-divider" class="pointer-events-none absolute inset-y-0 right-0 bg-border"
@@ -89,7 +89,7 @@ export function ChatSidebar(props: MoreModulesProps & {
       </If>
       <PanelRailHeader offset={offset()}>
         <AlephMark class="size-5" />
-        <Text class="flex-1 text-base font-semibold text-sidebar-foreground">{props.t("shell.panel.aleph")}</Text>
+        <Text class="flex-1 text-base font-medium text-sidebar-foreground">{props.t("shell.panel.aleph")}</Text>
         <If when={touchLayout()}>
           <WorkbenchAlertsButton t={props.t} openAlerts={props.openAlerts}
             pendingApprovals={props.pendingApprovals} alertCount={props.alertCount} />
@@ -98,8 +98,8 @@ export function ChatSidebar(props: MoreModulesProps & {
         <If when={!props.rail}>{settings()}</If>
       </PanelRailHeader>
       <If when={props.chat()} else={props.children}>
-        {(chat) => <View class="flex-1 gap-1.5">
-          <View>
+        {(chat) => <View class="flex-1 gap-3">
+          <View class="gap-0.5">
             <NavigationRow label={props.t("shell.panel.start_new_conversation")} density={props.density()}
               disabled={chat().disabled()} onPress={() => chat().newConversation()}>
               <WorkbenchIcon name="compose" color="muted-foreground" />
@@ -126,7 +126,7 @@ export function ChatSidebar(props: MoreModulesProps & {
       </If>
       <DesktopUpdateAction update={props.update} t={props.t} />
       <If when={!props.chat()}>{more(false)}</If>
-      <View class="flex-row items-center gap-1.5 pl-1 py-2">
+      <View class="flex-row items-center gap-2 px-2 py-2">
         <View class="relative flex-1 min-w-0 justify-center">
           {props.identity()}
           <PanelConnectionMark label={status()} connected={props.connected} />

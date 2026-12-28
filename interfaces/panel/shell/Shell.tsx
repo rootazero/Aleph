@@ -173,6 +173,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const notice = messageSignal(props.i18n.t);
   const settingsSection = signal<SettingsSection | null>(null);
   const i18n = props.i18n;
+  if (platform.os === "web" && host.available()) {
+    effect(() => {
+      void host.call("aleph.panelLanguage", i18n.locale()).catch(() => {});
+    });
+  }
   const general = createGatewayGeneral(i18n);
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;

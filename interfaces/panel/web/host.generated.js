@@ -261,6 +261,7 @@ export function createTranslator(current) {
 //   "aleph.disconnect" null -> retires this Panel's socket
 //   "aleph.connection" null -> the current connection state
 //   "aleph.initialRoute" null -> the current Web navigation intent, if recognized
+//   "aleph.panelLanguage" locale -> mirror the active Panel locale on the document
 //   "aleph.navigate"    { section, replace? } -> navigates the Web host
 // Host events:
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
@@ -505,6 +506,9 @@ function createViewerHost(player, env) {
 
 export async function createHost(player, env = globalThis) {
   try {
+    if (env.document?.documentElement) {
+      env.document.documentElement.lang = resolveLocale(env.navigator?.language ?? "en");
+    }
     return await initializeHost(player, env);
   } catch (error) {
     const t = createTranslator(() => resolveLocale(env.navigator?.language ?? "en"));
@@ -1118,6 +1122,11 @@ async function initializeHost(player, env) {
       switch (name) {
         case "aleph.appSurface":
           return Promise.resolve("panel");
+        case "aleph.panelLanguage":
+          if (env.document?.documentElement && typeof data === "string") {
+            env.document.documentElement.lang = resolveLocale(data);
+          }
+          return Promise.resolve(null);
         case "aleph.canvasFrameOrigin":
           return Promise.resolve(location.origin);
         case "aleph.rpc":

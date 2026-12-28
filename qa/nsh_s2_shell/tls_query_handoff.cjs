@@ -188,7 +188,7 @@ async function verifyPrimaryBookmark(page, route) {
     '/teams/': ["#/teams", () => page.getByText('No teams', { exact: true }), 'teams.list'],
     '/chat/': ["#/chat", () => page.getByPlaceholder('Message Aleph'), 'panel.capabilities.snapshot'],
     '/dashboard/': ["#/dashboard/overview", () => page.getByText('Gateway: healthy', { exact: true }), 'health'],
-    '/projects/': ["#/projects", () => page.getByText('No visible projects.', { exact: true }), 'projects.list'],
+    '/projects/': ["#/projects", () => page.getByText('No visible projects', { exact: true }), 'projects.list'],
     '/settings/': ["#/settings", () => page.getByText('Appearance', { exact: true }).first(), 'panel.capabilities.snapshot'],
   };
   const [hash, visible, method] = definitions[route];

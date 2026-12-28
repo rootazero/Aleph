@@ -70,6 +70,17 @@ const hello = (maxInflight = 1, featuresOrConnectionId = ["live_events"]) => ({
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test("the document follows the resolved browser and panel languages", async () => {
+  const { player, env } = harness();
+  const document = { documentElement: { lang: "en" } };
+  const host = await createHost(player, { ...env, document, navigator: { language: "zh-CN" } });
+  assert.equal(document.documentElement.lang, "zh-Hans");
+  await host.call("aleph.panelLanguage", "en");
+  assert.equal(document.documentElement.lang, "en");
+  await host.call("aleph.panelLanguage", "zh-Hans");
+  assert.equal(document.documentElement.lang, "zh-Hans");
+});
+
 test("desktop open-chat goes through the NSH route for the current document", async () => {
   const { player, env, events } = harness();
   const document = "a".repeat(32);

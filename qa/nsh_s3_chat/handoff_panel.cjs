@@ -37,7 +37,7 @@ function observe(page, rateLimited) {
 
 const message = page => page.getByLabel('Message', { exact: true });
 const send = page => page.getByRole('button', { name: 'Send', exact: true }).click();
-const hero = page => page.getByText('Where shall we start?', { exact: true });
+const hero = page => page.getByText('Chat with Aleph', { exact: true });
 const row = page => page.locator('[aria-label^="Open chat "]');
 const visible = (page, text) => page.getByText(text, { exact: true }).first().waitFor();
 

@@ -10,7 +10,7 @@ test("handoff baseline opens an empty draft", async () => {
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   const row = `label:Open chat ${session.topic || session.label || session.key}`;
-  const hero = "Where shall we start?";
+  const hero = "Chat with Aleph";
   const messages = history.messages.map(message => message.content);
   const visibleMessages = () => messages.filter(text => app.shows(text)).length;
 
