@@ -1,4 +1,7 @@
 """Replay a single Linux picker attempt. External outcomes survive incomplete traces."""
+import re
+from collections import Counter, defaultdict
+
 from glass_desktop import verify_catalog
 from glass_picker import stable_target, validate_trace
 
@@ -59,7 +62,11 @@ def _attribute(row, reasons):
     if reasons:
         return 'unknown'
     validate_trace(app, row['open'])
-    ready, layout, receive, down, release, pick, close = (phases[name][0] for name in required)
+    evidence = [phases[name][0] for name in required]
+    if any(a['seq'] >= b['seq'] for a, b in zip(evidence, evidence[1:])):
+        reasons.append('order')
+        return 'unknown'
+    ready, layout, receive, down, release, pick, _ = evidence
     if any(e['clock'] != 'monotonic_ns' for e in (receive, down, release)):
         reasons.append('clock')
     if any(e['request'] != row['request'] for e in (receive, down, release)):
@@ -108,3 +115,79 @@ def assess_click(sample: dict) -> dict:
     attribution = _attribute(sample, reasons)
     return dict(on_time=delay * 1_000_000 <= injection - start < (delay + 1) * 1_000_000,
                 outcome=outcome, attribution=attribution, reasons=reasons)
+
+
+def _injection_stats(values):
+    if not values:
+        return None
+
+    def linear(q):
+        rank = (len(values) - 1) * q
+        low = int(rank)
+        high = min(low + 1, len(values) - 1)
+        return (values[low] + (rank - low) * (values[high] - values[low])) / 1_000_000
+
+    values = sorted(values)
+    return dict(p50=linear(.5), p95=linear(.95))
+
+
+def summarize_matrix(samples: list[dict]) -> dict:
+    """Pair by trial before counting outcomes. Never replace just the slower side."""
+    builds = ('baseline', 'joint')
+    cells = {(scene, delay): defaultdict(list)
+             for scene in ('direct', 'typed', 'hot') for delay in (25, 50, 100, 250, 450, 600)}
+    runs = Counter(s['run'] for s in samples)
+    pids = Counter(s['pid'] for s in samples)
+    hashes = defaultdict(set)
+    rejected, extra, pairs, groups = [], [], [], {}
+    for s in samples:
+        cell = (s['scene'], s['delay_ms'])
+        if (cell not in cells or s['build'] not in builds or type(s['trial']) is not int
+                or s['trial'] < 1):
+            rejected.append(dict(run=s['run'], reason='group'))
+            continue
+        cells[cell][s['trial']].append(s)
+        for key in ('shell', 'bundle', 'server'):
+            hashes[key, 'all' if key == 'server' else s['build']].add(s['hashes'].get(key))
+    consistent = (len(hashes) == 5 and all(
+        len(v) == 1 and re.fullmatch('[0-9a-f]{64}', next(iter(v)) or '') for v in hashes.values())
+        and all(hashes[k, 'baseline'] != hashes[k, 'joint'] for k in ('shell', 'bundle')))
+
+    for (scene, delay), trials in cells.items():
+        members = {build: [] for build in builds}
+        for trial, rows in sorted(trials.items()):
+            reason = None
+            if not consistent:
+                reason = 'hash'
+            elif sorted(s['build'] for s in rows) != list(builds):
+                reason = 'missing_or_duplicate'
+            elif any(not isinstance(s['run'], str) or not s['run'] or type(s['pid']) is not int
+                     or s['pid'] < 1 or runs[s['run']] != 1 or pids[s['pid']] != 1 for s in rows):
+                reason = 'process'
+            elif rows[0]['expected'] != rows[1]['expected']:
+                reason = 'identity'
+            else:
+                checks = [assess_click(s) for s in rows]
+                if not all(c['on_time'] for c in checks):
+                    reason = 'late_pair'
+            if reason:
+                rejected.extend(dict(run=s['run'], reason=reason) for s in rows)
+                continue
+            if len(members['baseline']) == 3:
+                extra.extend(s['run'] for s in rows)
+                continue
+            spans = {}
+            for s, check in zip(rows, checks):
+                span = s['inject_ns'] - s['start_ns']
+                spans[s['build']] = span
+                members[s['build']].append((span, check))
+            pairs.append(dict(scene=scene, delay_ms=delay, trial=trial,
+                              runs={s['build']: s['run'] for s in rows},
+                              delta_ns=spans['joint'] - spans['baseline']))
+        for build, rows in members.items():
+            groups[f'{build}/{scene}/{delay}'] = dict(
+                count=len(rows), injection_ms=_injection_stats([span for span, _ in rows]),
+                outcomes=dict(Counter(c['outcome'] for _, c in rows)),
+                attribution=dict(Counter(c['attribution'] for _, c in rows)))
+    return dict(groups=groups, pairs=pairs, rejected=rejected, extra=extra,
+                complete=len(pairs) == 3 * len(cells))

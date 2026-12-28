@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 
-from glass_picker_trace import assess_click
+from glass_picker_trace import assess_click, summarize_matrix
 
 
 def sample():
@@ -32,6 +32,38 @@ def stage(row, name):
 
 
 class ClickTrace(unittest.TestCase):
+    def test_matrix_completeness(self):
+        full = []
+        for scene in ('direct', 'typed', 'hot'):
+            for delay in (25, 50, 100, 250, 450, 600):
+                for trial in range(1, 4):
+                    for build in ('baseline', 'joint'):
+                        n = len(full)
+                        row = dict(sample(), run=f'r{n}', pid=101+n, scene=scene,
+                                   delay_ms=delay, trial=trial, build=build,
+                                   hashes=dict(server='a'*64, shell=('b' if build=='baseline' else 'c')*64,
+                                               bundle=('d' if build=='baseline' else 'e')*64),
+                                   events=[], inject_ns=delay*10**6+n, end_ns=(delay+2)*10**6)
+                        full.append(row)
+        full[0].update(observed=['qa', 'wrong'], reopened=['qa', 'wrong'])
+        result = summarize_matrix(full)
+        self.assertTrue(result['complete'])
+        self.assertEqual(len(result['pairs']), 54)
+        self.assertEqual(result['groups']['baseline/direct/25']['outcomes']['wrong_model'], 1)
+        self.assertAlmostEqual(result['groups']['baseline/direct/25']['injection_ms']['p95'], 25.0000038)
+        self.assertEqual(result['pairs'][0]['delta_ns'], 1)
+        for changes in (dict(pid=0), dict(run=''), dict(pid=102), dict(run='r1'), dict(inject_ns=26_000_000),
+                        dict(hashes=full[1]['hashes']), dict(trial=2)):
+            rows = [dict(full[0], **changes), *full[1:]]
+            self.assertFalse(summarize_matrix(rows)['complete'], changes)
+        for rows in (full[1:], full+[full[0]], []):
+            self.assertFalse(summarize_matrix(rows)['complete'])
+        more = [dict(full[i], trial=4, pid=401+i, run=f'extra{i}') for i in range(2)]
+        fixed = summarize_matrix([dict(full[0], inject_ns=26_000_000), *full[1:], *more])
+        self.assertTrue(fixed['complete'])
+        self.assertEqual(len(fixed['rejected']), 2)
+        self.assertEqual(len(summarize_matrix(full+more)['extra']), 2)
+
     def test_click_result_and_attribution(self):
         self.assertEqual(assess_click(sample())['attribution'], 'matched')
         queued = sample()
@@ -88,6 +120,15 @@ class ClickTrace(unittest.TestCase):
                 result = assess_click(row)
                 self.assertEqual(result['attribution'], 'unknown')
                 self.assertIn(reason, result['reasons'])
+        for name, index in [('layout', 5), ('pick', 6)]:
+            row = sample()
+            events = row['events']
+            event = events.pop(events.index(stage(row, name)))
+            events.insert(index, event)
+            event['time'] = events[index - 1]['time']
+            for seq, item in enumerate(events):
+                item['seq'] = seq
+            self.assertEqual(assess_click(row)['attribution'], 'unknown', name)
         missing = sample()
         missing['events'].remove(stage(missing, 'request'))
         self.assertEqual(assess_click(missing)['attribution'], 'unknown')
