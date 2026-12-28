@@ -19368,6 +19368,33 @@ test("assistant reading keeps table rows compact and copies only the fenced sour
   expect(app.clipboard()?.trimEnd()).toBe(source);
 });
 
+for (const scale of [1.5, 72 / 15]) test(`assistant reading keeps the code label and copy action apart at ${scale}x`, async () => {
+  const source = "let total = 42;";
+  const language = "typescript-with-a-long-language-name";
+  const { handlers } = chatGateway({ "chat.history": () => ({
+    session_key: "s-1", messages: [{ role: "assistant", timestamp: "t0",
+      content: ["Earlier answer", "", "```" + language, source, "```"].join("\n") }], active_run: null,
+  }) });
+  const app = await openChat(handlers, { width: 1440, height: 900, fontScale: scale, colorScheme: "dark", reducedMotion: true });
+  const body = "id:chat-assistant-body >> ";
+  await app.waitFor(body + "text:" + language);
+  for (const width of [1440, 1024, 820, 768, 390, 320]) {
+    await app.setViewport(width, 900);
+    const label = app.layout(body + "text:" + language)!;
+    const copy = app.layout(body + "label:Copy")!;
+    const code = app.layout(body + "text:" + source)!;
+    // NSH reports the padded code box. The single line ends above its 12-point bottom inset.
+    const lineHeight = app.spanStyle(body + "text:" + source).lineHeight!;
+    const firstLine = code.y + code.height - 12 - lineHeight;
+    expect(lineHeight).toBeGreaterThan(0);
+    expect(label.x + label.width).toBeLessThan(copy.x + 1);
+    expect(Math.max(label.y + label.height, copy.y + copy.height)).toBeLessThan(firstLine + 1);
+    expect(copy.x + copy.width).toBeLessThan(width + 1);
+  }
+  await app.press(body + "label:Copy");
+  expect(app.clipboard()?.trimEnd()).toBe(source);
+});
+
 test("assistant Markdown uses callouts and bounded Mermaid with source fallback", async () => {
   const history = [
     "Earlier answer", "", "> [!NOTE]", "> Read the docs.", "", "https://example.com/manual", "",
@@ -19378,10 +19405,15 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   const { handlers } = chatGateway({ "chat.history": () => ({
     session_key: "s-1", messages: [{ role: "assistant", content: history, timestamp: "t0" }], active_run: null,
   }) });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { colorScheme: "light" });
   await app.waitFor("Read the docs.");
   await app.waitFor("text:https://example.com/manual");
   await app.waitFor("label:Mermaid flowchart: Start, Done");
+  const diagram = () => app.viewStyle("id:chat-diagram")?.backgroundColor;
+  const initial = diagram();
+  expect(!!initial).toBe(true);
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => !!diagram() && diagram() !== initial);
   await app.waitFor("Mermaid source · unsupported diagram");
   await app.waitFor("Do not open");
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");

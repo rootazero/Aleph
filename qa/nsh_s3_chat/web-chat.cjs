@@ -297,6 +297,22 @@ async function run(fixturePath) {
       await page.getByText('S3 transcript callout', { exact: true }).first().waitFor();
       await page.getByLabel('Mermaid flowchart: S3 Start, S3 Finish').first().waitFor();
       await page.getByText('https://example.com/s3-transcript', { exact: true }).first().waitFor();
+      await viewport.getByText('变更摘要', { exact: true }).first().waitFor();
+      await viewport.getByText('写入', { exact: true }).first().waitFor();
+      await viewport.getByText('typescript', { exact: true }).first().waitFor();
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.screenshot({ path: shot('rich-markdown') });
+      const diagram = viewport.getByTestId('chat-diagram').first();
+      const diagramBackground = () => diagram.evaluate(node => getComputedStyle(node).backgroundColor);
+      const light = await diagramBackground();
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await waitFor(async () => (await diagramBackground()) !== light, 5000, 'diagram follows system theme');
+      await page.screenshot({ path: shot('rich-markdown-dark') });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await viewport.getByText('typescript', { exact: true }).first().scrollIntoViewIfNeeded();
+      await page.screenshot({ path: shot('rich-markdown-compact') });
+      await page.emulateMedia({ colorScheme: null });
+      await page.setViewportSize({ width: 1100, height: 760 });
       await page.getByLabel(`Expand Write · ${fixture.file}`, { exact: true }).click();
       await page.getByText('s3 original line', { exact: true }).first().waitFor();
       await page.getByLabel(`Collapse Write · ${fixture.file}`, { exact: true }).click();
@@ -467,6 +483,17 @@ async function run(fixturePath) {
     const allowed = new Set(['stream.run_accepted', 'stream.response_chunk', 'stream.run_complete',
       'stream.run_error', 'stream.chat_tool', 'stream.session_updated', 'stream.context_gauge',
       'stream.agent_trace', 'stream.running_set_changed', 'stream.session_receipt_changed', 'connection.warning']);
+    if (topics['stream.model_resolved']) {
+      const pushed = frames.slice(beforeSend).filter(({ dir }) => dir === 'received').map(({ frame }) => frame);
+      const accepted = new Set(pushed.filter(f => f?.method === 'stream.run_accepted').map(f => f.params.run_id));
+      const resolved = pushed.filter(f => f?.method === 'stream.model_resolved');
+      assert.equal(resolved.length, topics['stream.model_resolved']);
+      for (const { params } of resolved) {
+        assert.ok(params.run_id && accepted.has(params.run_id), 'model resolution belongs to an accepted run');
+        assert.ok(params.model_info?.provider && params.model_info.model, 'missing resolved provider or model');
+      }
+      allowed.add('stream.model_resolved');
+    }
     const stray = Object.keys(topics).filter((topic) => !allowed.has(topic));
     assert.deepEqual(stray, []);
     await page.screenshot({ path: shot('streamed') });

@@ -94,7 +94,7 @@ function TranscriptItem(props: {
       <Canvas class="size-4 shrink-0" accessibilityElementsHidden draw={(cx) => {
         cx.clearRect(0, 0, 16, 16);
         cx.strokeStyle = token("muted-foreground");
-        cx.lineWidth = 1.35;
+        cx.lineWidth = 1.2;
         cx.lineCap = cx.lineJoin = "round";
         cx.stroke(new Path2D(messageIcons[name]));
       }} />
@@ -692,7 +692,7 @@ export function TranscriptList(props: {
             accessibilityLabel={t("chat.panel.jump_bottom")} accessibilityDescription={unread()} accessibilityLiveRegion="polite" tooltip={jumpHint()}>
             <Canvas testID="chat-bottom-arrow" class="size-5 shrink-0" accessibilityElementsHidden draw={cx => {
               cx.strokeStyle = token("foreground");
-              cx.lineWidth = 2;
+              cx.lineWidth = 1.5;
               cx.lineCap = cx.lineJoin = "round";
               cx.stroke(new Path2D("M10 3v14M4 11l6 6 6-6"));
             }} />
