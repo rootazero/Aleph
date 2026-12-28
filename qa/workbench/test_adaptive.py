@@ -1029,7 +1029,7 @@ class AdaptiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.validate_web_build(manifest, {'index.html': 'b'*64}, 'r')
 
-    def test_web_drag_retains_tail_and_final_position(self):
+    def test_web_drag_keeps_first_target_pixels_and_tail_in_compositor_order(self):
         from base64 import b64encode
         from io import BytesIO
         from unittest.mock import Mock, patch
@@ -1053,22 +1053,30 @@ class AdaptiveTests(unittest.TestCase):
                     return im
 
                 def emit(panel=panel, tail=tail):
-                    for stamp, pos in [(71, 152), (91, tail)]:
+                    for stamp, pos in [(51, 200), (91, tail), (71, 152), (81, 152)]:
                         buf = BytesIO()
-                        screen(pos).save(buf, format='PNG')
+                        image = screen(pos)
+                        image.putpixel((0, 0), (stamp, 0, 0))
+                        image.save(buf, format='PNG')
                         panel.capture_session.on.call_args.args[1]({'sessionId': 1, 'data': b64encode(buf.getvalue()),
-                                                                    'metadata': {'timestamp': stamp}})
+                                                                    'metadata': {'timestamp': stamp / 1000}})
                 panel.screen = screen
                 panel.page.mouse.up.side_effect = emit
-                with patch('adaptive.clock_pair', return_value=[0, 0, 1000000]), patch(
-                        'adaptive.compositor_stamp', side_effect=lambda b, e, t, r: t*1000000):
+                with patch('adaptive.clock_pair', side_effect=[[1000000]*3, [150000000]*3]), patch(
+                        'adaptive.time.monotonic_ns', side_effect=[60000000, 100000000, 110000000, 120000000, 130000000]):
                     panel.drag_frame(1)
-                    row = panel.run['rows'][0]
-                    self.assertEqual(row['frames'], [[71000000, 152], [91000000, tail]])
-                    self.assertEqual(row['visible_ms'], 71)
-                    self.assertEqual(row['workspace'], 'files')
-                    self.assertTrue((panel.folder / 'drag-1-tail-2.png').is_file())
-                    self.assertEqual(summarize_run([row], 1)['passed'], tail == final == 152)
+                row = panel.run['rows'][0]
+                self.assertEqual(row['frames'], [[51000000, 200], [71000000, 152], [81000000, 152], [91000000, tail]])
+                self.assertEqual((row['visible_ms'], row['compositor_timestamp'], row['received_ns']), (71, .071, 110000000))
+                self.assertEqual(row['workspace'], 'files')
+                for suffix, marker in [('-prior-1', 51), ('', 71), ('-tail-3', 81), ('-tail-4', 91)]:
+                    with Image.open(panel.folder / f'drag-1{suffix}.png') as image:
+                        self.assertEqual(image.getpixel((0, 0)), (marker, 0, 0))
+                evidence = a.read(panel.folder / 'drag-clock-1.json')
+                self.assertEqual(evidence['metadata'], [[60000000, {'timestamp': .051}], [100000000, {'timestamp': .091}],
+                                                        [110000000, {'timestamp': .071}], [120000000, {'timestamp': .081}]])
+                a.validate_operation(row, panel.folder, 'web')
+                self.assertEqual(summarize_run([row], 1)['passed'], tail == final == 152)
 
     def test_edit_commit_excludes_typing_and_last_wait(self):
         from unittest.mock import Mock, patch
@@ -1243,3 +1251,21 @@ class AdaptiveTests(unittest.TestCase):
             a.validate_operation(web, folder, 'web')
             with self.assertRaises(ValueError):
                 a.validate_operation(web | {'received_ns': 7000000}, folder, 'web')
+            a.save(folder / 'drag-clock-1.json', evidence | {'metadata': [[8900000, {'timestamp': .005}],
+                                                                        [8500000, {'timestamp': .008}]]})
+            with self.assertRaises(ValueError):
+                a.validate_operation(web | {'received_ns': 8900000}, folder, 'web')
+            a.save(folder / 'drag-clock-1.json', evidence)
+            for change in [{'received_ns': 8500000, 'compositor_timestamp': .008},
+                           {'frames': web['frames'][:1]}, {'frames': web['frames'][::-1]},
+                           {'frames': [[5000000, 15], [8000000, 30]]}]:
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    a.validate_operation(web | change, folder, 'web')
+            for records in [[(6000000, .005), (8500000, .005)],
+                            [(6000000, .005), (8500000, .008), (8900000, .008)],
+                            [(6000000, .005), (9500000, .008)], [(6000000, .005), (7500000, .008)],
+                            [(6000000, .005)], [(6000000, .005), (8500000, .007)]]:
+                metadata = [[arrival, {'timestamp': stamp}] for arrival, stamp in records]
+                a.save(folder / 'drag-clock-1.json', evidence | {'metadata': metadata})
+                with self.subTest(records=records), self.assertRaises(ValueError):
+                    a.validate_operation(web, folder, 'web')

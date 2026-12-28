@@ -47,6 +47,23 @@ def compositor_stamp(before, after, timestamp, received):
     return stamp if stamp > before[2] else None
 
 
+def compositor_order(before, after, metadata):
+    # Keep the original index so pixels and receipt metadata always travel together.
+    ordered = []
+    previous = -1
+    for index, (arrival, meta) in enumerate(metadata):
+        if type(arrival) is not int or arrival <= previous:
+            raise ValueError('合成帧到达时钟未递增')
+        previous = arrival
+        stamp = compositor_stamp(before, after, meta.get('timestamp'), arrival)
+        if stamp is not None:
+            ordered.append((stamp, index))
+    ordered.sort()
+    if any(a == b for (a, _), (b, _) in pairwise(ordered)):
+        raise ValueError('合成帧时刻重复')
+    return ordered
+
+
 def drag_resolution(rows):
     lower, upper = [], []
     for row in rows:
@@ -482,14 +499,16 @@ def validate_operation(row, folder, host):
         if host == 'web':
             evidence = read(folder / f"drag-clock-{row['seq']}.json")
             before, after = row['clock_pairs']
-            stamps = [compositor_stamp(before, after, meta['timestamp'], arrival) for arrival, meta in evidence['metadata']]
-            if not any(arrival == row['received_ns'] and meta['timestamp'] == row['compositor_timestamp']
-                       for arrival, meta in evidence['metadata']):
-                raise ValueError('目标帧到达时间与采集记录不符')
+            metadata = evidence['metadata']
+            ordered = compositor_order(before, after, metadata)
             if (evidence['seq'] != row['seq'] or evidence['clock_pairs'] != row['clock_pairs'] or evidence['release_ns'] != row['release_ns']
                     or not before[2] < row['release_ns'] <= after[2]
-                    or [stamp for stamp in stamps if stamp is not None] != [t for t, _ in row['frames']]):
+                    or [stamp for stamp, _ in ordered] != [t for t, _ in row['frames']]):
                 raise ValueError('合成帧序列截断或时序不符')
+            first = next((index for (_, index), (_, pos) in zip(ordered, row['frames']) if pos == row['target']), None)
+            if (first is None or metadata[first][0] != row['received_ns']
+                    or metadata[first][1]['timestamp'] != row['compositor_timestamp']):
+                raise ValueError('目标首帧到达时间与采集记录不符')
         elif not (row['frames'][0][1] == row['source']
                   and row['frames'][0][0] / 1e6 < start <= row['captured_ns'] / 1e6 <= row['move_ns'] / 1e6
                   <= row['visible_ms'] <= row['release'] / 1e6
@@ -1813,12 +1832,8 @@ class WebPanel(Panel):
         save(self.folder / f'drag-clock-{seq}.json', evidence)
         frames = []
         first = None
-        for arrival, frame in received:
-            stamp = compositor_stamp(before, after, frame['metadata'].get('timestamp'), arrival)
-            if stamp is None:
-                continue
-            if frames and stamp <= frames[-1][0]:
-                raise ValueError('合成帧时钟未递增')
+        for stamp, index in compositor_order(before, after, evidence['metadata']):
+            arrival, frame = received[index]
             image = Image.open(BytesIO(b64decode(frame['data']))).convert('RGB')
             pos = -1
             for delta in (0, dx):
