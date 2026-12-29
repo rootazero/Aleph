@@ -327,13 +327,25 @@ fn entry_dir(root: &std::path::Path, run_id: &str) -> PathBuf {
 }
 
 #[cfg(feature = "test-helpers")]
-#[doc(hidden)]
-pub static BEFORE_QUEUE_PUBLISH: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+tokio::task_local! {
+    static BEFORE_QUEUE_PUBLISH: fn();
+    static BEFORE_DIRECTORY_SYNC: fn(&std::path::Path) -> std::io::Result<()>;
+}
 
 #[cfg(feature = "test-helpers")]
 #[doc(hidden)]
-pub static BEFORE_DIRECTORY_SYNC: std::sync::OnceLock<fn(&std::path::Path) -> std::io::Result<()>> =
-    std::sync::OnceLock::new();
+pub fn with_before_queue_publish<T>(hook: fn(), write: impl FnOnce() -> T) -> T {
+    BEFORE_QUEUE_PUBLISH.sync_scope(hook, write)
+}
+
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn with_before_directory_sync<T>(
+    hook: fn(&std::path::Path) -> std::io::Result<()>,
+    write: impl FnOnce() -> T,
+) -> T {
+    BEFORE_DIRECTORY_SYNC.sync_scope(hook, write)
+}
 
 fn write_entry(root: &std::path::Path, entry: &JournalEntry) -> std::io::Result<()> {
     let dir = entry_dir(root, &entry.payload.run_id);
@@ -382,9 +394,7 @@ fn publish_entry(
         .then(|| PENDING_DESKTOP.lock().unwrap_or_else(|e| e.into_inner()));
     crate::utils::atomic_io::write_atomic_checked(&dir.join("state.json"), bytes, || {
         #[cfg(feature = "test-helpers")]
-        if let Some(pause) = BEFORE_QUEUE_PUBLISH.get() {
-            pause();
-        }
+        let _ = BEFORE_QUEUE_PUBLISH.try_with(|pause| pause());
         Ok(())
     })?;
     if let Err(error) = sync_entry_dirs(root, dir, "state.json") {
@@ -431,8 +441,8 @@ fn sync_entry_dirs(
     _name: &str,
 ) -> std::io::Result<()> {
     #[cfg(feature = "test-helpers")]
-    if let Some(check) = BEFORE_DIRECTORY_SYNC.get() {
-        check(&dir.join(_name))?;
+    if let Ok(result) = BEFORE_DIRECTORY_SYNC.try_with(|check| check(&dir.join(_name))) {
+        result?;
     }
     // The generic atomic writer treats directory sync as best effort.
     crate::utils::atomic_io::sync_directory(dir)?;

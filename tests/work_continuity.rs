@@ -1197,34 +1197,36 @@ async fn receipt_writer() {
     let lane = "agent:continuity:main";
     let _ticket =
         alephcore::gateway::busy_queue::register_run_in_lane(lane, 2, "admitted").unwrap();
-    durable::BEFORE_DIRECTORY_SYNC
-        .set(|path| {
-            if path.ends_with("run-admitted/state.json") {
-                hold_barrier();
-            }
-            if path.ends_with("run-sync-failed/state.json")
-                || path.ends_with("run-marker-failed/replay")
-            {
-                assert!(path.is_file());
-                return Err(io::Error::other(
-                    "injected post-rename directory sync failure",
-                ));
-            }
-            Ok(())
-        })
-        .unwrap();
+    fn sync_probe(path: &std::path::Path) -> io::Result<()> {
+        if path.ends_with("run-admitted/state.json") {
+            hold_barrier();
+        }
+        if path.ends_with("run-sync-failed/state.json")
+            || path.ends_with("run-marker-failed/replay")
+        {
+            assert!(path.is_file());
+            return Err(io::Error::other(
+                "injected post-rename directory sync failure",
+            ));
+        }
+        Ok(())
+    }
     let admission = tokio::task::spawn_blocking(move || {
-        alephcore::gateway::busy_queue::mark_admitted(lane, "admitted")
+        durable::with_before_directory_sync(sync_probe, || {
+            alephcore::gateway::busy_queue::mark_admitted(lane, "admitted")
+        })
     });
     wait_for_barrier(&admission).await;
     release_barrier();
     send(json!({"admission":admission.await.unwrap().map_err(|e| e.to_string())}));
     let _front = alephcore::gateway::busy_queue::register(lane, 8, "front").unwrap();
-    assert!(enqueue(&root, "sync-failed").is_err());
+    let probe = |id| durable::with_before_directory_sync(sync_probe, || enqueue(&root, id));
+    assert!(probe("sync-failed").is_err());
     assert!(alephcore::gateway::busy_queue::session_of_queued_run("sync-failed").is_none());
-    assert!(enqueue(&root, "marker-failed").is_ok());
-    durable::BEFORE_QUEUE_PUBLISH.set(hold_barrier).unwrap();
-    let ticket = tokio::task::spawn_blocking(move || enqueue(&root, "queued"));
+    assert!(probe("marker-failed").is_ok());
+    let ticket = tokio::task::spawn_blocking(move || {
+        durable::with_before_queue_publish(hold_barrier, || enqueue(&root, "queued"))
+    });
     wait_for_barrier(&ticket).await;
     release_barrier();
     send(json!({"queue_result":ticket.await.unwrap()}));
@@ -2531,18 +2533,12 @@ async fn recovery_file_writer() {
     assert!(durable::record_enqueued(queue_payload("legacy")));
     store
         .with_recovery_scope(&scope, async {
-            durable::BEFORE_QUEUE_PUBLISH
-                .set(|| {
-                    static FAIL: std::sync::atomic::AtomicBool =
-                        std::sync::atomic::AtomicBool::new(true);
-                    assert!(
-                        !FAIL.swap(false, std::sync::atomic::Ordering::SeqCst),
-                        "before rename"
-                    );
-                })
-                .unwrap();
-            let interrupted =
-                std::panic::catch_unwind(|| durable::record_enqueued(queue_payload("interrupted")));
+            let interrupted = std::panic::catch_unwind(|| {
+                durable::with_before_queue_publish(
+                    || panic!("before rename"),
+                    || durable::record_enqueued(queue_payload("interrupted")),
+                )
+            });
             assert!(interrupted.is_err());
             assert!(!queue.join("run-interrupted/state.json").exists());
             let mut payload = queue_payload("run");

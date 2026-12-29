@@ -3272,6 +3272,7 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
         Arc::new(super::super::tests::EmptyToolRegistry),
     );
 
+    crate::session::in_process::install_test_session_service();
     const AGENT_START_HOME: &str = "ALEPH_HOOK_TEST_AGENT_START_HOME";
     if let Some(home) = std::env::var_os(AGENT_START_HOME) {
         // The manager is a process-wide, install-once slot. Use a real manager

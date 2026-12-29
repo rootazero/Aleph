@@ -1278,12 +1278,31 @@ fn settles_both_harness_results(source: &str) -> bool {
     runner.visit_file(&file);
     let Some(body) = runner.0 else { return false };
     fn runs_harness(expr: &Expr) -> bool {
-        let Expr::Call(scope) = expr else {
-            return false;
-        };
-        matches!(&*scope.func, Expr::Path(path) if path.path.segments.iter().map(|s| s.ident.to_string()).eq(["crate", "context", "compact", "progress", "scope"]))
-            && scope.args.len() == 4
-            && matches!(scope.args.last(), Some(Expr::MethodCall(method)) if is_method(method, "harness", "run"))
+        let mut inner = expr;
+        for (path, arity) in [
+            ("crate::context::compact::progress::scope", 4),
+            ("crate::session::continuity::export::with_run", 4),
+            ("crate::session::continuity::binding::with_binding", 6),
+        ] {
+            let Expr::Call(call) = inner else {
+                return false;
+            };
+            let Expr::Path(callee) = &*call.func else {
+                return false;
+            };
+            if call.args.len() != arity
+                || !callee
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .eq(path.split("::"))
+            {
+                return false;
+            }
+            inner = &call.args[arity - 1];
+        }
+        matches!(inner, Expr::MethodCall(method) if is_method(method, "harness", "run"))
     }
     let Some(run) = body.stmts.iter().position(|stmt| {
         matches!(stmt, Stmt::Local(local) if matches!(&local.pat, Pat::Ident(id) if id.ident == "run_result")
@@ -1334,6 +1353,14 @@ fn the_settle_guard_rejects_early_error_propagation_and_ungated_receipts() {
             "run_result?; let mut run_result = run_result.map_err",
         ),
         ("if run_result.is_ok() {", "if run_result.is_err() {"),
+        (
+            "continuity::export::with_run(",
+            "continuity::export::other(",
+        ),
+        (
+            "continuity::binding::with_binding(",
+            "continuity::binding::other(",
+        ),
         ("harness.run(&session_id", "other.run(&session_id"),
         (
             "cb.on_complete_with_outcome(&outcome);",
