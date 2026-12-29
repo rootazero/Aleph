@@ -3598,7 +3598,7 @@ export function Chat(props: {
           </View>
         </View>}</If>
         <If when={workspaceBlocked() && composingForWorkspace()}>
-          <Text class="absolute top-12 self-center rounded-md bg-background px-2 py-1 text-sm text-foreground pointer-events-none"
+          <Text class="self-center max-w-full shrink-0 rounded-md bg-background px-2 py-1 text-sm text-foreground pointer-events-none"
             accessibilityLiveRegion="polite">{props.t("workbench.panel.finish_composition")}</Text>
         </If>
         <If when={noticeText()}>{(text) => <>
