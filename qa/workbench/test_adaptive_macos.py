@@ -2,8 +2,8 @@ import contextlib
 import io
 import json
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import adaptive
 from test_adaptive import temporary
@@ -78,7 +78,6 @@ class MacCapture(unittest.TestCase):
                 adaptive.mac_web_files(source)
 
     def test_lost_focus_aborts_before_any_input(self):
-        from unittest.mock import Mock
         panel = adaptive.MacPanel.__new__(adaptive.MacPanel)
         panel.size = [640, 480]
         panel.gateway, panel.client = Mock(), Mock()
@@ -88,8 +87,212 @@ class MacCapture(unittest.TestCase):
             panel.click([0, 0, 40, 20])
         panel.observer.assert_called_once_with('check')
 
+    def test_cold_launch_is_in_first_persisted_sample(self):
+        from PIL import Image
+        with temporary() as tmp, patch.object(adaptive, 'workspace_state', return_value=('files', 'Conversationfiles')), \
+                patch.object(adaptive, 'recognize_crop', return_value='Conversationfiles'):
+            for client in (adaptive.WebPanel, adaptive.MacPanel):
+                panel = client.__new__(client)
+                panel.folder = Path(tmp) / client.__name__
+                panel.folder.mkdir()
+                panel.run = dict(run='r', revision='rev', conditions={'device': 'mac'}, rows=[])
+                panel.pid, panel.created_filetime = 11, 22
+                panel.tree = Mock(return_value=[])
+                panel.locate = panel.open_bounds = Mock(return_value=[0, 0, 20, 20])
+                panel.activate = Mock(return_value=10)
+                panel.screen = Mock(return_value=Image.new('RGB', (20, 20)))
+                panel.expand('cold', 1, launch_ms=5)
+                self.assertEqual(panel.run['rows'][0]['launch_ms'], 5)
+                self.assertEqual(adaptive.read(panel.folder / 'samples.jsonl'), panel.run['rows'][0])
+
+    def test_interrupted_replay_never_publishes_success(self):
+        def completed(source, out, run):
+            (out / run['run']).mkdir()
+            run['workbench_get'] = {'passed': True}
+        with temporary() as tmp, patch.object(adaptive.sys, 'platform', 'darwin'), \
+                patch.object(adaptive, 'archive', return_value=adaptive.ROOT), patch.object(adaptive, 'count_scope', return_value={}), \
+                patch.object(adaptive, 'macos', side_effect=completed), patch.object(adaptive, 'validated', side_effect=KeyboardInterrupt), \
+                patch.object(adaptive, 'summaries', return_value={'cold': dict(wrong=0, missing=0, passed=True)}), \
+                patch.object(adaptive, 'drag_resolution', return_value={'product_threshold': 'passed'}):
+            out = Path(tmp)
+            with self.assertRaises(KeyboardInterrupt):
+                adaptive.capture('HEAD', 'web', 1, out)
+            pending = adaptive.read(out / 'run.json')
+            self.assertFalse(pending['passed'] or pending['complete'] or pending['notification_load_verified'])
+            self.assertEqual(pending, adaptive.read(out / pending['run'] / 'run.json'))
+            self.assertTrue(pending['review_pending'])
+
+    def web_panel(self):
+        panel = adaptive.WebPanel.__new__(adaptive.WebPanel)
+        panel.gateway, panel.page, panel.observer, panel.client = Mock(), Mock(), Mock(), Mock()
+        panel.gateway.poll.return_value = None
+        panel.page.is_closed.return_value = False
+        panel.page.context.pages = [panel.page]
+        panel.page.evaluate.return_value = True
+        return panel
+
+    def test_focus_loss_during_actionability_wait_blocks_click_even_after_return(self):
+        panel = self.web_panel()
+        row = panel.page.get_by_role.return_value.first
+        row.bounding_box.return_value = dict(x=2, y=4, width=10, height=12)
+        def wait(**kwargs):
+            self.assertTrue(kwargs['trial'])
+            panel.page.evaluate.return_value = False
+        row.click.side_effect = wait
+        with self.assertRaises(RuntimeError):
+            panel.open_sessions()
+        panel.page.mouse.down.assert_not_called()
+        panel.page.mouse.click.assert_not_called()
+
+    def test_navigated_web_page_blocks_input(self):
+        panel = self.web_panel()
+        panel.panel_origin = 'https://127.0.0.1:4545/'
+        panel.page.url = 'about:blank'
+        with self.assertRaises(RuntimeError):
+            panel.enter_value()
+        panel.page.keyboard.type.assert_not_called()
+
+    def test_web_blur_is_latched_after_refocus(self):
+        import subprocess
+        script = """
+            const window = new EventTarget(), document = new EventTarget();
+            document.hasFocus = () => true;
+        """ + adaptive.FOCUS_WATCH + """;
+            if (!window.__alephQaFocused()) process.exit(1);
+            window.dispatchEvent(new Event('blur'));
+            window.dispatchEvent(new Event('focus'));
+            if (window.__alephQaFocused()) process.exit(2);
+        """
+        subprocess.run(['node', '-e', script], check=True)
+
+    def test_narrow_chrome_attach_is_opt_in(self):
+        for narrow, minimum in [(False, 640), (True, 390)]:
+            browser, page = Mock(), Mock()
+            browser.new_browser_cdp_session.return_value.send.return_value = {
+                'processInfo': [{'type': 'browser', 'id': 31}], 'gpu': {}}
+            with patch.object(adaptive.sys, 'platform', 'darwin'), patch.object(adaptive.mac, 'attach') as attach, \
+                    patch.object(adaptive.mac, 'gpu_identity', return_value={}):
+                panel = adaptive.WebPanel(Mock(), browser, page, None, {'build': {'chrome': 'own'}, 'conditions': {}},
+                                          narrow_composition=narrow)
+                attach.assert_called_once_with(panel, 'own', min_width=minimum)
+
+    def test_focus_loss_between_digits_stops_typing(self):
+        panel = self.web_panel()
+        def lose_focus(text):
+            panel.page.evaluate.return_value = False
+        panel.page.keyboard.type.side_effect = lose_focus
+        with self.assertRaises(RuntimeError):
+            panel.enter_value()
+        panel.page.keyboard.type.assert_called_once_with('3')
+        panel.page.keyboard.press.assert_not_called()
+
+    def test_chrome_position_targets_only_cdp_window(self):
+        cdp = Mock()
+        cdp.send.return_value = {'windowId': 71}
+        adaptive.position_chrome(cdp)
+        cdp.send.assert_called_with('Browser.setWindowBounds', {'windowId': 71, 'bounds': {'left': 40, 'top': 38}})
+
+    def test_retina_capture_and_screencast_use_same_css_pixels_and_keep_originals(self):
+        from PIL import Image
+        viewport = {'width': 1320, 'height': 844}
+        css = Image.new('RGB', (1320, 844))
+        css.paste('red', (800, 520, 960, 578))
+        original = css.resize((2640, 1688), Image.Resampling.NEAREST)
+        for frame in (original, css):
+            crop = adaptive.css_frame(frame, viewport).crop((800, 520, 960, 578))
+            self.assertEqual(crop.getcolors(), [(160*58, (255, 0, 0))])
+        self.assertEqual(original.size, (2640, 1688))
+        with self.assertRaises(ValueError):
+            adaptive.css_frame(original.crop((0, 0, 2640, 1600)), viewport)
+
+    def test_drag_matches_retina_screenshot_to_screencast_at_both_scales(self):
+        import base64
+        from PIL import Image
+        for scale in (1, 2):
+            with temporary() as tmp, patch.object(adaptive, 'workspace_state', return_value=('files', 'Conversationfiles')), \
+                    patch.object(adaptive, 'compositor_order', return_value=[(10, 0)]):
+                panel = self.web_panel()
+                panel.folder = Path(tmp)
+                panel.run = {'conditions': {'window': {'width': 500, 'height': 150}}}
+                panel.record, panel.tree = Mock(), Mock()
+                panel.locate = Mock(side_effect=[[200, 10, 2, 20], [220, 50, 160, 58], [152, 10, 2, 20]])
+                screen = Image.new('RGB', (1000, 300))
+                screen.paste('white', (440, 100, 480, 130))
+                panel.screen = Mock(return_value=screen)
+                frame = Image.new('RGB', (500*scale, 150*scale))
+                frame.paste('white', (172*scale, 50*scale, 192*scale, 65*scale))
+                data = io.BytesIO()
+                frame.save(data, 'PNG')
+                panel.capture_session = Mock()
+                panel.capture_session.on.side_effect = lambda _, collect: collect({
+                    'data': base64.b64encode(data.getvalue()), 'metadata': {'timestamp': 1}, 'sessionId': 1})
+                panel.drag_frame(1)
+                self.assertEqual(panel.record.call_args.args[4], [172, 50, 160, 58])
+                self.assertEqual(panel.record.call_args.args[5].size, frame.size)
+
+    def prepare_release(self, source, revision):
+        import baseline
+        source.mkdir()
+        (source.parent / 'archive.commit').write_text(revision + '\n')
+        (source / 'VERSION').write_text('1')
+        binary = source / 'target/release'
+        binary.mkdir(parents=True)
+        for name in ('aleph-server', 'aleph-nsh-shell'):
+            path = binary / name
+            path.write_text('unverified')
+            path.chmod(0o700)
+        bundle = source / 'interfaces/panel/out-bundle'
+        bundle.mkdir(parents=True)
+
+        def build(command, **kwargs):
+            if command[:2] == ['bash', 'scripts/nsh_web_package.sh']:
+                for name in (adaptive.WEB_DIR, 'target/nsh-web-panel'):
+                    package = source / name
+                    package.mkdir(parents=True)
+                    (package / 'index.html').write_text('release')
+            elif command[:2] == ['bash', '-ec']:
+                self.assertFalse((binary / 'aleph-server').exists())
+                (binary / 'aleph-server').write_text('server')
+                (binary / 'aleph-server').chmod(0o700)
+            elif command[0] == 'just':
+                for name in ('bundle.js', 'capabilities.json'):
+                    (bundle / name).write_text('bundle')
+            elif command[0] == 'cargo':
+                self.assertFalse((binary / 'aleph-nsh-shell').exists())
+                (binary / 'aleph-nsh-shell').write_text('binary bundle')
+                (binary / 'aleph-nsh-shell').chmod(0o700)
+
+        with patch.object(baseline.subprocess, 'run', side_effect=build) as commands, \
+                patch.object(adaptive, 'archive', return_value=source):
+            adaptive.prepare_mac_release(source, revision)
+            commands.reset_mock()
+            adaptive.prepare_mac_release(source, revision)
+            commands.assert_not_called()
+
+    def test_release_rejects_swapped_server_or_paired_shell_before_first_capture(self):
+        for target in ('server', 'shell', 'command'):
+            with self.subTest(target=target), temporary() as tmp:
+                source = Path(tmp).resolve() / 'source'
+                revision = adaptive.resolve('HEAD')
+                self.prepare_release(source, revision)
+                binary = source / 'target/release'
+                if target == 'server':
+                    (binary / 'aleph-server').write_text('other server')
+                elif target == 'shell':
+                    (binary / 'aleph-nsh-shell').write_text('other panel')
+                    for name in ('bundle.js', 'capabilities.json'):
+                        (source / 'interfaces/panel/out-bundle' / name).write_text('other panel')
+                else:
+                    receipt = source.parent / 'mac-release.json'
+                    contents = adaptive.read(receipt)
+                    contents['commands'][-1].append('--tests')
+                    adaptive.save(receipt, contents)
+                with self.assertRaisesRegex(ValueError, '构建'):
+                    adaptive.mac_build(source, revision, False)
+
     def test_macos_native_recheck_rejects_stale_binaries_and_mixed_samples(self):
         import platform
+        import baseline
         from test_adaptive import complete_evidence
         with temporary() as tmp, patch.dict(adaptive.LOAD, cold=2, warm=1, drag=1, update=1), \
                 patch.object(adaptive.sys, 'platform', 'darwin'), patch.object(adaptive, 'count_scope', return_value={}), \
@@ -97,21 +300,12 @@ class MacCapture(unittest.TestCase):
             folder = Path(tmp).resolve()
             revision = adaptive.resolve('HEAD')
             source = folder / 'source'
-            binary = source / 'target/release'
-            binary.mkdir(parents=True)
-            (folder / 'archive.commit').write_text(revision + '\n')
-            for name in ('aleph-server', 'aleph-nsh-shell'):
-                path = binary / name
-                path.write_text('binary bundle')
-                path.chmod(0o700)
-            bundle = source / 'interfaces/panel/out-bundle'
-            bundle.mkdir(parents=True)
-            for name in ('bundle.js', 'capabilities.json'):
-                (bundle / name).write_text('bundle')
+            self.prepare_release(source, revision)
+            path = source / 'target/release/aleph-nsh-shell'
             device = platform.node()
             conditions = dict(host='macos', build='release', connection='desktop-ipc-only', stage=1, device=device,
                               platform=platform.platform(), load=adaptive.LOAD, mac_observer=adaptive.mac_observer(),
-                              core_options=adaptive.MAC_OPTIONS, metal='Metal', mac_window={'size': [180, 50]})
+                              core_options=baseline.MAC_OPTIONS, metal='Metal', mac_window={'size': [180, 50]})
             run = dict(run='a'*32, revision=revision, conditions=conditions, scope={}, rows=[], workbench_get=dict(reads=0, passed=True))
             for name, n in adaptive.LOAD.items():
                 for seq in range(1, n+1):

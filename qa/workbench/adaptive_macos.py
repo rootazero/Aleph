@@ -87,11 +87,11 @@ def process(pid, executable):
     return client
 
 
-def attach(panel, executable):
+def attach(panel, executable, *, min_width=640):
     panel.client = process(panel.pid, executable)
     panel.created_filetime = round((panel.client.create_time() + 11644473600) * 10_000_000)
     panel.observer = probe()
-    geometry = panel.observer('attach', pid=panel.pid)
+    geometry = panel.observer('attach', pid=panel.pid, minWidth=min_width)
     if panel.run['conditions'].setdefault('mac_window', geometry) != geometry:
         raise RuntimeError('测试窗口大小不一致')
     panel.check()

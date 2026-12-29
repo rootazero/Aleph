@@ -493,7 +493,18 @@ def validate_clients(run):
         raise ValueError('最终文档不符')
 
 
-def validate_operation(row, folder, host):
+def css_frame(image, viewport):
+    # Keep the lossless source for evidence. Only analysis uses CSS coordinates.
+    from PIL import Image
+    size = viewport['width'], viewport['height']
+    if image.size == size:
+        return image
+    if image.size != (2 * size[0], 2 * size[1]):
+        raise ValueError('CDP 画面与视口比例不符')
+    return image.resize(size, Image.Resampling.BOX)
+
+
+def validate_operation(row, folder, host, viewport=None):
     scenario, start = row['scenario'], row['start_ms']
     if scenario == 'drag':
         x, _, width, _ = row['final_bounds']
@@ -550,6 +561,8 @@ def validate_operation(row, folder, host):
                 proof = row['content_reference']
                 x, y, w, h = row['content_bounds']
                 with Image.open(folder / f"prepare-{row['seq']}.png") as image:
+                    if viewport:
+                        image = css_frame(image, viewport)
                     if (w, h) != (120, 28) or not (0 <= x <= image.width-w and 0 <= y <= image.height-h):
                         raise ValueError('文件正文截图位置不符')
                     actual = file_reference(image.crop((x, y, x+w, y+h)), proof['png'])
@@ -618,8 +631,10 @@ def validate_open_frame(row, image, title, host, cache):
             raise ValueError('最近表格正文与归档截图不符')
 
 
-def validated(folder):
+def validated(folder, *, reviewing=False):
     run = read(folder / 'run.json')
+    if run.get('review_pending') and not reviewing:
+        raise ValueError('采样待复核')
     if run.get('errors') or not run['rows']:
         raise ValueError('采样未完成')
     counts = run.get('workbench_get') or {}
@@ -648,8 +663,9 @@ def validated(folder):
         validate_cold_clients(run['rows'], read_launches(folder / run['run']))
     if any(row['scenario'] not in LOAD for row in run['rows']):
         raise ValueError('未知场景')
+    viewport = conditions['window'] if conditions['host'] == 'web' and 'mac_observer' in conditions else None
     for row in run['rows'] + run['preparation']:
-        validate_operation(row, folder / run['run'], conditions['host'])
+        validate_operation(row, folder / run['run'], conditions['host'], viewport)
         if (row['run'], row['revision'], row['device']) != (run['run'], run['revision'], conditions['device']):
             raise ValueError('样本身份不一致')
         relative = Path(row['shot'].replace('\\', '/'))
@@ -662,6 +678,8 @@ def validated(folder):
         with Image.open(shot) as im:
             if im.format != 'PNG' or row['correct'] is not True or not 0 < row['start_ms'] < row['visible_ms']:
                 raise ValueError('截图格式或可见时间无效')
+            if viewport:
+                im = css_frame(im, viewport)
             keys = ['bounds']
             if row['scenario'] != 'drag':
                 keys.append('revision_bounds' if row['scenario'] in ('update', 'burst') else 'input_bounds')
@@ -755,17 +773,19 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
         run['timing_passed'] = not run['errors'] and bool(run['summary']) and all(s['passed'] for s in run['summary'].values())
         run['passed'] = (run['notification_load_verified'] and run['timing_passed'] and run.get('workbench_get', {}).get('passed', False)
                          and run['drag_resolution']['product_threshold'] == 'passed')
-        save(out / 'run.json', run)
+        if darwin and run['complete']:
+            pending = dict(run, review_pending=True, complete=False, passed=False, timing_passed=False,
+                           notification_load_verified=False)
+            save(out / 'run.json', pending)
+            save(out / run['run'] / 'run.json', pending)
+            try:
+                validated(out, reviewing=True)
+            except Exception as exc:
+                run['errors'].append(f'复核失败 {type(exc).__name__} {exc}')
+                run.update(complete=False, notification_load_verified=False, passed=False, timing_passed=False)
         if (out / run['run']).is_dir():
             save(out / run['run'] / 'run.json', run)
-    if darwin and run['complete']:
-        try:
-            validated(out)
-        except Exception as exc:  # Preserve failed independent replay alongside the original samples.
-            run['errors'].append(f'复核失败 {type(exc).__name__} {exc}')
-            run.update(complete=False, notification_load_verified=False, passed=False)
-            save(out / 'run.json', run)
-            save(out / run['run'] / 'run.json', run)
+        save(out / 'run.json', run)
     print(json.dumps({'passed': run['passed'], 'errors': run['errors'], 'summary': run['summary'],
                           'notification_load_verified': run['notification_load_verified'],
                           'limitations': run.get('limitations', []), 'workbench_get': run.get('workbench_get')}))
@@ -1054,8 +1074,9 @@ class Panel:
         x, y, w, h = rect
         deadline = now() + 12000
         while True:
-            image = self.screen()
+            original = self.screen()
             stamp = now()
+            image = self.analysis_frame(original) if isinstance(self, WebPanel) else original
             crop = image.crop((x, y, x + w, y + h))
             if scenario == "switch" and not isinstance(self, WebPanel):
                 from PIL import ImageOps
@@ -1096,7 +1117,7 @@ class Panel:
                     except RuntimeError:
                         image.save(self.folder / f'{scenario}-{seq}-failed.png')
                         raise
-                self.record(scenario, seq, start, stamp, rect, image, expected=expected, observed=text, **fields)
+                self.record(scenario, seq, start, stamp, rect, original, expected=expected, observed=text, **fields)
                 return
             if now() > deadline:
                 image.save(self.folder / f'{scenario}-failed.png')
@@ -1136,7 +1157,7 @@ class Panel:
             return start
         raise RuntimeError('找不到同位置的测试按钮')
 
-    def expand(self, scenario, seq):
+    def expand(self, scenario, seq, *, launch_ms=None):
         if scenario in ('cold', 'prepare'):
             chat = ('打开聊天 工作空间样本', 'Open chat 工作空间样本')
             self.activate(self.locate(*chat), chat)
@@ -1153,6 +1174,8 @@ class Panel:
         first, expected = workspace_state(rows)
         actions = ['open']
         fields = {'picker_available': any(r['name'] in CLOSE_WORKSPACE for r in rows)}
+        if scenario == 'cold':
+            fields['launch_ms'] = launch_ms
         preparing_drag = scenario == 'prepare' and seq == LOAD['cold'] + 1
         if first == 'canvas' or (preparing_drag and first != 'files'):
             if first == 'recent':
@@ -1161,8 +1184,7 @@ class Panel:
             actions.append('files')
             if first == 'canvas':
                 if isinstance(self, WebPanel):
-                    self.check_input()
-                    self.page.get_by_label(re.compile('^(Files|文件)$')).first.click()
+                    self.click_locator(self.page.get_by_label(re.compile('^(Files|文件)$')).first)
                 else:
                     self.click(self.locate(*FILES))
                 self.locate(*CLOSE_FILES)
@@ -1673,9 +1695,26 @@ def web_reads(start, end):
             'received_bytes': end['received_bytes'] - start['received_bytes']}
 
 
+# Keep blur evidence while Playwright is waiting, even if focus returns before the next call.
+FOCUS_WATCH = """(() => {
+    let lost = false;
+    const blur = () => { lost = true; };
+    window.addEventListener('blur', blur);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) blur(); });
+    Object.defineProperty(window, '__alephQaFocused', {
+        value: () => !lost && !document.hidden && document.hasFocus()
+    });
+})()"""
+
+
+def position_chrome(cdp):
+    own = cdp.send('Browser.getWindowForTarget')
+    cdp.send('Browser.setWindowBounds', {'windowId': own['windowId'], 'bounds': {'left': 40, 'top': 38}})
+
+
 class WebPanel(Panel):
 
-    def __init__(self, gateway, browser, page, folder, run):
+    def __init__(self, gateway, browser, page, folder, run, *, narrow_composition=False):
 
         self.gateway, self.browser, self.page, self.folder, self.run = gateway, browser, page, folder, run
         self.traffic = WebTraffic()
@@ -1684,7 +1723,9 @@ class WebPanel(Panel):
         self.session = browser.new_browser_cdp_session()
         self.pid = next(p['id'] for p in self.session.send('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'browser')
         if sys.platform == 'darwin':
-            mac.attach(self, run['build']['chrome'])
+            page.add_init_script(FOCUS_WATCH)
+            page.evaluate(FOCUS_WATCH)
+            mac.attach(self, run['build']['chrome'], min_width=390 if narrow_composition else 640)
             gpu = mac.gpu_identity(self.session.send('SystemInfo.getInfo')['gpu'])
             if run['conditions'].setdefault('chrome_gpu', gpu) != gpu:
                 raise RuntimeError('Chrome 硬件加速条件变化')
@@ -1707,6 +1748,10 @@ class WebPanel(Panel):
             raise RuntimeError('Web 客户端或本机服务器退出')
         if hasattr(self, 'observer'):
             mac.check(self)
+            if (self.page.context.pages != [self.page]
+                    or (hasattr(self, 'panel_origin') and not self.page.url.startswith(self.panel_origin))
+                    or not self.page.evaluate('() => window.__alephQaFocused?.()')):
+                raise RuntimeError('Web 测试页面失焦或已变化')
 
     def screen(self):
         from base64 import b64decode
@@ -1717,6 +1762,9 @@ class WebPanel(Panel):
         # Capture the full surface losslessly without waiting for Playwright's font/layout checks.
         result = self.capture_session.send('Page.captureScreenshot', {'format': 'png', 'optimizeForSpeed': True})
         return Image.open(BytesIO(b64decode(result['data']))).convert('RGB')
+
+    def analysis_frame(self, image):
+        return css_frame(image, self.run['conditions']['window']) if hasattr(self, 'observer') else image
 
     def empty_files_reference(self):
         return self.page.evaluate("""text => {
@@ -1775,14 +1823,14 @@ class WebPanel(Panel):
         self.check()
         row = self.page.get_by_role('button', name=re.compile('^(Open sessions|会话)$')).first
         if row.is_visible():
-            row.click()
+            self.click_locator(row)
             return
         switcher = self.page.get_by_role('button', name='Chat tools and pages', exact=True)
         more = self.page.get_by_role('button', name=re.compile(r'^More(?:,|$)')).first
         if switcher.is_visible() or more.is_visible():
-            (switcher if switcher.is_visible() else more).click()
+            self.click_locator(switcher if switcher.is_visible() else more)
             self.check()
-            self.page.get_by_role('button', name='More: Sessions', exact=True).click()
+            self.click_locator(self.page.get_by_role('button', name='More: Sessions', exact=True))
 
     def activate(self, rect, names):
         self.check()
@@ -1811,6 +1859,20 @@ class WebPanel(Panel):
             raise RuntimeError('目标按钮已变化或不可用')
         return self.click(rect)
 
+    def click_locator(self, locator):
+        if not hasattr(self, 'observer'):
+            locator.click()
+            return
+        self.check()
+        locator.click(trial=True)
+        self.check()
+        box = locator.bounding_box()
+        if not box or not locator.evaluate("""(node, {x,y,width,height}) =>
+            node.contains(document.elementFromPoint(x+width/2, y+height/2)) &&
+            !node.matches(':disabled,[aria-disabled=true]')""", box):
+            raise RuntimeError('Web 目标控件已变化')
+        self.click([box[k] for k in ('x', 'y', 'width', 'height')])
+
     def check_input(self):
         if hasattr(self, 'observer'):
             self.check()
@@ -1818,18 +1880,32 @@ class WebPanel(Panel):
     def click(self, rect):
         x, y, w, h = rect
         self.check_input()
-        start = now()
-        self.page.mouse.click(x + w / 2, y + h / 2)
+        if hasattr(self, 'observer'):
+            self.page.mouse.move(x + w / 2, y + h / 2)
+            self.check()
+            start = now()
+            self.page.mouse.down()
+            self.check()
+            self.page.mouse.up()
+        else:
+            start = now()
+            self.page.mouse.click(x + w / 2, y + h / 2)
         self.check_input()
         return start
 
     def enter_value(self):
         self.check_input()
         typing = now()
-        self.page.keyboard.type('3201')
+        if hasattr(self, 'observer'):
+            for digit in '3201':
+                self.check()
+                self.page.keyboard.type(digit)
+        else:
+            self.page.keyboard.type('3201')
         self.check_input()
         commit = now()
         self.page.keyboard.press('Enter')
+        self.check_input()
         return typing, commit
 
     def drags(self):
@@ -1846,7 +1922,7 @@ class WebPanel(Panel):
         dx = -48 if seq % 2 else 48
         left, top, _, height = self.locate('workspace-title', 'Conversation files', '会话文件')
         height = min(58, height)
-        template = self.screen().crop((left, top, left + 160, top + height))
+        template = self.analysis_frame(self.screen()).crop((left, top, left + 160, top + height))
         low, high = template.convert('L').getextrema()
         if high - low < 50:
             raise RuntimeError('标题没有可追踪标记')
@@ -1886,9 +1962,10 @@ class WebPanel(Panel):
         for stamp, index in compositor_order(before, after, evidence['metadata']):
             arrival, frame = received[index]
             image = Image.open(BytesIO(b64decode(frame['data']))).convert('RGB')
+            analysis = self.analysis_frame(image)
             pos = -1
             for delta in (0, dx):
-                region = image.crop((left + delta, top, left + delta + 160, top + height))
+                region = analysis.crop((left + delta, top, left + delta + 160, top + height))
                 if not ImageChops.difference(template, region).getbbox():
                     pos = source + delta
                     break
@@ -1929,7 +2006,7 @@ class WebPanel(Panel):
 
 
 @contextmanager
-def web_client(gateway, server, root, env, port, folder, run, group):
+def web_client(gateway, server, root, env, port, folder, run, group, *, viewport=None, locale='en-US'):
     from nsh_s2_shell.run import pairing_ticket
     from playwright.sync_api import Error, sync_playwright
     certificate = root / 'profile/data/tls/cert.pem'
@@ -1942,16 +2019,20 @@ def web_client(gateway, server, root, env, port, folder, run, group):
                        'C:/Program Files/Google/Chrome/Application/chrome.exe')
     with sync_playwright() as driver:
         try:
-            viewport = {'width': 1320, 'height': 844}
+            viewport = viewport or {'width': 1320, 'height': 844}
             context = driver.chromium.launch_persistent_context(
-                user_data_dir=root / ('chrome-' + uuid.uuid4().hex), executable_path=chrome, locale='en-US', viewport=viewport,
+                user_data_dir=root / ('chrome-' + uuid.uuid4().hex), executable_path=chrome, locale=locale, viewport=viewport,
                 headless=sys.platform != 'darwin', env=env if sys.platform == 'darwin' else None,
                 service_workers='block', args=['--ignore-certificate-errors-spki-list=' + spki])
             browser = context.browser
             run['conditions'].update(window=viewport, browser=browser.version)
             page = context.pages[0]
             page.set_default_timeout(30000)
-            panel = WebPanel(gateway, browser, page, folder, run)
+            if sys.platform == 'darwin':
+                position_chrome(page.context.new_cdp_session(page))
+                page.wait_for_timeout(350)
+            panel = WebPanel(gateway, browser, page, folder, run,
+                             narrow_composition=group == 'composition' and viewport['width'] == 390)
             progress = {'pid': panel.pid, 'created_filetime': panel.created_filetime,
                         'group': group, 'paired': False, 'http': []}
             diag = launch_path(folder, progress)
@@ -1960,7 +2041,9 @@ def web_client(gateway, server, root, env, port, folder, run, group):
                     progress['http'].append(reply.status)
             page.on('response', response)
             panel.check()
-            page.goto(f'https://127.0.0.1:{port}/v1/panel/')
+            panel.panel_origin = f'https://127.0.0.1:{port}/'
+            page.goto(panel.panel_origin + 'v1/panel/')
+            panel.check_input()
             ticket = page.get_by_placeholder('Pairing ticket or device token')
             ready = page.get_by_text('Gateway: healthy', exact=True).or_(
                 page.get_by_role('textbox', name='Message', exact=True)).or_(
@@ -1971,9 +2054,16 @@ def web_client(gateway, server, root, env, port, folder, run, group):
                 progress['paired'] = True
                 value = pairing_ticket(server, root, env)
                 panel.check()
-                ticket.fill(value)
+                if sys.platform == 'darwin':
+                    panel.click_locator(ticket)
+                    if not ticket.evaluate('node => node === document.activeElement && !node.value'):
+                        raise RuntimeError('配对输入框不可用')
+                    panel.check()
+                    page.keyboard.insert_text(value)
+                else:
+                    ticket.fill(value)
                 panel.check()
-                page.get_by_text('Pair with ticket', exact=True).click()
+                panel.click_locator(page.get_by_text('Pair with ticket', exact=True))
             ready.first.wait_for()
             progress['ready'] = True
             if not progress['paired'] or 204 not in progress['http']:
@@ -1983,6 +2073,7 @@ def web_client(gateway, server, root, env, port, folder, run, group):
             if sys.platform == 'darwin':
                 mac.screen(panel).save(folder / f'window-{panel.pid}.png')
             yield panel
+            panel.check_input()
         except Error as exc:
             if 'progress' in locals() and not page.is_closed():
                 progress['controls'] = [n['name'] for n in panel.tree() if n['name']][:25]
@@ -2150,21 +2241,19 @@ def mac_client(gateway, host, identity, root, env, pipe, log, folder, run):
         stop(child)
 
 
-MAC_OPTIONS = ['build_release_binaries', 'macos', '--features', 'alephcore/bundled-web-panel']
-
-
 def mac_observer():
     return {path.name: digest(path) for path in [*mac.SOURCES, HERE / 'adaptive_macos.py', HERE / 'baseline.py',
                                                    HERE / 'metrics.py', HERE / 'screen_probe.py']}
 
 
-def mac_build(source, revision, web):
+def mac_artifacts(source, revision):
     import mmap
     if (source.is_symlink() or not source.is_relative_to(ROOT)
             or (source.parent / 'archive.commit').read_text().strip() != revision):
         raise ValueError('缺少本工作树的独立归档')
     binaries = source / 'target/release'
-    build = {'revision': revision, 'archive': str(source.parent.relative_to(ROOT))}
+    build = {'revision': revision, 'archive': str(source.parent.relative_to(ROOT)),
+             'provider_revision': (source / 'VERSION').read_text().strip()}
     for key, name in [('server', 'aleph-server'), ('host', 'aleph-nsh-shell')]:
         binary = binaries / name
         if binary.resolve() != binary or not os.access(binary, os.X_OK):
@@ -2177,6 +2266,51 @@ def mac_build(source, revision, web):
             payload = (bundle / name).read_bytes()
             if not payload or shell.find(payload) < 0:
                 raise ValueError('宿主与内嵌 Panel 构建不符')
+    build['web_package'] = mac_web_files(source)
+    return build
+
+
+def prepare_mac_release(source, revision):
+    import baseline
+    out = source.parent
+    if source.resolve() != source or not source.is_relative_to(ROOT) or source.name != 'source':
+        raise ValueError('缺少本工作树的独立归档')
+    receipt = out / 'mac-release.json'
+    if receipt.is_symlink():
+        raise ValueError('构建收据路径不符')
+    if receipt.exists():
+        return
+    # Cargo may hard-link the final executables to deps. Set both aside so a
+    # receipt-less archive must relink, while preserving the dependency cache.
+    if any(os.environ.get(key) for key in ('CARGO_TARGET_DIR', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS',
+                                           'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER')):
+        raise ValueError('构建环境含外部编译覆盖参数')
+    binaries = source / 'target/release'
+    previous = out / ('unverified-' + uuid.uuid4().hex)
+    for name in ('aleph-server', 'aleph-nsh-shell'):
+        for path in [binaries / name, *(binaries / 'deps').glob(name.replace('-', '_') + '-*')]:
+            if path.resolve() != path:
+                raise ValueError('构建产物路径不符')
+            if path.is_file() and (path.parent == binaries or os.access(path, os.X_OK)):
+                previous.mkdir(exist_ok=True)
+                path.rename(previous / path.name)
+    commands = []
+    baseline.release(out, revision, executed=commands)
+    if commands != baseline.RELEASE_COMMANDS or archive(revision, out) != source:
+        raise ValueError('生产构建命令或归档不符')
+    save(receipt, dict(commands=commands, artifacts=mac_artifacts(source, revision),
+                       builder=digest(HERE / 'baseline.py')))
+
+
+def mac_build(source, revision, web):
+    import baseline
+    receipt = source.parent / 'mac-release.json'
+    if not receipt.is_file() or receipt.is_symlink():
+        raise ValueError('缺少生产构建收据')
+    build = mac_artifacts(source, revision)
+    if read(receipt) != dict(commands=baseline.RELEASE_COMMANDS, artifacts=build, builder=digest(HERE / 'baseline.py')):
+        raise ValueError('生产构建收据不符')
+    build['receipt_sha256'] = digest(receipt)
     if web:
         chrome = Path(os.environ.get('ALEPH_BROWSER_LIVE_CHROME_PATH', mac.CHROME)).resolve()
         build.update(chrome=str(chrome), chrome_sha256=digest(chrome))
@@ -2194,6 +2328,7 @@ def mac_web_files(source):
 
 
 def validate_mac_release(folder, run):
+    from baseline import MAC_OPTIONS
     conditions, build = run['conditions'], run['build']
     web = conditions['host'] == 'web'
     if (sys.platform != 'darwin' or conditions['host'] not in ('web', 'macos') or not conditions['metal']
@@ -2211,7 +2346,7 @@ def validate_mac_release(folder, run):
     if web:
         gpu = conditions['chrome_gpu']
         mac.gpu_identity({'featureStatus': {'gpu_compositing': gpu['compositing']}, 'auxAttributes': {'glRenderer': gpu['renderer']}})
-        if mac_web_files(source) != run['web_package'] or conditions['chrome_sha256'] != build['chrome_sha256']:
+        if build['web_package'] != run['web_package'] or conditions['chrome_sha256'] != build['chrome_sha256']:
             raise ValueError('Web 产物已变化')
     evidence = folder / run['run']
     if not re.fullmatch('[a-f0-9]{32}', run['run']) or evidence.resolve() != folder.resolve() / run['run']:
@@ -2237,19 +2372,20 @@ def validate_mac_release(folder, run):
 
 
 def macos(source, out, run):
-    from baseline import release as mac_release
+    from baseline import MAC_OPTIONS
     conditions = run['conditions']
     web = source / WEB_DIR if conditions['host'] == 'web' else None
     conditions.update(mac_observer=mac_observer(), core_options=MAC_OPTIONS, groups=['cold+warm', 'drag', 'sheet'],
                       notification_source=notification_source(conditions['host']), **mac.probe()('preflight'))
     mac.verify_ocr()
-    host, server = mac_release(source.parent, run['revision'])
+    prepare_mac_release(source, run['revision'])
+    host, server = source / 'target/release/aleph-nsh-shell', source / 'target/release/aleph-server'
     identity = run['build'] = mac_build(source, run['revision'], web)
     save(out / 'build.json', identity)
     if web:
         conditions.update(connection='https-loopback-paired', cold_interval_s=22, drag_capture='cdp-screencast-png',
                           chrome_sha256=identity['chrome_sha256'])
-        run['web_package'] = mac_web_files(source)
+        run['web_package'] = identity['web_package']
         run['web_build'] = {'revision': run['revision'], 'command': WEB_COMMAND + ['--stage-core'],
                             'files': run['web_package']}
     else:
@@ -2376,10 +2512,9 @@ def session(server, host, identity, web, folder, run, counting=False):
                                     run['workbench_get'] = web_reads(start, end)
                             run[group + '_finished'] = panel.resources()
                             continue
-                        panel.expand('cold', seq)
+                        panel.expand('cold', seq, launch_ms=launch)
                         save(folder / 'progress.json', {'cold': seq, 'pid': panel.pid,
                                                         'created_filetime': panel.created_filetime})
-                        run['rows'][-1]['launch_ms'] = launch
                         if seq != LOAD['cold']:
                             continue
                         run['opened'] = panel.resources()

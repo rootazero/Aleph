@@ -17,7 +17,16 @@ sys.path.insert(0, str(QA))
 from nsh_s3_chat.run import native_control, native_press, native_text, s2
 
 
-def release(out, revision):
+MAC_OPTIONS = ['build_release_binaries', 'macos', '--features', 'alephcore/bundled-web-panel']
+RELEASE_COMMANDS = [
+    ['bash', 'scripts/nsh_web_package.sh', '--stage-core'],
+    ['bash', '-ec', 'source scripts/build_release_binaries.sh; ' + ' '.join(MAC_OPTIONS)],
+    ['just', 'panel-tsx-bundle'],
+    ['cargo', 'build', '--locked', '--release', '-p', 'aleph-nsh-shell', '--features', 'packaged-tsx-panel'],
+]
+
+
+def release(out, revision, *, executed=None):
     source = out / 'source'
     marker = out / 'archive.commit'
     if not source.exists():
@@ -32,6 +41,13 @@ def release(out, revision):
     binaries = source / 'target/release'
     server = binaries / 'aleph-server'
     shell = binaries / 'aleph-nsh-shell'
+
+    def run(command, log, **env):
+        subprocess.run(command, cwd=source, env=dict(os.environ, **env), stdout=log,
+                       stderr=subprocess.STDOUT, check=True)
+        if executed is not None:
+            executed.append(command)
+
     if not server.is_file():
         # NSH 0.10 check alone generates rust-describe, but web staging needs rust.
         if not (source / 'interfaces/panel/.nsh/rust/Cargo.toml').exists():
@@ -39,20 +55,14 @@ def release(out, revision):
                 subprocess.run(['nsh', 'test', 'interfaces/panel/App.test.tsx', '--filter', 'Nebula keeps its graph'],
                                cwd=source, stdout=log, stderr=subprocess.STDOUT)
         with (out / 'release.log').open('w') as log:
-            subprocess.run(['bash', 'scripts/nsh_web_package.sh', '--stage-core'], cwd=source,
-                           stdout=log, stderr=subprocess.STDOUT, check=True)
+            run(RELEASE_COMMANDS[0], log)
             version = (source / 'VERSION').read_text().strip()
-            subprocess.run(['bash', '-ec', 'source scripts/build_release_binaries.sh; '
-                            'build_release_binaries macos --features alephcore/bundled-web-panel'], cwd=source,
-                           env=dict(os.environ, ALEPH_TERMINAL_PROVIDER_REVISION=version,
-                                    ALEPH_BROWSER_PROVIDER_REVISION=version),
-                           stdout=log, stderr=subprocess.STDOUT, check=True)
+            run(RELEASE_COMMANDS[1], log, ALEPH_TERMINAL_PROVIDER_REVISION=version,
+                ALEPH_BROWSER_PROVIDER_REVISION=version)
     if not shell.is_file():
         with (out / 'shell.log').open('w') as log:
-            subprocess.run(['just', 'panel-tsx-bundle'], cwd=source, stdout=log, stderr=subprocess.STDOUT, check=True)
-            subprocess.run(['cargo', 'build', '--locked', '--release', '-p', 'aleph-nsh-shell',
-                            '--features', 'packaged-tsx-panel'], cwd=source, stdout=log, stderr=subprocess.STDOUT,
-                           check=True)
+            run(RELEASE_COMMANDS[2], log)
+            run(RELEASE_COMMANDS[3], log)
     return shell, server
 
 

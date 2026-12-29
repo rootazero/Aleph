@@ -3,16 +3,30 @@ import Metal
 import ScreenCaptureKit
 import Vision
 
+// Chrome may emulate document focus. Retain app deactivation across probe requests.
+@MainActor private final class FocusLatch: NSObject {
+    var pid: pid_t = 0
+    var lost = false
+
+    @objc func deactivated(_ notification: Notification) {
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+           app.processIdentifier == pid { lost = true }
+    }
+}
+
 // Only address the pinned process. Never post to the global event tap.
 @available(macOS 14, *)
 @main struct AdaptiveProbe {
     static func main() async throws {
+        let focus = FocusLatch()
+        NSWorkspace.shared.notificationCenter.addObserver(focus, selector: #selector(FocusLatch.deactivated(_:)),
+            name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
         var window: SCWindow?
         var pid: pid_t = 0
         var down = false
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
         func focused() -> SCWindow {
-            guard let w = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+            guard !focus.lost, let w = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]],
                   let first = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
                   first[kCGWindowNumber as String] as? CGWindowID == w.windowID,
@@ -20,7 +34,13 @@ import Vision
                   CGRect(dictionaryRepresentation: bounds) == w.frame else { fail("test window lost focus or moved") }
             return w
         }
-        while let line = readLine() {
+        // Do not block the main run loop while waiting for the next command.
+        func nextLine() async -> String? {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async { continuation.resume(returning: readLine()) }
+            }
+        }
+        while let line = await nextLine() {
             let cmd = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String:Any]
             let action = cmd["action"] as! String
             if action == "ocr" {
@@ -48,8 +68,10 @@ import Vision
                     await pauseMs(100)
                 }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("test process did not become active") }
+                focus.pid = pid; focus.lost = false
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width >= 640 }
+                let minWidth: CGFloat = cmd["minWidth"] as? Int == 390 ? 390 : 640
+                let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width >= minWidth }
                 guard owned.count == 1, content.displays.contains(where: { $0.frame.contains(owned[0].frame) }) else { fail("ambiguous test window or clipped frame") }
                 window = owned[0]; down = false
                 let frame = focused().frame
