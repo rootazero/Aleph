@@ -31,16 +31,15 @@ import Vision
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]],
                   let first = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
                   first[kCGWindowNumber as String] as? CGWindowID == w.windowID,
+                  first[kCGWindowOwnerPID as String] as? pid_t == pid,
                   let bounds = first[kCGWindowBounds as String] as? NSDictionary,
                   CGRect(dictionaryRepresentation: bounds) == w.frame else { fail("test window lost focus or moved") }
             if let point {
-                let hit = list.first { row in
-                    guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                          let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
-                    return frame.contains(point)
-                }
-                guard hit?[kCGWindowNumber as String] as? CGWindowID == w.windowID,
-                      hit?[kCGWindowOwnerPID as String] as? pid_t == pid else { fail("input window covered") }
+                // Quartz and AppKit use opposite Y axes relative to the primary screen.
+                guard let primary = NSScreen.screens.first else { fail("missing primary screen") }
+                let location = NSPoint(x: point.x, y: primary.frame.maxY - point.y)
+                guard NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) == Int(w.windowID)
+                else { fail("input window covered") }
             }
             return w
         }
@@ -200,6 +199,7 @@ import Vision
                 let x = cmd["x"] as! Int, y = cmd["y"] as! Int
                 let point = CGPoint(x: w.frame.minX + CGFloat(x), y: w.frame.minY + CGFloat(y))
                 guard w.frame.contains(point) else { fail("input outside window") }
+                _ = focused(at: point)
                 var node: AXUIElement?, owner: pid_t = 0
                 guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &node) == .success,
                       let node, AXUIElementGetPid(node, &owner) == .success, owner == pid else { fail("input target changed") }

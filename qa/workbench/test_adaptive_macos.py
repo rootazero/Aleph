@@ -119,12 +119,33 @@ class MacNativeInput(unittest.TestCase):
         positions = [attach.index(check) for check in checks]
         self.assertEqual(positions, sorted(positions))
 
+    def test_mouse_hit_uses_primary_screen_and_exact_window_instead_of_overlay_bounds(self):
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        focused = source.split('func focused(')[1].split('return w')[0]
+        hit = ' '.join(focused.split('if let point {')[1].split())
+        self.assertNotIn('list.first', hit)
+        self.assertIn('guard let primary = NSScreen.screens.first', hit)
+        self.assertIn('NSPoint(x: point.x, y: primary.frame.maxY - point.y)', hit)
+        self.assertIn('NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) '
+                      '== Int(w.windowID) else { fail("input window covered") }', hit)
+        for check in ('!focus.lost', 'frontmostApplication?.processIdentifier == pid',
+                      'first[kCGWindowNumber as String] as? CGWindowID == w.windowID',
+                      'first[kCGWindowOwnerPID as String] as? pid_t == pid',
+                      'CGRect(dictionaryRepresentation: bounds) == w.frame'):
+            self.assertIn(check, focused)
+
     def test_mouse_checks_window_and_ax_before_hid_keys_remain_pid_directed(self):
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
         mouse, keys = source.split('case "mouse":')[1].split('case "key":')
         self.assertIn('event.post(tap: .cghidEventTap)', mouse)
-        for check in ('owner == pid', 'matchesButton(node', 'focused(at: point)'):
-            self.assertLess(mouse.index(check), mouse.index('event.post('))
+        before_ax, after_ax = mouse.split('AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), '
+                                          'Float(point.x), Float(point.y), &node)')
+        self.assertIn('focused(at: point)', before_ax)
+        self.assertNotIn('event.post(', before_ax)
+        checks = ['AXUIElementGetPid(node, &owner) == .success, owner == pid', 'matchesButton(node',
+                  'focused(at: point)', 'event.post(']
+        positions = [after_ax.index(check) for check in checks]
+        self.assertEqual(positions, sorted(positions))
         self.assertIn('attribute(current, "AXParent")', source)
         self.assertIn('event.postToPid(pid)', keys)
         self.assertNotIn('event.post(tap:', keys)
