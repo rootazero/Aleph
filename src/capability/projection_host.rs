@@ -1295,15 +1295,17 @@ impl ProjectionHost {
                 let Some((token, status)) = community.remove(&row.descriptor.id) else {
                     return false;
                 };
-                if token != row.token {
+                if row.token.as_deref() != Some(&token) {
                     return false;
                 }
                 row.source = ResourceSource::Status(Arc::new(status));
                 true
             }
             ResourceSource::Sandbox(owner) => {
-                let Some(status) = self.inner.facade.sample_sandbox_status(&row.token, owner)
-                else {
+                let Some(token) = row.token.as_deref() else {
+                    return false;
+                };
+                let Some(status) = self.inner.facade.sample_sandbox_status(token, owner) else {
                     return false;
                 };
                 row.source = ResourceSource::Status(Arc::new(serde_json::json!(status)));
@@ -3309,6 +3311,29 @@ mod tests {
         assert!(replacement_facade.validate_lease(&lease).is_err());
         assert!(discover(scope).is_empty());
         reopened.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn only_sandbox_descriptions_carry_registration_tokens() {
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::sandbox::provider::{capability_id, SandboxProvider};
+
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_gateway_resources().unwrap();
+        let facade = host.facade();
+        facade.mount_sandbox(SandboxProvider::new(Default::default()));
+        let rows = facade.describe_owned_resources(&Scope::default(), ResourceAudience::Operator);
+        assert!(rows.len() > 1);
+        assert!(rows.iter().any(|row| row.descriptor.id == capability_id()));
+        for row in rows {
+            assert!(std::mem::size_of_val(&row.token) <= std::mem::size_of::<usize>());
+            if row.descriptor.id == capability_id() {
+                assert_eq!(row.token.unwrap().capability(), &row.descriptor.id);
+            } else {
+                assert!(row.token.is_none());
+            }
+        }
+        host.close_and_await().await;
     }
 
     #[tokio::test]

@@ -201,7 +201,8 @@ pub(crate) struct ResourceBinding {
 }
 
 pub(crate) struct ResourceDescription {
-    pub(crate) token: RegistrationToken,
+    // Only sandbox sources need the exact registration after the catalog read.
+    pub(crate) token: Option<Box<RegistrationToken>>,
     pub(crate) descriptor: CapabilityDescriptor,
     pub(crate) contract: ResourceContract,
     pub(crate) source: ResourceSource,

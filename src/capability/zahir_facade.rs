@@ -2086,7 +2086,14 @@ impl ZahirFacade {
                 return None;
             }
             Some(ResourceDescription {
-                token: binding.token.clone(),
+                token: match &binding.source {
+                    ResourceSource::Sandbox(_) | ResourceSource::Community(_) => {
+                        Some(Box::new(binding.token.clone()))
+                    }
+                    ResourceSource::Static
+                    | ResourceSource::Status(_)
+                    | ResourceSource::Channel(_) => None,
+                },
                 descriptor: entry.descriptor.clone(),
                 contract: binding.contract.clone(),
                 source: binding.source.clone(),
