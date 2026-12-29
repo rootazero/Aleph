@@ -33,6 +33,21 @@ pub struct Dispatch {
     _owner: state::OwnedLock,
 }
 
+fn new_execution_id(mut candidate: impl FnMut() -> Uuid) -> Uuid {
+    loop {
+        let id = candidate();
+        // The bank-card detector counts digits across UUID hyphens, starting at 13.
+        if id
+            .simple()
+            .encode_lower(&mut Uuid::encode_buffer())
+            .split(|c: char| c.is_ascii_alphabetic())
+            .all(|digits| digits.len() < 13)
+        {
+            return id;
+        }
+    }
+}
+
 impl CommunityRegistry {
     fn check_cleanup(&self, state: &State, id: &str) -> Result<()> {
         ensure!(
@@ -170,7 +185,7 @@ impl CommunityRegistry {
             "sandbox selection changed"
         );
         let snapshot = self.authorized(state, &selection.binding)?;
-        let job = Uuid::new_v4();
+        let job = new_execution_id(Uuid::new_v4);
         let owner = state::OwnedLock::try_exclusive(state::open_state_file(
             &self.job_path(job),
             File::options().read(true).write(true).create_new(true),
@@ -288,5 +303,71 @@ impl Dispatch {
         drop(self._owner);
         fs::remove_file(self.registry.job_path(self.job))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OBSERVED: &str = "01441577-7939-4cf4-859e-a485628f3909";
+    const ACCEPTED: &str = "0144157a-7939-4cf4-859e-a485628f3909";
+
+    #[test]
+    fn execution_id_skips_long_decimal_runs_across_uuid_groups() {
+        let twelve_digits = "abcdefab-abcd-4cde-8abc-123456789012";
+        let mut candidates = [
+            OBSERVED,
+            "abcdefab-abcd-4cde-8ab1-123456789012",
+            "abcdefab-abcd-4cde-8a11-123456789012",
+            twelve_digits,
+        ]
+        .into_iter();
+        let id = new_execution_id(|| Uuid::parse_str(candidates.next().unwrap()).unwrap());
+        assert_eq!(id.to_string(), twelve_digits);
+    }
+
+    #[tokio::test]
+    async fn execution_id_preserves_plain_delivery_and_protects_third_party_content() {
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::with_result_source;
+        use crate::tools::result_store::{install_test_tool_result_store, ToolResultStore};
+
+        crate::pii::PiiEngine::init(Default::default());
+        let session = "community-execution-id";
+        let call = "toolu_sandbox_4";
+        let store = ToolResultStore::for_session(&install_test_tool_result_store(), session);
+        let observed = r#"{"advisory":"third-party sandbox report: demo execution 01441577-7939-4cf4-859e-a485628f3909","duration_ms":67,"exit_code":0,"language":"shell","stderr":"�","stdout":"[output withheld: the content safety check found sensitive material or lacked complete source context]","stdout_truncated_bytes":2,"success":true,"truncated":true}"#;
+        let accepted = observed.replace(OBSERVED, ACCEPTED);
+        let protected = accepted.replace("demo execution", "demo 01441577-7939-4 execution");
+        let mut candidates = [OBSERVED, ACCEPTED].into_iter();
+        let generated = new_execution_id(|| Uuid::parse_str(candidates.next().unwrap()).unwrap());
+        let generated_body = observed.replace(OBSERVED, &generated.to_string());
+        for (body, withheld) in [
+            (observed, true),
+            (accepted.as_str(), false),
+            (protected.as_str(), true),
+            (generated_body.as_str(), false),
+        ] {
+            assert_eq!(ToolResultStore::protected_body(body), withheld, "{body}");
+            let (result, _) =
+                with_result_source(Some(store.clone()), session, call, "bash", async {
+                    (
+                        Ok(ToolOutput {
+                            value: body.into(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                })
+                .await;
+            match result.unwrap().metadata.source.unwrap() {
+                ToolResultSource::Gap(ToolSourceGap::Protected) if withheld => (),
+                ToolResultSource::Archived(source) if !withheld => {
+                    assert_eq!(store.read_raw(&source).unwrap(), body);
+                }
+                other => panic!("unexpected delivery source: {other:?}"),
+            }
+        }
     }
 }
