@@ -1,6 +1,5 @@
 """Exercise a packaged Panel in paired Chrome with CDP or macOS input method composition."""
 import argparse
-import os
 import re
 import subprocess
 import sys
@@ -39,16 +38,11 @@ def paired_panel(web, core, folder, *, run=None, args=None, sends=None):
         adaptive.web_manifest(package, web, revision)
         server, identity = adaptive.release_server(core, adaptive.resolve(adaptive.OLD))
         run = {'revision': revision, 'conditions': {'host': 'web'}, 'rows': []}
-    parent = adaptive.ROOT / 'target/qa' if mac else folder
-    with tempfile.TemporaryDirectory(dir=parent) as tmp, (folder / 'fixture.log').open('wb') as log:
-        root = Path(tmp)
+    with (adaptive.capture_paths(folder, 'composition') as (root, pipe),
+          (folder / 'fixture.log').open('wb') as log):
         port = shell.fixture_port()
         env = adaptive.profile_for_capture(root, port, package)
-        pipe = r'\\.\pipe\aleph-composition-' + uuid.uuid4().hex
         if mac:
-            pipe = str(root / 'g.sock')
-            if len(os.fsencode(pipe)) >= 104:
-                raise ValueError('macOS IPC 路径过长')
             config = root / 'profile/config.toml'
             text = config.read_text()
             if text.count('[general]\nlanguage = "en"') != 1:

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -39,7 +40,6 @@ class MacCapture(unittest.TestCase):
                 self.assertEqual(json.loads(original.read_text()), {})
 
     def test_profile_seeds_native_session_paths_without_personal_settings(self):
-        import os
         import sys
         with temporary() as tmp, patch.object(sys, 'path', [str(adaptive.HERE.parent), *sys.path]), \
                 patch.object(sys, 'platform', 'darwin'), patch.dict(os.environ, {'ALEPH_TOKEN': 'unused', 'API_KEY': 'unused'}):
@@ -269,6 +269,87 @@ class MacCapture(unittest.TestCase):
             adaptive.prepare_mac_release(source, revision)
             commands.assert_not_called()
 
+    def test_prepare_mac_release_isolates_cargo_binary_caches_without_collisions(self):
+        import baseline
+        with temporary() as tmp, patch.object(baseline, 'release', side_effect=RuntimeError('build')):
+            source = Path(tmp).resolve() / 'source'
+            binary = source / 'target/release'
+            stale, unrelated = [], []
+            for package, name in [('alephcore', 'aleph_server'), ('aleph-nsh-shell', 'aleph_nsh_shell')]:
+                stale.extend([binary / 'deps' / f'{name}-4025c7a8ed7a8333',
+                              binary / 'build' / package / '4025c7a8ed7a8333/out' / name,
+                              binary / 'build' / package / 'abcdabcdabcdabcd/out' / name])
+                unrelated.extend([binary / 'deps' / f'{name}-4025c7a8ed7a8333.d',
+                                  binary / 'build/third-party/4025c7a8ed7a8333/out' / name])
+            for path in stale + unrelated:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(str(path))
+                path.chmod(0o700)
+            stale[-1].chmod(0o600)
+            with self.assertRaisesRegex(RuntimeError, 'build'):
+                adaptive.prepare_mac_release(source, 'revision')
+            previous, = source.parent.glob('unverified-*')
+            for path in stale:
+                with self.subTest(path=path):
+                    self.assertFalse(path.exists())
+                    self.assertEqual((previous / path.relative_to(binary)).read_text(), str(path))
+            for path in unrelated:
+                self.assertEqual(path.read_text(), str(path))
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX executable modes')
+    def test_mac_build_rejects_non_executable_even_with_matching_digest(self):
+        with temporary() as tmp:
+            source = Path(tmp).resolve() / 'source'
+            revision = adaptive.resolve('HEAD')
+            self.prepare_release(source, revision)
+            for name in ('aleph-server', 'aleph-nsh-shell'):
+                path = source / 'target/release' / name
+                path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, 'release 产物'):
+                    adaptive.mac_build(source, revision, False)
+                path.chmod(0o700)
+
+    def test_capture_paths_preserves_windows_named_pipes(self):
+        with temporary() as tmp, patch.object(adaptive.sys, 'platform', 'win32'):
+            for purpose in ('workspace', 'composition'):
+                with adaptive.capture_paths(Path(tmp), purpose) as (root, pipe):
+                    self.assertEqual(root.parent, Path(tmp))
+                    self.assertTrue(pipe.startswith(rf'\\.\pipe\aleph-{purpose}-'))
+                self.assertFalse(root.exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX temporary directories')
+    def test_macos_session_and_paired_panel_use_private_short_lived_socket_directory(self):
+        import workspace_composition as composition
+        with temporary() as tmp, patch.object(adaptive.sys, 'platform', 'darwin'), \
+                patch.object(adaptive, 'resolve', return_value='revision'), patch.object(adaptive, 'archive'), \
+                patch.object(adaptive, 'mac_build'), patch.object(adaptive.mac, 'probe', return_value=lambda _: {}), \
+                patch.object(composition.shell, 'fixture_port', return_value=12345):
+            folder = Path(tmp).resolve()
+            (folder / 'source').mkdir()
+            (folder / 'archive.commit').write_text('revision')
+            sockets = []
+
+            def inspect(command, cwd, **kwargs):
+                pipe = Path(command[command.index('--desktop-ipc') + 1])
+                sockets.append(pipe)
+                self.assertEqual(cwd.parent, adaptive.ROOT / 'target/qa')
+                self.assertTrue((cwd / 'profile/config.toml').is_file())
+                self.assertEqual(pipe.parent.parent, Path('/tmp'))
+                self.assertEqual(pipe.parent.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(pipe.name, 'g.sock')
+                raise RuntimeError('before launch')
+
+            for paired in (False, True):
+                with self.subTest(paired=paired), patch.object(adaptive.sp, 'Popen', side_effect=inspect):
+                    with self.assertRaisesRegex(RuntimeError, 'before launch'):
+                        if paired:
+                            with composition.paired_panel(folder, None, folder, run={'conditions': {}},
+                                                          args=Mock(locale='en'), sends=Mock()):
+                                self.fail('unexpected launch')
+                        else:
+                            adaptive.session('server', None, {}, None, folder, {})
+                    self.assertFalse(sockets[-1].parent.exists())
+
     def test_release_rejects_environment_overrides_before_moving_binaries(self):
         import baseline
         for key, value in (
@@ -299,6 +380,9 @@ class MacCapture(unittest.TestCase):
             adaptive.mac_build(source, revision, False)
             receipt = source.parent / 'mac-release.json'
             contents = adaptive.read(receipt)
+            adaptive.save(receipt, contents | {'policy': 'cargo-env-v2'})
+            with self.assertRaisesRegex(ValueError, '生产构建收据不符'):
+                adaptive.mac_build(source, revision, False)
             adaptive.save(receipt, {key: contents[key] for key in ('commands', 'artifacts', 'builder')})
             with self.assertRaisesRegex(ValueError, '生产构建收据不符'):
                 adaptive.mac_build(source, revision, False)

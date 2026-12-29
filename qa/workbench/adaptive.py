@@ -2289,7 +2289,7 @@ def mac_artifacts(source, revision):
     return build
 
 
-MAC_RELEASE_POLICY = 'cargo-env-v2'
+MAC_RELEASE_POLICY = 'cargo-env-v3'
 
 
 def prepare_mac_release(source, revision):
@@ -2310,17 +2310,22 @@ def prepare_mac_release(source, revision):
                 or key in ('CARGO_INCREMENTAL', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS',
                            'RUSTC', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER')):
             raise ValueError(f'构建环境含外部编译覆盖参数 {key}')
-    # Cargo may hard-link the final executables to deps. Set both aside so a
-    # receipt-less archive must relink, while preserving the dependency cache.
+    # Cargo may restore a removed executable from either internal layout.
     binaries = source / 'target/release'
     previous = out / ('unverified-' + uuid.uuid4().hex)
-    for name in ('aleph-server', 'aleph-nsh-shell'):
-        for path in [binaries / name, *(binaries / 'deps').glob(name.replace('-', '_') + '-*')]:
+    for package, name in [('alephcore', 'aleph-server'), ('aleph-nsh-shell', 'aleph-nsh-shell')]:
+        stem = name.replace('-', '_')
+        deps = (path for path in (binaries / 'deps').glob(stem + '-*')
+                if re.fullmatch(stem + '-[0-9a-f]+', path.name))
+        builds = (path for path in (binaries / 'build' / package).glob('*/out/' + stem)
+                  if re.fullmatch('[0-9a-f]+', path.parent.parent.name))
+        for path in [binaries / name, *deps, *builds]:
             if path.resolve() != path:
                 raise ValueError('构建产物路径不符')
-            if path.is_file() and (path.parent == binaries or os.access(path, os.X_OK)):
-                previous.mkdir(exist_ok=True)
-                path.rename(previous / path.name)
+            if path.is_file():
+                destination = previous / path.relative_to(binaries)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                path.rename(destination)
     commands = []
     baseline.release(out, revision, executed=commands)
     if commands != baseline.RELEASE_COMMANDS or archive(revision, out) != source:
@@ -2474,21 +2479,31 @@ def run_sessions(server, host, identity, web, out, run):
             save(counts / 'run.json', separate)
 
 
-def session(server, host, identity, web, folder, run, counting=False):
+@contextmanager
+def capture_paths(folder, purpose):
     import tempfile
+    if sys.platform != 'darwin':
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            yield Path(tmp), rf'\\.\pipe\aleph-{purpose}-' + uuid.uuid4().hex
+        return
+    # IPC requires trusted ancestors even when the checkout is on an external volume.
+    with (tempfile.TemporaryDirectory(dir=ROOT / 'target/qa') as tmp,
+          tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+        pipe = str(Path(runtime) / 'g.sock')
+        if len(os.fsencode(pipe)) >= 104:
+            raise ValueError('macOS IPC 路径过长')
+        yield Path(tmp), pipe
 
+
+def session(server, host, identity, web, folder, run, counting=False):
     from nsh_s2_shell import run as s2
     darwin = sys.platform == 'darwin'
-    with tempfile.TemporaryDirectory(dir=ROOT / 'target/qa' if darwin else folder) as tmp, (folder / 'desktop.log').open('wb') as log:
-        root = Path(tmp)
+    with capture_paths(folder, 'workspace') as (root, pipe), (folder / 'desktop.log').open('wb') as log:
         port = s2.fixture_port()
         env = profile_for_capture(root, port, web)
         env.pop('RUST_LOG', None)
         if counting:
             env['RUST_LOG'] = 'alephcore::gateway::middleware::metrics=debug'
-        pipe = str(root / 'g.sock') if darwin else r'\\.\pipe\aleph-workspace-' + uuid.uuid4().hex
-        if darwin and len(os.fsencode(pipe)) >= 104:
-            raise ValueError('macOS IPC 路径过长')
         gateway = sp.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
                             '--desktop-ipc', pipe, *(['--bind', '127.0.0.1', '--port', str(port)] if web else ['--desktop-ipc-only']),
                             '--desktop-shutdown-stdin', 'start'],
