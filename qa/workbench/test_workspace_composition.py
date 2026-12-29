@@ -1,0 +1,150 @@
+import contextlib
+import io
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call, patch
+
+import workspace_composition as ime
+from test_adaptive import temporary
+
+
+class WorkspaceComposition(unittest.TestCase):
+    def test_old_cli_and_mac_matrix(self):
+        old = ime.arguments(['before', '390'])
+        self.assertEqual((old.stage, old.width, old.branch, old.native_ime), ('before', 390, 'both', False))
+        mac = ime.arguments(['m0/release', '1320', '--locale', 'zh-Hans', '--branch', 'cancel', '--native-ime'])
+        self.assertEqual((mac.locale, mac.branch, mac.native_ime), ('zh-Hans', 'cancel', True))
+
+    def test_windows_still_uses_original_package_core_and_check(self):
+        with temporary() as tmp, patch.object(ime.sys, 'platform', 'win32'), \
+                patch.object(ime.sys, 'argv', ['tool', 'after', '1320']), \
+                patch.object(ime.adaptive, 'ROOT', Path(tmp)), patch.object(ime, 'paired_panel') as paired, \
+                patch.object(ime, 'check') as check, contextlib.redirect_stdout(io.StringIO()):
+            ime.main()
+            qa = Path(tmp) / 'target/qa'
+            self.assertEqual(paired.call_args.args[:2], (qa / 'after/web', qa / 'before/windows'))
+            check.assert_called_once_with(paired.return_value.__enter__.return_value, 1320)
+
+    def test_cdp_both_endings_and_return_to_draft(self):
+        for branch, expected in [('commit', '草你好容'), ('cancel', '草容')]:
+            with self.subTest(branch=branch), temporary() as tmp:
+                panel, record = Mock(), {}
+                panel.folder = Path(tmp)
+                page = panel.page
+                control = page.get_by_role.return_value
+                control.is_visible.return_value = False
+                control.input_value.return_value = expected
+                field = control.element_handle.return_value
+                toggle = page.get_by_test_id.return_value
+                toggle.is_visible.return_value = False
+                hint = page.get_by_text.return_value
+                hint.is_visible.return_value = False
+                hint.evaluate.return_value = {'lines': [[10, 10, 20, 18]], 'clip': [0, 0, 390, 844]}
+                for locator in (control, field, toggle):
+                    locator.bounding_box.return_value = dict(x=10, y=60, width=100, height=30)
+                active = dict(focused=True, draft='草nihao容', selection=[6, 6],
+                              events=['compositionstart', 'compositionupdate'])
+                final = dict(focused=True, draft=expected, events=active['events'] + ['compositionend'])
+                field.evaluate.side_effect = [None, {'focused': True}, active, active, final]
+                ime.exercise(panel, ime.arguments(['archive', '390']), branch, Mock(), record, None)
+                finish = (call('Input.insertText', {'text': '你好'}) if branch == 'commit' else
+                          call('Input.imeSetComposition', {'text': '', 'selectionStart': 0, 'selectionEnd': 0}))
+                self.assertEqual(panel.capture_session.send.call_args_list, [
+                    call('Input.imeSetComposition', {'text': 'nihao', 'selectionStart': 5, 'selectionEnd': 5}), finish])
+                self.assertEqual(record['returned'], expected)
+                self.assertEqual(record['overlaps'], [])
+
+    def test_text_fragments_hide_neither_model_nor_draft(self):
+        lines = [[20, 100, 200, 18], [20, 118, 80, 18]]
+        controls = {'model': [220, 100, 24, 18], 'draft': [102, 118, 240, 50], 'workspace': [330, 40, 36, 36]}
+        self.assertEqual(ime.overlaps(lines, controls), [])
+        controls['model'][0] -= 1
+        controls['draft'][0] = 90
+        controls['workspace'][1] = 102
+        controls['workspace'][0] = 21
+        self.assertEqual(ime.overlaps(lines, controls), ['model', 'draft', 'workspace'])
+
+    def test_reject_missing_or_clipped_hint(self):
+        for lines in ([], [[0, 1, 0, 4]], [[0, 3, 41, 10]], [[1, 8, 2, 15]]):
+            with self.assertRaises(RuntimeError):
+                ime.validate_hint(lines, [0, 0, 40, 20])
+
+    def test_only_known_input_sources(self):
+        self.assertEqual(ime.keys('com.apple.inputmethod.SCIM.Shuangpin'), [45, 34, 4, 8])
+        self.assertEqual(ime.keys('com.apple.inputmethod.SCIM.ITABC'), [45, 34, 4, 0, 31])
+        with self.assertRaises(RuntimeError):
+            ime.keys('com.apple.keylayout.ABC')
+
+    def test_no_key_after_focus_loss(self):
+        panel, field = Mock(), Mock()
+        panel.check.side_effect = RuntimeError('blur')
+        with patch('workspace_composition.subprocess.run') as run, self.assertRaisesRegex(RuntimeError, 'blur'):
+            ime.native_key(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
+        run.assert_not_called()
+
+    def test_mixed_release_stops_before_server_or_browser(self):
+        with temporary() as tmp, patch.object(ime.sys, 'platform', 'darwin'), \
+                patch.object(ime.adaptive, 'resolve', return_value='abc'), \
+                patch.object(ime.adaptive, 'archive', return_value=Path(tmp) / 'source'), \
+                patch.object(ime.adaptive, 'mac_build', side_effect=ValueError('mixed release')) as build, \
+                patch.object(ime.subprocess, 'Popen') as start:
+            archive = Path(tmp)
+            (archive / 'source').mkdir()
+            (archive / 'archive.commit').write_text('abc')
+            with self.assertRaisesRegex(ValueError, 'mixed release'):
+                with ime.paired_panel(archive, None, archive, run={}):
+                    self.fail('unexpected launch')
+            build.assert_called_once_with(archive / 'source', 'abc', archive / 'source' / ime.adaptive.WEB_DIR)
+            start.assert_not_called()
+
+    def test_native_failure_never_composes_with_cdp(self):
+        panel = Mock()
+        page = panel.page
+        page.get_by_test_id.return_value.is_visible.return_value = False
+        page.get_by_role.return_value.is_visible.return_value = False
+        field = page.get_by_role.return_value.element_handle.return_value
+        field.evaluate.return_value = {'focused': True}
+        args = ime.arguments(['m0/release', '390', '--native-ime'])
+        with patch.object(ime.subprocess, 'check_output', return_value='com.apple.inputmethod.SCIM.Shuangpin'), \
+                patch.object(ime, 'native_key', side_effect=RuntimeError('AX refused')) as key, \
+                self.assertRaisesRegex(RuntimeError, 'AX refused'):
+            ime.exercise(panel, args, 'commit', Mock(), {}, 'helper')
+        key.assert_called_once_with(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 45)
+        panel.capture_session.send.assert_not_called()
+
+    def test_native_dom_focus_loss_prevents_post(self):
+        panel, field = Mock(), Mock()
+        field.evaluate.return_value = False
+        with patch.object(ime.subprocess, 'run') as run, self.assertRaisesRegex(RuntimeError, 'DOM'):
+            ime.native_key(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
+        run.assert_not_called()
+
+    def test_bad_frame_cannot_pass_as_no_send(self):
+        observer = ime.Sends()
+        observer.sent('{"method":"workbench.list"}')
+        observer.sent(b'x')
+        with self.assertRaisesRegex(RuntimeError, 'chat.send'):
+            observer.verify()
+
+    def test_send_counter_needs_observed_traffic(self):
+        observer = ime.Sends()
+        with self.assertRaises(RuntimeError):
+            observer.verify()
+        observer.sent('{"method":"workbench.list"}')
+        observer.verify()
+        payload = b'{"method":"chat.send"}'
+        observer.sent(len(payload).to_bytes(4, 'big') + payload)
+        with self.assertRaisesRegex(RuntimeError, 'chat.send'):
+            observer.verify()
+
+    def test_preedit_requires_live_composition_and_focus(self):
+        state = {'events': ['compositionstart', 'compositionupdate'], 'focused': True, 'draft': '草nihao容'}
+        ime.preedit(state, False)
+        for change in ({'focused': False}, {'draft': '草容'}, {'events': []},
+                       {'events': state['events'] + ['blur']}, {'events': state['events'] + ['compositionend']}):
+            with self.assertRaises(RuntimeError):
+                ime.preedit(state | change, False)
+
+
+if __name__ == '__main__':
+    unittest.main()

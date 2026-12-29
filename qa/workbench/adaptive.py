@@ -2006,7 +2006,8 @@ class WebPanel(Panel):
 
 
 @contextmanager
-def web_client(gateway, server, root, env, port, folder, run, group, *, viewport=None, locale='en-US'):
+def web_client(gateway, server, root, env, port, folder, run, group, *, viewport=None, locale='en-US',
+               native_ime=False, observe_sent=None):
     from nsh_s2_shell.run import pairing_ticket
     from playwright.sync_api import Error, sync_playwright
     certificate = root / 'profile/data/tls/cert.pem'
@@ -2023,10 +2024,21 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
             context = driver.chromium.launch_persistent_context(
                 user_data_dir=root / ('chrome-' + uuid.uuid4().hex), executable_path=chrome, locale=locale, viewport=viewport,
                 headless=sys.platform != 'darwin', env=env if sys.platform == 'darwin' else None,
-                service_workers='block', args=['--ignore-certificate-errors-spki-list=' + spki])
+                service_workers='block', args=['--ignore-certificate-errors-spki-list=' + spki]
+                + (['--force-renderer-accessibility'] if native_ime else []))
             browser = context.browser
             run['conditions'].update(window=viewport, browser=browser.version)
             page = context.pages[0]
+            if native_ime:
+                if len(context.pages) != 1 or page.url != 'about:blank':
+                    raise RuntimeError('测试上下文初始页异常')
+                initial, page = page, context.new_page()
+                initial.close()
+            if observe_sent:
+                def observe(socket):
+                    if socket.url.endswith('/v1/ws'):
+                        socket.on('framesent', observe_sent)
+                page.on('websocket', observe)
             page.set_default_timeout(30000)
             if sys.platform == 'darwin':
                 position_chrome(page.context.new_cdp_session(page))
@@ -2048,6 +2060,13 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
             ready = page.get_by_text('Gateway: healthy', exact=True).or_(
                 page.get_by_role('textbox', name='Message', exact=True)).or_(
                 page.get_by_role('button', name='Open chat 工作空间样本', exact=True))
+            pair = page.get_by_text('Pair with ticket', exact=True)
+            if group == 'composition' and locale == 'zh-Hans':
+                ticket = ticket.or_(page.get_by_placeholder('配对票据或设备令牌'))
+                pair = pair.or_(page.get_by_text('使用票据配对', exact=True))
+                ready = ready.or_(page.get_by_text('Gateway 状态：healthy', exact=True)).or_(
+                    page.get_by_role('textbox', name='消息', exact=True)).or_(
+                    page.get_by_role('button', name='打开聊天 工作空间样本', exact=True))
             ready.or_(ticket).first.wait_for()
             panel.check()
             if ticket.is_visible():
@@ -2063,7 +2082,7 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
                 else:
                     ticket.fill(value)
                 panel.check()
-                panel.click_locator(page.get_by_text('Pair with ticket', exact=True))
+                panel.click_locator(pair)
             ready.first.wait_for()
             progress['ready'] = True
             if not progress['paired'] or 204 not in progress['http']:
