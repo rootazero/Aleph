@@ -68,11 +68,64 @@ class DragProbeTests(unittest.TestCase):
                 self.assertIs(adaptive.MacPanel.drags, drags)
                 self.assertFalse((Path(folder) / str(experiment) / 'run.json').exists())
 
+    def test_first_recorded_drag_error_stops_both_batches(self):
+        load, drags = adaptive.LOAD, adaptive.MacPanel.drags
+        panel = object.__new__(adaptive.MacPanel)
+        panel.locate = lambda *names: (100, 20, 10, 10)
+        panel.check = Mock()
+        panel.gateway = SimpleNamespace(returncode=0)
+        panel.mouse, panel.strip = mouse, strip = Mock(), Mock()
+
+        def drag(seq, source, target, middle, origin):
+            panel.run['errors'].append('target_timeout')
+            return target
+
+        def session(server, host, build, web, folder, run):
+            panel.run = run
+            run['conditions']['window'] = {'dpi': 96}
+            panel.drags()
+
+        with temporary() as root, patch.object(adaptive, 'session', session):
+            for experiment in (False, True):
+                with self.subTest(experiment=experiment):
+                    panel.drag = original = Mock(side_effect=drag)
+                    folder = Path(root) / str(experiment)
+                    with self.assertRaisesRegex(RuntimeError, '拖拽未完整完成'):
+                        probe.batch(folder, Path(root), {'revision': 'abc'}, experiment)
+                    original.assert_called_once()
+                    self.assertEqual(adaptive.read(folder / 'diagnostic.json')['errors'], ['target_timeout'])
+                    self.assertIs(panel.drag, original)
+                    self.assertIs(panel.strip, strip)
+                    self.assertIs(panel.mouse, mouse)
+                    self.assertIs(adaptive.MacPanel.drags, drags)
+                    self.assertIs(adaptive.LOAD, load)
+
+    def test_gateway_failure_during_shutdown_prevents_summary(self):
+        panel = object.__new__(adaptive.MacPanel)
+        panel.gateway = SimpleNamespace(returncode=None)
+        panel.check = Mock()
+
+        def session(server, host, build, web, folder, run):
+            run['rows'] = [{} for _ in range(100)]
+            try:
+                panel.drags()
+            finally:
+                panel.gateway.returncode = 7
+
+        with temporary() as root, patch.object(adaptive, 'session', session), \
+                patch.object(adaptive.MacPanel, 'drags'), patch.object(probe, 'summary') as summary:
+            folder = Path(root) / 'control'
+            with self.assertRaisesRegex(RuntimeError, 'Gateway 退出码 7'):
+                probe.batch(folder, Path(root), {'revision': 'abc'}, False)
+            summary.assert_not_called()
+            self.assertEqual(len(adaptive.read(folder / 'diagnostic.json')['rows']), 100)
+
     def test_real_drags_loop_keeps_100_targets_and_diagnostic_only_evidence(self):
         panel = object.__new__(adaptive.MacPanel)
         panel.locate = lambda *names: (100, 20, 10, 10)
         panel.check = Mock()
         panel.mouse, panel.strip = Mock(), Mock()
+        panel.gateway = SimpleNamespace(returncode=0)
         original = panel.strip
 
         def drag(seq, source, target, middle, origin):

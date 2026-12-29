@@ -1,6 +1,6 @@
 """Diagnostic only. Serialize strip sampling with input in the second batch."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 from math import ceil
 from pathlib import Path
@@ -69,25 +69,28 @@ def batch(folder, binaries, build, experiment):
     drags = adaptive.MacPanel.drags
 
     def only_drags(panel):
-        if experiment:
-            drag = panel.drag
+        drag = panel.drag
 
-            def serialized(*args):
-                with delay_strip(panel):
-                    return drag(*args)
+        def checked_drag(*args):
+            with delay_strip(panel) if experiment else nullcontext():
+                position = drag(*args)
+            if run['errors']:
+                raise RuntimeError('拖拽未完整完成')
+            return position
 
-            with patch.object(panel, 'drag', serialized):
-                drags(panel)
-        else:
+        with patch.object(panel, 'drag', checked_drag):
             drags(panel)
         panel.check()
-        raise DragComplete
+        raise DragComplete(panel.gateway)
 
     try:
         with patch.object(adaptive, 'LOAD', dict(adaptive.LOAD, cold=0)), \
                 patch.object(adaptive.MacPanel, 'drags', only_drags):
             adaptive.session(binaries / 'aleph-server', binaries / 'aleph-nsh-shell', build, None, folder, run)
-    except DragComplete:
+    except DragComplete as complete:
+        gateway, = complete.args
+        if gateway.returncode != 0:
+            raise RuntimeError(f'Gateway 退出码 {gateway.returncode}')
         if run['errors'] or len(run['rows']) != 100:
             raise RuntimeError('拖拽未完整完成')
         return summary(run['rows'])
