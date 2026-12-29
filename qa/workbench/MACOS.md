@@ -4,9 +4,11 @@
 
 ## 固定环境与提交
 
-在独立工作树根目录开一个 Bash 会话，分段执行。使用 macOS 14 或更高版本的专用测试桌面、Metal GPU、Xcode 命令行工具和 Swift、仓库匹配的 Rust 与 wasm32-unknown-unknown、NSH、Just、Node、Git、标准安装的 Google Chrome，以及带 Pillow、psutil、Playwright 的 Python 3.12 以上隔离环境。预先核实屏幕录制、辅助功能、输入事件权限和硬件加速。权限、可用屏幕空间或硬件不足时记录阻塞，不改系统安全设置，不关闭其他进程，不降低画质或阈值。
+在独立工作树根目录开一个 Bash 会话，顺序执行以下全部代码块，任何一步中止后都不要跳到下一段。使用 macOS 14 或更高版本的专用测试桌面、Metal GPU、Xcode 命令行工具和 Swift、仓库匹配的 Rust 与 wasm32-unknown-unknown、NSH 0.11.0（现场版本为 `02c8f4f`）、Just、Node、Git、标准安装的 Google Chrome，以及带 pip 的 Python 3.12 或更高版本。预先核实屏幕录制、辅助功能、输入事件权限和硬件加速。权限、可用屏幕空间或硬件不足时记录阻塞，不改系统安全设置，不关闭其他进程，不降低画质或阈值。
 
 使用无个人数据和生产凭据的测试账号。脚本创建独立配置、临时 Gateway 和浏览器资料。只允许测试进程及其前台窗口。**一旦失焦、窗口归属不符或输入源变化，立即停下**，保存现场，不抢回焦点继续。全程同机、同屏幕缩放、同版本工具链与观测器，测量时停止安排构建和其他负载。
+
+首次准备需要下载依赖。使用独立发行目录中的 NSH，先解析符号链接，再复制到本批目录。只给副本补装 Web 组件。Python 包安装到本批的 `python` 目录，Playwright 复用系统 Chrome。预先备好 Rust 的 `wasm32-unknown-unknown` 目标和 `llvm-ar`，可来自匹配工具链的 `llvm-tools-preview`、PATH 或 Homebrew 的 `llvm@22`。
 
 ```bash
 set -euo pipefail
@@ -16,15 +18,53 @@ for tool in git swiftc rustc cargo nsh just node python3
 do
   command -v "$tool"
 done
-python3 -c 'import PIL, psutil, playwright.sync_api, sys
+python3 -c 'import sys
 if sys.version_info < (3, 12):
     raise SystemExit(1)'
-old=ad00fcba942f4d159c7a2316086412bfcedd5696
-base=e44d232b89484814590d24f4dd1be9b05d17cc35
-candidate=0051d4242cf184f786ccfdeb77be32b7e00efaf3
 mkdir -p target/qa
 batch=$(mktemp -d target/qa/m0.XXXXXXXX)
 printf '%s\n' "$batch"
+deps="$PWD/$batch"
+nsh_root=$(python3 -c 'from pathlib import Path
+import sys
+print(Path(sys.argv[1]).resolve().parents[1])' "$(command -v nsh)")
+test -d "$nsh_root/runtime"
+cp -R "$nsh_root" "$deps/nsh-local"
+"$deps/nsh-local/bin/nsh" --version | grep -E '^nsh 0\.11\.0 '
+"$deps/nsh-local/bin/nsh" component add web
+python3 -m pip --isolated install --target "$deps/python" \
+  Pillow==12.3.0 psutil==7.2.2 playwright==1.58.0 websockets==16.0 websocket-client==1.9.2
+```
+
+以下导出在构建、采集、比较和组合输入期间持续生效。不要另开终端或用单次赋值覆盖 `PYTHONPATH`。预检同时检查 Web 组件状态和 Wasm 归档器，缺任一项就停止。不要设置外部 Cargo 目标目录、编译器或编译参数覆盖。
+
+```bash
+export PATH="$deps/nsh-local/bin:$PATH"
+export PYTHONPATH="$PWD/qa/workbench:$deps/python"
+test "$(command -v nsh)" = "$deps/nsh-local/bin/nsh"
+nsh --version | grep -E '^nsh 0\.11\.0 '
+nsh component list --offline 2>&1 | grep -E '^web[[:space:]]+installed[[:space:]]'
+python3 -c 'import adaptive, PIL, psutil, playwright.sync_api, websockets.sync.client, websocket'
+wasm_lib=$(rustc --print target-libdir --target wasm32-unknown-unknown)
+test -d "$wasm_lib"
+rust_host=$(rustc -vV | awk '/^host: / {print $2}')
+llvm_ar="$(rustc --print sysroot)/lib/rustlib/$rust_host/bin/llvm-ar"
+if ! test -x "$llvm_ar"
+then
+  if command -v llvm-ar >/dev/null
+  then
+    llvm_ar=$(command -v llvm-ar)
+  elif command -v brew >/dev/null
+  then
+    llvm_ar="$(brew --prefix llvm@22)/bin/llvm-ar"
+  fi
+fi
+test -x "$llvm_ar"
+export AR_wasm32_unknown_unknown="$llvm_ar"
+"$AR_wasm32_unknown_unknown" --version
+old=ad00fcba942f4d159c7a2316086412bfcedd5696
+base=e44d232b89484814590d24f4dd1be9b05d17cc35
+candidate=756180f2f478a08cb92e4a2c8c09371afa30c898
 git rev-parse HEAD > "$batch/observer.commit"
 for rev in "$old" "$base" "$candidate"
 do
@@ -32,18 +72,18 @@ do
 done
 ```
 
-这里依次固定旧版、分支从 main 集成的起点与本次文档任务前的候选。缺历史先补齐。测新候选时换成实际完整提交号，另开新批次。不要混用不同机器、版本或重试的样本。
+这里依次固定旧版、分支从 main 集成的起点与现场实测的产品候选。缺历史先补齐。测新候选时换成实际完整提交号，另开新批次。不要混用不同机器、版本或重试的样本。
 
 ## 只归档和编译，不启动 GUI
 
-使用 [adaptive.py](adaptive.py) 的归档与生产构建入口。不要设置外部 Cargo 目标目录、编译器或编译参数覆盖。每版单独构建一次，保留 `source`、`archive.commit`、`mac-release.json` 和构建日志。收据同时约束服务端、桌面外壳及 Web 产物。失败时查 `archive-test.log`（若生成）、`release.log` 和 `shell.log`，不要手工补收据。
+使用 [adaptive.py](adaptive.py) 的归档与生产构建入口。每版单独构建一次，保留 `source`、`archive.commit`、`mac-release.json` 和构建日志。收据同时约束服务端、桌面外壳及 Web 产物。失败时查 `archive-test.log`（若生成）、`release.log` 和 `shell.log`，不要手工补收据。
 
 ```bash
 for rev in "$old" "$base" "$candidate"
 do
   dest="$batch/build/$rev"
   mkdir -p "$dest"
-  PYTHONPATH=qa/workbench python3 - "$rev" "$dest" <<'PY'
+  python3 - "$rev" "$dest" <<'PY'
 import sys
 from pathlib import Path
 import adaptive
@@ -57,7 +97,7 @@ done
 
 ## 两端串行采集
 
-每次 `capture` 使用新空目录，两端通过 `ALEPH_QA_MACOS_RELEASE` 复用各自提交的同一归档。脚本记录每次退出码。退出 1 也必须检查证据，只有完整且已复核的记录才允许接着测下一项。遇到异常、缺样本、错帧或复核失败就终止本批。不要用重试补行或拼批。
+每次 `capture` 使用新空目录，两端通过 `ALEPH_QA_MACOS_RELEASE` 复用各自提交的同一归档。脚本记录每次退出码。`adaptive.validated` 自动复核每份记录。退出 1 仅在证据完整、复核成功且 `passed` 为假时继续独立采集，保留判据未达的结果。遇到异常、缺样本、错帧或复核失败就终止本批。不要用重试补行或拼批。
 
 ```bash
 for rev in "$old" "$base" "$candidate"
@@ -71,19 +111,16 @@ do
     ALEPH_QA_MACOS_RELEASE="$batch/build/$rev" python3 qa/workbench/adaptive.py capture \
       --revision "$rev" --host "$host" --stage 1 --out "$out" || rc=$?
     printf '%s\n' "$rc" > "$out/exit-code"
-    python3 - "$out/run.json" "$rc" <<'PY'
-import json, sys
+    python3 - "$out" "$rc" <<'PY'
+import sys
 from pathlib import Path
-run = json.loads(Path(sys.argv[1]).read_text())
+import adaptive
+run = adaptive.validated(Path(sys.argv[1]).resolve())
 print(sys.argv[1], {k: run.get(k) for k in ('complete', 'passed', 'errors', 'limitations', 'timing_passed', 'notification_load_verified', 'drag_resolution')})
-if run['errors'] or run.get('review_pending') or not run['complete'] or int(sys.argv[2]) != int(not run['passed']):
+if (run['errors'] or run.get('review_pending') or run['complete'] is not True
+        or type(run['passed']) is not bool or int(sys.argv[2]) != int(not run['passed'])):
     raise SystemExit('采集异常或不完整，停止本批')
 PY
-    if test "$rc" -ne 0
-    then
-      read -r -p '此项未通过。核实失败仅涉及判据且未失焦后，输入 next 继续独立采集 ' decision
-      test "$decision" = next
-    fi
   done
 done
 ```
@@ -113,7 +150,7 @@ done
 
 ## Web 组合输入
 
-在同一会话中复用候选归档。位置参数是相对 `target/qa` 的构建目录。两种模式都测配对 Chrome，视口高度固定 844。CDP 注入组合事件，原生模式由 [Swift 助手](workspace_ime.swift) 向测试 Chrome 发送按键。原生模式前手动选好系统简体全拼或小鹤双拼，确保首选为“你好”。助手不会切换输入源。逐段运行，任一失败先停下复核。
+在同一会话中复用候选归档。位置参数是相对 `target/qa` 的构建目录。两种模式都测配对 Chrome，视口高度固定 844。CDP 注入组合事件，原生模式由 [Swift 助手](workspace_ime.swift) 向测试 Chrome 发送按键。原生模式要求测试账号当前输入源已为系统简体全拼或小鹤双拼，首选为“你好”。助手不会切换输入源。逐段运行，任一失败先停下复核。
 
 ```bash
 composition_matrix() {
