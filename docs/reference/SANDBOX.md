@@ -109,6 +109,7 @@ aleph sandbox status
 2. Core 发送一个 `type=execute` 对象，字段直接位于顶层，见[完整向量](../../qa/sandbox/reference-adapter/execute.json)。`execution_id` 是不透明标识，必须原样回传。取消时 Core 发送 `type=cancel` 和相同 `execution_id`，适配器应停止作业、回收并反馈终态。
 3. 未启动时可以只回 `rejected`，含 `execution_id`、`cleanup=not_started` 和 `reason`（`unsupported_policy`、`backend_unavailable` 或 `launch_failed`）。已启动时按顺序回一次 `started`、零到多次 `output` 和一次 `finished`，都含 `execution_id`。`output` 的 `stream` 为 `stdout` 或 `stderr`，`bytes_base64` 使用标准 Base64，解码每块至多 64 KiB。
 4. `finished.status` 是以 `type` 区分的对象，可取 `exited`（含 `exit_code`）、`signalled`（含 `signal`）、`timed_out`、`cancelled` 或 `failed`（`reason` 为 `execution_failed` 或 `backend_lost`）。`finished` 同时包含 `cleanup`（`confirmed` 或 `unconfirmed`）、`stdout_truncated_bytes`、`stderr_truncated_bytes`、`drain_incomplete`。进程退出码不能替代作业终态。乱序、错 ID、断链或缺少终态会失败，已可能派发而无法确认回收时阻止后续执行。
+5. 终态之后的退出契约：适配器发出唯一的 `finished` 或 `rejected` 后必须立即关闭 stdout，不得再追加任何字节或帧，并以退出码 0 干净退出适配器进程。Core 用同一份 3 秒清理预算检查 stdout 读到 EOF 且适配器进程退出成功；任一条件不满足（例如终态后还有尾随数据，或进程挂起不退）都判为协议失败，作业按未确认回收处理，后续执行被阻塞直到人工 `ack-cleanup`。只有这两项检查都通过，Core 才接受 `finished.cleanup` 的上报值。工作负载自身的退出码只写入 `finished.status.exit_code`，不得直接当作适配器进程的退出码；`rejected` 同样需要关闭 stdout 并干净退出。
 
 | `execute` 字段 | 传输与限制 |
 | --- | --- |
