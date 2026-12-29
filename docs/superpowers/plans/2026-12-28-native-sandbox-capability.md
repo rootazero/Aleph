@@ -146,6 +146,14 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 先测旧命令兼容、合法与非法管理请求。接入增补设计列出的全部 `aleph sandbox` 命令和本机运维授权，禁止项目、远程和 Agent 端写选择。CLI 不直接写授权文件，沿用 5b 的预览、摘要和修订校验。保留已有诊断和原生命令。
 - [ ] 运行受影响的 Core、CLI、服务、Capability、工具及接线审计，新增可重跑的隔离验收脚本，用直接登记和插件包分别实际验证授权前后、取消、撤销、重启和显式恢复，两条通道都验证执行及权限。提交。
 
+### Task 6a　定位并消除挂载目录的性能回退
+
+**文件**　聚焦 `src/capability/{projection_host,zahir_facade,provider_registry,owned_resource}.rs`、`src/sandbox/community/catalog.rs` 及对应测试，按实测原因缩小范围。
+
+- [ ] 先复核控制器归档的同机数据。在原生、无社区绑定的 1,004 行目录上，5 组和新一轮 13 组交替对比均变慢。以 13 组为例，dense/describe P50 从 3.939 ms 上升到 4.424 ms，during_write/describe 从 9.440 ms 上升到 9.911 ms，稀疏目录持平。复用原有基准和测试二进制，分解采样，找出稳定增加的具体成本。
+- [ ] 先用测试覆盖要改变的行为边界。优先消除重复扫描、分配与不必要的锁内工作。不得缓存授权、跳过实时状态校验、增加另一份注册表、削弱排序、可见性、代际、撤权、失效或退出保证。避免无关重构。
+- [ ] 复跑相同规模与参数，交替对比至少 13 组，复核延迟、吞吐和观测版本。无稳定收益的实验撤回。复跑相关 Rust 目录、沙箱、社区、投影和接线审计，提交有效改动，记录未解决的回退并归档证据。
+
 ### Task 6　原生验收与文档同步
 
 **文件**　更新 `docs/reference/{FEATURE_LOCATOR,SANDBOX,ARCHITECTURE,CAPABILITY_SETTINGS,SUBSYSTEM_ROUTING}.md`。验收资料与代码分开归档。使用任务 1 的 `summarize` 结果和仓库发行流程生成的隔离安装件，`SERVER` 指向已配套安装 Provider 的测试 `aleph-server`，不得改动用户正式安装。
