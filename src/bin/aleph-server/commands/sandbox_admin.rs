@@ -1,4 +1,7 @@
+//! lock-policy: none
 //! Synchronous local operator entry. Never register this as a transport handler.
+//! The community registry serializes changes with its own file lock, independently
+//! of the server singleton.
 use alephcore::sandbox::community::CommunityRegistry;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
