@@ -135,6 +135,35 @@ import Vision
             }
             let w = focused()
             let app = AXUIElementCreateApplication(pid)
+            func axRow(_ node: AXUIElement) -> [String:Any]? {
+                func text(_ key: String) -> String { attribute(node, key) as? String ?? "" }
+                var point = CGPoint.zero, extent = CGSize.zero
+                guard let pos = attribute(node, "AXPosition"), let size = attribute(node, "AXSize"),
+                      AXValueGetValue(pos as! AXValue, .cgPoint, &point),
+                      AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+                let role = text("AXRole")
+                let name = ["AXTitle", "AXDescription", "AXValue"].map(text).first { !$0.isEmpty } ?? ""
+                let bounds = [point.x - w.frame.minX, point.y - w.frame.minY, extent.width, extent.height].map { Int($0.rounded()) }
+                return ["name":name, "id":text("AXIdentifier"), "bounds":bounds,
+                        "role":["AXButton":"Button", "AXTextField":"Edit", "AXTextArea":"Edit"][role] ?? role]
+            }
+            func matchesButton(_ node: AXUIElement, _ expected: [String:Any]) -> Bool {
+                var current = node
+                for _ in 0...40 {
+                    var owner: pid_t = 0
+                    guard AXUIElementGetPid(current, &owner) == .success, owner == pid,
+                          let role = attribute(current, "AXRole") as? String else { return false }
+                    if role == "AXButton" {
+                        guard let row = axRow(current), let name = expected["name"] as? String,
+                              let bounds = expected["bounds"] as? [Int] else { return false }
+                        return expected["role"] as? String == "Button" && row["role"] as? String == "Button"
+                            && row["name"] as? String == name && row["bounds"] as? [Int] == bounds
+                    }
+                    guard role != "AXWindow", let parent = attribute(current, "AXParent") else { return false }
+                    current = parent as! AXUIElement
+                }
+                return false
+            }
             switch action {
             case "check": break
             case "screen":
@@ -161,17 +190,7 @@ import Vision
                 var rows = [[String:Any]]()
                 func visit(_ node: AXUIElement, _ depth: Int) {
                     if depth > 40 { return }
-                    func text(_ key: String) -> String { attribute(node, key) as? String ?? "" }
-                    if let pos = attribute(node, "AXPosition"), let size = attribute(node, "AXSize") {
-                        var point = CGPoint.zero, extent = CGSize.zero
-                        if AXValueGetValue(pos as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent) {
-                            let role = text("AXRole")
-                            let name = ["AXTitle", "AXDescription", "AXValue"].map(text).first { !$0.isEmpty } ?? ""
-                            let bounds = [point.x - w.frame.minX, point.y - w.frame.minY, extent.width, extent.height].map { Int($0.rounded()) }
-                            rows.append(["name":name, "id":text("AXIdentifier"), "bounds":bounds,
-                                         "role":["AXButton":"Button", "AXTextField":"Edit", "AXTextArea":"Edit"][role] ?? role])
-                        }
-                    }
+                    if let row = axRow(node) { rows.append(row) }
                     for child in attribute(node, "AXChildren") as? [AXUIElement] ?? [] { visit(child, depth + 1) }
                 }
                 guard let root = attribute(app, "AXFocusedWindow") else { fail("missing AX window") }
@@ -185,6 +204,10 @@ import Vision
                 guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &node) == .success,
                       let node, AXUIElementGetPid(node, &owner) == .success, owner == pid else { fail("input target changed") }
                 let kind = cmd["kind"] as! Int
+                if let button = cmd["button"] {
+                    guard kind == 513, let expected = button as? [String:Any],
+                          matchesButton(node, expected) else { fail("AX button changed") }
+                }
                 let type: CGEventType = kind == 513 ? .leftMouseDown : kind == 514 ? .leftMouseUp : down ? .leftMouseDragged : .mouseMoved
                 guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { fail("mouse unavailable") }
                 event.setIntegerValueField(.mouseEventClickState, value: 1)

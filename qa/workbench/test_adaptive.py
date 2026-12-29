@@ -2,6 +2,8 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 from adaptive import ROOT, compare, count_scope, summarize_run
@@ -456,7 +458,8 @@ class AdaptiveTests(unittest.TestCase):
         from adaptive import capture
         with temporary() as tmp:
             folder = Path(tmp) / 'mobile evidence'
-            self.assertNotEqual(capture('HEAD', 'mobile', 3, folder), 0)
+            with redirect_stdout(StringIO()):
+                self.assertNotEqual(capture('HEAD', 'mobile', 3, folder), 0)
             run = json.loads((folder / 'run.json').read_text(encoding='utf-8'))
             self.assertFalse(run['passed'])
             self.assertNotIn('drag', run['summary'])

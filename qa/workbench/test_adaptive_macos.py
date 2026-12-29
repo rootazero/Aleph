@@ -123,10 +123,21 @@ class MacNativeInput(unittest.TestCase):
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
         mouse, keys = source.split('case "mouse":')[1].split('case "key":')
         self.assertIn('event.post(tap: .cghidEventTap)', mouse)
-        for check in ('owner == pid', 'focused(at: point)'):
+        for check in ('owner == pid', 'matchesButton(node', 'focused(at: point)'):
             self.assertLess(mouse.index(check), mouse.index('event.post('))
+        self.assertIn('attribute(current, "AXParent")', source)
         self.assertIn('event.postToPid(pid)', keys)
         self.assertNotIn('event.post(tap:', keys)
+
+    def test_divider_drag_does_not_require_an_ax_button(self):
+        panel = adaptive.MacPanel.__new__(adaptive.MacPanel)
+        panel.size = [1180, 800]
+        panel.check = Mock()
+        panel.observer = Mock()
+        for kind, x, held in [(0x200, 700, False), (0x201, 700, True),
+                              (0x200, 750, True), (0x202, 750, False)]:
+            panel.mouse(kind, x, 400, held)
+            panel.observer.assert_called_with('mouse', kind=kind, x=x, y=400)
 
     def test_picker_relocates_once_and_aborts_on_missing_or_changed_target(self):
         panel = adaptive.MacPanel.__new__(adaptive.MacPanel)
@@ -137,10 +148,30 @@ class MacNativeInput(unittest.TestCase):
                          id='workspace-title' if name == '打开' else '', bounds=rect)
                     for name in [adaptive.CLOSE_WORKSPACE[0], '打开', adaptive.SEARCH[0], '文件', '表格']]
         with patch.object(adaptive.time, 'sleep') as sleep:
-            panel.tree = Mock(side_effect=[picker(old), picker(new), picker(new)])
-            panel.click = Mock(return_value=123)
-            self.assertEqual(panel.activate(old, adaptive.FILES), 123)
-            panel.click.assert_called_once_with(new)
+            panel.check = Mock()
+            panel.observer = Mock()
+            for change in ({'bounds': old}, {'name': 'Files'}, {'role': 'Edit'}, None):
+                def tree():
+                    rows = picker(new)
+                    if panel.observer.called:
+                        if change is None:
+                            return []
+                        rows[-2].update(change)
+                    return rows
+                panel.observer.reset_mock()
+                panel.tree = tree
+                with self.assertRaises(RuntimeError):
+                    panel.activate(old, adaptive.FILES)
+                panel.observer.assert_called_once_with('mouse', kind=0x200, x=980, y=130)
+            panel.observer.reset_mock()
+            panel.tree = Mock(side_effect=[picker(old), picker(new), picker(new), picker(new)])
+            with patch.object(adaptive, 'now', return_value=123):
+                self.assertEqual(panel.activate(old, adaptive.FILES), 123)
+            events = [call.kwargs for call in panel.observer.call_args_list]
+            self.assertEqual([e['kind'] for e in events], [0x200, 0x201, 0x202])
+            self.assertEqual(events[1], dict(kind=0x201, x=980, y=130,
+                                             button=dict(name='文件', role='Button', bounds=new)))
+            panel.observer.reset_mock()
             for rows in ([], picker(old)[:-2], picker(old) + picker(old)):
                 panel.tree = Mock(return_value=rows)
                 sleep.reset_mock()
@@ -150,7 +181,7 @@ class MacNativeInput(unittest.TestCase):
             panel.tree = Mock(side_effect=[picker(old), picker(new), picker(old)])
             with self.assertRaises(RuntimeError):
                 panel.activate(old, adaptive.FILES)
-            panel.click.assert_called_once_with(new)
+            panel.observer.assert_not_called()
 
 
 class MacCapture(unittest.TestCase):

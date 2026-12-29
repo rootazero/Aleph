@@ -2238,40 +2238,46 @@ class MacPanel(Panel):
         if not 0 <= x < self.size[0] or not 0 <= y < self.size[1]:
             raise RuntimeError('点击位置超出窗口')
 
-    def mouse(self, kind, x, y, held=False):
+    def mouse(self, kind, x, y, held=False, *, button=None):
         self.hit(x, y)
-        self.observer('mouse', kind=kind, x=x, y=y)
+        target = {} if button is None else {'button': button}
+        self.observer('mouse', kind=kind, x=x, y=y, **target)
 
-    def click(self, rect):
+    def click(self, rect, *, button=None, resolve=None):
         x, y, w, h = rect
         point = x + w // 2, y + h // 2
         self.mouse(0x200, *point)
+        if button is not None and resolve() != button:
+            raise RuntimeError('AX 按钮已变化')
         start = now()
-        self.mouse(0x201, *point)
+        self.mouse(0x201, *point, button=button)
         self.mouse(0x202, *point)
         return start
 
     def activate(self, rect, names):
-        if names in (FILES, SHEETS):
-            def picker_target():
-                rows = self.tree()
-                targets = [r['bounds'] for r in rows if r['name'] in names and r['role'] == 'Button']
-                if len(targets) != 1 or workspace_state(rows)[0] != 'picker':
-                    raise RuntimeError('选择器不再可用')
-                x, y, w, h = targets[0]
-                if not (0 <= x < x + w <= self.size[0] and 0 <= y < y + h <= self.size[1]):
-                    raise RuntimeError('选择器目标超出窗口')
-                return targets[0]
+        picker = names in (FILES, SHEETS)
 
-            picker_target()
-            time.sleep(.65)
-            rect = picker_target()
-            if picker_target() != rect:
+        def resolve():
+            rows = self.tree()
+            targets = [r for r in rows if r['name'] in names and r['role'] == 'Button'
+                       and (picker or r['bounds'] == rect)]
+            if picker and (len(targets) != 1 or workspace_state(rows)[0] != 'picker'):
+                raise RuntimeError('选择器不再可用')
+            if not targets:
                 raise RuntimeError('AX 按钮已变化')
-            return self.click(rect)
-        if not any(n['name'] in names and n['bounds'] == rect and n['role'] == 'Button' for n in self.tree()):
+            target = targets[0]
+            x, y, w, h = target['bounds']
+            if picker and not (0 <= x < x + w <= self.size[0] and 0 <= y < y + h <= self.size[1]):
+                raise RuntimeError('选择器目标超出窗口')
+            return {key: target[key] for key in ('name', 'role', 'bounds')}
+
+        if picker:
+            resolve()
+            time.sleep(.65)
+        button = resolve()
+        if picker and resolve() != button:
             raise RuntimeError('AX 按钮已变化')
-        return self.click(rect)
+        return self.click(button['bounds'], button=button, resolve=resolve)
 
     def has_capture(self):
         # The observer tracks the held press independently of OS capture.
