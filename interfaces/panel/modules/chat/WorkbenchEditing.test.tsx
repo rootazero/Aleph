@@ -168,17 +168,28 @@ const declaration = {
     renderer: "native", document_kind: "sheet", accepts: ["sheet"], capability: "sheet", availability: "session", context: ["session", "project"] },
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
-for (const { width, resume } of [
-  { width: 1300, resume: undefined }, { width: 540, resume: undefined },
-  ...["submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume })),
-]) test(resume ? `native sheet submits restored B1 then A1 via ${resume}` : `native sheet from chat at ${width}`, async () => {
+for (const { width, resume, replace } of [
+  { width: 1300, resume: undefined, replace: false },
+  ...[true, false].map(replace => ({ width: 540, resume: undefined, replace })),
+  ...["mounted replacement", "manual early", "manual late", "manual error", "manual stale", "manual higher", "manual unversioned", "manual first failure", "restore early", "restore late",
+    "submit", "type", "paste", "remote edit"].map(resume => ({ width: 1300, resume, replace: false })),
+]) test(!resume ? `native sheet from chat at ${width}${replace ? " after replacement" : ""}`
+  : resume === "mounted replacement" ? "native sheet retires the focused cell when its instance changes"
+  : /^(manual|restore) /.test(resume) ? `native sheet coalesces same-key notifications during ${resume}`
+  : `native sheet submits restored B1 then A1 via ${resume}`, async () => {
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
   let revision = 1;
   let doc: ReturnType<typeof presentation>["document"] | undefined;
+  const sends: { session_key: string; message: string }[] = [];
   const writes: string[] = [];
   const bases: string[] = [];
   let instance = "one";
+  let supplement: "error" | "stale" | undefined;
+  const racing = resume?.startsWith("manual") || resume?.startsWith("restore");
+  let denied = false;
+  let checking: Promise<void> | undefined;
+  let reads = 0;
   const batches: unknown[][] = [];
   let attempted = 0;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
@@ -192,13 +203,26 @@ for (const { width, resume } of [
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
-          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: racing ? "run" : null });
+          case "chat.send": sends.push(params); return ok({ session_key: "s", run_id: "follow-up" });
           case "workbench.list": return ok({ session_instance: instance, keys: doc ? [doc.key] : [] });
           case "workbench.create":
             if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
             doc = { ...params.document, revision: "1" }; return ok({ key: doc?.key, revision: "1", request_id: params.request_id });
           case "workbench.receipt": return ok(null);
-          case "workbench.get": return ok({ session_instance: instance, document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
+          case "workbench.get": {
+            reads++;
+            if (supplement === "error") {
+              const failed = { error: { code: -32000, message: "Read failed" } };
+              return checking ? checking.then(() => failed) : failed;
+            }
+            if (supplement === "stale") {
+              const stale = ok({ session_instance: instance, document: { ...doc, revision: "1" }, can_edit: true });
+              return checking ? checking.then(() => stale) : stale;
+            }
+            const response = denied ? { error: { code: -32008, message: "Denied" } } : ok({ session_instance: instance, document: doc, can_edit: true, preview_html: params.presentation === "preview" ? "<table><tr><td>中国</td></tr></table>" : undefined });
+            return checking ? checking.then(() => response) : response;
+          }
           case "workbench.apply": {
             if (params.session_instance !== instance) return { error: { code: -32602, message: "Missing instance" } };
             if (++attempted === 1 && !resume) return { error: { code: width === 1300 ? -32602 : -32000, message: "Failed" } };
@@ -249,13 +273,47 @@ for (const { width, resume } of [
   await app.press("label:Open sessions");
   await app.press("label:Open chat Sheet room");
   await app.waitFor("Sheet ready");
-  await app.press("label:Open workspace");
+  await openChatView(app, "Sheets");
   await app.press("New sheet");
   await app.waitFor("label:A 1");
   const connected = { state: "connected", endpoint, subject, pairing: false, workspace_v1: true };
+  const changed = (version: string | null = doc!.revision) => app.host.send("aleph.event", { topic: "workbench.changed", data: {
+    session_key: "s", kind: "sheet", id: doc!.key.id, revision: version ?? undefined, run_id: "run",
+  } });
+  function advance() {
+    doc = { ...doc!, revision: String(++revision), body: { ...doc!.body, cells: { "1": { A: "fresh" } } } };
+  }
+  if (resume === "mounted replacement") {
+    await app.press("Pin");
+    await app.type("label:A 1", "private");
+    instance = "recreated";
+    advance();
+    await changed();
+    await app.waitUntil(() => !app.shows("label:A 1") || app.shows("Saved v2"));
+    expect(app.shows("label:A 1")).toBe(false);
+    expect(app.shows("Unpin")).toBe(false);
+    expect(attempted).toBe(0);
+    await openChatView(app, "Sheets");
+    await app.press(doc!.key.id);
+    await app.waitFor("label:A 1");
+    expect(app.shows("Unpin")).toBe(false);
+    await app.type("label:B 1", "new");
+    expect(app.value("label:A 1")).toBe("fresh");
+    expect(attempted).toBe(0);
+    return;
+  }
   async function reconnect() {
-    await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
-    await app.host.send("aleph.connection", connected);
+    const before = reads;
+    let release!: () => void;
+    checking = new Promise<void>(resolve => { release = resolve; });
+    if (resume?.startsWith("manual")) {
+      await app.press("All sheets");
+      if (resume === "manual first failure") supplement = "error";
+      await app.press(doc!.key.id);
+    } else {
+      await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
+      await app.host.send("aleph.connection", connected);
+    }
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Sheet ready"));
     if (!app.shows("Sheet ready")) {
       if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
@@ -263,13 +321,91 @@ for (const { width, resume } of [
       await app.press("label:Open chat Sheet room");
       await app.waitFor("Sheet ready");
     }
-    await app.press("label:Open workspace");
-    await app.press(doc!.key.id);
+    await app.waitUntil(() => reads > before);
+    expect(app.shows("label:A 1")).toBe(false);
+    if (racing) {
+      advance();
+      let releaseOther!: () => void;
+      checking = resume?.endsWith("early") ? undefined : new Promise<void>(resolve => { releaseOther = resolve; });
+      await changed();
+      const concurrent = reads - before;
+      const initialFailure = resume === "manual first failure";
+      if (initialFailure || resume === "manual higher" || resume === "manual unversioned") {
+        if (resume !== "manual higher") {
+          await changed("3");
+          await changed(null);
+        }
+        supplement = "stale";
+        release();
+        if (!initialFailure) {
+          await app.waitUntil(() => reads - before === 2);
+          if (resume === "manual higher") await changed("3");
+        }
+        checking = undefined;
+        releaseOther();
+        await app.waitFor("Cannot open this resource");
+        const failedReads = initialFailure ? 1 : 2;
+        expect(reads - before).toBe(failedReads);
+        supplement = "error";
+        await app.press("Retry");
+        await app.waitUntil(() => reads - before === failedReads + 1);
+        supplement = undefined;
+        await app.press("Retry");
+        await app.waitUntil(() => reads - before === failedReads + 2);
+        expect(app.shows("label:A 1")).toBe(false);
+        expect(app.shows("Cannot open this resource")).toBe(true);
+        advance();
+        await app.press("Retry");
+        await app.waitFor("Saved v3");
+        expect(reads - before).toBe(failedReads + 3);
+        expect(attempted).toBe(0);
+        return;
+      }
+      if (resume === "manual error") supplement = "error";
+      if (resume === "manual stale") supplement = "stale";
+      checking = undefined;
+      release();
+      releaseOther?.();
+      expect(concurrent).toBe(1);
+      const retry = !!supplement;
+      if (retry) {
+        await app.waitUntil(() => app.shows("Cannot open this resource") || app.shows("label:A 1"));
+        expect(app.shows("label:A 1")).toBe(false);
+        expect(reads - before).toBe(2);
+        if (supplement === "stale") {
+          await app.press("Retry");
+          await app.waitUntil(() => reads - before === 3);
+          expect(app.shows("label:A 1")).toBe(false);
+        }
+        supplement = undefined;
+        await app.press("Retry");
+      }
+      await app.waitFor("Saved v2");
+      expect(reads - before).toBe(resume === "manual stale" ? 4 : retry ? 3 : 2);
+      expect(app.value("label:A 1")).toBe("fresh");
+      expect(attempted).toBe(0);
+      expect(app.shows("Cannot open this resource")).toBe(false);
+      return;
+    }
+    checking = undefined;
+    release();
+    if (denied || instance === "recreated") {
+      await app.waitFor("Cannot open this resource");
+      expect(app.shows("label:A 1")).toBe(false);
+      await openChatView(app, "Sheets");
+      denied = false;
+      await app.press(doc!.key.id);
+    }
     await app.waitFor("label:A 1");
   }
+  if (racing) { await reconnect(); return; }
   if (width === 1300) {
+    await app.press("Pin");
     await app.type("label:A 1", "unsaved");
     await reconnect();
+    expect(app.shows("Unpin")).toBe(true);
+    await app.press("Follow");
+    expect(app.shows("Pin")).toBe(true);
     await app.type("label:B 1", "second");
     await reconnect();
     expect(app.value("label:B 1")).toBe("second");
@@ -320,13 +456,19 @@ for (const { width, resume } of [
   expect(writes.length).toBe(0);
   await app.paste("label:A 1", { text: "old" });
   await app.waitFor("Discard");
-  await app.press("label:Close sheet");
-  if (width === 540) instance = "recreated";
+  await app.press("id:workspace-close");
+  if (replace) instance = "recreated";
   await app.press("label:Open workspace");
-  await app.waitFor("Copy draft");
+  if (replace) {
+    await app.waitFor("label:A 1");
+    expect(app.shows("Copy draft")).toBe(false);
+    expect(app.value("label:A 1")).toBe("");
+  } else {
+    await app.waitFor("Copy draft");
+    expect(app.value("label:A 1")).toBe("old");
+    await app.press("Discard");
+  }
   expect(attempted).toBe(1);
-  expect(app.value("label:A 1")).toBe(width === 1300 ? "old" : "");
-  await app.press("Discard");
   await app.waitFor("Saved v1");
   expect(app.value("label:A 1")).toBe("");
   await app.paste("label:A 1", { text: "中国" });
@@ -393,7 +535,7 @@ for (const { width, resume } of [
   await app.press("HTML preview");
   await app.waitFor(`HTML · v${beforePreview}`);
   await app.press("Back to sheet");
-  await app.press("label:Close sheet");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
   await app.waitFor("label:A 1");
   expect(app.value("label:A 1")).toBe("中国");
@@ -408,7 +550,18 @@ for (const { width, resume } of [
   }
   await app.press("Return selection to chat");
   await app.waitFor("label:Message");
-  expect(JSON.parse(app.value("label:Message")!)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" }, note: "Review" });
+  expect(app.value("label:Message")).toBe("Review");
+  await app.waitFor(`Sheet · ${doc!.key.id} · A 1 · v${revision}`);
+  expect(sends).toHaveLength(0);
+  if (width === 540) {
+    await app.type("label:Message", " more");
+    await app.press("Send");
+    await app.waitUntil(() => sends.length === 1);
+    expect(sends[0].session_key).toBe("s");
+    const [comment, payload] = sends[0].message.split("\n");
+    expect(comment).toBe("Review more");
+    expect(JSON.parse(payload)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" } });
+  }
   expect(writes).toEqual(width === 1300 ? ["中国", "", "中国"] : ["中国"]);
   if (width === 1300) {
     await app.press("label:Open workspace");
@@ -422,6 +575,13 @@ for (const { width, resume } of [
     instance = "recreated";
     await reconnect();
     expect(app.shows("Copy draft")).toBe(false);
+    expect(app.value("label:A 1")).toBe("");
+    expect(attempted).toBe(before);
+    await app.press("Pin");
+    await app.type("label:A 1", "private");
+    denied = true;
+    await reconnect();
+    expect(app.shows("Unpin")).toBe(false);
     expect(app.value("label:A 1")).toBe("");
     expect(attempted).toBe(before);
   }
@@ -470,7 +630,7 @@ test("read-only projection suppresses writes even if document allows edits", asy
   expect(calls).toEqual(["workbench.get"]);
 });
 
-test("recreated session keeps unconfirmed text for copying without replay", async () => {
+test("recreated session clears unconfirmed text without replay", async () => {
   const memory: SheetMemory = { staged: [] };
   let instance = "old";
   const writes: string[] = [];
@@ -493,9 +653,8 @@ test("recreated session keeps unconfirmed text for copying without replay", asyn
   await replacement.recover();
   replacement.resolve(true);
   expect(writes).toEqual(["old"]);
-  expect(replacement.local()).toEqual([op("old text")]);
-  expect(replacement.status()).toBe("replaced");
-  replacement.resolve(false);
+  expect(replacement.status()).toBe("saved");
+  expect(memory.pending).toBe(undefined);
   expect(replacement.local()).toEqual([]);
 });
 
@@ -584,7 +743,7 @@ for (const delayed of [false, true]) test(`rejected input uses a fresh request $
   expect(draft.status()).toBe("saved");
 });
 
-test("missing instance cannot replay, old text remains available for copying", async () => {
+test("missing instance hides old text and cannot replay", async () => {
   const memory: SheetMemory = { staged: [op("retained")], base: "1", instance: "before" };
   const calls: string[] = [];
   const sdk = fake(async method => {
@@ -594,9 +753,10 @@ test("missing instance cannot replay, old text remains available for copying", a
   sdk.sheetMemory = () => memory;
   const draft = createDraft(sdk, key);
   await draft.recover();
-  expect(draft.document()?.revision).toBe("1");
-  expect(draft.status()).toBe("replaced");
-  expect(draft.local()).toEqual([op("retained")]);
+  expect(draft.document()).toBe(null);
+  expect(draft.status()).toBe("unknown");
+  expect(draft.local()).toEqual([]);
+  expect(memory.staged).toEqual([op("retained")]);
   expect(draft.writable()).toBe(false);
   expect(calls).toEqual(["workbench.get"]);
 });
@@ -928,11 +1088,13 @@ test("report saves prose and two grids in one revision and undoes together", asy
 
 async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string) {
   if (app.shows("label:Open workspace")) await app.press("label:Open workspace");
+  if (!app.shows("label:Workspace views")) await app.press("id:workspace-title");
   await app.press(`label:Workspace views >> ${view}`);
 }
 
 async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
   let unavailableExport = false;
+  const source = { instance: "one", duplicate: false };
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
   const exports: any[] = [];
   let sheetRevision = 0;
@@ -958,7 +1120,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "artifacts.summary": return ok({ session_key: "s", items: [
             { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
           ] });
-          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? [{ artifact_id: "published", key: doc.key, revision: "1" }] : [] });
+          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? Array.from({ length: source.duplicate ? 2 : 1 }, () => ({ artifact_id: "published", key: doc.key, revision: "1" })) : [] });
           case "workbench.receipt":
             checks.push(params);
             return ok(imports.find(r => r.request_id === params.request_id && r.key.id === params.key.id) ? { ...params, revision: "1" } : null);
@@ -977,7 +1139,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(String(++sheetRevision))
-            : { session_instance: "one", document: doc, can_edit: true });
+            : { session_instance: source.instance, document: doc, can_edit: true });
           case "workbench.apply": {
             writes.push(params.edit);
             if (writes.length === 1) await delay;
@@ -1008,12 +1170,12 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
     await app.waitFor("Import to edit");
     await app.press("Import to edit");
   } else {
-    await app.press("label:Open workspace");
+    await openChatView(app, "Documents");
     await app.press("New report");
   }
   if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
   else await app.waitFor("label:Paragraph");
-  return { app, writes, exports, imports, checks, advance: ({ evictExport = false } = {}) => {
+  return { app, writes, exports, imports, checks, source, advance: ({ evictExport = false } = {}) => {
     unavailableExport = evictExport;
     doc.revision = "2";
   } };
@@ -1029,6 +1191,23 @@ test("conversation files import a reference and reopen the exported source", asy
   await app.press("Open source · v1");
   await app.waitFor("label:Paragraph");
   expect(imports.length).toBe(1);
+});
+
+for (const mode of ["changed", "recreated", "duplicate"]) test(`workspace exported source keeps original identity · ${mode}`, async () => {
+  const { app, source, advance } = await openReport(undefined, false, true);
+  source.duplicate = mode === "duplicate";
+  advance();
+  await openChatView(app, "Files");
+  await app.waitFor("report.html");
+  if (source.duplicate) {
+    expect(app.shows("Open source · v1")).toBe(false);
+    return;
+  }
+  await app.waitFor("Open source · v1");
+  if (mode === "recreated") source.instance = "other";
+  await app.press("Open source · v1");
+  await app.waitFor(mode === "changed" ? "Referenced v1 · Current v2" : "Cannot open this resource");
+  expect(app.shows("label:Paragraph")).toBe(mode === "changed");
 });
 
 test("office recovery separates principals, instances, resources and formats", () => {
@@ -1468,7 +1647,7 @@ for (const scenario of ["completed", "lookup failed", "refresh failed", "switche
     app.onPick(() => [{ name: "draft.txt", type: "text/plain", data: new Uint8Array([65]) }]);
     await app.press("label:Attach files");
     await app.waitFor("draft.txt");
-    await app.press("label:Open workspace");
+    await openChatView(app, "Forms");
     await app.waitFor("survey");
     await app.press("survey");
     await app.waitFor("Review · Go");
@@ -1636,4 +1815,14 @@ for (const count of [4097, 4098]) test(`legacy sheet reassembles ${count} rows b
   draft.stage([edit]); await draft.flush();
   expect(writes).toEqual([[edit]]);
   expect(draft.text(last, "c")).toBe("edited");
+});
+
+test("workspace opens a Chinese document without permanent categories", async () => {
+  const { app } = await openReport();
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:关闭工作区");
+  expect(app.shows("模拟交易")).toBe(false);
+  expect(app.shows("表单与仪表盘")).toBe(false);
+  expect(app.shows("label:关闭工作区")).toBe(true);
+  expect(app.count("id:workspace-title")).toBe(1);
 });

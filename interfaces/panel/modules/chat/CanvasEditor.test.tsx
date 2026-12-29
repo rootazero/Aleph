@@ -66,8 +66,7 @@ function fixture({ deny = false } = {}) {
 }
 
 async function openCanvasWorkspace(app: App) {
-  await app.press("label:Open workspace");
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Canvas");
 }
 
 async function openCanvas(host: ReturnType<typeof fixture>) {
@@ -77,6 +76,22 @@ async function openCanvas(host: ReturnType<typeof fixture>) {
   await app.waitFor("label:Canvas drawing");
   return app;
 }
+
+test("canvas without a session instance requires a fresh manual open after reconnect", async () => {
+  const host = fixture();
+  const app = await openCanvas(host);
+  await app.press("Pin");
+  await app.host.send("aleph.connection", { ...CONNECTION, state: "disconnected", subject: null });
+  await app.waitUntil(() => !app.shows("label:Canvas drawing"));
+  await app.host.send("aleph.connection", CONNECTION);
+  await app.waitFor("label:Open workspace");
+  expect(app.shows("label:Canvas drawing")).toBe(false);
+  await openCanvasWorkspace(app);
+  await app.press("label:Open canvas Canvas fixture");
+  await app.waitFor("label:Canvas drawing");
+  expect(app.shows("Unpin")).toBe(false);
+  expect(host.batches).toEqual([]);
+});
 
 test("CanvasEditor draws ink through revisioned edits and undo", async () => {
   const host = fixture();
@@ -117,7 +132,7 @@ test("CanvasEditor presents the ordered frames and returns to editing without mu
   await app.press("Next slide");
   await app.waitFor("text:Slide 2 of 2 · Second slide");
   expect(app.enabled("Next slide")).toBe(false);
-  await app.press("label:Close Canvas library");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
   await app.waitFor("text:Slide 2 of 2 · Second slide");
   await app.press("Previous slide");
@@ -156,13 +171,13 @@ test("CanvasEditor saves the selected shape's sketch style and exports that shap
   expect(svg.includes("First slide")).toBe(false);
 });
 
-test("compact Chat opens Canvas from the workspace tabs", async () => {
+test("compact Chat opens Canvas from the workspace picker", async () => {
   const host = fixture();
   const app = await host.openPanel({ platform: "web", width: 390, height: 844 });
   await app.host.send("aleph.route.changed", { module: "aleph:chat" });
   await openCanvasWorkspace(app);
   await app.waitFor("label:Open canvas Canvas fixture");
-  await app.press("Close Canvas library");
+  await app.press("label:Back to Chat");
   await app.waitFor("label:Open workspace");
 });
 
@@ -260,8 +275,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   await app.press("label:Open sessions");
   await app.press("label:Open chat Studio");
   await app.waitFor("Studio ready");
-  await app.press("label:Open workspace");
-  if (mode === "pending") await app.press("label:Workspace views >> Design drafts");
+  await openChatView(app, feedback ? "Design preview" : "Design drafts");
   if (mode === "pending" || mode === "edit" || mode === "lost" || mode === "conflict") {
     await app.press("label:Open canvas Banner");
     await app.waitFor("label:Canvas drawing");
@@ -278,7 +292,7 @@ for (const change of ["updated", "unchanged", "recreated", "pending"] as const) 
     const saving = change === "pending" ? app.press("Generate image") : null;
     try {
       if (saving) await app.waitUntil(() => writes.length === 2);
-      await app.press("label:Workspace views >> Canvas");
+      await openChatView(app, "Canvas");
       await app.waitUntil(() => !app.shows("label:Image prompt"));
       if (change === "recreated") recreate();
       if (change !== "unchanged") {
@@ -286,7 +300,7 @@ for (const change of ["updated", "unchanged", "recreated", "pending"] as const) 
         canvas.shapes = [{ ...canvas.shapes[0], prompt: "Collaborator sunrise" }];
       }
     } finally { settle(false); await saving; }
-    await app.press("label:Workspace views >> Design drafts");
+    await openChatView(app, "cv-fixture · Design drafts");
     await app.waitFor("label:Canvas drawing");
     if (change === "recreated") expect(app.shows("label:Image prompt")).toBe(false);
     else expect(app.value("label:Image prompt")).toBe("Local sunset");
@@ -305,15 +319,15 @@ for (const leave of ["close", "directory", "switch"] as const) for (const saved 
     const saving = app.press("Save shape text");
     try {
       await app.waitUntil(() => writes.length === 2);
-      if (leave === "close") await app.press("label:Close design draft");
+      if (leave === "close") await app.press("id:workspace-close");
       if (leave === "directory") await app.press("Back to canvases");
-      if (leave === "switch") await app.press("label:Workspace views >> Canvas");
+      if (leave === "switch") await openChatView(app, "Canvas");
       await app.waitUntil(() => !app.shows("Edit shape text"));
     } finally { settle(saved); await saving; }
     const count = reads.length;
     if (leave === "close") await app.press("label:Open workspace");
     if (leave === "directory") await app.press("label:Open canvas Banner");
-    if (leave === "switch") await app.press("label:Workspace views >> Design drafts");
+    if (leave === "switch") await openChatView(app, "cv-fixture · Design drafts");
     await app.waitFor("label:Canvas drawing");
     expect(reads.length).toBeGreaterThan(count);
     if (saved) {
@@ -469,10 +483,10 @@ test("feedback cannot write", async () => {
   await app.press("id:design-preview-frame");
   await app.waitFor(designSelectionFixture().capture.locator);
   expect(app.shows("Add text")).toBe(false);
-  await app.press("label:Close preview");
+  await app.press("id:workspace-close");
   await app.waitUntil(() => previews.some(row => (row.operation as Params).action === "close"));
   expect(app.shows("id:design-preview-frame")).toBe(false);
-  await app.press("label:Open workspace");
+  await openChatView(app, "Design preview");
   await app.waitFor("Open preview 1");
   await app.press("Open preview 1");
   await app.waitFor("id:design-preview-frame");
@@ -488,14 +502,14 @@ test("feedback cannot write", async () => {
 test("Design draft survives a browser and approvals round trip without resolving the request", async () => {
   const { app, writes } = await designFixture("pending", "Add image frame", true);
   await app.type("label:Image prompt", "Still editing");
-  await app.press("label:Workspace views >> Browser");
+  await openChatView(app, "Browser");
   await app.waitFor("label:Browser address");
   expect(app.value("label:Browser address")).toBe("https://fixture.test");
-  await app.press("label:Workspace views >> Approvals");
+  await openChatView(app, "Approvals");
   await app.waitFor("Fixture reason");
   expect(app.texts()).not.toContain("Foreign request");
   await app.waitFor("Deny");
-  await app.press("label:Workspace views >> Design drafts");
+  await openChatView(app, "cv-fixture · Design drafts");
   await app.waitFor("label:Canvas drawing");
   expect(app.value("label:Image prompt")).toBe("Still editing");
   expect(writes.length).toBe(1);
@@ -536,8 +550,6 @@ async function reconnectDesign(app: App, offline?: () => void) {
     await app.press("label:Open chat Studio");
     await app.waitFor("Studio ready");
   }
-  await app.press("label:Open workspace");
-  await app.press("label:Open canvas Banner");
   await app.waitFor("label:Canvas drawing");
 }
 
@@ -600,3 +612,9 @@ test("i18n_canvas_switch translates add actions without changing deck and shape 
   expect(host.batches[2]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { text: "Text" } }] });
   expect(host.batches[3]).toMatchObject({ ops: [{ op: "upsert_shape", shape: { title: "Slide frame" } }] });
 });
+
+async function openChatView(app: App, view: string) {
+  if (app.shows("label:Open workspace")) await app.press("label:Open workspace");
+  if (!app.shows("label:Workspace views")) await app.press("id:workspace-title");
+  await app.press(`label:Workspace views >> ${view}`);
+}

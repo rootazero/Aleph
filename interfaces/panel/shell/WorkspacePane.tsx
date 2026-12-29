@@ -25,6 +25,7 @@ export function snapWidth(size: number, rest: number): number {
 
 export function WorkspaceToggle(props: {
   open: boolean;
+  composing?: boolean;
   t: Translator;
   onPress: () => void;
   buttonRef?: (node: ViewRef) => void;
@@ -41,7 +42,8 @@ export function WorkspaceToggle(props: {
   const count = () => unread() > 9 ? "9+" : String(unread());
   const description = () => unread() ? (props.t("workbench.panel.new_files", { count: unread() })) : undefined;
   return <PanelAction tone="quiet" icon={props.icon} ref={props.buttonRef} expanded={props.open} testID="panel-workspace-toggle"
-    accessibilityLabel={label()} accessibilityDescription={description()} tooltip={label()}
+    disabled={props.composing} accessibilityLabel={label()} tooltip={label()}
+    accessibilityDescription={props.composing ? props.t("workbench.panel.finish_composition") : description()}
     class={props.icon ? "relative shrink-0" : "shrink-0 flex-row gap-1.5"} onPress={props.onPress}>
     {props.icon ? <WorkbenchIcon name="workspace" /> : <Text class="text-foreground">{props.text ?? label()}</Text>}
     <If when={unread() > 0}>
@@ -62,7 +64,10 @@ export function WorkspacePane(props: {
   onCommitWidth: (width: number | null) => void;
   title: string;
   closeLabel: string;
-  closeText?: string;
+  actions?: JSX.Element;
+  pick?: () => void;
+  picking?: boolean;
+  cancelPicker?: () => void;
   t: Translator;
   close: () => void;
   main: JSX.Element;
@@ -100,8 +105,29 @@ export function WorkspacePane(props: {
     });
   });
 
+  // The pane stays mounted across closes and external hides.
+  const transientFlag = () => linkedSignal(() => { props.open; props.hidden; return false; });
+  const more = transientFlag();
+  const adjusting = transientFlag();
   let resizer: ViewRef | undefined;
-  const adjusting = signal(false);
+  function pick() {
+    more.set(false);
+    props.pick?.();
+    if (props.focusOnOpen !== false) closeButton?.focus();
+  }
+  function dismissMore() {
+    more.set(false);
+    resizer?.focus();
+  }
+  function escape() {
+    if (more()) dismissMore();
+    else if (props.picking) { props.cancelPicker?.(); closeButton?.focus(); }
+    else props.close();
+  }
+  effect(() => {
+    if (!props.open || props.hidden || !props.pick || props.focusOnOpen === false) return;
+    cleanup(keymap.bind("escape", escape, { when: "always", overFocused: true }));
+  });
   effect(() => {
     if (!props.open || props.hidden || compact() || !adjusting()) return;
     cleanup(keymap.bind({
@@ -140,33 +166,50 @@ export function WorkspacePane(props: {
               if (!compact() && (resizing() || (props.open && edge() === width()))) liveEdge.set(bounds.size.width);
             }}
             captureKeys={["escape"]} onKeyDown={({ key }) => {
-              if (key.toLowerCase() === "escape" && props.open) props.close();
+              if (key.toLowerCase() !== "escape" || !props.open) return;
+              escape();
             }}>
             <If when={props.open}>
               <If when={!touchLayout()}>
-                <PanelWorkspaceTitle title={props.title} windowTop={props.windowTop}
+                <PanelWorkspaceTitle pick={props.pick ? pick : undefined} title={props.title} windowTop={props.windowTop}
                   overlayInsets={compact() ? overlayInsets() : undefined} />
               </If>
               <View class={touchLayout() ? "shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2"
                 : "shrink-0 flex-row flex-wrap items-center gap-2 px-3 pb-1"}>
-                <If when={touchLayout()}>
+                <If when={touchLayout() && !props.pick}>
                   <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                 </If>
-                <If when={!compact()}>
+                <If when={touchLayout() && props.pick}>
+                  <PanelAction testID="workspace-title" class="min-w-0 flex-1" tone="quiet" accessibilityLabel={props.title} onPress={pick}>
+                    <Text role="header" accessibilityLevel={2} class="truncate text-sm font-semibold text-foreground">{props.title}</Text>
+                  </PanelAction>
+                </If>
+                {props.actions}
+                <If when={props.pick || !compact()}>
                   <View onFocusIn={() => adjusting.set(true)} onFocusOut={() => adjusting.set(false)}>
-                    <PanelAction ref={node => { resizer = node; }} tone="quiet"
-                      accessibilityLabel={props.t("workbench.panel.reset_workspace_width")}
-                      accessibilityHint={props.t("workbench.panel.use_the_left_and_right_arrow_keys_to_resize")}
-                      onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
-                      <Text class="text-muted-foreground">{props.t("workbench.panel.reset_width")}</Text>
+                    <PanelAction ref={node => { resizer = node; }} tone="quiet" expanded={more()}
+                      accessibilityLabel={props.t("workbench.panel.more_workspace")}
+                      accessibilityHint={compact() ? undefined : props.t("workbench.panel.use_the_left_and_right_arrow_keys_to_resize")}
+                      onPress={() => more.set(!more())}>
+                      <Text class="text-foreground">⋯</Text>
                     </PanelAction>
                   </View>
                 </If>
-                <PanelAction ref={(node) => { closeButton = node; }}
-                  accessibilityLabel={props.closeLabel} onPress={props.close}>
-                  <Text class="text-foreground">{compact() ? (props.t("workbench.panel.back")) : props.closeText ?? (props.t("workbench.panel.close"))}</Text>
+                <PanelAction ref={(node) => { closeButton = node; }} testID="workspace-close"
+                  accessibilityLabel={compact() && props.pick ? props.t("workbench.panel.back_to_chat") : props.closeLabel}
+                  onPress={() => props.close()}>
+                  <Text class="text-foreground">{compact() ? props.t("workbench.panel.back") : props.t("workbench.panel.close")}</Text>
                 </PanelAction>
               </View>
+              <If when={more()}>
+                <View class="shrink-0 flex-row flex-wrap gap-2 px-3 pb-1">
+                  <If when={props.pick}><PanelAction label={props.t("workbench.panel.choose_workspace")} onPress={pick} /></If>
+                  <If when={!compact()}>
+                    <PanelAction accessibilityLabel={props.t("workbench.panel.reset_workspace_width")} label={props.t("workbench.panel.reset_width")}
+                      onPress={() => { dismissMore(); props.onCommitWidth(null); }} />
+                  </If>
+                </View>
+              </If>
             </If>
             {props.children}
           </PaneFrame>

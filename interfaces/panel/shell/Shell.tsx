@@ -397,11 +397,12 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   effect(() => {
     const current = view();
     if (!current || workspacePending()) return;
-    const office = current.workspace.some(row => (row.id === "sheet" || row.id === "document") && row.status === "enabled");
-    const catalog = current.workspace.some(row => row.id === "catalog" && row.status === "enabled");
-    const design = current.workspace.some(row => row.id === "design_draft" && row.status === "enabled" && row.permissions?.includes("workbench.create"));
-    if (!office || !catalog || !design) for (const documents of sheets.values()) {
-      for (const [id, memory] of documents) if (memory.design ? !design : memory.catalog ? !catalog : !office) {
+    for (const documents of sheets.values()) {
+      for (const [id, memory] of documents) {
+        const view = memory.workspace?.view ?? memory.view;
+        if (!view) continue;
+        const grant = current.workspace.find(row => row.id === view && row.status === "enabled");
+        if (grant && (!memory.design || grant.permissions?.includes("workbench.create"))) continue;
         memory.owner = undefined;
         documents.delete(id);
       }
@@ -1346,7 +1347,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
               {/* Key the button by its claim so a new owner receives the focus ref. */}
               <Each of={[bandWorkspace()].filter((workspace) => workspace !== null)}>
                 {(workspace) => <WorkspaceToggle icon open={workspace().open()} t={i18n.t}
-                  onPress={workspace().toggle} buttonRef={workspace().buttonRef} unread={workspace().unread()}
+                  onPress={workspace().toggle} composing={workspace().composing?.()} buttonRef={workspace().buttonRef} unread={workspace().unread()}
                   openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
               </Each>
             </>}

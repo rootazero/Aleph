@@ -18,10 +18,11 @@ class WorkbenchDocs(unittest.TestCase):
         projection = protocol.split('ViewId::LEGACY', 1)[1].split('fn declarations', 1)[0]
         projected = [names[k] for k in legacy + re.findall(r'then_some\(ViewId::(\w+)\)', projection)]
         projected_ids = set(projected)
-        self.assertEqual(len(projected), len(projected_ids))
+        self.assertEqual(len(projected), 13)
+        self.assertEqual(len(projected_ids), 13)
         branches = chat.split('render={{', 1)[1].split('\n      }} />', 1)[0]
         rendered_ids = re.findall(r'^\s*(\w+): \(\) =>', branches, re.M)
-        # Workbench maps the local context tab to Core's files view.
+        # The workspace picker offers context under Core's files authorization.
         self.assertNotIn('context', projected_ids)
         self.assertCountEqual(rendered_ids, [*projected, 'context'])
 
@@ -39,6 +40,16 @@ class WorkbenchDocs(unittest.TestCase):
         entry = locator.split('### 对话右栏工作台')[1].split('\n#')[0]
         for token in LEGACY + ['模拟交易', 'Desktop IPC', 'Windows', 'Auto', '六个固定模式']:
             self.assertIn(token, entry)
+        files = next((p for p in entry.split('\n\n') if '打开会话文件' in p), '')
+        self.assertRegex(files, r'工作区列表[^。]*“文件”')
+        for token in ('非完整对话布局', '非全屏', '历史工具', '`files` 可用', '“文件”按钮'):
+            self.assertIn(token, files)
+        self.assertRegex(files, r'无障碍名称[^。]*“打开会话文件”')
+        context = next((p for p in entry.split('\n\n') if '上下文' in p), '')
+        self.assertIn('搜索工作区', context)
+        self.assertNotIn('本地标签', context)
+        self.assertRegex(context, r'完整对话[^。]*`files`\s*可用')
+        self.assertRegex(context, r'`files`[^。]*授权')
         links = re.findall(r'\]\(([^)]+)\)', entry)
         for path in ['MODE_SYSTEM.md', 'DESKTOP_SHELL.md', '../../qa/workbench_dual.py',
                      '../superpowers/runs/2026-12-17-workbench.md']:

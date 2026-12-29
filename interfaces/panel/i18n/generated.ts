@@ -1625,7 +1625,6 @@ export type Args = {
   "chat.panel.sheet_editor_saved": undefined;
   "chat.panel.sheet_editor_saving": undefined;
   "chat.panel.sheet_editor_selection_note": undefined;
-  "chat.panel.sheet_editor_session_replaced_copy_or_discard_the": undefined;
   "chat.panel.sheet_editor_sheet_changed_refresh_selection": undefined;
   "chat.panel.sheet_editor_the_original_export_may_already_exist": undefined;
   "chat.panel.sheet_editor_unconfirmed": undefined;
@@ -4798,17 +4797,10 @@ export type Args = {
   "workbench.panel.cannot_open_this_resource": undefined;
   "workbench.panel.canvas": undefined;
   "workbench.panel.canvas_library": undefined;
+  "workbench.panel.canvas_reference": { "id": string, "revision": string, "shape": string };
+  "workbench.panel.choose_workspace": undefined;
   "workbench.panel.chromium": undefined;
   "workbench.panel.close": undefined;
-  "workbench.panel.close_canvas_library": undefined;
-  "workbench.panel.close_conversation_files": undefined;
-  "workbench.panel.close_design_draft": undefined;
-  "workbench.panel.close_document": undefined;
-  "workbench.panel.close_forms": undefined;
-  "workbench.panel.close_preview": undefined;
-  "workbench.panel.close_research": undefined;
-  "workbench.panel.close_sheet": undefined;
-  "workbench.panel.close_simulation": undefined;
   "workbench.panel.close_tab": undefined;
   "workbench.panel.close_workspace": undefined;
   "workbench.panel.collapse_workspace": undefined;
@@ -4834,9 +4826,13 @@ export type Args = {
   "workbench.panel.exported_filename": { "filename": string };
   "workbench.panel.file_tray": undefined;
   "workbench.panel.files": undefined;
+  "workbench.panel.finish_composition": undefined;
+  "workbench.panel.follow": undefined;
   "workbench.panel.forms": undefined;
   "workbench.panel.forms_and_dashboards": undefined;
   "workbench.panel.go": undefined;
+  "workbench.panel.history_result": undefined;
+  "workbench.panel.history_result_index": { "index": string };
   "workbench.panel.image_preview_for_filename": { "filename": string };
   "workbench.panel.import_failed_check_the_file_and_retry": undefined;
   "workbench.panel.import_to_edit": undefined;
@@ -4846,14 +4842,18 @@ export type Args = {
   "workbench.panel.loading_files": undefined;
   "workbench.panel.loading_preview": undefined;
   "workbench.panel.loading_thought_blocks": undefined;
+  "workbench.panel.more_workspace": undefined;
   "workbench.panel.new_files": { "count": number };
   "workbench.panel.new_tab": undefined;
   "workbench.panel.no_files_in_this_conversation": undefined;
+  "workbench.panel.no_matches": undefined;
   "workbench.panel.no_pinned_files": undefined;
   "workbench.panel.no_settled_thought_blocks_for_this_turn": undefined;
+  "workbench.panel.no_views": undefined;
   "workbench.panel.obscura": undefined;
   "workbench.panel.open_filename_in_browser": { "filename": string };
   "workbench.panel.open_in_browser": undefined;
+  "workbench.panel.open_result": { "id": string };
   "workbench.panel.open_source_v_revision": { "revision": string };
   "workbench.panel.open_view_id": { "id": string, "view": string };
   "workbench.panel.open_workspace": undefined;
@@ -4876,11 +4876,16 @@ export type Args = {
   "workbench.panel.reset_width": undefined;
   "workbench.panel.reset_workspace_width": undefined;
   "workbench.panel.resize_workspace": undefined;
+  "workbench.panel.result_changed": { "current": string, "original": string };
   "workbench.panel.retry": undefined;
   "workbench.panel.save": undefined;
   "workbench.panel.save_as": undefined;
   "workbench.panel.save_as_filename": { "filename": string };
+  "workbench.panel.save_failed": undefined;
   "workbench.panel.save_filename": { "filename": string };
+  "workbench.panel.search_workspace": undefined;
+  "workbench.panel.selection_unavailable": undefined;
+  "workbench.panel.sheet_reference": { "cell": string, "id": string, "revision": string };
   "workbench.panel.sheets": undefined;
   "workbench.panel.simulated_trading": undefined;
   "workbench.panel.the_draft_changed_or_is_full_try_again": undefined;
@@ -4896,6 +4901,7 @@ export type Args = {
   "workbench.panel.unpin": undefined;
   "workbench.panel.unpin_filename": { "filename": string };
   "workbench.panel.use_the_left_and_right_arrow_keys_to_resize": undefined;
+  "workbench.panel.view_evidence": undefined;
   "workbench.panel.wait_for_the_page_to_finish_handling_input_before_attaching": undefined;
   "workbench.panel.website_feedback": undefined;
   "workbench.panel.workspace_views": undefined;
@@ -16441,13 +16447,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Selection note";
           case "zh-Hans": return "选区说明";
-        }
-        throw new RangeError("Unknown locale");
-      case "chat.panel.sheet_editor_session_replaced_copy_or_discard_the":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Session replaced. Copy or discard the old draft.";
-          case "zh-Hans": return "会话已重建，请复制或放弃旧草稿";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.sheet_editor_sheet_changed_refresh_selection":
@@ -38654,6 +38653,20 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "画布库";
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.canvas_reference":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string" || !Object.hasOwn(args, "shape") || typeof args["shape"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Canvas · " + String(args["id"]) + " · " + String(args["shape"]) + " · v" + String(args["revision"]);
+          case "zh-Hans": return "画布 · " + String(args["id"]) + " · " + String(args["shape"]) + " · v" + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.choose_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open";
+          case "zh-Hans": return "打开";
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.chromium":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -38666,69 +38679,6 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Close";
           case "zh-Hans": return "关闭";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_canvas_library":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close Canvas library";
-          case "zh-Hans": return "关闭画布库";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_conversation_files":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close conversation files";
-          case "zh-Hans": return "关闭会话文件";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_design_draft":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close design draft";
-          case "zh-Hans": return "关闭设计稿";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_document":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close document";
-          case "zh-Hans": return "关闭文档";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_forms":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close forms";
-          case "zh-Hans": return "关闭表单";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_preview":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close preview";
-          case "zh-Hans": return "关闭预览";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_research":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close research";
-          case "zh-Hans": return "关闭研究";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_sheet":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close sheet";
-          case "zh-Hans": return "关闭表格";
-        }
-        throw new RangeError("Unknown locale");
-      case "workbench.panel.close_simulation":
-        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
-        switch (current()) {
-          case "en": return "Close simulation";
-          case "zh-Hans": return "关闭模拟交易";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.close_tab":
@@ -38906,6 +38856,20 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "文件";
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.finish_composition":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Finish typing before opening the workspace.";
+          case "zh-Hans": return "请先完成输入，再打开工作区。";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.follow":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Follow";
+          case "zh-Hans": return "跟随";
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.forms":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -38925,6 +38889,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Go";
           case "zh-Hans": return "前往";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.history_result":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View result";
+          case "zh-Hans": return "查看成果";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.history_result_index":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View result " + String(args["index"]);
+          case "zh-Hans": return "查看成果 " + String(args["index"]);
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.image_preview_for_filename":
@@ -38990,6 +38968,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "正在读取思考片段…";
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.more_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More workspace actions";
+          case "zh-Hans": return "更多工作区操作";
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.new_files":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "count") || typeof args["count"] !== "number" || !Number.isSafeInteger(args["count"]) || args["count"] < 0) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -39011,6 +38996,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "当前会话暂无文件。";
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.no_matches":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No matching results. Try a different search.";
+          case "zh-Hans": return "没有匹配结果，请换个关键词。";
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.no_pinned_files":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -39023,6 +39015,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "No settled thought blocks for this turn.";
           case "zh-Hans": return "本轮没有已完成的思考片段。";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.no_views":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No views are available for this conversation.";
+          case "zh-Hans": return "当前对话没有可用视图。";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.obscura":
@@ -39044,6 +39043,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Open in browser";
           case "zh-Hans": return "在浏览器中打开";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.open_result":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open result " + String(args["id"]);
+          case "zh-Hans": return "打开成果 " + String(args["id"]);
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.open_source_v_revision":
@@ -39200,6 +39206,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "调整工作区宽度";
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.result_changed":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "current") || typeof args["current"] !== "string" || !Object.hasOwn(args, "original") || typeof args["original"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Referenced v" + String(args["original"]) + " · Current v" + String(args["current"]);
+          case "zh-Hans": return "引用 v" + String(args["original"]) + " · 当前 v" + String(args["current"]);
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.retry":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -39228,11 +39241,39 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "另存为 " + String(args["filename"]);
         }
         throw new RangeError("Unknown locale");
+      case "workbench.panel.save_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not keep your draft. Save it before leaving?";
+          case "zh-Hans": return "未能保留草稿。离开前要保存吗？";
+        }
+        throw new RangeError("Unknown locale");
       case "workbench.panel.save_filename":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "filename") || typeof args["filename"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Save " + String(args["filename"]);
           case "zh-Hans": return "保存 " + String(args["filename"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.search_workspace":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Search workspace";
+          case "zh-Hans": return "搜索工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.selection_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This selection is no longer available. Select it again.";
+          case "zh-Hans": return "选区已失效，请重新选择。";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.sheet_reference":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "cell") || typeof args["cell"] !== "string" || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sheet · " + String(args["id"]) + " · " + String(args["cell"]) + " · v" + String(args["revision"]);
+          case "zh-Hans": return "表格 · " + String(args["id"]) + " · " + String(args["cell"]) + " · v" + String(args["revision"]);
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.sheets":
@@ -39338,6 +39379,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Use the left and right arrow keys to resize";
           case "zh-Hans": return "用左右方向键调宽";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.view_evidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View evidence";
+          case "zh-Hans": return "查看证据";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.wait_for_the_page_to_finish_handling_input_before_attaching":

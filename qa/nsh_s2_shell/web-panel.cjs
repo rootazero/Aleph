@@ -7,6 +7,7 @@ const fs = require('node:fs/promises');
 const https = require('node:https');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { measureFiles, openChatView } = require('./workspace-benchmark.cjs');
 
 const LAYOUT_PREFIX = 'aleph.panel.layout.v1';
 const PANEL_PATH = '/v1/panel/';
@@ -2793,10 +2794,9 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
   let artifactAddress;
   if (artifactFrames) {
     if (process.env.ALEPH_WORKSPACE_BENCHMARK === '1') {
-      const { measureFiles } = require('./workspace-benchmark.cjs');
       step('workspace_benchmark', await measureFiles(page, artifactFrames, fixture));
     }
-    await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
+    await openChatView(page, 'Files');
     await page.getByRole('button', { name: `Preview ${fixture.name}`, exact: true }).click();
     await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
     const list = artifactFrames.findLast(({ request, response }) =>
@@ -2810,23 +2810,26 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     const preview = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text');
     assert.deepEqual(preview?.request.params, { session_key: sessionKey, id: row.id });
     assert.equal(preview?.response?.result?.content, fixture.text);
-    const closeWorkspace = page.getByRole('button', { name: 'Close conversation files', exact: true });
+    const closeWorkspace = page.getByRole('button', { name: 'Back to Chat', exact: true });
     const composer = page.getByRole('textbox', { name: 'Message', exact: true });
     const pane = page.getByRole('region', { name: 'Conversation files', exact: true });
-    const openWorkspace = page.getByRole('button', { name: 'Open conversation files', exact: true });
+    const openWorkspace = page.getByRole('button', { name: 'Open workspace', exact: true });
     assert.equal(await composer.isVisible(), false);
     await page.setViewportSize({ width: 1320, height: 844 });
     await composer.waitFor();
     await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
     const resetWidth = page.getByRole('button', { name: 'Reset workspace width', exact: true });
-    await resetWidth.waitFor();
+    const more = page.getByRole('button', { name: 'More workspace actions', exact: true });
+    await more.waitFor();
     const beforeResize = (await pane.boundingBox()).width;
-    await resetWidth.focus();
-    await resetWidth.press('ArrowLeft');
+    assert.equal(await resetWidth.isVisible(), false, 'Reset width must be inside More workspace actions');
+    await more.focus();
+    await more.press('ArrowLeft');
     await page.waitForFunction(({ selector, width }) =>
       document.querySelector(selector)?.getBoundingClientRect().width > width,
       { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
     const afterResize = (await pane.boundingBox()).width;
+    await more.click();
     await resetWidth.click();
     await page.waitForFunction(({ selector, width }) =>
       Math.abs(document.querySelector(selector)?.getBoundingClientRect().width - width) < 1,
@@ -2844,6 +2847,7 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
       document.querySelector(selector)?.getBoundingClientRect().width >= width + 24,
       { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
     const afterDrag = (await pane.boundingBox()).width;
+    await more.click();
     await resetWidth.click();
     await page.setViewportSize({ width: 390, height: 844 });
     await composer.waitFor({ state: 'hidden' });
@@ -2934,28 +2938,27 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await page.screenshot({ path: shot('chat-conversation-jpeg-preview') });
     await closeWorkspace.click();
     await jpeg.waitFor({ state: 'hidden' });
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open conversation files');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open workspace');
     await openWorkspace.waitFor();
     if (process.env.ALEPH_WORKSPACE_TOGGLE === '1') {
-      const toggle = page.getByRole('button', { name: 'Open workspace', exact: true });
       const collapse = page.getByRole('button', { name: 'Collapse workspace', exact: true });
-      await toggle.click();
+      // The region loses its view title before the closing animation finishes.
+      const host = page.getByTestId('panel-workspace-pane');
+      await openChatView(page, 'Files');
       await pane.waitFor();
       await closeWorkspace.click();
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open workspace');
       await page.setViewportSize({ width: 1320, height: 844 });
-      await toggle.click();
+      await openChatView(page, 'Files');
       await pane.waitFor();
       await collapse.click();
-      await pane.waitFor({ state: 'hidden' });
+      await host.waitFor({ state: 'hidden' });
       step('chat_workspace_toggle', { compactBackRestoredFocus: true, wideCollapse: true });
 
       const canvasTitle = 'S5 workspace acceptance canvas';
-      const canvasTab = page.getByRole('tab', { name: 'Canvas', exact: true });
       const backToCanvases = page.getByRole('button', { name: 'Back to canvases', exact: true });
       const addRectangle = page.getByRole('button', { name: 'Add rectangle', exact: true });
-      await toggle.click();
-      await canvasTab.click();
+      await openChatView(page, 'Canvas');
       await page.getByRole('button', { name: 'New canvas', exact: true }).click();
       await page.getByRole('textbox', { name: 'Canvas title', exact: true }).fill(canvasTitle);
       await page.getByRole('button', { name: 'Save canvas title', exact: true }).click();
@@ -2971,22 +2974,22 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
       assert.ok(applied?.response?.result?.revision > created.revision);
       await collapse.click();
       await backToCanvases.waitFor({ state: 'hidden' });
-      await toggle.click();
+      await host.waitFor({ state: 'hidden' });
+      await openWorkspace.click();
       await backToCanvases.waitFor();
       await backToCanvases.click();
       await page.getByText('1 shapes', { exact: true }).waitFor();
       await page.screenshot({ path: shot('chat-workspace-canvas') });
       step('chat_workspace_canvas', { canvasId: created.id, savedRevision: applied.response.result.revision });
       await collapse.click();
+      await host.waitFor({ state: 'hidden' });
       await page.setViewportSize({ width: 390, height: 844 });
     }
     step('chat_conversation_files', { narrowWidth: 390, wideWidth: 1320, sessionKey, rows: rows.length,
       workspaceWidth: { beforeResize, afterResize, afterDrag },
       markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
     if (process.env.ALEPH_WORKSPACE_BENCHMARK !== '1') {
-      const trayOpener = page.getByRole('button', { name: 'Open file tray', exact: true });
-      await trayOpener.waitFor();
-      await openWorkspace.click();
+      await openChatView(page, 'Files');
       await page.getByRole('button', { name: `Pin ${fixture.name}`, exact: true }).click();
       const save = page.getByRole('button', { name: `Save ${fixture.name}`, exact: true });
       await save.waitFor();
@@ -2997,7 +3000,7 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
       assert.deepEqual(Buffer.concat(retained), bytes);
       await page.getByRole('button', { name: `Attach ${fixture.name}`, exact: true }).click();
       await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).click();
-      await trayOpener.click();
+      await openChatView(page, 'Tray');
       await page.getByRole('button', { name: `Unpin ${fixture.name}`, exact: true }).click();
       await page.getByText('No pinned files', { exact: true }).waitFor();
       const picked = { name: 'tray-two-chunks.txt', mimeType: 'text/plain', buffer: Buffer.alloc(700 * 1024 + 11, 't') };
@@ -3023,7 +3026,7 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
       assert.deepEqual(Buffer.concat(retainedChunks), picked.buffer);
       await page.getByRole('button', { name: `Unpin ${picked.name}`, exact: true }).click();
       await page.getByText('No pinned files', { exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      await closeWorkspace.click();
       const fromDraft = { name: 'tray-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('draft bytes') };
       await pick(fromDraft);
       await page.getByRole('button', { name: `Pin ${fromDraft.name}`, exact: true }).click();
@@ -3035,7 +3038,7 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
       await draftDownload.delete();
       assert.deepEqual(Buffer.concat(draftChunks), fromDraft.buffer);
       await page.getByRole('button', { name: `Unpin ${fromDraft.name}`, exact: true }).click();
-      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      await closeWorkspace.click();
       await page.getByRole('button', { name: `Remove ${fromDraft.name}`, exact: true }).click();
       step('chat_workspace_tray', { filename: fixture.name, bytes: bytes.length, reattached: true, removed: true,
         pickerBytes: picked.buffer.length, draftBytes: fromDraft.buffer.length });
@@ -3129,7 +3132,7 @@ async function verifyConversationExports(page, reply, exports, step) {
   await composer.fill(prompt);
   await composer.press('Enter');
   await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
-  await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
+  await openChatView(page, 'Files');
   for (const [label, extension, content] of [
     ['HTML', 'html', /<!DOCTYPE html>/i],
     ['Markdown', 'md', /^# .+\n\n## 🧑 User\n\n/m],
@@ -3175,7 +3178,9 @@ async function verifyChatCache(page, reply, step) {
   await composer.fill('Show cache usage from this provider call');
   await composer.press('Enter');
   await page.getByTestId('chat-transcript').getByText(reply, { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Context', exact: true }).click();
+  const contextButton = page.getByRole('button', { name: 'Context', exact: true });
+  if (await contextButton.isVisible()) await contextButton.click();
+  else await openChatView(page, 'Context');
   const cache = page.getByText('Cache 75%', { exact: true });
   await cache.waitFor();
   await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();

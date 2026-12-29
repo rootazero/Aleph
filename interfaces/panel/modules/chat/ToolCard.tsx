@@ -1,3 +1,5 @@
+import { ResultLinks } from "./MessageBody";
+import type { ResultActions } from "./workspaceReferences";
 import type { Translator } from "../../i18n";
 import { cleanup, effect, Text, token, untracked, View, type ViewRef } from "nsh";
 import { PanelAction, PanelMeta, PanelStatus } from "../../ui";
@@ -19,6 +21,7 @@ const statusRole = {
 type Reader = ReturnType<typeof outputReader>;
 
 export function ToolCard(props: { t: Translator;
+  results: ResultActions;
   row: () => ToolRow;
   reader: () => Reader | undefined;
   diff: DiffSource;
@@ -63,6 +66,12 @@ export function ToolCard(props: { t: Translator;
           </View>
         </View>
       </PanelAction>
+      <If when={settled()}>
+        <ResultLinks t={props.t} results={props.results} run={row().run_id} call={row().tool_call_id} />
+        <If when={props.results.available()}>
+          <PanelAction tone="quiet" class="self-start" label={props.t("workbench.panel.view_evidence")} onPress={() => props.results.evidence(row())} />
+        </If>
+      </If>
       <If when={open()}>
         <View class="gap-2 border-l border-border pl-3 py-2">
           <PanelAction ref={(ref) => props.bindFullscreen(ref)} onPress={props.onFullscreen}

@@ -72,6 +72,8 @@ Settings → Browser 在原生 Local 的 Desktop IPC 与同源 Gateway Web v1 �
 
 NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust` 和 `.nsh/rust-describe`。macOS 使用官方 `nsh-platform-macos`。根清单和[桌面 Cargo 配置](../../desktop/nsh-shell/.cargo/config.toml)同步指定 [Linux](../../vendor/nsh-platform-linux/ALEPH.md) 和 [Windows](../../vendor/nsh-platform-windows/ALEPH.md) 的原生输入与窗口补丁。两端的 `src/app.rs` 均使用官方实现。升级时运行 `python3 -m unittest scripts.tests.test_nsh_version` 核对版本，再分别验证标题栏按钮和搜索框按键。
 
+Windows [会话可见性补丁](../../vendor/nsh-platform-windows/src/presence.rs)订阅并处理当前用户会话的 `GUID_SESSION_DISPLAY_STATUS`。远程桌面亮屏时，本机控制台熄屏不影响工作区。当前会话熄屏、锁定或断开时，宿主仍进入后台。调暗仍算亮屏，窗口最小化和前台判断保持不变。升级 NSH 时，确认上游已按会话处理显示通知，并验证本机与远程显示状态相反、锁定解锁和远程断开重连后，再移除该补丁。
+
 可由当前用户替换且配置了更新器的桌面包在启动 90 秒后首次检查，随后每 6 小时检查一次。也可以从托盘手动检查。有新版时，左下角连接状态上方显示 **更新**。窄栏保留中文文字，英文使用带 `Update` 可访问名称的上箭头。点开可查看版本，先保存编辑中的内容，再选择 **更新并重启**。取消不会下载。失败后可重新确认并重试。点击新版系统通知仍会直接开始安装。 / Writable desktop packages configured for updates check after 90 seconds and every six hours thereafter. You can also check from the tray. The compact sidebar keeps the Chinese text and uses an up arrow labelled **Update** in English. When **Update** appears above connection status, open it to review the version. Save your changes before choosing **Update and restart**. Cancelling skips the download. A failure lets you confirm and retry. Clicking an available update notification still starts installation directly.
 
 [Panel](../../interfaces/panel/shell/desktopUpdate.tsx) 从[原生宿主](../../desktop/nsh-shell/src/panel_surface.rs)读取 `aleph.updateStatus` 并监听 `aleph.update.changed`。`aleph.updateInstall` 只接受当前候选的 `revision`。连接 Remote 时更新本机应用。浏览器、开发包和只读安装不显示此入口。 / The Panel subscribes to native update events and reads the initial status. Installation requires the displayed offer's current revision. A Remote connection still updates the local desktop app. Browsers, development builds and read-only installations hide the action.
@@ -99,6 +101,8 @@ macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linu
 [桌面对话复验](../superpowers/runs/2026-12-24-desktop-mac.md)按构建来源、窗口尺寸和主题分别记录结果。macOS 用 [desktop_light.py](../../qa/nsh_s3_chat/desktop_light.py) 检查光标、遮挡和主题，用 [p16_mac.py](../../qa/nsh_s3_chat/p16_mac.py) 检查连续开合。加 `--pixels` 时另采集测试窗口在两种滚动位置的截图。整行纯色、按钮外异色和两帧变化分别记录，辅助功能坐标不能证明像素没有透出。
 
 ## NSH Panel migration / Panel 迁移
+
+[对话成果与证据](FEATURE_LOCATOR.md#对话右栏工作台)由共享 Panel 处理。手动打开沿用工作区切换和未保存编辑检查。输入法组合期间、新结果到达时保留原输入和焦点。网页与受管原型的选区仍要求本机 Desktop IPC。断线后重新核对资源权限和会话实例，模拟交易的下单确认必须重新发起。
 
 发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS、可信 TLS 反代及符合本机准入检查的独享明文回环上，将 `/` 和 Core 表内的精确书签分别重定向到 `/v1/panel/`。TLS 浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。原生 Local 面板通过 Unix socket 或 Windows 同账户命名管道连接 Core。`panel_web_dir` 可显式覆盖内嵌 NSH 资产。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the root and exact bookmarks to `/v1/panel/` over native TLS, trusted proxy TLS, or a dedicated plaintext listener that passes the local admission checks. TLS browsers pair and connect on the same origin. Native Local connects to Core over a Unix socket or a same-account Windows named pipe. An external asset directory can override the embedded NSH assets.
 

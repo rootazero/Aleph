@@ -61,7 +61,8 @@ export type ActionHost = {
   current(): boolean;
   invoke(method: string, params: Record<string, unknown>): Promise<unknown>;
   reload(): Promise<void>;
-  select(session: string): void;
+  beforeNew(topic: string, create: () => Promise<string | undefined>): Promise<{ key: string; current(): boolean } | null>;
+  select(session: string, current: () => boolean): void;
   checkedPrompt(prompt: { run: string; text: string } | null): string;
   retry(text: string, receipt?: string): Promise<void>;
   retryReceipt(): string | undefined;
@@ -72,7 +73,7 @@ export type ActionHost = {
 };
 
 /** The host owns the view, Core owns the session and validates every mutation. */
-export async function dispatchAction(host: ActionHost, action: ChatAction, arg: string): Promise<string | void> {
+export async function dispatchAction(host: ActionHost, action: ChatAction, arg: string): Promise<string | void | false> {
   if (action.target !== "local" || !host.current()) throw new Error("Action unavailable");
   const name = action.names[0];
   if (action.id !== `chat.${name}` || (!action.argument_hint && arg)) throw new Error(`Invalid /${name} arguments`);
@@ -94,11 +95,16 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
     case "new": {
       if (arg === "--help" || arg === "-h") return "/new [closing topic]";
       if (!session_key && !arg) return host.view(name, arg);
-      const reply = await invoke("sessions.new", {
-        ...session(), topic: arg || null, idempotency_key: newIdempotencyKey(),
-      }) as { new_session_key?: string };
-      if (!reply?.new_session_key?.trim() || reply.new_session_key === session_key) throw new Error("Missing new session");
-      return host.select(reply.new_session_key);
+      const target = await host.beforeNew(arg, async () => {
+        if (!host.current()) return;
+        const reply = await host.invoke("sessions.new", {
+          ...session(), topic: arg || null, idempotency_key: newIdempotencyKey(),
+        }) as { new_session_key?: string };
+        if (!reply?.new_session_key?.trim() || reply.new_session_key === session_key) throw new Error("Missing new session");
+        return reply.new_session_key;
+      });
+      if (!target?.current() || !host.current()) return false;
+      return host.select(target.key, target.current);
     }
     case "usage": return JSON.stringify(await invoke("session.usage", session()));
     case "compress": {

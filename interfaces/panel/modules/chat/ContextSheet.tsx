@@ -24,7 +24,7 @@ export function ContextSheet(props: {
   sdk: PanelSdk;
   project: (data: unknown) => unknown;
   t: Translator;
-  close: () => void;
+  close?: () => void;
 }) {
   const unknown = () => props.t("chat.panel.context_sheet_unknown");
   const zoneLabel = (zone: string) => {
@@ -64,12 +64,12 @@ export function ContextSheet(props: {
   return (
     <PanelFloat inset class="gap-2 p-3">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="font-semibold">{props.t("chat.panel.context")}</Text>
+        <If when={props.close}><Text class="font-semibold">{props.t("chat.panel.context")}</Text></If>
         <View class="flex-row gap-2">
           <PanelAction onPress={() => void load(props.session())} disabled={state().kind === "loading"}>
             <Text>{props.t("chat.panel.context_sheet_refresh_context")}</Text>
           </PanelAction>
-          <PanelAction onPress={props.close}><Text>{props.t("chat.panel.context_sheet_close_context")}</Text></PanelAction>
+          <If when={props.close}><PanelAction onPress={() => props.close?.()}><Text>{props.t("chat.panel.context_sheet_close_context")}</Text></PanelAction></If>
         </View>
       </View>
       <If when={props.turnTokens() !== null}>

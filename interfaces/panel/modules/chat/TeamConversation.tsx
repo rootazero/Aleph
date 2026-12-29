@@ -147,7 +147,12 @@ export function createTeamDraftInput() {
     previousSelection = selection();
     return result;
   }
-  return { teamDraft, draft, selection, dismissedMention, selectionChanged, changeText, paste, cancelPaste, choose };
+  function applyMentionCaret(result: ReturnType<typeof choose>, composer: Pick<InputRef, "setSelection"> | undefined) {
+    // A selection made before the frame runs takes precedence over caret placement.
+    const { start, end } = selection();
+    if (teamDraft() === result.draft && start === end) composer?.setSelection(result.caret);
+  }
+  return { teamDraft, draft, selection, dismissedMention, selectionChanged, changeText, paste, cancelPaste, choose, applyMentionCaret };
 }
 
 export function TeamConversationView(props: {
@@ -189,7 +194,7 @@ export function TeamConversationView(props: {
     });
   }
   const { teamDraft, draft, selection, dismissedMention, selectionChanged, changeText: changeDraft,
-    paste, cancelPaste, choose } = createTeamDraftInput();
+    paste, cancelPaste, choose, applyMentionCaret } = createTeamDraftInput();
   const focused = signal(false);
   const composing = signal(false);
   const mention = () => {
@@ -201,9 +206,9 @@ export function TeamConversationView(props: {
   function selectMention(id: string, display: string) {
     const match = mention();
     if (!match) return;
-    const { draft: next, caret } = choose(match, id, display);
+    const result = choose(match, id, display);
     composer?.focus();
-    requestAnimationFrame(() => { if (active && teamDraft() === next) composer?.setSelection(caret); });
+    requestAnimationFrame(() => { if (active) applyMentionCaret(result, composer); });
   }
   const pending = signal(false);
   const run = signal<string | null>(null);

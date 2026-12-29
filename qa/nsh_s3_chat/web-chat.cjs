@@ -367,10 +367,11 @@ async function run(fixturePath) {
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
       const workspaceStart = performance.now();
       const workspaceFrame = frames.length;
-      await page.getByLabel('Open workspace', { exact: true }).click();
-      const contextTab = page.getByRole('tablist', { name: 'Workspace views', exact: true })
-        .getByRole('tab', { name: 'Context', exact: true });
-      // The opening spring changes the tab's row while the workspace grows.
+      const { openChatViewPicker } = require('../nsh_s2_shell/workspace-benchmark.cjs');
+      const picker = await openChatViewPicker(page);
+      const contextChoice = picker.getByRole('button', { name: 'Context', exact: true });
+      const refreshContext = page.getByRole('button', { name: 'Refresh Context', exact: true });
+      // Wait for the opening spring before measuring the position of the choice.
       const pane = await page.getByTestId('panel-workspace-pane').elementHandle();
       await page.waitForFunction(element => {
         const width = element.getBoundingClientRect().width;
@@ -381,10 +382,13 @@ async function run(fixturePath) {
         return width > 0 && performance.now() - element.lastResize > 150;
       }, pane, { timeout: 5000 });
       const recordContext = async (name) => {
-        const tabs = await contextTab.evaluateAll(elements => elements.map(element => {
+        // Preserve the trace format when the selected view replaces the picker.
+        const active = await refreshContext.isVisible().catch(() => false);
+        const control = active ? page.getByTestId('workspace-title') : contextChoice;
+        const tabs = await control.evaluateAll((elements, selected) => elements.map(element => {
           const { x, y, width, height } = element.getBoundingClientRect();
-          return { x, y, width, height, selected: element.getAttribute('aria-selected') };
-        })).catch(() => []);
+          return { x, y, width, height, selected: String(selected) };
+        }), active).catch(() => []);
         step(name, {
           elapsed_ms: Math.round(performance.now() - workspaceStart), tabs,
           requests: sentMethods(frames, workspaceFrame).filter(method => method === 'context.breakdown').length,
@@ -392,7 +396,8 @@ async function run(fixturePath) {
       };
       await recordContext('context_before_click');
       try {
-        await contextTab.click();
+        await contextChoice.click();
+        await picker.waitFor({ state: 'hidden' });
       } finally {
         await recordContext('context_after_click');
       }
@@ -404,7 +409,7 @@ async function run(fixturePath) {
         await recordContext('context_at_timeout');
         step('turn_usage_timeout', {
           context_requested: sentMethods(frames, workspaceFrame).includes('context.breakdown'),
-          context_visible: await page.getByText('Close Context', { exact: true }).isVisible().catch(() => false),
+          context_visible: await refreshContext.isVisible().catch(() => false),
         });
         await page.screenshot({ path: shot('rich-usage-failure') }).catch(() => {});
         throw error;
@@ -418,7 +423,8 @@ async function run(fixturePath) {
         await page.getByText(/Tool schemas · [0-9]+ bytes/).waitFor();
       }
       await page.screenshot({ path: shot('rich-context') });
-      await page.getByText('Close Context', { exact: true }).click();
+      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      await page.getByTestId('panel-workspace-pane').waitFor({ state: 'hidden' });
       if (!fixture.continuity) {
         await page.setViewportSize({ width: 1100, height: 480 });
         const transcript = await viewport.boundingBox();

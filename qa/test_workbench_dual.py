@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
 from workbench_dual import queue_matches, require_abort, require_live_peers
@@ -91,11 +94,52 @@ class WorkbenchEditingTest(unittest.TestCase):
         self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog'.split())
 
     def test_baseline_discover_legacy_views_after_split(self):
-        from pathlib import Path
         from workbench.baseline import source_scope
         scope = source_scope(Path(__file__).resolve().parents[1])
         self.assertEqual([row[0] for row in scope['declarations']],
                          'files canvas research browser design tray activity approvals'.split())
+
+    def test_current_labels_retain_order(self):
+        from workbench.baseline import source_scope
+        rows = source_scope(Path(__file__).resolve().parents[1])['declarations']
+        self.assertEqual([r[0] for r in rows], 'files canvas research browser design tray activity approvals'.split())
+        self.assertTrue(all(zh and en and zh != en for _, zh, en in rows))
+
+    def translated_scope(self, keys, missing=None):
+        from workbench.baseline import source_scope
+        qa = Path(__file__).resolve().parents[1] / 'target/qa'
+        qa.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=qa, prefix='legacy labels ') as folder:
+            root = Path(folder)
+            path = root / 'interfaces/panel/modules/chat/Workbench.tsx'
+            path.parent.mkdir(parents=True)
+            rows = [f'  {key}: [(t: Translator) => t("workbench.panel.{key}_tab"), '
+                    f'(t: Translator) => t("workbench.panel.other")],' for key in keys]
+            path.write_text('export const labels = {\n' + '\n'.join(rows) + '\n};\n')
+            for locale, prefix in [('zh-Hans', '中文'), ('en', 'English')]:
+                path = root / 'locales' / locale / 'workbench.json'
+                path.parent.mkdir(parents=True)
+                panel = {key + '_tab': prefix + key for key in keys if (locale, key) != missing}
+                path.write_text(json.dumps({'panel': panel}))
+            return source_scope(root)['declarations']
+
+    def test_translated_labels_follow_source_order_and_first_callback(self):
+        keys = 'canvas files research browser design tray activity approvals'.split()
+        rows = self.translated_scope(['sheet', *keys], missing=('en', 'sheet'))
+        self.assertEqual([row[0] for row in rows], keys)
+        self.assertEqual(rows[0], ('canvas', '中文canvas', 'Englishcanvas'))
+
+    def test_missing_activity_and_duplicate_canvas_are_rejected(self):
+        keys = 'files canvas research browser design tray approvals'.split()
+        for broken in (keys, [*keys, 'activity', 'canvas']):
+            with self.subTest(keys=broken), self.assertRaisesRegex(ValueError, 'Expected eight legacy workspace declarations'):
+                self.translated_scope(broken)
+
+    def test_unknown_translation_identifies_key(self):
+        keys = 'files canvas research browser design tray activity approvals'.split()
+        for locale in ('en', 'zh-Hans'):
+            with self.subTest(locale=locale), self.assertRaisesRegex(ValueError, r'workbench\.panel\.activity_tab'):
+                self.translated_scope(keys, missing=(locale, 'activity'))
 
     def test_screen_title_excludes_openers_and_tabs(self):
         from workbench.baseline import title_region

@@ -6,14 +6,14 @@ import { newIdempotencyKey } from "../chatIdempotency";
 import { SheetEditor, cellInput } from "./SheetEditor";
 import { readSheet, type Block, type Draft, type ResourceKey } from "./workbenchDraft";
 
-type Props = { sdk: PanelSdk; draft: Draft; t: Translator; readOnly: boolean };
+type Props = { interact?(): void; sdk: PanelSdk; draft: Draft; t: Translator; readOnly: boolean };
 type Prose = Exclude<Block, { kind: "grid" }>;
-function ProseInput(props: { block: Prose; label: string; draft: Draft; readOnly: boolean }) {
+function ProseInput(props: { interact?(): void; block: Prose; label: string; draft: Draft; readOnly: boolean }) {
   const { draft } = props;
   const value = () => {
     const block = props.block;
     for (const op of draft.local().reverse()) {
-      if (op.op === "put_block" && op.block.id === block.id && op.block.kind !== "grid" && draft.status() !== "replaced")
+      if (op.op === "put_block" && op.block.id === block.id && op.block.kind !== "grid")
         return op.block.kind === "list" ? op.block.items.join("\n") : op.block.text;
     }
     return block.kind === "list" ? block.items.join("\n") : block.text;
@@ -26,7 +26,7 @@ function ProseInput(props: { block: Prose; label: string; draft: Draft; readOnly
   cleanup(input.blur);
   return <PanelInput class={`${panelInputClass()} ${props.block.kind === "title" ? "font-bold text-lg" : ""}`}
     accessibilityLabel={props.label} placeholder={props.label} value={value()} disabled={props.readOnly} multiline={props.block.kind !== "title"}
-    onFocus={() => input.focus(value())} onBlur={() => { input.blur(); base = undefined; }}
+    onFocus={() => { props.interact?.(); input.focus(value()); }} onBlur={() => { input.blur(); base = undefined; }}
     onCompositionChange={({composing}) => {
       if (composing) base = draft.document()?.revision;
       input.composition(composing);
@@ -82,7 +82,7 @@ export function OfficeEditor(props: Props) {
     choice.set(null); choices.set([]);
     void draft.flush();
   }
-  return <Scroll class="flex-1 min-h-0" scrollbar><View class="gap-3">
+  return <Scroll class="flex-1 min-h-0" scrollbar onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><View class="gap-3">
     <View class="flex-row flex-wrap gap-1">
       <PanelAction label={t("chat.panel.office_editor_title")} disabled={cannotAdd()} onPress={() => add("title")} />
       <PanelAction label={t("chat.panel.office_editor_paragraph")} disabled={cannotAdd()} onPress={() => add("paragraph")} />
@@ -96,9 +96,9 @@ export function OfficeEditor(props: Props) {
     <If when={message()}><Text>{message()}</Text></If>
     <If when={draft.blocked() === "size"}><Text>{t("chat.panel.sheet_editor_edit_or_undo_exceeds_the_connection")}</Text></If>
     <Each of={blocks()} key={block => block.id}>{block => <View class="gap-1">
-      <If when={block().kind === "grid"} else={<ProseInput block={block() as Prose} draft={draft} readOnly={props.readOnly}
+      <If when={block().kind === "grid"} else={<ProseInput interact={props.interact} block={block() as Prose} draft={draft} readOnly={props.readOnly}
         label={block().kind === "title" ? t("chat.panel.office_editor_title") : block().kind === "list" ? t("chat.panel.office_editor_list_one_item_per_line") : t("chat.panel.office_editor_paragraph")} />}>
-        <View class="h-72"><SheetEditor grid={{ ...(block() as Extract<Block, {kind:"grid"}>).grid, kind:"sheet" }} draft={draft.grid(block().id)} readOnly={props.readOnly} t={props.t} /></View>
+        <View class="h-72"><SheetEditor interact={props.interact} grid={{ ...(block() as Extract<Block, {kind:"grid"}>).grid, kind:"sheet" }} draft={draft.grid(block().id)} readOnly={props.readOnly} t={props.t} /></View>
       </If>
     </View>}</Each>
   </View></Scroll>;

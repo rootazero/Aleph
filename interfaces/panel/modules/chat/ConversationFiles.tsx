@@ -98,7 +98,7 @@ export function ConversationFiles(props: {
   sdk: PanelSdk;
   files?: ReturnType<typeof createConversationFiles>;
   sheets?: () => void;
-  openOffice?: (key: ResourceKey) => void;
+  openOffice?: (key: ResourceKey, source?: { revision: string; instance: string }) => void;
   pin?: (id: string) => Promise<void>;
   t: Translator;
 }) {
@@ -128,10 +128,13 @@ export function ConversationFiles(props: {
 
   const active = () => !disposed && props.sdk.active();
   type Source = { artifact_id: string; key: ResourceKey; revision: string };
-  const sources = signal<Source[]>([]);
+  const sources = signal<(Source & { instance: string })[]>([]);
   const importing = signal(false);
   const allowed = (kind: ResourceKey["kind"]) => !!props.openOffice && sheetPermission(props.sdk, props.sessionKey, "workbench.import", kind);
-  const source = (id: string) => sources().find(item => item.artifact_id === id && allowed(item.key.kind));
+  const source = (id: string) => {
+    const matches = sources().filter(item => item.artifact_id === id);
+    return matches.length === 1 && allowed(matches[0].key.kind) ? matches[0] : null;
+  };
   const kindFor = (name: string): ResourceKey["kind"] | null => /\.csv$/i.test(name) ? "sheet" : /\.(md|markdown)$/i.test(name) ? "document" : null;
   let lookup = 0;
   effect(() => {
@@ -140,8 +143,9 @@ export function ConversationFiles(props: {
     if (!rows()?.length || !(allowed("sheet") || allowed("document"))) return;
     void props.sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }).then(value => {
       if (active() && lookup === request && scope === props.sdk.connectionScope()) {
-        const result = value as { exports?: Source[] };
-        sources.set((result.exports ?? []).filter(item => item.key.session === session));
+        const result = value as { exports?: Source[]; session_instance: string };
+        if (result.session_instance) sources.set((result.exports ?? []).filter(item => item.key.session === session)
+          .map(item => ({ ...item, instance: result.session_instance })));
       }
     }).catch(() => { if (active() && lookup === request) failure.set({ key: "workbench.panel.cannot_load_source_records", args: undefined }); });
   });
@@ -345,7 +349,7 @@ export function ConversationFiles(props: {
                   <If when={source(row().id)}>{item =>
                     <PanelAction label={props.t("workbench.panel.open_source_v_revision", { revision: String(item().revision) })}
                       accessibilityLabel={props.t("chat_controls.open_source", { filename: row().filename })}
-                      onPress={() => props.openOffice?.(item().key)} />
+                      onPress={() => props.openOffice?.(item().key, item())} />
                   }</If>
                   <If when={kindFor(row().filename) && allowed(kindFor(row().filename)!)}>
                     <PanelAction label={props.t("workbench.panel.import_to_edit")} disabled={importing()}
