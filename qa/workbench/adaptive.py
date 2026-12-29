@@ -960,6 +960,7 @@ def matches_reference(proof):
 
 
 class Panel:
+    legacy_sheet = False
 
     def __init__(self, gateway, child, folder, run):
         import ctypes
@@ -1318,6 +1319,7 @@ class Panel:
             time.sleep(.03)
 
     def open_sheet(self, key):
+        self.legacy_sheet = False
         rows = self.tree()
         state, _ = workspace_state(rows)
         actions = []
@@ -1335,6 +1337,8 @@ class Panel:
             self.click(item)
         cell = self.locate('A 1')
         self.run['sheet_actions'] = actions + ['sheets', key['id']]
+        self.legacy_sheet = (key == SHEET and self.run['sheet_actions'] == ['sheets', SHEET['id']]
+                             and self.run.get('revision') == resolve(OLD))
         return cell
 
     def activate_collapse(self):
@@ -1788,13 +1792,16 @@ def position_chrome(cdp):
     cdp.send('Browser.setWindowBounds', {'windowId': own['windowId'], 'bounds': {'left': 40, 'top': 38}})
 
 
-BIND_CELL = """([x,y,w,h]) => {
+BIND_CELL = """([x,y,w,h,legacySheet]) => {
     const cell = document.elementFromPoint(x+w/2, y+h/2);
     const selector = '[data-testid="panel-workspace-pane"]';
     const pane = cell?.closest(selector);
+    const label = pane?.getAttribute('aria-label');
+    if (label !== 'sample-sheet' && !(legacySheet && ['表格', 'Sheets'].includes(label)))
+        throw Error('wrong sheet');
     let blurred = false;
     const valid = () => !blurred && cell?.tagName === 'INPUT' && cell.isConnected &&
-        cell.getAttribute('aria-label') === 'A 1' && pane?.getAttribute('aria-label') === 'sample-sheet' &&
+        cell.getAttribute('aria-label') === 'A 1' && pane.getAttribute('aria-label') === label &&
         cell.closest(selector) === pane && cell.getClientRects().length > 0 &&
         cell.checkVisibility({opacityProperty:true, visibilityProperty:true});
     if (!valid()) throw Error('A 1 editor missing');
@@ -2026,7 +2033,7 @@ class WebPanel(Panel):
     def click_cell(self, rect):
         self.check_input()
         if hasattr(self, 'observer'):
-            self.cell_guard = self.page.evaluate_handle(BIND_CELL, rect)
+            self.cell_guard = self.page.evaluate_handle(BIND_CELL, [*rect, self.legacy_sheet])
         return self.click(rect)
 
     def check_cell(self):
@@ -2368,6 +2375,7 @@ class MacPanel(Panel):
         target = {} if button is None else {'button': button}
         if cell:
             target['cell'] = True
+            target['legacySheet'] = self.legacy_sheet
         self.observer('mouse', kind=kind, x=x, y=y, **target)
 
     def click_cell(self, rect):

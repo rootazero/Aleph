@@ -24,7 +24,7 @@ import Vision
         var window: SCWindow?
         var pid: pid_t = 0
         var down = false
-        var cell: (editor: AXUIElement, window: AXUIElement)?
+        var cell: (editor: AXUIElement, window: AXUIElement, pane: AXUIElement, label: String)?
         var nativeScale: Int?
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
         func focusedFrame(_ w: SCWindow) -> CGRect {
@@ -185,22 +185,23 @@ import Vision
                 }
                 return false
             }
-            func cellWindow(_ node: AXUIElement) -> AXUIElement {
+            func cellWindow(_ node: AXUIElement) -> (editor: AXUIElement, window: AXUIElement, pane: AXUIElement, label: String) {
                 guard attribute(node, "AXRole") as? String == "AXTextField",
                       attribute(node, "AXDescription") as? String == "A 1" else { fail("wrong cell editor") }
                 var current = node
-                var inSheet = false
+                var sheet: (AXUIElement, String)?
                 for _ in 0...40 {
                     var owner: pid_t = 0
                     guard AXUIElementGetPid(current, &owner) == .success, owner == pid else { fail("cell process changed") }
                     if attribute(current, "AXIdentifier") as? String == "panel-workspace-pane" {
-                        guard attribute(current, "AXDescription") as? String == "sample-sheet" else { fail("wrong sheet") }
-                        inSheet = true
+                        guard sheet == nil, let label = attribute(current, "AXDescription") as? String
+                        else { fail("wrong sheet") }
+                        sheet = (current, label)
                     }
                     if attribute(current, "AXRole") as? String == "AXWindow" {
-                        guard inSheet, let active = attribute(app, "AXFocusedWindow"), CFEqual(active, current)
+                        guard let (pane, label) = sheet, let active = attribute(app, "AXFocusedWindow"), CFEqual(active, current)
                         else { fail("cell window changed") }
-                        return current
+                        return (node, current, pane, label)
                     }
                     guard let parent = attribute(current, "AXParent") else { break }
                     current = parent as! AXUIElement
@@ -208,14 +209,19 @@ import Vision
                 fail("missing cell window")
             }
             func bindCell(_ node: AXUIElement) {
-                cell = (node, cellWindow(node))
+                let target = cellWindow(node)
+                guard target.label == "sample-sheet" ||
+                      (cmd["legacySheet"] as? Bool == true && ["表格", "Sheets"].contains(target.label))
+                else { fail("wrong sheet") }
+                cell = target
             }
             func checkCell() {
-                guard let (editor, window) = cell, let element = attribute(app, "AXFocusedUIElement")
+                guard let (editor, window, pane, label) = cell, let element = attribute(app, "AXFocusedUIElement")
                 else { fail("cell editor lost focus") }
                 let node = element as! AXUIElement
                 let current = cellWindow(node)
-                guard CFEqual(editor, node), CFEqual(window, current) else { fail("cell editor replaced") }
+                guard CFEqual(editor, node), CFEqual(window, current.window),
+                      CFEqual(pane, current.pane), label == current.label else { fail("cell editor replaced") }
             }
             switch action {
             case "check": break

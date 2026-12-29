@@ -639,16 +639,68 @@ class MacCapture(unittest.TestCase):
                                           narrow_composition=narrow)
                 attach.assert_called_once_with(panel, 'own', min_width=minimum)
 
+    def test_old_sheet_requires_full_revision_and_exact_selection(self):
+        old = adaptive.resolve(adaptive.OLD)
+        for revision, key, allowed in ((old, adaptive.SHEET, True), (adaptive.OLD, adaptive.SHEET, False),
+                                       ('unknown', adaptive.SHEET, False), (adaptive.resolve('HEAD'), adaptive.SHEET, False),
+                                       (old, dict(adaptive.SHEET, id='other'), False),
+                                       (old, dict(adaptive.SHEET, session='other'), False)):
+            panel = self.web_panel()
+            panel.run = {'revision': revision}
+            panel.tree = Mock(return_value=[{'role': 'Button', 'name': adaptive.CLOSE_FILES[0]}])
+            panel.locate = Mock(return_value=[0, 0, 10, 10])
+            panel.click = Mock()
+            panel.click_cell(panel.open_sheet(key))
+            self.assertIs(panel.page.evaluate_handle.call_args.args[1][-1], allowed)
+            self.assertEqual(panel.run['sheet_actions'], ['sheets', key['id']])
+
+    def test_native_separate_preserves_old_revision_without_inheriting_selection(self):
+        run = {'revision': adaptive.resolve(adaptive.OLD), 'run': 'old', 'conditions': {},
+               'sheet_actions': ['sheets', 'sample-sheet']}
+
+        def session(server, host, identity, web, folder, batch, counting=False):
+            if counting:
+                self.assertEqual(batch['revision'], run['revision'])
+                self.assertNotIn('sheet_actions', batch)
+                panel = object.__new__(adaptive.MacPanel)
+                panel.run, panel.observer, panel.hit = batch, Mock(), Mock()
+                panel.tree = Mock(return_value=[{'role': 'Button', 'name': adaptive.CLOSE_FILES[0]}])
+                panel.locate = Mock(return_value=[0, 0, 10, 10])
+                panel.open_sheet(adaptive.SHEET)
+                panel.click_cell([0, 0, 10, 10])
+                self.assertIs(panel.observer.call_args_list[-2].kwargs['legacySheet'], True)
+                batch['workbench_get'] = {'count': 1}
+
+        with temporary() as folder, patch.object(adaptive, 'session', session):
+            adaptive.run_sessions(None, None, None, None, Path(folder), run)
+            self.assertEqual(run['workbench_get'], {'count': 1})
+
     def test_web_cell_guard_rejects_focus_transfer_replacement_and_hidden_input(self):
         script = '''
             const bind = ''' + adaptive.BIND_CELL + ''';
-            const pane = {getAttribute: () => 'sample-sheet'};
+            let label = 'sample-sheet', pane = {getAttribute: () => label};
             const cell = Object.assign(new EventTarget(), {
               tagName:'INPUT', isConnected:true, getAttribute: () => 'A 1',
               closest: sel => sel === '[data-testid="panel-workspace-pane"]' ? pane : null,
               checkVisibility: () => true, getClientRects: () => [{}]
             });
             const document = {elementFromPoint: () => cell, activeElement:cell};
+            for (label of ['表格','Sheets','other']) {
+              let rejected = false;
+              try { bind([0,0,10,10,false]); } catch { rejected = true; }
+              if (!rejected) throw Error('accepted old or unrelated label');
+              if (label === 'other') {
+                try { bind([0,0,10,10,true]); } catch { continue; }
+                throw Error('accepted wrong old sheet');
+              }
+              const legacy = bind([0,0,10,10,true]);
+              if (!legacy()) throw Error('legacy');
+              const original = pane; pane = {...pane};
+              if (legacy()) throw Error('pane replaced');
+              pane = original; label = label === 'Sheets' ? '表格' : 'Sheets';
+              if (legacy()) throw Error('label changed');
+            }
+            label = 'sample-sheet';
             const check = bind([0,0,10,10]);
             if (!check()) throw Error('original');
             for (const other of [{tagName:'TEXTAREA'}, {tagName:'INPUT'}, {...cell}]) {
@@ -682,6 +734,7 @@ class MacCapture(unittest.TestCase):
         panel.observer, panel.hit = Mock(), Mock()
         panel.click_cell([10, 20, 10, 10])
         self.assertTrue(panel.observer.call_args_list[1].kwargs['cell'])
+        self.assertIs(panel.observer.call_args_list[1].kwargs['legacySheet'], False)
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
         mouse, key = source.split('case "mouse":')[1].split('case "key":')
         self.assertLess(mouse.index('bindCell(node)'), mouse.index('event.post('))
@@ -704,19 +757,25 @@ class MacCapture(unittest.TestCase):
             func attribute(_ node: AXUIElement, _ key: String) -> AnyObject? { node.values[key] as AnyObject? }
             func fail(_ reason: String) -> Never { exit(2) }
             let pid: pid_t = 42
-            var cell: (editor: AXUIElement, window: AXUIElement)?
+            ''' + next(line for line in source.splitlines() if 'var cell:' in line) + '''
             let app = AXUIElement(), win = AXUIElement(), pane = AXUIElement(), field = AXUIElement()
             let scenario = CommandLine.arguments[1]
+            let cmd = ["legacySheet":scenario.hasPrefix("old")] as [String:Any]
             win.values = ["AXRole":"AXWindow"]
             pane.values = ["AXIdentifier":"panel-workspace-pane", "AXDescription":"sample-sheet", "AXParent":win]
             field.values = ["AXRole":"AXTextField", "AXDescription":"A 1", "AXParent":pane]
             app.values = ["AXFocusedWindow":win, "AXFocusedUIElement":field]
         ''' + guard + '''
             if scenario == "wrongClick" { field.values["AXDescription"] = "B 1" }
+            if scenario.hasPrefix("old") || scenario == "modern" { pane.values["AXDescription"] = "Sheets" }
+            if scenario == "oldCN" { pane.values["AXDescription"] = "表格" }
             bindCell(field)
             checkCell()
             let other = AXUIElement()
             switch scenario {
+            case "oldPane": other.values = pane.values; field.values["AXParent"] = other
+            case "oldLabel": pane.values["AXDescription"] = "表格"
+            case "oldWrong": pane.values["AXDescription"] = "other"
             case "chat": field.values["AXRole"] = "AXTextArea"
             case "search": field.values["AXDescription"] = "Search"
             case "replaced": other.values = field.values; app.values["AXFocusedUIElement"] = other
@@ -733,8 +792,9 @@ class MacCapture(unittest.TestCase):
             path.write_text(script)
             binary = path.with_suffix('')
             subprocess.run(['swiftc', path, '-o', binary], check=True)
-            subprocess.run([binary, 'same'], check=True)
-            for case in ('wrongClick', 'chat', 'search', 'replaced', 'pane', 'window', 'process', 'blur'):
+            for case in ('same', 'old', 'oldCN'):
+                subprocess.run([binary, case], check=True)
+            for case in ('modern', 'oldPane', 'oldLabel', 'oldWrong', 'wrongClick', 'chat', 'search', 'replaced', 'pane', 'window', 'process', 'blur'):
                 self.assertEqual(subprocess.run([binary, case]).returncode, 2, case)
 
     def test_native_cell_loss_aborts_remaining_keys(self):
