@@ -27224,10 +27224,17 @@ test("workspace Context shows unknown occupancy once in English and Chinese", as
   expect(app.count("text:上下文占用未知")).toBe(1);
 });
 
-for (const width of [390, 1320]) for (const commit of [true, false]) test(`Web workspace waits for Message composition at ${width} · ${commit ? "commit" : "cancel"}`, async () => {
+for (const longChat of [false, true])
+for (const width of [390, 1320]) for (const commit of [true, false])
+test(`Web workspace waits for Message composition at ${width}${longChat ? " · long chat" : ""} · ${commit ? "commit" : "cancel"}`, async () => {
   const height = 844;
+  const messages = Array.from({ length: 30 }, (_, index) => ({
+    message_id: `reply-${index}`, timestamp: `t${index}`, role: "assistant",
+    content: index === 29 ? "Earlier answer" : `Reply ${index}`,
+  }));
   // Pending-request errors would push the composer controls away from the hint.
   const app = await openChat(chatGateway({
+    ...(longChat ? { "chat.history": () => ({ session_key: "s-1", messages, total: messages.length }) } : {}),
     "clarification.pending": () => ({ pending: [] }),
     "exec.approvals.pending": () => ({ pending: [] }),
   }).handlers, { platform: "web", width, height, reducedMotion: true });
@@ -27235,6 +27242,7 @@ for (const width of [390, 1320]) for (const commit of [true, false]) test(`Web w
   const checkHint = async (text: string, model: string) => {
     await app.waitFor(text);
     const hint = app.layout(`text:${text}`)!;
+    expect(hint.hidden).toBe(false);
     expect(hint.clipped).toBe(false);
     expect(hint.width > 0 && hint.height > 0 && hint.x >= 0 && hint.y >= 0
       && hint.x + hint.width <= width && hint.y + hint.height <= height).toBe(true);
@@ -27242,29 +27250,44 @@ for (const width of [390, 1320]) for (const commit of [true, false]) test(`Web w
     expect(answer.hidden).toBe(false);
     expect(answer.clipped).toBe(before.clipped);
     expect(answer.height).toBe(before.height);
+    if (longChat) {
+      const list = app.layout("id:chat-transcript")!;
+      const dock = app.layout("id:chat-dock")!;
+      expect(answer.width > 0 && answer.height > 0 && answer.x >= list.x && answer.x + answer.width <= list.x + list.width).toBe(true);
+      expect(answer.y >= list.y && answer.y + answer.height <= Math.min(list.y + list.height, dock.y)).toBe(true);
+    }
     expect(answer.y >= 0 && answer.y + answer.height <= hint.y).toBe(true);
     for (const selector of [model, "id:chat-message-input", toggle]) {
       const control = app.layout(selector)!;
       expect(control.hidden).toBe(false);
       expect(control.clipped).toBe(false);
+      expect(control.width > 0 && control.height > 0 && control.x >= 0 && control.y >= 0
+        && control.x + control.width <= width && control.y + control.height <= height).toBe(true);
       if (hint.x < control.x + control.width && control.x < hint.x + hint.width
         && hint.y < control.y + control.height && control.y < hint.y + hint.height) {
         throw new Error(`${text} overlaps ${selector} at ${width}: ${JSON.stringify({ hint, control })}`);
       }
     }
   };
-  await app.type("label:Message", "草稿");
+  const initial = longChat ? "第一行\n第二行\n草稿" : "草稿";
+  const emptyHeight = app.layout("id:chat-message-input")!.height;
+  await app.type("label:Message", initial);
+  if (longChat) {
+    expect(app.layout("id:chat-message-input")!.height).toBeGreaterThan(emptyHeight);
+    expect(app.shows("Jump to bottom")).toBe(false);
+  }
   await app.compose("label:Message", "nihao");
   expect(app.accessibility(toggle)?.disabled).toBe(true);
   const before = app.layout("text:Earlier answer")!;
   await app.host.send("aleph.workspace.compositionBlocked", null);
   await checkHint("Finish typing before opening the workspace.", "label:Choose chat model");
-  expect(app.layout("text:Earlier answer")!.y).toBe(before.y);
+  // A bottom-aligned transcript moves up to make room for the hint.
+  if (!longChat) expect(app.layout("text:Earlier answer")!.y).toBe(before.y);
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await checkHint("请先完成输入，再打开工作区。", "label:选择对话模型");
   if (commit) await app.keyboard.press("enter");
   else await app.compose("label:消息", "");
-  const draft = commit ? "草稿nihao" : "草稿";
+  const draft = commit ? `${initial}nihao` : initial;
   expect(app.value("label:消息")).toBe(draft);
   expect(app.shows("请先完成输入，再打开工作区。")).toBe(false);
   await app.press(toggle);
