@@ -111,6 +111,8 @@ mod tests {
 
     #[test]
     fn windows_registry_checks_existing_state_on_every_read_and_write() {
+        let qa = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/qa");
+        fs::create_dir_all(&qa).unwrap();
         for entry in [
             "",
             "data",
@@ -118,7 +120,7 @@ mod tests {
             "data/community-sandbox/registry.json",
             "data/community-sandbox/registry.lock",
         ] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir_in(&qa).unwrap();
             let home = dir.path().join(".aleph");
             let registry = CommunityRegistry::at(home.join("data"));
             registry.verify_user_state().unwrap();

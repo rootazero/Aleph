@@ -2,6 +2,12 @@
 
 use std::{fs, path::Path, process::Command};
 
+fn fixture_dir() -> tempfile::TempDir {
+    let qa = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/qa");
+    fs::create_dir_all(&qa).unwrap();
+    tempfile::tempdir_in(qa).unwrap()
+}
+
 fn admin(home: &Path, request: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_aleph-server"))
         .env("ALEPH_HOME", home)
@@ -12,7 +18,7 @@ fn admin(home: &Path, request: &str) -> std::process::Output {
 
 #[test]
 fn sandbox_admin_checks_windows_user_state_before_prompting() {
-    let base = tempfile::tempdir().unwrap();
+    let base = fixture_dir();
     let home = base.path().join(".aleph");
     let status = r#"{"action":"status"}"#;
     let fresh = admin(&home, status);
@@ -43,7 +49,7 @@ fn sandbox_admin_checks_windows_user_state_before_prompting() {
 
 #[test]
 fn sandbox_admin_refuses_windows_junction_above_missing_registry() {
-    let base = tempfile::tempdir().unwrap();
+    let base = fixture_dir();
     fs::create_dir(base.path().join("private")).unwrap();
     assert!(Command::new("cmd.exe")
         .current_dir(base.path())
