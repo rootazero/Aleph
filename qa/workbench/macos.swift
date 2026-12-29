@@ -2,11 +2,13 @@ import Cocoa
 import Vision
 import ScreenCaptureKit
 
+#if !ADAPTIVE
 let args = CommandLine.arguments
 let pid = Int32(args[1])!
 let title = args[2]
 let count = Int(args[3])!
 let app = AXUIElementCreateApplication(pid)
+#endif
 func attribute(_ node: AXUIElement, _ key: String) -> AnyObject? {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(node, key as CFString, &value)
@@ -28,6 +30,7 @@ func write(_ row: [String: Any]) {
 func now() -> Int64 { CMClockGetTime(CMClockGetHostTimeClock()).convertScale(1_000_000_000, method: .default).value }
 func pauseMs(_ ms: UInt64) async { try? await Task.sleep(nanoseconds: ms * 1_000_000) }
 
+#if !ADAPTIVE
 final class Recorder: NSObject, SCStreamOutput {
     var frames = [[Int64]]()
     var y = -1
@@ -210,3 +213,5 @@ final class Recorder: NSObject, SCStreamOutput {
         try await stream.stopCapture()
     }
 }
+
+#endif

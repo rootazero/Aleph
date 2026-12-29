@@ -1,0 +1,115 @@
+import Cocoa
+import Metal
+import ScreenCaptureKit
+import Vision
+
+// Only address the pinned process. Never post to the global event tap.
+@available(macOS 14, *)
+@main struct AdaptiveProbe {
+    static func main() async throws {
+        var window: SCWindow?
+        var pid: pid_t = 0
+        var down = false
+        func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
+        func focused() -> SCWindow {
+            guard let w = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]],
+                  let first = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
+                  first[kCGWindowNumber as String] as? CGWindowID == w.windowID,
+                  let bounds = first[kCGWindowBounds as String] as? NSDictionary,
+                  CGRect(dictionaryRepresentation: bounds) == w.frame else { fail("test window lost focus or moved") }
+            return w
+        }
+        while let line = readLine() {
+            let cmd = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String:Any]
+            let action = cmd["action"] as! String
+            if action == "ocr" {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                request.usesLanguageCorrection = false
+                let data = Data(base64Encoded: cmd["png"] as! String)!
+                try VNImageRequestHandler(data: data).perform([request])
+                write(["text": (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined()])
+                continue
+            }
+            if action == "preflight" {
+                guard let gpu = MTLCreateSystemDefaultDevice() else { fail("Metal unavailable") }
+                guard CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess(), AXIsProcessTrusted() else {
+                    fail("missing screen recording, input or accessibility permission")
+                }
+                write(["metal": gpu.name]); continue
+            }
+            if action == "attach" {
+                pid = cmd["pid"] as! pid_t
+                for _ in 0..<100 {
+                    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]]
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                       list?.contains(where: { $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 }) == true { break }
+                    await pauseMs(100)
+                }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("test process did not become active") }
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width >= 640 }
+                guard owned.count == 1, content.displays.contains(where: { $0.frame.contains(owned[0].frame) }) else { fail("ambiguous test window or clipped frame") }
+                window = owned[0]; down = false
+                let frame = focused().frame
+                write(["size": [Int(frame.width), Int(frame.height)]])
+                continue
+            }
+            let w = focused()
+            let app = AXUIElementCreateApplication(pid)
+            switch action {
+            case "check": break
+            case "screen":
+                let config = SCStreamConfiguration()
+                config.width = Int(w.frame.width); config.height = Int(w.frame.height); config.showsCursor = false
+                let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: config)
+                _ = focused()
+                let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+                write(["png": png.base64EncodedString()]); continue
+            case "tree":
+                var rows = [[String:Any]]()
+                func visit(_ node: AXUIElement, _ depth: Int) {
+                    if depth > 40 { return }
+                    func text(_ key: String) -> String { attribute(node, key) as? String ?? "" }
+                    if let pos = attribute(node, "AXPosition"), let size = attribute(node, "AXSize") {
+                        var point = CGPoint.zero, extent = CGSize.zero
+                        if AXValueGetValue(pos as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent) {
+                            let role = text("AXRole")
+                            let name = ["AXTitle", "AXDescription", "AXValue"].map(text).first { !$0.isEmpty } ?? ""
+                            let bounds = [point.x - w.frame.minX, point.y - w.frame.minY, extent.width, extent.height].map { Int($0.rounded()) }
+                            rows.append(["name":name, "id":text("AXIdentifier"), "bounds":bounds,
+                                         "role":["AXButton":"Button", "AXTextField":"Edit", "AXTextArea":"Edit"][role] ?? role])
+                        }
+                    }
+                    for child in attribute(node, "AXChildren") as? [AXUIElement] ?? [] { visit(child, depth + 1) }
+                }
+                guard let root = attribute(app, "AXFocusedWindow") else { fail("missing AX window") }
+                visit(root as! AXUIElement, 0)
+                _ = focused(); write(["rows": rows]); continue
+            case "mouse":
+                let x = cmd["x"] as! Int, y = cmd["y"] as! Int
+                let point = CGPoint(x: w.frame.minX + CGFloat(x), y: w.frame.minY + CGFloat(y))
+                guard w.frame.contains(point) else { fail("input outside window") }
+                var node: AXUIElement?, owner: pid_t = 0
+                guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &node) == .success,
+                      let node, AXUIElementGetPid(node, &owner) == .success, owner == pid else { fail("input target changed") }
+                let kind = cmd["kind"] as! Int
+                let type: CGEventType = kind == 513 ? .leftMouseDown : kind == 514 ? .leftMouseUp : down ? .leftMouseDragged : .mouseMoved
+                guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { fail("mouse unavailable") }
+                event.setIntegerValueField(.mouseEventClickState, value: 1)
+                _ = focused(); event.postToPid(pid)
+                down = type == .leftMouseDown || type == .leftMouseDragged
+            case "key":
+                guard let element = attribute(app, "AXFocusedUIElement"),
+                      ["AXTextField", "AXTextArea"].contains(attribute(element as! AXUIElement, "AXRole") as? String ?? "") else { fail("cell editor lost focus") }
+                for press in [true, false] {
+                    let event = CGEvent(keyboardEventSource: nil, virtualKey: cmd["code"] as! CGKeyCode, keyDown: press)!
+                    event.flags = []; _ = focused(); event.postToPid(pid)
+                }
+            default: fail("unknown command")
+            }
+            _ = focused(); write(["down": down])
+        }
+    }
+}

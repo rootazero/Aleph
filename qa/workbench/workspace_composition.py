@@ -23,7 +23,7 @@ def paired_panel(web, core, folder):
     with tempfile.TemporaryDirectory(dir=folder) as tmp, (folder / 'fixture.log').open('wb') as log:
         root = Path(tmp)
         port = shell.fixture_port()
-        env = adaptive.profile_for_windows(root, port, package)
+        env = adaptive.profile_for_capture(root, port, package)
         pipe = r'\\.\pipe\aleph-composition-' + uuid.uuid4().hex
         gateway = subprocess.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
                                     '--desktop-ipc', pipe, '--bind', '127.0.0.1', '--port', str(port),

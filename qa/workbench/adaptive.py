@@ -17,6 +17,7 @@ from math import ceil, isfinite
 from pathlib import Path, PureWindowsPath
 
 import metrics
+import adaptive_macos as mac
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -231,12 +232,14 @@ WEB_COMMAND = ['bash', 'scripts/nsh_web_package.sh']
 WEB_DIR = 'interfaces/panel/out-web/Aleph Panel'
 
 
-def validate_web_build(manifest, files, revision):
+def validate_web_build(manifest, files, revision, *, staged=False):
+    record = {'revision': revision, 'command': WEB_COMMAND + ['--stage-core'], 'files': files} if staged else {
+        'revision': revision, 'command': WEB_COMMAND, 'exit_code': 0, 'files': files}
     if (not isinstance(files, dict) or 'index.html' not in files
             or any(PureWindowsPath(k).anchor or '..' in PureWindowsPath(k).parts or '\\' in k
                    or PureWindowsPath(k).as_posix() != k or not re.fullmatch('[0-9a-f]{64}', v)
                    for k, v in files.items())
-            or manifest != {'revision': revision, 'command': WEB_COMMAND, 'exit_code': 0, 'files': files}):
+            or manifest != record):
         raise ValueError('Web 产物与构建不符')
 
 
@@ -284,7 +287,8 @@ def burst_counts(run):
 def compare(before: Path, after: Path, out: Path) -> int:
     try:
         a, b = [validated(folder) for folder in (before, after)]
-        if a['run'] == b['run'] or a['conditions'] != b['conditions']:
+        if (a['run'] == b['run'] or a['conditions'] != b['conditions']
+                or ('mac_observer' in a['conditions'] and a['revision'] == b['revision'])):
             raise ValueError('运行重复或负载条件不一致')
 
         def inputs(run, scenario):
@@ -324,7 +328,7 @@ def compare(before: Path, after: Path, out: Path) -> int:
                       'comparable': bool(results), 'drag_resolution': resolution, 'core_options': a['conditions']['core_options'],
                       'burst': [burst_counts(r) for r in (a, b)],
                       'workbench_get': [r.get('workbench_get') for r in (a, b)]}
-    except (ValueError, KeyError, OSError, TypeError, IndexError, AttributeError) as exc:
+    except (ValueError, KeyError, OSError, TypeError, IndexError, AttributeError, RuntimeError, sp.SubprocessError) as exc:
         report = {'passed': False, 'error': str(exc)}
     save(out / 'comparison.json', report)
     return int(not report.get('comparable', False))
@@ -379,14 +383,14 @@ def sheet_entry(row):
 def validate_identity(run):
     conditions, build = run['conditions'], run['build']
     host = conditions['host']
-    if host not in ('windows', 'web') or build.get('revision') != run['revision']:
+    if host not in ('windows', 'web', 'macos') or build.get('revision') != run['revision']:
         raise ValueError('宿主或构建提交不符')
     if conditions['notification_source'] != notification_source(host):
         raise ValueError('宿主与通知观测连接不符')
     hashes = [build['server_sha256'], conditions['scope'], conditions['observer']]
-    if host == 'windows':
+    if host in ('windows', 'macos'):
         hashes.append(build['host_sha256'])
-        if conditions['drag_capture'] != 'desktop-title-strip' or conditions['connection'] != 'desktop-ipc-only':
+        if conditions['drag_capture'] != ('macos-window-title-strip' if host == 'macos' else 'desktop-title-strip') or conditions['connection'] != 'desktop-ipc-only':
             raise ValueError('原生捕获条件不符')
         counts = run['workbench_get']
         if (counts['sheet_actions'] != run['sheet_actions'] or type(counts['sheet_entry']['picker_available']) is not bool
@@ -401,7 +405,7 @@ def validate_identity(run):
     else:
         if conditions['drag_capture'] != 'cdp-screencast-png' or conditions['connection'] != 'https-loopback-paired':
             raise ValueError('Web 捕获条件不符')
-        validate_web_build(run['web_build'], run['web_package'], run['revision'])
+        validate_web_build(run['web_build'], run['web_package'], run['revision'], staged='mac_observer' in conditions)
         if run['workbench_get'] != web_reads(run['burst_start']['websocket'], run['burst_end']['websocket']):
             raise ValueError('Web 读取计数与资源记录不符')
     if not all(re.fullmatch('[a-f0-9]{64}', value) for value in hashes):
@@ -435,14 +439,14 @@ def operation_times(row, host):
         if not row['frames']:
             raise ValueError('没有拖拽帧')
         # Native sampling starts before mouse-down. Web position samples start after it.
-        if host == 'windows':
+        if host in ('windows', 'macos'):
             yield row['frames'][0][0] / 1e6
         else:
             yield row['clock_pairs'][0][0] / 1e6
     yield row['start_ms']
     yield row['visible_ms']
     if scenario == 'drag':
-        if host == 'windows':
+        if host in ('windows', 'macos'):
             yield row['release'] / 1e6
         yield row['frames'][-1][0] / 1e6
         if host == 'web':
@@ -510,7 +514,7 @@ def validate_operation(row, folder, host):
                     or metadata[first][1]['timestamp'] != row['compositor_timestamp']):
                 raise ValueError('目标首帧到达时间与采集记录不符')
         elif not (row['frames'][0][1] == row['source']
-                  and row['frames'][0][0] / 1e6 < start <= row['captured_ns'] / 1e6 <= row['move_ns'] / 1e6
+                  and row['frames'][0][0] / 1e6 < start <= row['pressed_ns' if host == 'macos' else 'captured_ns'] / 1e6 <= row['move_ns'] / 1e6
                   <= row['visible_ms'] <= row['release'] / 1e6
                   and row['frames'][-1][0] >= row['release'] + 50_000_000):
             raise ValueError('拖拽输入时序不符')
@@ -603,7 +607,7 @@ def validate_open_frame(row, image, title, host, cache):
 
     expected = row['expected']
     observed = read_crop(title, 2 if host == 'web' else 1)
-    if host == 'windows' and not matches_text(expected, observed) and row['scenario'] == 'prepare':
+    if host in ('windows', 'macos') and not matches_text(expected, observed) and row['scenario'] == 'prepare':
         observed = read_crop(ImageOps.expand(title, 10, 'white'), 1)
     if not matches_text(expected, observed):
         raise ValueError('展开目标与归档截图不符')
@@ -631,7 +635,9 @@ def validated(folder):
     validate_clients(run)
     if conditions['host'] == 'windows' and windows_runtime(run['build']) != conditions.get('runtime'):
         raise ValueError('Windows 运行时与构建记录不符')
-    if core_options(run['core_build'], run['revision']) != conditions['core_options']:
+    if conditions['host'] == 'macos' or 'mac_observer' in conditions or conditions['platform'].lower().startswith('macos'):
+        validate_mac_release(folder, run)
+    elif core_options(run['core_build'], run['revision']) != conditions['core_options']:
         raise ValueError('Core 参数与运行记录不符')
     from PIL import Image
     shots = set()
@@ -696,12 +702,15 @@ def digest(path):
 
 def capture(revision: str, host: str, stage: int, out: Path) -> int:
     out = out.resolve()
+    darwin = sys.platform == 'darwin' and host in ('macos', 'web')
+    if darwin and out.exists() and any(out.iterdir()):
+        raise ValueError('macOS 采集需要空输出目录')
     conditions = {'device': platform.node(), 'platform': platform.platform(), 'host': host, 'stage': stage,
                       'build': 'release', 'load': LOAD, 'observer': digest(Path(__file__)), 'scope': digest(HERE / 'host_scope.json')}
     run = {'run': uuid.uuid4().hex, 'conditions': conditions, 'rows': [], 'errors': [], 'passed': False}
     try:
         run['revision'] = resolve(revision)
-        if host not in ('windows', 'web') or sys.platform != 'win32':
+        if not darwin and (host not in ('windows', 'web') or sys.platform != 'win32'):
             if host == 'remote':
                 run.update(client_version=None, server_version=None, link=None)
             if host == 'mobile':
@@ -709,7 +718,10 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
                 conditions.pop('load')
             raise RuntimeError(f'{host} 缺少已验证的真实宿主和观测适配器')
         fresh = not (out / 'source').exists()
-        source = archive(run['revision'], out)
+        release_dir = Path(os.environ.get('ALEPH_QA_MACOS_RELEASE', out)).resolve() if darwin else out
+        if darwin and not release_dir.is_relative_to(ROOT):
+            raise ValueError('构建必须位于本工作树')
+        source = archive(run['revision'], release_dir)
         scope = read(HERE / 'host_scope.json')
         run['scope'] = count_scope(source, scope)
         if run['revision'] == resolve(OLD):
@@ -720,15 +732,18 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
         run['workbench_get'] = {'passed': False, 'reads': None, 'peak': None,
                                     'reason': '未取得客户端逐方法计数，进程 I/O 独立报告'}
         save(out / 'run.json', run)
-        windows(source, out, run, fresh)
+        if darwin:
+            macos(source, out, run)
+        else:
+            windows(source, out, run, fresh)
     except Exception as exc:  # noqa: BLE001 - Persist incomplete evidence for any host failure.
         run['errors'].append(f'{type(exc).__name__} {exc}')
     finally:
         run['summary'] = summaries(run) if host != 'mobile' else {}
-        if host == 'windows':
+        if host in ('windows', 'macos'):
             run['limitations'] = [DRIVER_LIMIT]
         for name, stats in run['summary'].items():
-            stats['measurement'] = ('driver_event_to_data' if host == 'windows' and name in ('update', 'burst') else
+            stats['measurement'] = ('driver_event_to_data' if host in ('windows', 'macos') and name in ('update', 'burst') else
                                     'first_correct_frame' if name in ('cold', 'warm') else
                                     'event_to_data' if name in ('update', 'burst') else 'direct_feedback')
         if host != 'mobile':
@@ -742,6 +757,14 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
                          and run['drag_resolution']['product_threshold'] == 'passed')
         save(out / 'run.json', run)
         if (out / run['run']).is_dir():
+            save(out / run['run'] / 'run.json', run)
+    if darwin and run['complete']:
+        try:
+            validated(out)
+        except Exception as exc:  # Preserve failed independent replay alongside the original samples.
+            run['errors'].append(f'复核失败 {type(exc).__name__} {exc}')
+            run.update(complete=False, notification_load_verified=False, passed=False)
+            save(out / 'run.json', run)
             save(out / run['run'] / 'run.json', run)
     print(json.dumps({'passed': run['passed'], 'errors': run['errors'], 'summary': run['summary'],
                           'notification_load_verified': run['notification_load_verified'],
@@ -830,6 +853,8 @@ def recognize_crop(crop, scale):
     import asyncio
     if scale != 1:
         crop = crop.resize((scale*crop.width, scale*crop.height))
+    if sys.platform == 'darwin':
+        return mac.recognize(crop)
     with ThreadPoolExecutor(max_workers=1) as pool:
         return pool.submit(asyncio.run, recognize(crop)).result()
 
@@ -1136,6 +1161,7 @@ class Panel:
             actions.append('files')
             if first == 'canvas':
                 if isinstance(self, WebPanel):
+                    self.check_input()
                     self.page.get_by_label(re.compile('^(Files|文件)$')).first.click()
                 else:
                     self.click(self.locate(*FILES))
@@ -1287,7 +1313,7 @@ class Panel:
                     self.mouse(0x202, source, middle)
                     return time.monotonic_ns()
                 time.sleep(.002)
-            timings['captured_ns'] = time.monotonic_ns()
+            timings['pressed_ns' if isinstance(self, MacPanel) else 'captured_ns'] = time.monotonic_ns()
             self.mouse(0x200, target, middle, True)
             timings['move_ns'] = time.monotonic_ns()
             while not hit:
@@ -1508,7 +1534,7 @@ def counters(process):
                 'cpu_ms': (times['UserTime'] + times['KernelTime']) / 10000, 'process_io': win32process.GetProcessIoCounters(handle)}
 
 
-def profile_for_windows(root, port, web):
+def profile_for_capture(root, port, web):
     from nsh_s2_shell import run as s2
     home, profile = root / 'home', root / 'profile'
     for folder in (home, profile, home / 'roaming', home / 'local', home / 'tmp'):
@@ -1519,14 +1545,16 @@ def profile_for_windows(root, port, web):
         config.write(f'\n[general]\nlanguage = "{language}"\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
     s2.seed_session_history(profile, index=False)
     for index, title, text in [(119, '对照会话', '独立会话内容'), (120, '工作空间样本', '固定工作空间内容')]:
-        session = profile / f'data/sessions/agent_main_main_s{index}'
+        key = f'agent:main:main:s{index}'
+        session = profile / 'data/sessions' / (key.replace(':', '_') if os.name == 'nt' else key)
         meta = session / 'metadata.json'
         stamp = int(time.time()) - (120 - index)
         save(meta, read(meta) | {'topic': title, 'message_count': 1, 'last_active_at': stamp})
         save_line = {'id': f'sample-{index}', 'role': 'user', 'content': text, 'timestamp': stamp,
                          'metadata': None, 'input_tokens': 0, 'output_tokens': 0, 'tool_call_id': None, 'tool_name': None}
         (session / 'transcript.jsonl').write_text(json.dumps(save_line) + '\n', encoding='utf-8')
-    env = {k: v for k, v in os.environ.items() if not k.startswith('ALEPH_')}
+    env = ({'PATH': os.environ['PATH'], 'TMPDIR': str(home / 'tmp')} if sys.platform == 'darwin' else
+           {k: v for k, v in os.environ.items() if not k.startswith('ALEPH_')})
     env.update(ALEPH_HOME=str(profile), USERPROFILE=str(home), HOME=str(home), APPDATA=str(home / 'roaming'),
                LOCALAPPDATA=str(home / 'local'), TEMP=str(home / 'tmp'), TMP=str(home / 'tmp'),
                ALEPH_SHELL_PANEL='tsx', ALEPH_SHELL_HOTKEY='disabled', NO_PROXY='127.0.0.1,localhost')
@@ -1648,7 +1676,6 @@ def web_reads(start, end):
 class WebPanel(Panel):
 
     def __init__(self, gateway, browser, page, folder, run):
-        import win32api
 
         self.gateway, self.browser, self.page, self.folder, self.run = gateway, browser, page, folder, run
         self.traffic = WebTraffic()
@@ -1656,6 +1683,13 @@ class WebPanel(Panel):
         self.capture_session = page.context.new_cdp_session(page)
         self.session = browser.new_browser_cdp_session()
         self.pid = next(p['id'] for p in self.session.send('SystemInfo.getProcessInfo')['processInfo'] if p['type'] == 'browser')
+        if sys.platform == 'darwin':
+            mac.attach(self, run['build']['chrome'])
+            gpu = mac.gpu_identity(self.session.send('SystemInfo.getInfo')['gpu'])
+            if run['conditions'].setdefault('chrome_gpu', gpu) != gpu:
+                raise RuntimeError('Chrome 硬件加速条件变化')
+            return
+        import win32api
         handle = win32api.OpenProcess(0x1000, False, self.pid)
         try:
             self.created_filetime = process_created_filetime(handle)
@@ -1671,6 +1705,8 @@ class WebPanel(Panel):
     def check(self):
         if self.gateway.poll() is not None or self.page.is_closed():
             raise RuntimeError('Web 客户端或本机服务器退出')
+        if hasattr(self, 'observer'):
+            mac.check(self)
 
     def screen(self):
         from base64 import b64decode
@@ -1703,6 +1739,7 @@ class WebPanel(Panel):
                              n.matches('input,textarea,[role=textbox]') ? 'Edit' : 'Group'}))""")
 
     def locate(self, *names, timeout=12):
+        self.check()
         if names[0].startswith('打开聊天') and not any(
                 self.page.get_by_role('button', name=name, exact=True).count() for name in names):
             self.open_sessions()
@@ -1735,6 +1772,7 @@ class WebPanel(Panel):
         return [round(box['x'])-44, round(box['y'])-24, 58, 48]
 
     def open_sessions(self):
+        self.check()
         row = self.page.get_by_role('button', name=re.compile('^(Open sessions|会话)$')).first
         if row.is_visible():
             row.click()
@@ -1743,6 +1781,7 @@ class WebPanel(Panel):
         more = self.page.get_by_role('button', name=re.compile(r'^More(?:,|$)')).first
         if switcher.is_visible() or more.is_visible():
             (switcher if switcher.is_visible() else more).click()
+            self.check()
             self.page.get_by_role('button', name='More: Sessions', exact=True).click()
 
     def activate(self, rect, names):
@@ -1772,15 +1811,23 @@ class WebPanel(Panel):
             raise RuntimeError('目标按钮已变化或不可用')
         return self.click(rect)
 
+    def check_input(self):
+        if hasattr(self, 'observer'):
+            self.check()
+
     def click(self, rect):
         x, y, w, h = rect
+        self.check_input()
         start = now()
         self.page.mouse.click(x + w / 2, y + h / 2)
+        self.check_input()
         return start
 
     def enter_value(self):
+        self.check_input()
         typing = now()
         self.page.keyboard.type('3201')
+        self.check_input()
         commit = now()
         self.page.keyboard.press('Enter')
         return typing, commit
@@ -1813,13 +1860,17 @@ class WebPanel(Panel):
         session.on('Page.screencastFrame', collect)
         try:
             session.send('Page.startScreencast', {'format': 'png', 'everyNthFrame': 1})
+            self.check_input()
             self.page.mouse.move(source, middle)
             self.page.wait_for_timeout(220)
+            self.check_input()
             before = clock_pair()
             self.page.mouse.down()
             try:
+                self.check_input()
                 self.page.mouse.move(source + dx, middle)
             finally:
+                self.check_input()
                 self.page.mouse.up()
             release = time.monotonic_ns()
             self.page.wait_for_timeout(450)
@@ -1867,6 +1918,8 @@ class WebPanel(Panel):
         raise RuntimeError('未观测到目标位置的有效合成帧，门槛不可判定')
 
     def resources(self):
+        if hasattr(self, 'observer'):
+            return mac.resources(self) | {'websocket': self.traffic.stats()}
         import win32api
         handle = win32api.OpenProcess(0x410, False, self.pid)
         try:
@@ -1885,12 +1938,14 @@ def web_client(gateway, server, root, env, port, folder, run, group):
         const cert = new X509Certificate(require('node:fs').readFileSync(process.argv[1]));
         console.log(createHash('sha256').update(cert.publicKey.export({type:'spki',format:'der'})).digest('base64'));
     """, str(certificate)], text=True).strip()
-    chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', 'C:/Program Files/Google/Chrome/Application/chrome.exe')
+    chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', mac.CHROME if sys.platform == 'darwin' else
+                       'C:/Program Files/Google/Chrome/Application/chrome.exe')
     with sync_playwright() as driver:
         try:
             viewport = {'width': 1320, 'height': 844}
             context = driver.chromium.launch_persistent_context(
                 user_data_dir=root / ('chrome-' + uuid.uuid4().hex), executable_path=chrome, locale='en-US', viewport=viewport,
+                headless=sys.platform != 'darwin', env=env if sys.platform == 'darwin' else None,
                 service_workers='block', args=['--ignore-certificate-errors-spki-list=' + spki])
             browser = context.browser
             run['conditions'].update(window=viewport, browser=browser.version)
@@ -1904,21 +1959,29 @@ def web_client(gateway, server, root, env, port, folder, run, group):
                 if reply.status >= 400 or reply.url.endswith('/v1/session'):
                     progress['http'].append(reply.status)
             page.on('response', response)
+            panel.check()
             page.goto(f'https://127.0.0.1:{port}/v1/panel/')
             ticket = page.get_by_placeholder('Pairing ticket or device token')
             ready = page.get_by_text('Gateway: healthy', exact=True).or_(
                 page.get_by_role('textbox', name='Message', exact=True)).or_(
                 page.get_by_role('button', name='Open chat 工作空间样本', exact=True))
             ready.or_(ticket).first.wait_for()
+            panel.check()
             if ticket.is_visible():
                 progress['paired'] = True
-                ticket.fill(pairing_ticket(server, root, env))
+                value = pairing_ticket(server, root, env)
+                panel.check()
+                ticket.fill(value)
+                panel.check()
                 page.get_by_text('Pair with ticket', exact=True).click()
             ready.first.wait_for()
             progress['ready'] = True
             if not progress['paired'] or 204 not in progress['http']:
                 raise RuntimeError('Web 缺少本轮配对确认')
             save(diag, progress)
+            panel.check()
+            if sys.platform == 'darwin':
+                mac.screen(panel).save(folder / f'window-{panel.pid}.png')
             yield panel
         except Error as exc:
             if 'progress' in locals() and not page.is_closed():
@@ -2013,6 +2076,191 @@ def count_native(panel, rpc, key, instance, log):
             'notification_source': 'driver-only', 'client_notifications': None}
 
 
+class MacPanel(Panel):
+    def __init__(self, gateway, child, host, folder, run):
+        self.gateway, self.child, self.folder, self.run = gateway, child, folder, run
+        self.pid = child.pid
+        mac.attach(self, host)
+        self.size = run['conditions']['mac_window']['size']
+        # ScreenCaptureKit emits one pixel per AX point for this probe.
+        run['conditions']['window'] = {'size': self.size, 'dpi': 96}
+        self.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本')
+        self.screen().save(folder / f'window-{self.pid}.png')
+
+    check = mac.check
+    screen = mac.screen
+    resources = mac.resources
+
+    def tree(self):
+        self.check()
+        return self.observer('tree')['rows']
+
+    def hit(self, x, y):
+        self.check()
+        if not 0 <= x < self.size[0] or not 0 <= y < self.size[1]:
+            raise RuntimeError('点击位置超出窗口')
+
+    def mouse(self, kind, x, y, held=False):
+        self.hit(x, y)
+        self.observer('mouse', kind=kind, x=x, y=y)
+
+    def click(self, rect):
+        x, y, w, h = rect
+        point = x + w // 2, y + h // 2
+        self.mouse(0x200, *point)
+        start = now()
+        self.mouse(0x201, *point)
+        self.mouse(0x202, *point)
+        return start
+
+    def activate(self, rect, names):
+        if not any(n['name'] in names and n['bounds'] == rect and n['role'] == 'Button' for n in self.tree()):
+            raise RuntimeError('AX 按钮已变化')
+        return self.click(rect)
+
+    def has_capture(self):
+        # Events are PID-directed. This checks our held press, not OS capture.
+        return self.observer('check')['down']
+
+    def strip(self, x, y, width, height):
+        return self.screen().crop((x, y, x + width, y + height))
+
+    def enter_value(self):
+        time.sleep(.25)
+        typing = now()
+        for code in (20, 19, 29, 18):  # ANSI 3, 2, 0, 1
+            self.check()
+            self.observer('key', code=code)
+            time.sleep(.055)
+        commit = now()
+        self.observer('key', code=36)
+        return typing, commit
+
+
+@contextmanager
+def mac_client(gateway, host, identity, root, env, pipe, log, folder, run):
+    from nsh_s2_shell.run import stop
+    if digest(host) != identity['host_sha256']:
+        raise ValueError('启动前宿主已变化')
+    child = sp.Popen([host], cwd=root, env=env | {'ALEPH_SHELL_PANEL_IPC': pipe}, stdout=log, stderr=sp.STDOUT,
+                     start_new_session=True)
+    try:
+        yield MacPanel(gateway, child, host, folder, run)
+    finally:
+        stop(child)
+
+
+MAC_OPTIONS = ['build_release_binaries', 'macos', '--features', 'alephcore/bundled-web-panel']
+
+
+def mac_observer():
+    return {path.name: digest(path) for path in [*mac.SOURCES, HERE / 'adaptive_macos.py', HERE / 'baseline.py',
+                                                   HERE / 'metrics.py', HERE / 'screen_probe.py']}
+
+
+def mac_build(source, revision, web):
+    import mmap
+    if (source.is_symlink() or not source.is_relative_to(ROOT)
+            or (source.parent / 'archive.commit').read_text().strip() != revision):
+        raise ValueError('缺少本工作树的独立归档')
+    binaries = source / 'target/release'
+    build = {'revision': revision, 'archive': str(source.parent.relative_to(ROOT))}
+    for key, name in [('server', 'aleph-server'), ('host', 'aleph-nsh-shell')]:
+        binary = binaries / name
+        if binary.resolve() != binary or not os.access(binary, os.X_OK):
+            raise ValueError('缺少独立 release 产物')
+        build[key + '_sha256'] = digest(binary)
+    bundle = source / 'interfaces/panel/out-bundle'
+    build['panel'] = {name: digest(bundle / name) for name in ('bundle.js', 'capabilities.json')}
+    with (binaries / 'aleph-nsh-shell').open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as shell:
+        for name in build['panel']:
+            payload = (bundle / name).read_bytes()
+            if not payload or shell.find(payload) < 0:
+                raise ValueError('宿主与内嵌 Panel 构建不符')
+    if web:
+        chrome = Path(os.environ.get('ALEPH_BROWSER_LIVE_CHROME_PATH', mac.CHROME)).resolve()
+        build.update(chrome=str(chrome), chrome_sha256=digest(chrome))
+    return build
+
+
+def mac_web_files(source):
+    files = {}
+    for folder in (source / WEB_DIR, source / 'target/nsh-web-panel'):
+        current = {f.relative_to(folder).as_posix(): digest(f) for f in folder.rglob('*') if f.is_file()}
+        if 'index.html' not in current or (files and current != files):
+            raise ValueError('Web 打包与 Core 暂存不符')
+        files = current
+    return files
+
+
+def validate_mac_release(folder, run):
+    conditions, build = run['conditions'], run['build']
+    web = conditions['host'] == 'web'
+    if (sys.platform != 'darwin' or conditions['host'] not in ('web', 'macos') or not conditions['metal']
+            or not conditions['mac_window']['size'] or conditions['mac_observer'] != mac_observer()
+            or conditions['core_options'] != MAC_OPTIONS or conditions['device'] != platform.node()
+            or conditions['platform'] != platform.platform() or resolve(run['revision']) != run['revision']):
+        raise ValueError('macOS 观测器、机器或构建参数不符')
+    release_dir = (ROOT / build['archive']).resolve()
+    if not release_dir.is_relative_to(ROOT) or not (release_dir / 'source').is_dir():
+        raise ValueError('缺少原始构建归档')
+    source = archive(run['revision'], release_dir)
+    if (mac_build(source, run['revision'], web) != build or read(folder / 'build.json') != build
+            or count_scope(source, read(HERE / 'host_scope.json')) != run['scope']):
+        raise ValueError('macOS 构建或计量范围已变化')
+    if web:
+        gpu = conditions['chrome_gpu']
+        mac.gpu_identity({'featureStatus': {'gpu_compositing': gpu['compositing']}, 'auxAttributes': {'glRenderer': gpu['renderer']}})
+        if mac_web_files(source) != run['web_package'] or conditions['chrome_sha256'] != build['chrome_sha256']:
+            raise ValueError('Web 产物已变化')
+    evidence = folder / run['run']
+    if not re.fullmatch('[a-f0-9]{32}', run['run']) or evidence.resolve() != folder.resolve() / run['run']:
+        raise ValueError('无效运行号')
+    if read(evidence / 'run.json') != run:
+        raise ValueError('运行副本不符')
+    if [json.loads(line) for line in (evidence / 'samples.jsonl').read_text().splitlines()] != run['rows']:
+        raise ValueError('原始采样与报告不符')
+    from PIL import Image
+    for row in [r for r in run['rows'] if r['scenario'] == 'cold'] + run['preparation']:
+        name = f"window-{row['pid']}.png"
+        if (evidence / name).is_symlink() or digest(evidence / name) != run['windows'][name]:
+            raise ValueError('窗口画面不符')
+        with Image.open(evidence / name) as image:
+            if image.format != 'PNG' or list(image.size) != conditions['mac_window']['size'] or image.getcolors(1) is not None:
+                raise ValueError('窗口画面尺寸不符或空白')
+    if not web:
+        counts = evidence / 'counts'
+        if (read(counts / 'run.json')['workbench_get'] != run['workbench_get']
+                or digest(counts / 'metrics.log') != run['metrics_sha256']
+                or native_reads((counts / 'metrics.log').read_text(), 100, 2) != run['workbench_get']['reads']):
+            raise ValueError('独立计数轮不符')
+
+
+def macos(source, out, run):
+    from baseline import release as mac_release
+    conditions = run['conditions']
+    web = source / WEB_DIR if conditions['host'] == 'web' else None
+    conditions.update(mac_observer=mac_observer(), core_options=MAC_OPTIONS, groups=['cold+warm', 'drag', 'sheet'],
+                      notification_source=notification_source(conditions['host']), **mac.probe()('preflight'))
+    mac.verify_ocr()
+    host, server = mac_release(source.parent, run['revision'])
+    identity = run['build'] = mac_build(source, run['revision'], web)
+    save(out / 'build.json', identity)
+    if web:
+        conditions.update(connection='https-loopback-paired', cold_interval_s=22, drag_capture='cdp-screencast-png',
+                          chrome_sha256=identity['chrome_sha256'])
+        run['web_package'] = mac_web_files(source)
+        run['web_build'] = {'revision': run['revision'], 'command': WEB_COMMAND + ['--stage-core'],
+                            'files': run['web_package']}
+    else:
+        conditions.update(connection='desktop-ipc-only', drag_capture='macos-window-title-strip', workspace_input='pid-mouse')
+    run_sessions(server, host, identity, web, out, run)
+    evidence = out / run['run']
+    run['windows'] = {p.name: digest(p) for p in evidence.glob('window-*.png')}
+    if not web:
+        run['metrics_sha256'] = digest(evidence / 'counts/metrics.log')
+
+
 def windows(source, out, run, fresh):
     import ctypes
     sys.path.insert(0, str(HERE.parent))
@@ -2042,6 +2290,10 @@ def windows(source, out, run, fresh):
     run['core_build'] = read((sibling if web else out) / 'core-build.json')
     run['conditions']['core_options'] = core_options(run['core_build'], run['revision'])
     run['build'] = identity
+    run_sessions(server, host, identity, web, out, run)
+
+
+def run_sessions(server, host, identity, web, out, run):
     folder = out / run['run']
     folder.mkdir()
     session(server, host, identity, web, folder, run)
@@ -2062,21 +2314,31 @@ def session(server, host, identity, web, folder, run, counting=False):
     import tempfile
 
     from nsh_s2_shell import run as s2
-    with tempfile.TemporaryDirectory(dir=folder) as tmp, (folder / 'desktop.log').open('wb') as log:
+    darwin = sys.platform == 'darwin'
+    with tempfile.TemporaryDirectory(dir=ROOT / 'target/qa' if darwin else folder) as tmp, (folder / 'desktop.log').open('wb') as log:
         root = Path(tmp)
         port = s2.fixture_port()
-        env = profile_for_windows(root, port, web)
+        env = profile_for_capture(root, port, web)
         env.pop('RUST_LOG', None)
         if counting:
             env['RUST_LOG'] = 'alephcore::gateway::middleware::metrics=debug'
-        pipe = r'\\.\pipe\aleph-workspace-' + uuid.uuid4().hex
+        pipe = str(root / 'g.sock') if darwin else r'\\.\pipe\aleph-workspace-' + uuid.uuid4().hex
+        if darwin and len(os.fsencode(pipe)) >= 104:
+            raise ValueError('macOS IPC 路径过长')
         gateway = sp.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
                             '--desktop-ipc', pipe, *(['--bind', '127.0.0.1', '--port', str(port)] if web else ['--desktop-ipc-only']),
                             '--desktop-shutdown-stdin', 'start'],
                            cwd=root, env=env, stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT,
-                           creationflags=sp.CREATE_NO_WINDOW)
+                           creationflags=0 if darwin else sp.CREATE_NO_WINDOW)
         try:
             events = []
+            if darwin:
+                mac.process(gateway.pid, server)
+                deadline = now() + 120000
+                while not Path(pipe).is_socket() or (web and not (root / 'profile/data/tls/cert.pem').is_file()):
+                    if gateway.poll() is not None or now() >= deadline:
+                        raise RuntimeError('隔离 Gateway 未就绪')
+                    time.sleep(.05)
             with s2.desktop_rpc(pipe, child=gateway, observe_event=lambda f: record_event(events, f),
                                 expected=identity['server_sha256'],
                                 features=['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']) as rpc:
@@ -2094,7 +2356,7 @@ def session(server, host, identity, web, folder, run, counting=False):
                         time.sleep(max(0, interval - (now() - launch) / 1000))
                     launch = now()
                     client = (web_client(gateway, server, root, env, port, folder, run, group) if web else
-                              native_client(gateway, host, identity, root, env, pipe, log, folder, run))
+                              (mac_client if darwin else native_client)(gateway, host, identity, root, env, pipe, log, folder, run))
                     with client as panel:
                         panel.events = panel.traffic.events if web else events
                         if counting:
@@ -2141,7 +2403,8 @@ def session(server, host, identity, web, folder, run, counting=False):
         if web:
             validate_cold_clients(run['rows'], read_launches(folder))
         if counting:
-            raw = native_log(root / 'profile').read_text(encoding='utf-8', errors='replace')
+            offset = run['workbench_get']['log_offset'] if darwin else 0
+            raw = native_log(root / 'profile').read_bytes()[offset:].decode('utf-8', errors='replace')
             (folder / 'metrics.log').write_text('\n'.join(line for line in raw.splitlines()
                 if 'middleware::metrics' in line and 'rpc request' in line), encoding='utf-8')
         if gateway.returncode:
