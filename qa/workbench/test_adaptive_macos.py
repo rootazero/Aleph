@@ -10,6 +10,73 @@ import adaptive
 from test_adaptive import temporary
 
 
+class MacNativeInput(unittest.TestCase):
+    def test_native_activation_requires_verified_live_child_and_is_opt_in(self):
+        panel = Mock(pid=42)
+        panel.child.pid = 42
+        panel.child.poll.return_value = None
+        panel.run = {'conditions': {}}
+        observer = Mock(return_value={'size': [1180, 800]})
+        with patch.object(adaptive.mac, 'probe', return_value=observer), patch.object(adaptive.mac, 'process') as process:
+            process.return_value.create_time.return_value = 100
+            adaptive.mac.attach(panel, 'chrome')
+            self.assertFalse(observer.call_args.kwargs.get('native', False))
+            adaptive.mac.attach(panel, 'host', native=True)
+            self.assertTrue(observer.call_args.kwargs['native'])
+            panel.child.poll.return_value = 1
+            with self.assertRaises(RuntimeError):
+                adaptive.mac.attach(panel, 'host', native=True)
+            panel.child.poll.return_value = None
+            process.side_effect = RuntimeError('identity')
+            with self.assertRaises(RuntimeError):
+                adaptive.mac.attach(panel, 'host', native=True)
+            self.assertEqual(observer.call_count, 2)
+
+    def test_only_first_native_attach_can_activate_after_window_is_ready(self):
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        attach = source.split('if action == "attach" {')[1].split('let content =')[0]
+        self.assertEqual(source.count('fixture.activate('), 1)
+        self.assertEqual(source.count('"AXFrontmost"'), 1)
+        checks = ['target != pid', 'for _ in 0..<100', 'guard !focus.lost',
+                  'as? pid_t == pid', 'ready?.count == 1', 'if native, !attempted',
+                  'attempted = true', 'fixture.activate(', '"AXFrontmost"']
+        positions = [attach.index(check) for check in checks]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_mouse_checks_window_and_ax_before_hid_keys_remain_pid_directed(self):
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        mouse, keys = source.split('case "mouse":')[1].split('case "key":')
+        self.assertIn('event.post(tap: .cghidEventTap)', mouse)
+        for check in ('owner == pid', 'focused(at: point)'):
+            self.assertLess(mouse.index(check), mouse.index('event.post('))
+        self.assertIn('event.postToPid(pid)', keys)
+        self.assertNotIn('event.post(tap:', keys)
+
+    def test_picker_relocates_once_and_aborts_on_missing_or_changed_target(self):
+        panel = adaptive.MacPanel.__new__(adaptive.MacPanel)
+        panel.size = [1180, 800]
+        old, new = [900, 116, 273, 28], [788, 116, 384, 28]
+        def picker(rect):
+            return [dict(name=name, role='Edit' if name == adaptive.SEARCH[0] else 'Button',
+                         id='workspace-title' if name == '打开' else '', bounds=rect)
+                    for name in [adaptive.CLOSE_WORKSPACE[0], '打开', adaptive.SEARCH[0], '文件', '表格']]
+        with patch.object(adaptive.time, 'sleep') as sleep:
+            panel.tree = Mock(side_effect=[picker(old), picker(new), picker(new)])
+            panel.click = Mock(return_value=123)
+            self.assertEqual(panel.activate(old, adaptive.FILES), 123)
+            panel.click.assert_called_once_with(new)
+            for rows in ([], picker(old)[:-2], picker(old) + picker(old)):
+                panel.tree = Mock(return_value=rows)
+                sleep.reset_mock()
+                with self.assertRaises(RuntimeError):
+                    panel.activate(old, adaptive.FILES)
+                sleep.assert_not_called()
+            panel.tree = Mock(side_effect=[picker(old), picker(new), picker(old)])
+            with self.assertRaises(RuntimeError):
+                panel.activate(old, adaptive.FILES)
+            panel.click.assert_called_once_with(new)
+
+
 class MacCapture(unittest.TestCase):
     def test_darwin_routes_both_hosts_to_pinned_release(self):
         for host in ('macos', 'web'):

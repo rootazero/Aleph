@@ -2218,7 +2218,7 @@ class MacPanel(Panel):
     def __init__(self, gateway, child, host, folder, run):
         self.gateway, self.child, self.folder, self.run = gateway, child, folder, run
         self.pid = child.pid
-        mac.attach(self, host)
+        mac.attach(self, host, native=True)
         self.size = run['conditions']['mac_window']['size']
         # ScreenCaptureKit emits one pixel per AX point for this probe.
         run['conditions']['window'] = {'size': self.size, 'dpi': 96}
@@ -2252,12 +2252,29 @@ class MacPanel(Panel):
         return start
 
     def activate(self, rect, names):
+        if names in (FILES, SHEETS):
+            def picker_target():
+                rows = self.tree()
+                targets = [r['bounds'] for r in rows if r['name'] in names and r['role'] == 'Button']
+                if len(targets) != 1 or workspace_state(rows)[0] != 'picker':
+                    raise RuntimeError('选择器不再可用')
+                x, y, w, h = targets[0]
+                if not (0 <= x < x + w <= self.size[0] and 0 <= y < y + h <= self.size[1]):
+                    raise RuntimeError('选择器目标超出窗口')
+                return targets[0]
+
+            picker_target()
+            time.sleep(.65)
+            rect = picker_target()
+            if picker_target() != rect:
+                raise RuntimeError('AX 按钮已变化')
+            return self.click(rect)
         if not any(n['name'] in names and n['bounds'] == rect and n['role'] == 'Button' for n in self.tree()):
             raise RuntimeError('AX 按钮已变化')
         return self.click(rect)
 
     def has_capture(self):
-        # Events are PID-directed. This checks our held press, not OS capture.
+        # The observer tracks the held press independently of OS capture.
         return self.observer('check')['down']
 
     def strip(self, x, y, width, height):
@@ -2450,7 +2467,7 @@ def macos(source, out, run):
         run['web_build'] = {'revision': run['revision'], 'command': WEB_COMMAND + ['--stage-core'],
                             'files': run['web_package']}
     else:
-        conditions.update(connection='desktop-ipc-only', drag_capture='macos-window-title-strip', workspace_input='pid-mouse')
+        conditions.update(connection='desktop-ipc-only', drag_capture='macos-window-title-strip', workspace_input='window-checked-hid-mouse')
     run_sessions(server, host, identity, web, out, run)
     evidence = out / run['run']
     run['windows'] = {p.name: digest(p) for p in evidence.glob('window-*.png')}

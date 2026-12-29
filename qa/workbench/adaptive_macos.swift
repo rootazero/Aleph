@@ -14,7 +14,7 @@ import Vision
     }
 }
 
-// Only address the pinned process. Never post to the global event tap.
+// Mouse events require a fresh window hit test. Keys stay PID-directed.
 @available(macOS 14, *)
 @main struct AdaptiveProbe {
     static func main() async throws {
@@ -25,13 +25,22 @@ import Vision
         var pid: pid_t = 0
         var down = false
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
-        func focused() -> SCWindow {
+        func focused(at point: CGPoint? = nil) -> SCWindow {
             guard !focus.lost, let w = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]],
                   let first = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
                   first[kCGWindowNumber as String] as? CGWindowID == w.windowID,
                   let bounds = first[kCGWindowBounds as String] as? NSDictionary,
                   CGRect(dictionaryRepresentation: bounds) == w.frame else { fail("test window lost focus or moved") }
+            if let point {
+                let hit = list.first { row in
+                    guard let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                          let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+                    return frame.contains(point)
+                }
+                guard hit?[kCGWindowNumber as String] as? CGWindowID == w.windowID,
+                      hit?[kCGWindowOwnerPID as String] as? pid_t == pid else { fail("input window covered") }
+            }
             return w
         }
         // Do not block the main run loop while waiting for the next command.
@@ -60,17 +69,35 @@ import Vision
                 write(["metal": gpu.name]); continue
             }
             if action == "attach" {
-                pid = cmd["pid"] as! pid_t
+                let target = cmd["pid"] as! pid_t
+                guard target != pid else { fail("test process already attached") }
+                pid = target
+                let native = cmd["native"] as? Bool == true
+                let minWidth: CGFloat = cmd["minWidth"] as? Int == 390 ? 390 : 640
+                var attempted = false
+                focus.pid = pid; focus.lost = false
                 for _ in 0..<100 {
+                    guard !focus.lost else { fail("test process lost focus") }
                     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]]
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                       list?.contains(where: { $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 }) == true { break }
+                    let ready = list?.filter { row in
+                        guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                              row[kCGWindowLayer as String] as? Int == 0,
+                              let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                              let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+                        return frame.width >= minWidth && frame.height > 0
+                    }
+                    if ready?.count == 1 {
+                        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+                        if native, !attempted, let fixture = NSRunningApplication(processIdentifier: pid) {
+                            attempted = true
+                            fixture.activate(options: [.activateAllWindows])
+                            AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXFrontmost" as CFString, kCFBooleanTrue)
+                        }
+                    }
                     await pauseMs(100)
                 }
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("test process did not become active") }
-                focus.pid = pid; focus.lost = false
+                guard !focus.lost, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("test process did not become active") }
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                let minWidth: CGFloat = cmd["minWidth"] as? Int == 390 ? 390 : 640
                 let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width >= minWidth }
                 guard owned.count == 1, content.displays.contains(where: { $0.frame.contains(owned[0].frame) }) else { fail("ambiguous test window or clipped frame") }
                 window = owned[0]; down = false
@@ -120,7 +147,7 @@ import Vision
                 let type: CGEventType = kind == 513 ? .leftMouseDown : kind == 514 ? .leftMouseUp : down ? .leftMouseDragged : .mouseMoved
                 guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { fail("mouse unavailable") }
                 event.setIntegerValueField(.mouseEventClickState, value: 1)
-                _ = focused(); event.postToPid(pid)
+                _ = focused(at: point); event.post(tap: .cghidEventTap)
                 down = type == .leftMouseDown || type == .leftMouseDragged
             case "key":
                 guard let element = attribute(app, "AXFocusedUIElement"),
