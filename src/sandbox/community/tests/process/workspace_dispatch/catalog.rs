@@ -6,6 +6,7 @@ use crate::capability::{
     ownership::OwnershipTree,
     policy::PolicyEngine,
     projection_host::ProjectionHost,
+    provider::ProviderState,
 };
 use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
 use crate::runtimes::post_install::HomeEnvGuards;
@@ -257,7 +258,7 @@ async fn catalog_handshake_failure_and_revocation_retire_leases() {
     assert!(out.success, "{out:?}");
     assert_eq!(status(&projection).await["failed"], false);
     fs::remove_file(f._temp.path().join("request")).unwrap();
-    for case in ["wait", "duplicate"] {
+    for case in ["wait", "mismatch", "duplicate"] {
         fs::write(
             f.package.join("control"),
             format!("{case}\n{}", f._temp.path().display()),
@@ -281,7 +282,14 @@ async fn catalog_handshake_failure_and_revocation_retire_leases() {
         assert!(!out.success);
         let row = status(&projection).await;
         assert_eq!(row["available"], false);
-        assert_eq!(row["failed"], case == "duplicate");
+        assert_eq!(row["failed"], case != "wait");
+        let owner = &provider.community.sample(&f.store, true).unwrap()[0].0;
+        let expected = if case == "wait" {
+            ProviderState::Stopped
+        } else {
+            ProviderState::Failed
+        };
+        assert_eq!(owner.handle.state(), expected, "{case}");
         assert_eq!(row["cleanup_unconfirmed"], case == "duplicate");
     }
     projection.close_and_await().await;
@@ -423,7 +431,7 @@ async fn catalog_nonzero_user_exit_is_not_an_adapter_failure() {
     let provider = SandboxProvider::new(Default::default());
     let projection = mount(&f, provider.clone());
     assert!(projection.wait_until_ready().await);
-    let sandbox = host(&f, Default::default(), Some(provider), None);
+    let sandbox = host(&f, Default::default(), Some(provider.clone()), None);
     let output = bash(&f, sandbox, json!({"cmd":"echo sample"})).await;
     assert_eq!(output.exit_code, 23, "{output:?}");
     assert!(!output.success);
@@ -431,6 +439,8 @@ async fn catalog_nonzero_user_exit_is_not_an_adapter_failure() {
     assert_eq!(row["failed"], false);
     assert_eq!(row["cleanup_unconfirmed"], false);
     assert_eq!(row["available"], false);
+    let owner = &provider.community.sample(&f.store, true).unwrap()[0].0;
+    assert_eq!(owner.handle.state(), ProviderState::Stopped);
     reaped(&f, false);
     projection.close_and_await().await;
 }

@@ -195,6 +195,7 @@ struct Processes {
 
 struct Job {
     ready: bool,
+    retiring: bool,
     authorization: Uuid,
     cancel: CancellationToken,
     shutdown: CancellationToken,
@@ -203,7 +204,8 @@ struct Job {
 
 impl Job {
     fn active(&self) -> bool {
-        !self.cancel.is_cancelled()
+        !self.retiring
+            && !self.cancel.is_cancelled()
             && !self.shutdown.is_cancelled()
             && self.deadline > tokio::time::Instant::now()
     }
@@ -265,20 +267,22 @@ impl Adapter {
                 .transition(to)
                 .expect("serialized community lifecycle")
         };
-        if state.representative != next {
-            if state.representative.is_some() {
-                transition(Stopping);
-                transition(if state.failed && next.is_none() {
-                    Failed
-                } else {
-                    Stopped
-                });
-            }
-            if next.is_some() {
-                transition(Starting);
-            }
-            state.representative = next;
+        if state.representative != next && state.representative.is_some() {
+            transition(Stopping);
         }
+        // Lease retirement precedes terminal validation and reaping. Keep the
+        // last peer stopping until its outcome is known or a successor starts.
+        if self.handle.state() == Stopping && (next.is_some() || state.jobs.is_empty()) {
+            transition(if state.failed && next.is_none() {
+                Failed
+            } else {
+                Stopped
+            });
+        }
+        if state.representative != next && next.is_some() {
+            transition(Starting);
+        }
+        state.representative = next;
         if next.is_some_and(|id| state.jobs[&id].ready) && self.handle.state() == Starting {
             transition(Ready);
         }
@@ -303,6 +307,7 @@ impl Adapter {
                 job.execution_id(),
                 Job {
                     ready: false,
+                    retiring: false,
                     authorization,
                     cancel,
                     shutdown,
@@ -318,6 +323,14 @@ impl Adapter {
                 job.ready = true;
             }
             state.failed = false;
+        });
+    }
+
+    pub(super) fn retire(&self, id: Uuid) {
+        self.update(|state| {
+            if let Some(job) = state.jobs.get_mut(&id) {
+                job.retiring = true;
+            }
         });
     }
 

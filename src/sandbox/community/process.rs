@@ -434,7 +434,7 @@ async fn run(
     let id = job.execution_id().to_string();
     let retire = || {
         if let Some(owner) = adapter {
-            owner.stop(job.execution_id(), false);
+            owner.retire(job.execution_id());
         }
     };
     let result = async {
