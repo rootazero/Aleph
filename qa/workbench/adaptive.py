@@ -1753,6 +1753,28 @@ class WebPanel(Panel):
                     or not self.page.evaluate('() => window.__alephQaFocused?.()')):
                 raise RuntimeError('Web 测试页面失焦或已变化')
 
+    def align_chrome_viewport(self):
+        self.check()
+        conditions = self.run['conditions']
+        width, height = conditions['window']['width'], conditions['window']['height']
+        # Playwright can report devicePixelRatio 1 on a Retina backing surface.
+        metrics = self.capture_session.send('Page.getLayoutMetrics')
+        css, pixels = metrics['cssVisualViewport'], metrics['visualViewport']
+        size = pixels['clientWidth'], pixels['clientHeight']
+        if (css['clientWidth'], css['clientHeight']) != (width, height) or size not in (
+                (width, height), (2 * width, 2 * height)):
+            raise RuntimeError('Chrome 可见视口与设定尺寸或像素比例不符')
+        scale = 1 if size == (width, height) else 2
+        if conditions.setdefault('chrome_device_scale_factor', scale) != scale:
+            raise RuntimeError('Chrome 设备像素比例变化')
+        self.capture_session.send('Emulation.setDeviceMetricsOverride', {
+            'width': width, 'height': height, 'screenWidth': width, 'screenHeight': height,
+            'mobile': False, 'deviceScaleFactor': scale})
+        self.page.wait_for_timeout(350)
+        if self.screen().size != size:
+            raise RuntimeError('Chrome 配对后截屏与可见视口像素尺寸不符')
+        self.check()
+
     def screen(self):
         from base64 import b64decode
         from io import BytesIO
@@ -2118,6 +2140,7 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
             save(diag, progress)
             panel.check()
             if sys.platform == 'darwin':
+                panel.align_chrome_viewport()
                 mac.screen(panel).save(folder / f'window-{panel.pid}.png')
             yield panel
             panel.check_input()

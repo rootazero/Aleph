@@ -205,6 +205,49 @@ class MacNativeInput(unittest.TestCase):
             panel.observer.assert_not_called()
 
 
+class MacChromeViewport(unittest.TestCase):
+    def panel(self, width=1320, scale=2):
+        panel = object.__new__(adaptive.WebPanel)
+        panel.check, panel.page, panel.capture_session = Mock(), Mock(), Mock()
+        panel.run = {'conditions': {'window': {'width': width, 'height': 844}}}
+        panel.capture_session.send.return_value = {
+            'visualViewport': {'clientWidth': width * scale, 'clientHeight': 844 * scale},
+            'cssVisualViewport': {'clientWidth': width, 'clientHeight': 844}}
+        panel.screen = Mock(return_value=Mock(size=(width * scale, 844 * scale)))
+        return panel
+
+    def test_align_chrome_viewport_uses_physical_pixels_on_both_axes(self):
+        for width in (390, 1320):
+            for scale in (1, 2):
+                with self.subTest(width=width, scale=scale):
+                    panel = self.panel(width, scale)
+                    panel.align_chrome_viewport()
+                    panel.capture_session.send.assert_any_call('Emulation.setDeviceMetricsOverride', {
+                        'width': width, 'height': 844, 'screenWidth': width, 'screenHeight': 844,
+                        'mobile': False, 'deviceScaleFactor': scale})
+                    panel.screen.assert_called_once_with()
+                    self.assertEqual(panel.run['conditions']['chrome_device_scale_factor'], scale)
+
+    def test_align_chrome_viewport_rejects_inconsistent_metrics_and_scale_changes(self):
+        for viewport, height in [('visualViewport', 844), ('cssVisualViewport', 717)]:
+            panel = self.panel()
+            panel.capture_session.send.return_value[viewport]['clientHeight'] = height
+            with self.assertRaises(RuntimeError):
+                panel.align_chrome_viewport()
+            panel.capture_session.send.assert_called_once_with('Page.getLayoutMetrics')
+        panel = self.panel()
+        panel.run['conditions']['chrome_device_scale_factor'] = 1
+        with self.assertRaises(RuntimeError):
+            panel.align_chrome_viewport()
+
+    def test_align_chrome_viewport_rejects_clipping_and_resolution_loss(self):
+        for size in [(2644, 1434), (1320, 844)]:
+            panel = self.panel()
+            panel.screen.return_value.size = size
+            with self.assertRaises(RuntimeError):
+                panel.align_chrome_viewport()
+
+
 class MacCapture(unittest.TestCase):
     def test_darwin_routes_both_hosts_to_pinned_release(self):
         for host in ('macos', 'web'):
