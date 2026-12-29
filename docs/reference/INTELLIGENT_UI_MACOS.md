@@ -81,7 +81,7 @@
 |焦点、历史、引用与选区|Panel 覆盖窄屏反复返回、组合确认与取消、历史来源和过期结果、延迟导航及选区反馈|除上述 Chrome 选字与文件返回外，缺两端键盘与读屏、历史回看、成果重开和选区发送全流程|
 |提及、路由与上下文|测试覆盖提及替换与光标、Auto 路由与回退显示、上下文进度恢复、重开和取消。两端实窗打开上下文，均显示占用未知、尚未测量请求|未测实际请求用量、提及与模型路由完整流程及跨模式切换|
 
-- `wrap8.log` 中 Python 两组为 24 项全过，187 项中 182 通过、5 跳过（Windows Chrome 1 项、另需 Noto Sans SC 1 项、另需 OCR 2 项、Windows UIA 1 项）。Rust `panel::workbench` 26 通过，518 被过滤。`bridge.log` 读取授权 1 通过，34 被过滤。
+- `wrap8.log` 中 Python 两组为 24 项全过，187 项中 182 通过、5 跳过（Windows Chrome 1 项、另需 Noto Sans SC 1 项、另需 OCR 2 项、Windows UIA 1 项）。Rust `panel::workbench` 26 通过，518 被过滤，另有 13 条工作区未使用依赖警告。`bridge.log` 读取授权 1 通过，34 被过滤。
 - `workspace-final.log` 工作区 101 通过。`panel-final.log` 全量 1890 通过，Web 宿主 64 通过，均无失败。筛选集与全量重叠，不累加。保留 NSH 警告。
 - `i18n-suite.log` 33 通过。`just i18n-check` 仍失败，`i18n-before.log` 与 `i18n-end.log` 字节相同，119 条发现、4 个孤立键，过期例外与缺失终止键均为 0。`graphify.log` 已重建代码图，205409 节点、509116 边，仍有 1241 个未分类文件、481 个代码文件未提取符号。
 
