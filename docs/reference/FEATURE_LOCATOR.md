@@ -4639,6 +4639,8 @@ Linux 自动化等待连接超时时，用 [GTK 连接标签判断](../../qa/nsh
 
 ### 对话右栏工作台
 
+在 Web 对话中用输入法选字时，点击“展开工作区”会显示“请先完成输入，再打开工作区。”[对话输入框](../../interfaces/panel/modules/Chat.tsx)保留焦点和草稿，工作区保持关闭。确认选字或取消后提示消失，再点入口即可打开。关闭工作区返回时应保留确认后的文字或取消前的原稿。参见 [macOS 双端采集与 Web 组合输入复核](../../qa/workbench/MACOS.md)。
+
 在对话中选择“打开成果”可继续编辑原对象。“查看证据”打开原工具调用，活动视图用那次调用保存的差异。历史消息的“查看成果”按会话、运行和调用读取获准输出。等待期间若手动切换对象、取消选择或关闭工作区，迟到的结果不会打断当前操作。只有完整且唯一的来源才能打开，缺失时可查看原工具记录。对象按原键读取最新获准版本，引用版本已知且变化时同时显示两版编号。文件中的“打开来源”沿用导出记录，导出文件仍是当时的快照。
 
 [引用解析](../../interfaces/panel/modules/chat/workspaceReferences.ts) · [对话集成](../../interfaces/panel/modules/Chat.tsx) · [会话附件](../../interfaces/panel/modules/chat/ConversationFiles.tsx) · [选区草稿](../../interfaces/panel/modules/chat/draftAttachments.ts)。表格、画布、网页和原型选区都须由用户主动发送。

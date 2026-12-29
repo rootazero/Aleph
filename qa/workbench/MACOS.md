@@ -1,0 +1,136 @@
+# macOS 工作台 M0 实测
+
+本流程只给出复现方法。Desktop IPC 本机窗口和 Gateway 配对的 Chrome 分开判定，Windows 另需硬件加速交互桌面。[宿主边界](../../docs/reference/DESKTOP_SHELL.md)与[功能入口](../../docs/reference/FEATURE_LOCATOR.md#对话右栏工作台)供人工核对。
+
+## 固定环境与提交
+
+在独立工作树根目录开一个 Bash 会话，分段执行。使用 macOS 14 或更高版本的专用测试桌面、Metal GPU、Xcode 命令行工具和 Swift、仓库匹配的 Rust 与 wasm32-unknown-unknown、NSH、Just、Node、Git、标准安装的 Google Chrome，以及带 Pillow、psutil、Playwright 的 Python 3.12 以上隔离环境。预先核实屏幕录制、辅助功能、输入事件权限和硬件加速。权限、可用屏幕空间或硬件不足时记录阻塞，不改系统安全设置，不关闭其他进程，不降低画质或阈值。
+
+使用无个人数据和生产凭据的测试账号。脚本创建独立配置、临时 Gateway 和浏览器资料。只允许测试进程及其前台窗口。**一旦失焦、窗口归属不符或输入源变化，立即停下**，保存现场，不抢回焦点继续。全程同机、同屏幕缩放、同版本工具链与观测器，测量时停止安排构建和其他负载。
+
+```bash
+set -euo pipefail
+test "$(uname -s)" = Darwin
+test -z "$(git status --porcelain)"
+for tool in git swiftc rustc cargo nsh just node python3
+do
+  command -v "$tool"
+done
+python3 -c 'import PIL, psutil, playwright.sync_api, sys
+if sys.version_info < (3, 12):
+    raise SystemExit(1)'
+old=ad00fcba942f4d159c7a2316086412bfcedd5696
+base=e44d232b89484814590d24f4dd1be9b05d17cc35
+candidate=0051d4242cf184f786ccfdeb77be32b7e00efaf3
+mkdir -p target/qa
+batch=$(mktemp -d target/qa/m0.XXXXXXXX)
+printf '%s\n' "$batch"
+git rev-parse HEAD > "$batch/observer.commit"
+for rev in "$old" "$base" "$candidate"
+do
+  git cat-file -e "$rev^{commit}"
+done
+```
+
+这里依次固定旧版、分支从 main 集成的起点与本次文档任务前的候选。缺历史先补齐。测新候选时换成实际完整提交号，另开新批次。不要混用不同机器、版本或重试的样本。
+
+## 只归档和编译，不启动 GUI
+
+使用 [adaptive.py](adaptive.py) 的归档与生产构建入口。不要设置外部 Cargo 目标目录、编译器或编译参数覆盖。每版单独构建一次，保留 `source`、`archive.commit`、`mac-release.json` 和构建日志。收据同时约束服务端、桌面外壳及 Web 产物。失败时查 `archive-test.log`（若生成）、`release.log` 和 `shell.log`，不要手工补收据。
+
+```bash
+for rev in "$old" "$base" "$candidate"
+do
+  dest="$batch/build/$rev"
+  mkdir -p "$dest"
+  PYTHONPATH=qa/workbench python3 - "$rev" "$dest" <<'PY'
+import sys
+from pathlib import Path
+import adaptive
+revision = adaptive.resolve(sys.argv[1])
+source = adaptive.archive(revision, Path(sys.argv[2]).resolve())
+adaptive.prepare_mac_release(source, revision)
+adaptive.mac_build(source, revision, None)
+PY
+done
+```
+
+## 两端串行采集
+
+每次 `capture` 使用新空目录，两端通过 `ALEPH_QA_MACOS_RELEASE` 复用各自提交的同一归档。脚本记录每次退出码。退出 1 也必须检查证据，只有完整且已复核的记录才允许接着测下一项。遇到异常、缺样本、错帧或复核失败就终止本批。不要用重试补行或拼批。
+
+```bash
+for rev in "$old" "$base" "$candidate"
+do
+  for host in macos web
+  do
+    out="$batch/$rev/$host"
+    mkdir -p "$batch/$rev"
+    mkdir "$out"
+    rc=0
+    ALEPH_QA_MACOS_RELEASE="$batch/build/$rev" python3 qa/workbench/adaptive.py capture \
+      --revision "$rev" --host "$host" --stage 1 --out "$out" || rc=$?
+    printf '%s\n' "$rc" > "$out/exit-code"
+    python3 - "$out/run.json" "$rc" <<'PY'
+import json, sys
+from pathlib import Path
+run = json.loads(Path(sys.argv[1]).read_text())
+print(sys.argv[1], {k: run.get(k) for k in ('complete', 'passed', 'errors', 'limitations', 'timing_passed', 'notification_load_verified', 'drag_resolution')})
+if run['errors'] or run.get('review_pending') or not run['complete'] or int(sys.argv[2]) != int(not run['passed']):
+    raise SystemExit('采集异常或不完整，停止本批')
+PY
+    if test "$rc" -ne 0
+    then
+      read -r -p '此项未通过。核实失败仅涉及判据且未失焦后，输入 next 继续独立采集 ' decision
+      test "$decision" = next
+    fi
+  done
+done
+```
+
+`capture` 返回 0 对应 `run.json` 的 `passed`。`complete` 只说明记录完整，仍需查 `timing_passed`、`workbench_get`、`drag_resolution` 和 `notification_load_verified`。本机驱动侧可见不证明客户端收到通知，因此原生端可完整却退出 1。Web 也需单独检查实际接收证据。分开记录冷启动 10 次、暖展开、连续更新及拖拽各 100 次的结果，检查首个正确画面、错帧、丢帧、读取次数、隐藏开销与资源释放。正确拖拽上屏 p95 应小于 100 ms。
+
+## 同端比较并人工复核
+
+保留归档原位。在同一观测器下分别比较旧版与候选、集成起点与候选。`compare` 会重新核对输入与实物。返回 0 只表示存在可比项，返回非零时先查对应 `comparison.json` 的 `error`、排除原因和原始证据，不能用其他宿主替代。
+
+```bash
+for host in macos web
+do
+  for before in "$old" "$base"
+  do
+    delta="$batch/delta/$before/$host"
+    mkdir -p "$batch/delta/$before"
+    mkdir "$delta"
+    python3 qa/workbench/adaptive.py compare --before "$batch/$before/$host" \
+      --after "$batch/$candidate/$host" --out "$delta"
+    python3 -m json.tool "$delta/comparison.json"
+  done
+done
+```
+
+逐项查 `comparable`、`passed`、`excluded_scenarios`、`exclusion_reasons`、`latency`、`lines` 和拖拽分辨率。对照两端 `run.json` 的条件、样本、错误及限制，核对 `build.json`、哈希、截图和日志。按渲染、等待、事件和观测开销拆解失败。候选绝对 p50/p95、历史倍率和同职责行数变化分别报告。路径不同或仅驱动侧可见的场景保留排除记录。保留完整失败目录，需要长期保存时按批归档到 `.superpowers/verification/`，复核前不要移动原件。
+
+## Web 组合输入
+
+在同一会话中复用候选归档。位置参数是相对 `target/qa` 的构建目录。两种模式都测配对 Chrome，视口高度固定 844。CDP 注入组合事件，原生模式由 [Swift 助手](workspace_ime.swift) 向测试 Chrome 发送按键。原生模式前手动选好系统简体全拼或小鹤双拼，确保首选为“你好”。助手不会切换输入源。逐段运行，任一失败先停下复核。
+
+```bash
+composition_matrix() {
+  for width in 390 1320
+  do
+    for locale in en zh-Hans
+    do
+      python3 qa/workbench/workspace_composition.py "${batch#target/qa/}/build/$candidate" \
+        "$width" --locale "$locale" --branch both "$@"
+    done
+  done
+}
+composition_matrix
+```
+
+```bash
+composition_matrix --native-ime
+```
+
+按终端打印的 `target/qa/workspace-composition/` 下唯一目录逐次核对 `composition.json` 和分支截图。选字期间点击工作区，提示应可读且不遮模型按钮和输入框，焦点不移、工作区不开。确认后草稿为“草你好容”，取消后为“草容”。提示消失后重新打开文件并返回，草稿保持，`chat_send` 为零且帧有效。失败时核对 `failure`、`results`、重叠区域和最后一张截图，分别报告输入源、权限、焦点、布局、草稿和发送问题。CDP 结果不能替代原生输入法验证。
