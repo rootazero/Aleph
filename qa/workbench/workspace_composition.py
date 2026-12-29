@@ -143,7 +143,13 @@ class Sends:
     def sent(self, frame):
         try:
             request = adaptive.decode_frame(frame)
-            self.count += request.get('method') == 'chat.send'
+            # Web v1 accepts only requests here. Ping/Pong are transport controls.
+            method, request_id = request.get('method'), request.get('id')
+            self.count += method == 'chat.send'
+            if (not isinstance(method, str) or not method.strip() or request.get('jsonrpc') != '2.0'
+                    or not (isinstance(request_id, str) or type(request_id) is int and -(2**63) <= request_id < 2**64)):
+                self.invalid = True
+                return
             self.frames += 1
         except (ValueError, AttributeError, TypeError):
             self.invalid = True
@@ -278,36 +284,44 @@ def exercise(panel, args, branch, sends, record, helper):
     field.fill('草容' if helper else '草稿内容')
     panel.check()
     field.evaluate('''(n,end)=>{
-        n.setSelectionRange(1,end); n.trace=[];
+        n.setSelectionRange(1,end);
+        if (n.trace) { n.trace.length = 0; return; }
+        n.trace = [];
         for (const k of ['compositionstart','compositionupdate','compositionend','blur'])
             n.addEventListener(k,()=>n.trace.push(k));
     }''', 1 if helper else 3)
 
     def state():
         panel.check()
-        return field.evaluate('''n=>({draft:n.value,focused:n===document.activeElement && document.hasFocus(),
+        return field.evaluate('''n=>({draft:n.value,focused:n.isConnected && n===document.activeElement && document.hasFocus(),
                                       events:n.trace,selection:[n.selectionStart,n.selectionEnd]})''')
 
-    def compose(text):
-        panel.check()
-        panel.capture_session.send('Input.imeSetComposition', {'text': text, 'selectionStart': len(text),
-                                                               'selectionEnd': len(text)})
+    def cdp_input(method, params, *, finishing=False):
+        current = state()
+        if not current['focused'] or 'blur' in current['events']:
+            raise RuntimeError('DOM 消息输入框失焦')
+        if finishing:
+            preedit(current, False)
+        panel.capture_session.send(method, params)
         panel.check()
 
-    if not state()['focused']:
-        raise RuntimeError('输入框未获得焦点')
     if helper:
+        if not state()['focused']:
+            raise RuntimeError('输入框未获得焦点')
         source = record['input_source'] = subprocess.check_output([helper], text=True, timeout=5).strip()
         for code in keys(source):
             native_key(panel, field, helper, source, code)
             preedit(state(), True)
     else:
-        compose('nihao')
+        cdp_input('Input.imeSetComposition', {'text': 'nihao', 'selectionStart': 5, 'selectionEnd': 5})
     page.wait_for_timeout(150)
     before = record['before'] = state()
     preedit(before, bool(helper))
     if not helper and before['selection'] != [6, 6]:
         raise RuntimeError('预编辑光标位置不符')
+    record['hint_visible_before_click'] = hint.is_visible()
+    if record['hint_visible_before_click']:
+        raise RuntimeError('点击前提示已可见')
     blocked_click(panel, toggle)
     page.wait_for_timeout(450)
     closed()
@@ -328,9 +342,9 @@ def exercise(panel, args, branch, sends, record, helper):
     if helper:
         native_key(panel, field, helper, source, 49 if commit else 53)
     elif commit:
-        panel.capture_session.send('Input.insertText', {'text': '你好'})
+        cdp_input('Input.insertText', {'text': '你好'}, finishing=True)
     else:
-        compose('')
+        cdp_input('Input.imeSetComposition', {'text': '', 'selectionStart': 0, 'selectionEnd': 0}, finishing=True)
     panel.check()
     page.wait_for_timeout(250)
     ended = record['ended'] = state()

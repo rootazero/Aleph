@@ -1,5 +1,6 @@
 import contextlib
 import io
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -25,32 +26,92 @@ class WorkspaceComposition(unittest.TestCase):
             self.assertEqual(paired.call_args.args[:2], (qa / 'after/web', qa / 'before/windows'))
             check.assert_called_once_with(paired.return_value.__enter__.return_value, 1320)
 
+    def cdp_panel(self, tmp, expected, before_finish=None):
+        panel, record = Mock(), {}
+        panel.folder = Path(tmp)
+        page = panel.page
+        control = page.get_by_role.return_value
+        control.is_visible.return_value = False
+        control.input_value.return_value = expected
+        field = control.element_handle.return_value
+        toggle = page.get_by_test_id.return_value
+        toggle.is_visible.return_value = False
+        hint = page.get_by_text.return_value
+        hint.is_visible.return_value = False
+        hint.evaluate.return_value = {'lines': [[10, 10, 20, 18]], 'clip': [0, 0, 390, 844]}
+        for locator in (control, field, toggle):
+            locator.bounding_box.return_value = dict(x=10, y=60, width=100, height=30)
+        active = dict(focused=True, draft='草nihao容', selection=[6, 6],
+                      events=['compositionstart', 'compositionupdate'])
+        final = dict(focused=True, draft=expected, events=active['events'] + ['compositionend'])
+
+        def evaluate(*_):
+            if not panel.capture_session.send.called:
+                return {'focused': True, 'events': []}
+            if panel.capture_session.send.call_count == 2:
+                return final
+            return active | (before_finish or {}) if panel.screen.called else active
+
+        field.evaluate.side_effect = evaluate
+        return panel, record
+
+    def test_no_initial_cdp_input_after_blur_and_refocus(self):
+        with temporary() as tmp:
+            panel, record = self.cdp_panel(tmp, '草容')
+            field = panel.page.get_by_role.return_value.element_handle.return_value
+            field.evaluate.side_effect = [None, {'focused': True, 'events': ['blur']}]
+            with self.assertRaisesRegex(RuntimeError, '失焦'):
+                ime.exercise(panel, ime.arguments(['archive', '390']), 'cancel', Mock(), record, None)
+            panel.capture_session.send.assert_not_called()
+
+    def test_trace_reused_node_counts_each_event_once_per_branch(self):
+        with temporary() as tmp:
+            panel, record = self.cdp_panel(tmp, '草你好容')
+            ime.exercise(panel, ime.arguments(['archive', '390']), 'commit', Mock(), record, None)
+            field = panel.page.get_by_role.return_value.element_handle.return_value
+            setup = field.evaluate.call_args_list[0].args[0]
+            subprocess.run(['node', '-e', f'''
+                const assert = require('node:assert/strict');
+                const field = new EventTarget();
+                field.setSelectionRange = () => {{}};
+                const setup = {setup};
+                const events = ['compositionstart','compositionupdate','compositionend','blur'];
+                for (let i=0; i<2; i++) {{
+                    setup(field, 3);
+                    for (const name of events) field.dispatchEvent(new Event(name));
+                    assert.deepEqual(field.trace, events);
+                }}
+            '''], check=True)
+
+    def test_no_final_cdp_input_after_focus_loss_or_composition_end(self):
+        for branch in ('commit', 'cancel'):
+            for change in ({'focused': False}, {'events': ['compositionstart', 'compositionupdate', 'blur']},
+                           {'events': ['compositionstart', 'compositionupdate', 'compositionend']}):
+                with self.subTest(branch=branch, change=change), temporary() as tmp:
+                    panel, record = self.cdp_panel(tmp, '草容', change)
+                    with self.assertRaises(RuntimeError):
+                        ime.exercise(panel, ime.arguments(['archive', '390']), branch, Mock(), record, None)
+                    self.assertEqual(panel.capture_session.send.call_count, 1)
+
+    def test_hint_must_be_hidden_before_click(self):
+        with temporary() as tmp:
+            panel, record = self.cdp_panel(tmp, '草容')
+            panel.page.get_by_text.return_value.is_visible.return_value = True
+            with self.assertRaisesRegex(RuntimeError, '点击前'):
+                ime.exercise(panel, ime.arguments(['archive', '390']), 'cancel', Mock(), record, None)
+            panel.click.assert_not_called()
+            self.assertTrue(record['hint_visible_before_click'])
+
     def test_cdp_both_endings_and_return_to_draft(self):
         for branch, expected in [('commit', '草你好容'), ('cancel', '草容')]:
             with self.subTest(branch=branch), temporary() as tmp:
-                panel, record = Mock(), {}
-                panel.folder = Path(tmp)
-                page = panel.page
-                control = page.get_by_role.return_value
-                control.is_visible.return_value = False
-                control.input_value.return_value = expected
-                field = control.element_handle.return_value
-                toggle = page.get_by_test_id.return_value
-                toggle.is_visible.return_value = False
-                hint = page.get_by_text.return_value
-                hint.is_visible.return_value = False
-                hint.evaluate.return_value = {'lines': [[10, 10, 20, 18]], 'clip': [0, 0, 390, 844]}
-                for locator in (control, field, toggle):
-                    locator.bounding_box.return_value = dict(x=10, y=60, width=100, height=30)
-                active = dict(focused=True, draft='草nihao容', selection=[6, 6],
-                              events=['compositionstart', 'compositionupdate'])
-                final = dict(focused=True, draft=expected, events=active['events'] + ['compositionend'])
-                field.evaluate.side_effect = [None, {'focused': True}, active, active, final]
+                panel, record = self.cdp_panel(tmp, expected)
                 ime.exercise(panel, ime.arguments(['archive', '390']), branch, Mock(), record, None)
                 finish = (call('Input.insertText', {'text': '你好'}) if branch == 'commit' else
                           call('Input.imeSetComposition', {'text': '', 'selectionStart': 0, 'selectionEnd': 0}))
                 self.assertEqual(panel.capture_session.send.call_args_list, [
                     call('Input.imeSetComposition', {'text': 'nihao', 'selectionStart': 5, 'selectionEnd': 5}), finish])
+                self.assertFalse(record['hint_visible_before_click'])
                 self.assertEqual(record['returned'], expected)
                 self.assertEqual(record['overlaps'], [])
 
@@ -119,9 +180,22 @@ class WorkspaceComposition(unittest.TestCase):
             ime.native_key(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
         run.assert_not_called()
 
+    def test_only_web_v1_requests_count_as_traffic(self):
+        for frame in ('{}', '{"method":null}', '{"jsonrpc":"2.0","id":1}', '{"jsonrpc":"2.0","id":1,"method":null}',
+                      '{"jsonrpc":"2.0","id":1,"method":" "}',
+                      '{"jsonrpc":"2.0","id":1,"method":42}', '{"jsonrpc":"2.0","method":"event"}',
+                      '{"jsonrpc":"2.0","id":1,"result":true}'):
+            with self.subTest(frame=frame):
+                observer = ime.Sends()
+                observer.sent(frame)
+                with self.assertRaises(RuntimeError):
+                    observer.verify()
+                self.assertEqual(observer.frames, 0)
+                self.assertTrue(observer.invalid)
+
     def test_bad_frame_cannot_pass_as_no_send(self):
         observer = ime.Sends()
-        observer.sent('{"method":"workbench.list"}')
+        observer.sent('{"jsonrpc":"2.0","id":1,"method":"workbench.list"}')
         observer.sent(b'x')
         with self.assertRaisesRegex(RuntimeError, 'chat.send'):
             observer.verify()
@@ -130,9 +204,9 @@ class WorkspaceComposition(unittest.TestCase):
         observer = ime.Sends()
         with self.assertRaises(RuntimeError):
             observer.verify()
-        observer.sent('{"method":"workbench.list"}')
+        observer.sent('{"jsonrpc":"2.0","id":1,"method":"workbench.list"}')
         observer.verify()
-        payload = b'{"method":"chat.send"}'
+        payload = b'{"jsonrpc":"2.0","id":"send","method":"chat.send"}'
         observer.sent(len(payload).to_bytes(4, 'big') + payload)
         with self.assertRaisesRegex(RuntimeError, 'chat.send'):
             observer.verify()
