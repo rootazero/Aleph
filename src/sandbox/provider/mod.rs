@@ -50,6 +50,7 @@ type ConnectionResult = Result<Arc<Connection>, String>;
 type CleanupResult = Result<(), String>;
 
 pub struct SandboxProvider {
+    pub(crate) community: super::community::catalog::CommunityRuntime,
     config: NativeSandboxConfig,
     owner: Arc<Owner>,
 }
@@ -230,6 +231,7 @@ impl SandboxProvider {
             })
             .expect("initial sandbox provider transition");
         Arc::new(Self {
+            community: Default::default(),
             config: NativeSandboxConfig {
                 linux: config.linux,
                 windows: config.windows,
@@ -345,7 +347,18 @@ impl SandboxProvider {
 
     /// Shares the live enable switch without acquiring a native process lease.
     pub(crate) fn community_admission(&self) -> Result<CancellationToken, SandboxError> {
-        let owner = self.owner.state();
+        self.community_gate(&self.owner.state())
+            .map(CancellationToken::child_token)
+    }
+
+    pub(crate) fn community_enabled(&self) -> bool {
+        self.community_gate(&self.owner.state()).is_ok()
+    }
+
+    fn community_gate<'a>(
+        &self,
+        owner: &'a OwnerState,
+    ) -> Result<&'a CancellationToken, SandboxError> {
         let admission = owner
             .community_admission
             .as_ref()
@@ -360,13 +373,14 @@ impl SandboxProvider {
         {
             return Err(SandboxError::Disabled);
         }
-        Ok(admission.child_token())
+        Ok(admission)
     }
 
     pub fn seal_admission(&self) {
         let mut owner = self.owner.state();
         owner.withdraw_community_admission();
         self.owner.shutdown.cancel();
+        self.community.seal();
         let next = match self.handle().state() {
             ProviderState::Cold => ProviderState::Disabled,
             ProviderState::Starting | ProviderState::Ready => ProviderState::Stopping,
@@ -378,7 +392,9 @@ impl SandboxProvider {
     pub async fn close(&self) -> Result<(), SandboxError> {
         self.seal_admission();
         let _apply = self.owner.apply.lock().await;
-        self.stop_generation().await?;
+        let (native, community) = tokio::join!(self.stop_generation(), self.community.drain());
+        native?;
+        community?;
         let mut owner = self.owner.state();
         owner.prepared = None;
         owner.launch = None;

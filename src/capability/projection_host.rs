@@ -1250,6 +1250,33 @@ impl ProjectionHost {
         } else {
             Vec::new()
         };
+        use crate::capability::descriptor::{CapabilityFacet, CapabilityKind};
+        use crate::capability::owned_resource::ResourceAudience;
+        let mut community = if audience == ResourceAudience::Operator
+            && scope.visibility == Default::default()
+            && scope
+                .kind
+                .is_none_or(|kind| kind == CapabilityKind::Resource)
+            && scope
+                .namespace
+                .as_deref()
+                .is_none_or(|ns| ns == "aleph/resources")
+            && scope
+                .facet
+                .is_none_or(|facet| facet == CapabilityFacet::ProviderLifecycle)
+            && self.inner.facade.sandbox_owner().is_some()
+        {
+            let facade = self.facade();
+            match tokio::task::spawn_blocking(move || facade.refresh_community()).await {
+                Ok(Ok(statuses)) => statuses,
+                _ => {
+                    tracing::warn!("community sandbox catalog unavailable");
+                    Default::default()
+                }
+            }
+        } else {
+            Default::default()
+        };
         // Authorize after the last await. Revocation need not change the source revision.
         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
         let mut live: HashMap<_, _> = snapshots
@@ -1263,6 +1290,16 @@ impl ProjectionHost {
                     .remove(&row.descriptor.id)
                     .filter(|instance| instance.generation == *generation);
                 row.status.is_some()
+            }
+            ResourceSource::Community(_) => {
+                let Some((token, status)) = community.remove(&row.descriptor.id) else {
+                    return false;
+                };
+                if token != row.token {
+                    return false;
+                }
+                row.source = ResourceSource::Status(Arc::new(status));
+                true
             }
             ResourceSource::Sandbox(owner) => {
                 let Some(status) = self.inner.facade.sample_sandbox_status(&row.token, owner)

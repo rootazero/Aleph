@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 // Same terminal and reaping budgets as sandbox/provider/transport.rs.
-const STOP_WAIT: Duration = Duration::from_secs(3);
-const CHILD_WAIT: Duration = Duration::from_secs(2);
+pub(super) const STOP_WAIT: Duration = Duration::from_secs(3);
+pub(super) const CHILD_WAIT: Duration = Duration::from_secs(2);
 
 /// A third-party report. No native evidence or denial hints are inferred.
 #[derive(Debug)]
@@ -199,10 +199,25 @@ impl CommunityRegistry {
     pub async fn execute(
         &self,
         selection: &Selection,
-        mut req: CommunityRequest,
+        req: CommunityRequest,
         cancel: CancellationToken,
         shutdown: CancellationToken,
     ) -> Result<CommunityReceipt> {
+        self.execute_owned(selection, req, cancel, shutdown, None)
+            .await
+    }
+
+    pub(in crate::sandbox) async fn execute_owned(
+        &self,
+        selection: &Selection,
+        mut req: CommunityRequest,
+        cancel: CancellationToken,
+        shutdown: CancellationToken,
+        runtime: Option<&super::catalog::CommunityRuntime>,
+    ) -> Result<CommunityReceipt> {
+        let tracked = runtime
+            .map(|owner| owner.track(self, selection))
+            .transpose()?;
         let started = Instant::now();
         let budget = req
             .command
@@ -249,7 +264,25 @@ impl CommunityRegistry {
                 cleanup: Cleanup::Confirmed,
                 until: None,
             };
-            let result = run(&job, prepared, &req, started, control, &mut finish).await;
+            let adapter = tracked.as_ref().map(|tracked| tracked.adapter.as_ref());
+            if let Some(owner) = adapter {
+                owner.start(
+                    &job,
+                    control.cancel.clone(),
+                    control.shutdown.clone(),
+                    control.deadline,
+                );
+            }
+            let result = run(&job, prepared, &req, started, control, &mut finish, adapter).await;
+            if let Some(owner) = adapter {
+                owner.stop(
+                    job.execution_id(),
+                    matches!(
+                        result,
+                        Err(Launch | Protocol | Failed(_) | CleanupUnconfirmed)
+                    ),
+                );
+            }
             // On expiry, dropping the owner preserves the durable lost-job
             // record. Recovery and acknowledgement stay with the registry.
             let until = finish.deadline();
@@ -342,6 +375,7 @@ async fn run(
     started: Instant,
     control: Control,
     finish: &mut Finalization,
+    adapter: Option<&super::catalog::Adapter>,
 ) -> Result<CommunityReceipt> {
     let paths = prepared.paths.clone();
     let current = async || {
@@ -397,6 +431,7 @@ async fn run(
         #[cfg(all(test, any(unix, windows)))]
         super::tests::process::pause_after_check().await;
         checked?;
+        if let Some(owner) = adapter { owner.ready(job.execution_id()); }
         let CoreFrame::Execute(execution) = &mut prepared.frame else {
             return Err(Protocol);
         };
@@ -409,6 +444,7 @@ async fn run(
             tokio::select! {
                 biased;
                 error = control.stopped(job) => {
+                    if let Some(owner) = adapter { owner.stop(job.execution_id(),false); }
                     let until = finish.deadline();
                     let terminal = timeout_at(until, async {
                         transport::send(&mut input, &CoreFrame::Cancel { execution_id: id.clone() }).await?;
@@ -419,6 +455,7 @@ async fn run(
                 reply = &mut replies => (reply?, None, finish.deadline()),
             }
         };
+        if let Some(owner) = adapter { owner.stop(job.execution_id(),false); }
         drop(input);
         // A valid terminal must be unique and followed by a clean peer exit.
         timeout_at(until, async {

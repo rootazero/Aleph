@@ -682,3 +682,5 @@ async fn outer_approval_requires_unchanged_grant_and_provider_generation() {
         }
     }
 }
+
+mod catalog;

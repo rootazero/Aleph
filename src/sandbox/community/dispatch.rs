@@ -6,6 +6,7 @@ use std::fs::File;
 #[derive(Clone, Debug)]
 pub struct Selection {
     binding: Binding,
+    pub(super) generation: Uuid,
     manifest: Manifest,
 }
 
@@ -48,7 +49,7 @@ impl CommunityRegistry {
 
     /// Registry writes use atomic replacement. This read is also used at the
     /// synchronous native submission fence, where waiting for flock is unsafe.
-    pub(crate) fn binding_at(&self, root: &Path) -> Result<Option<Binding>> {
+    pub(super) fn read_passive<T: serde::de::DeserializeOwned>(&self) -> Result<Option<T>> {
         let path = self.root.join("registry.json");
         match fs::symlink_metadata(&self.root) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -58,13 +59,21 @@ impl CommunityRegistry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             other => ensure!(other?.is_file(), "invalid sandbox state"),
         }
+        Ok(Some(serde_json::from_reader(std::io::BufReader::new(
+            File::open(path)?,
+        ))?))
+    }
+
+    pub(crate) fn binding_at(&self, root: &Path) -> Result<Option<Binding>> {
         // Do not materialize audit history, installed packages or running jobs
         // on the native path. A selected route still needs full locked admission.
         #[derive(Deserialize)]
         struct Routes {
             bindings: Vec<Binding>,
         }
-        let state: Routes = serde_json::from_reader(std::io::BufReader::new(File::open(path)?))?;
+        let Some(state) = self.read_passive::<Routes>()? else {
+            return Ok(None);
+        };
         if state.bindings.is_empty() {
             return Ok(None);
         }
@@ -114,6 +123,7 @@ impl CommunityRegistry {
         let snapshot = self.authorized(state, binding)?;
         Ok(Some(Selection {
             binding: binding.clone(),
+            generation: state.sources[&binding.id].generation,
             manifest: snapshot.manifest,
         }))
     }

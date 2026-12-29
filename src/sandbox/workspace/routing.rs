@@ -281,7 +281,9 @@ impl WorkspaceSandbox {
             result = tokio::time::timeout_at(deadline,prepare) => result.map_err(|_| timed_out())??,
         };
         let session = req.command.session_id.clone();
-        let result = registry.execute(&ticket, req, cancel, shutdown).await;
+        let result = registry
+            .execute_owned(&ticket, req, cancel, shutdown, Some(&provider.community))
+            .await;
         let (output, report) = match result {
             Ok(receipt) => (
                 Ok(receipt.output),

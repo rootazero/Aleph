@@ -1,4 +1,5 @@
 //! Local operator registry. The trusted user data root is resolved by Core.
+pub(crate) mod catalog;
 mod dispatch;
 mod executable;
 mod plugin;

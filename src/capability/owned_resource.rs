@@ -6,6 +6,7 @@ use super::ownership::{LifetimeScope, OwnerRef, RegistrationToken};
 use super::provider::{ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport};
 use super::provider_registry::ProviderRegistration;
 use crate::gateway::channel_registry::{ChannelInstanceGeneration, ChannelInstanceSnapshot};
+use crate::sandbox::community::catalog::{Adapter, AdapterStatus};
 use crate::sandbox::provider::{status_schema, SandboxProvider};
 use crate::sync_primitives::Arc;
 use serde_json::Value;
@@ -62,6 +63,7 @@ pub(crate) enum ResourceSource {
     Status(Arc<Value>),
     Channel(ChannelInstanceGeneration),
     Sandbox(Arc<SandboxProvider>),
+    Community(Arc<Adapter>),
 }
 
 /// Expected live bindings and the prepared changes for one source publication.
@@ -102,6 +104,44 @@ impl OwnedResource {
             registration,
             contract,
             source: ResourceSource::Sandbox(owner),
+        }
+    }
+
+    pub(crate) fn community(owner: Arc<Adapter>) -> Self {
+        use super::descriptor::{CapabilityFacet, CapabilityFacets};
+        static CONTRACT: std::sync::OnceLock<ResourceContract> = std::sync::OnceLock::new();
+        let contract = CONTRACT
+            .get_or_init(|| {
+                ResourceContract::operator(
+                    &serde_json::json!(schemars::schema_for!(AdapterStatus)),
+                    ResourceOrder::Sandbox,
+                )
+            })
+            .clone();
+        let mut id = crate::sandbox::provider::capability_id();
+        id.name = format!("sandbox.{}", owner.id());
+        let registration = ProviderRegistration::new(
+            CapabilityDescriptor {
+                id,
+                kind: CapabilityKind::Resource,
+                schema: SchemaRef {
+                    version: 1,
+                    fingerprint: contract.fingerprint,
+                },
+                revision: CapabilityRevision(1),
+                lifetime: LifetimeScope::Runtime,
+                owner: OwnerRef::Runtime,
+                visibility: Default::default(),
+                facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
+                services: Vec::new(),
+                metadata: Default::default(),
+            },
+            owner.handle.clone(),
+        );
+        Self {
+            registration,
+            contract,
+            source: ResourceSource::Community(owner),
         }
     }
 
