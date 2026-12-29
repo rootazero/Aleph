@@ -106,7 +106,7 @@ macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linu
 
 [对话成果与证据](FEATURE_LOCATOR.md#对话右栏工作台)由共享 Panel 处理。手动打开沿用工作区切换和未保存编辑检查。输入法组合期间、新结果到达时保留原输入和焦点。网页与受管原型的选区仍要求本机 Desktop IPC。断线后重新核对资源权限和会话实例，模拟交易的下单确认必须重新发起。
 
-[macOS 工作台实测流程](../../qa/workbench/MACOS.md)分别采集 Desktop IPC 本机窗口和 Gateway 配对的 Chrome。原生输入法探针操作的是 Chrome 中的 Web 输入框。原生窗口的驱动记录无法证明客户端收到了通知，Windows 硬件加速桌面也需单独验证。
+[macOS 工作台实测流程](../../qa/workbench/MACOS.md)分别采集 Desktop IPC 本机窗口和 Gateway 配对的 Chrome。原生输入法探针操作的是 Chrome 中的 Web 输入框。原生窗口的驱动记录无法证明客户端收到了通知，Windows 硬件加速桌面也需单独验证。两端数据、收件限制与复测条件见 [M0 交接记录](INTELLIGENT_UI_MACOS.md)。
 
 发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS、可信 TLS 反代及符合本机准入检查的独享明文回环上，将 `/` 和 Core 表内的精确书签分别重定向到 `/v1/panel/`。TLS 浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。原生 Local 面板通过 Unix socket 或 Windows 同账户命名管道连接 Core。`panel_web_dir` 可显式覆盖内嵌 NSH 资产。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the root and exact bookmarks to `/v1/panel/` over native TLS, trusted proxy TLS, or a dedicated plaintext listener that passes the local admission checks. TLS browsers pair and connect on the same origin. Native Local connects to Core over a Unix socket or a same-account Windows named pipe. An external asset directory can override the embedded NSH assets.
 
