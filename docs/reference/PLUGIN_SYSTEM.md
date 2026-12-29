@@ -64,6 +64,40 @@ Desktop and Web Settings → Plugins read the installed inventory, source regist
 
 A plugin can supply a complete Panel page. The optional `[panel]` section of the native `aleph.plugin.toml` declares the tab, package-local entry, API major, permissions and entry asset integrity. Core publishes validated declarations according to plugin visibility. Web Panel opens the page in an isolated DOM frame, and Desktop Panel offers to open it in the browser. Settings → Plugins manages activation. [清单字段 / Manifest fields](../../src/extension/manifest/types.rs) · [发布验证 / Publication tests](../../src/extension/lifecycle/tests/panel_publication.rs) · [桌面与 Web 路由 / Desktop and Web routing](../../interfaces/panel/shell/Shell.tsx)
 
+## 社区沙箱适配器
+
+在用户级插件包根目录的 `aleph.plugin.toml` 顶层声明 `sandbox_adapter`，指向包内 JSON 文件。它必须写在 `[plugin]` 之前。下面是与[真实进程夹具](../../qa/sandbox/community_live.py)相同的声明。`program.exe` 在该 macOS 夹具中是本机可执行文件，扩展名不会改变格式要求。
+
+```toml
+sandbox_adapter = "adapter.json"
+
+[plugin]
+id = "demo"
+name = "demo"
+version = "1.0.0"
+```
+
+`adapter.json` 只列出适配器实际能执行的模式和策略。下例展示 v1 全部可选声明，生产包应删去无法兑现的项目。
+
+```json
+{
+  "id": "demo",
+  "protocol": "aleph.sandbox.v1",
+  "entry": "program.exe",
+  "modes": ["bash", "code_exec"],
+  "policy_features": [
+    "filesystem", "protected_paths", "subprocess", "resource_limits",
+    "environment", "stdin", "network_none", "network_allow_hosts",
+    "network_allow_all", "network_loopback_ports", "local_binding"
+  ]
+}
+```
+
+- 适配器 ID 匹配 `[a-z][a-z0-9-]{0,47}`，保留 `native`。同一 ID 不能让直接登记和插件来源共用。两组声明数组均非空、无重复。`entry` 相对于包根。路径以 `/` 分隔，不能含空段、`.`、`..`、反斜线、冒号、控制字符或以空格、句点结尾的段。
+- 提供独立的包目录，包含清单、本机入口和所需资源，避免符号链接、硬链接和解释器脚本。Core 对包做快照，包含目录中的 `.git`。入口须匹配当前 aarch64 或 x86_64 主机，Unix 要有所有者执行位。macOS 检查 Mach-O 加载命令和系统依赖，Linux 仅支持静态 ELF，Windows 要求 `.exe` 并限制 PE 导入。详见[入口检查](../../src/sandbox/community/executable.rs)和[快照检查](../../src/sandbox/community/snapshot.rs)。
+- 将上述三个文件放进 `./demo/`，以当前用户运行 `aleph-server plugins install ./demo`。仅默认用户插件目录支持此声明。另可省去 TOML，直接运行 `aleph sandbox register ./demo/adapter.json`，此时 JSON 所在目录就是包根。两条路径选其一。安装、启用、登记都不会授权工作区执行。Pi、DSH 的原生插件授权也不能代替 `aleph sandbox select`。
+- 按[本机操作流程](SANDBOX.md#社区沙箱管理)预览和授权。禁用、卸载或更换来源时检查残余作业和绑定，更新后重新核对摘要与修订。插件不能通过项目配置或 RPC 代选。接入前按[协议及一致性验证](SANDBOX.md#社区沙箱协议)核实拒绝、取消和回收行为。公开类型见 [`aleph_slot_api::sandbox`](../../crates/aleph-slot-api/src/sandbox.rs)。
+
 ## Provider lifecycle foundation / Provider 生命周期基础（2026-10-21）
 
 > Cross-subsystem current-state entry: [`FEATURE_LOCATOR.md`](FEATURE_LOCATOR.md#current-state--当前现状). This document owns plugin discovery and activation semantics; the locator owns the compact cross-subsystem map. / 跨子系统当前现状入口：[`FEATURE_LOCATOR.md`](FEATURE_LOCATOR.md#current-state--当前现状)。本文档拥有插件 discovery 与 activation 语义；locator 拥有紧凑的跨子系统地图。
