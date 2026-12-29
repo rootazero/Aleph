@@ -26,17 +26,8 @@ from nsh_panel_gateway import shell_policy_config
 class ToolModel(GitDialogueModel):
     """Use the fixed local model's tool round trip for both foreground modes."""
 
-    def __init__(self):
-        super().__init__()
-        self.turn_number = 0
-
-    def arm(self, arguments):
-        _, future = super().arm(arguments)
-        # Random hex in the prompt can be masked as PII before it reaches the model.
-        self.turn_number += 1
-        self.message = f'Community sandbox QA turn {self.turn_number}.'
-        self.tool_id = f'toolu_sandbox_{self.turn_number}'
-        return self.message, future
+    turn_label = 'Community sandbox QA'
+    tool_prefix = 'toolu_sandbox'
 
     def sse(self, request, text):
         was_sent = getattr(self, 'sent', False)

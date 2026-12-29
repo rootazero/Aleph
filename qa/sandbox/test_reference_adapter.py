@@ -1,10 +1,11 @@
 """Run after cargo build --locked -p aleph-slot-api --example sandbox_reference."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -43,16 +44,25 @@ class ReferenceAdapter(unittest.TestCase):
             self.child.kill()
         self.child.communicate(timeout=5)
 
-    def exchange(self, frame, expected):
+    def exchange(self, frame, expected, timeout=5):
         self.child.stdin.write(line(frame))
         # Windows select() only supports sockets. Bound the whole frame read.
-        with ThreadPoolExecutor(max_workers=1) as reader:
-            pending = reader.submit(self.child.stdout.readline)
+        pending = Future()
+        stream = self.child.stdout
+
+        def read_frame():
             try:
-                frame = pending.result(timeout=5)
-            except BaseException:
-                self.child.kill()  # Close the writer before joining the reader.
-                raise
+                pending.set_result(stream.readline())
+            except Exception as error:
+                pending.set_exception(error)
+
+        # A descendant can retain the writer after the adapter exits. Never join it.
+        threading.Thread(target=read_frame, daemon=True).start()
+        try:
+            frame = pending.result(timeout=timeout)
+        except BaseException:
+            self.child.kill()
+            raise
         self.assertTrue(frame.endswith(b"\n"), frame)
         self.assertEqual(json.loads(frame), expected)
 
@@ -74,7 +84,28 @@ class ReferenceAdapter(unittest.TestCase):
             self.ready()
         self.finish()
 
-    def test_windows_binary_uses_exe_with_portable_manifest(self):
+    def test_blocked_reader_has_bounded_wait_and_cannot_keep_process_alive(self):
+        release = threading.Event()
+        reader = Future()
+
+        def blocked_read():
+            reader.set_result(threading.current_thread())
+            release.wait(5)
+            return b""
+
+        with patch.object(self, 'child') as child:
+            child.stdout.readline.side_effect = blocked_read
+            try:
+                with self.assertRaises(TimeoutError):
+                    self.exchange(HELLO, {}, timeout=0.1)
+                child.kill.assert_called_once_with()
+                worker = reader.result(timeout=5)
+                self.assertTrue(worker.daemon)
+                self.assertTrue(worker.is_alive())
+            finally:
+                release.set()
+
+    def test_windows_exe_path_and_portable_manifest_entry_stem(self):
         windows = reference_binary('win32')
         self.assertEqual(windows.name, 'sandbox_reference.exe')
         self.assertEqual(reference_binary('darwin').name, 'sandbox_reference')

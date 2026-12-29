@@ -39,13 +39,19 @@ def require(condition, reason):
 class GitDialogueModel(Model):
     """Replace the model's tool choices while leaving all tool effects to Core."""
 
+    turn_label = "Shell interaction QA"
+    tool_prefix = "toolu_shell"
+
     def __init__(self):
         super().__init__()
         self.tool_results = []
+        self.turn_number = 0
 
     def arm(self, arguments):
-        self.message = f"Shell interaction QA turn {uuid.uuid4().hex}"
-        self.tool_id = f"toolu_{uuid.uuid4().hex}"
+        # Random hex can be masked as PII before the prompt reaches the model.
+        self.turn_number += 1
+        self.message = f"{self.turn_label} turn {self.turn_number}."
+        self.tool_id = f"{self.tool_prefix}_{self.turn_number}"
         self.arguments = arguments
         self.future = asyncio.get_running_loop().create_future()
         self.schema = None

@@ -2,7 +2,6 @@
 
 import unittest
 from unittest.mock import patch
-from uuid import UUID
 
 from community_live import ToolModel, turn
 
@@ -10,11 +9,10 @@ from community_live import ToolModel, turn
 class CommunityModelTests(unittest.IsolatedAsyncioTestCase):
     async def test_interactive_turn_does_not_depend_on_random_uuid_text(self):
         model = ToolModel()
-        # A synthetic fixture UUID observed as partially masked by the local model.
-        masked = UUID('2c2a5af2-3ae6-4161-9384-4372f2356a4a')
-        with patch('gateway_shell_interaction.uuid.uuid4', return_value=masked):
+        with patch('gateway_shell_interaction.uuid.uuid4', side_effect=AssertionError('random turn ID')):
             message, future = model.arm({'cmd': 'aleph sandbox revoke demo', 'interactive': True})
         self.assertEqual(message, 'Community sandbox QA turn 1.')
+        self.assertEqual(model.tool_id, 'toolu_sandbox_1')
         request = {'model': 'qa-model', 'tools': [{'name': 'bash'}],
                    'messages': [{'role': 'user', 'content': message}]}
         self.assertIn(b'"name": "bash"', model.sse(request, '[]'))
