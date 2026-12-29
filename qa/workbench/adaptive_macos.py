@@ -94,6 +94,9 @@ def attach(panel, executable, *, min_width=640, native=False):
     if native and (panel.child.pid != panel.pid or panel.child.poll() is not None):
         raise RuntimeError('原生测试进程已变化')
     geometry = panel.observer('attach', pid=panel.pid, minWidth=min_width, native=native)
+    if native:
+        geometry['resampling'] = 'BOX'
+        native_scale(geometry)
     if panel.run['conditions'].setdefault('mac_window', geometry) != geometry:
         raise RuntimeError('测试窗口大小不一致')
     panel.check()
@@ -118,11 +121,35 @@ def resources(panel):
                 process_io=dict(ReadTransferCount=usage[-2], WriteTransferCount=usage[-1]))
 
 
-def screen(panel):
+def native_scale(geometry):
+    scale = geometry.get('pixel_scale')
+    if (type(scale) is not int or scale <= 0 or geometry.get('resampling') != 'BOX'
+            or geometry.get('pixel_size') != [n * scale for n in geometry['size']]):
+        raise ValueError('macOS 原始分辨率或缩小算法不符')
+    return scale
+
+
+def screen(panel, region=None):
     from PIL import Image
     panel.check()
-    raw = base64.b64decode(panel.observer('screen')['png'], validate=True)
+    conditions = panel.run['conditions']
+    geometry = conditions['mac_window']
+    scale = native_scale(geometry) if conditions['host'] == 'macos' else 1
+    width, height = geometry['size']
+    if region is not None:
+        x, y, w, h = region
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > width or y + h > height:
+            raise ValueError('macOS 截图区域越界')
+        width, height = w, h
+        result = panel.observer('screen', region=region)
+    else:
+        result = panel.observer('screen')
+    raw = base64.b64decode(result['png'], validate=True)
     image = Image.open(io.BytesIO(raw)).convert('RGB')
-    if list(image.size) != panel.run['conditions']['mac_window']['size'] or image.getcolors(1) is not None:
-        raise ValueError('macOS 画面尺寸异常或空白')
+    if image.size != (width * scale, height * scale):
+        raise ValueError('macOS 原始画面尺寸异常')
+    if scale != 1:
+        image = image.resize((width, height), Image.Resampling.BOX)
+    if region is None and image.getcolors(1) is not None:
+        raise ValueError('macOS 画面空白')
     return image

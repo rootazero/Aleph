@@ -24,6 +24,7 @@ import Vision
         var window: SCWindow?
         var pid: pid_t = 0
         var down = false
+        var nativeScale: Int?
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
         func focused(at point: CGPoint? = nil) -> SCWindow {
             guard !focus.lost, let w = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
@@ -97,12 +98,39 @@ import Vision
                     await pauseMs(100)
                 }
                 guard !focus.lost, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { fail("test process did not become active") }
-                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width >= minWidth }
-                guard owned.count == 1, content.displays.contains(where: { $0.frame.contains(owned[0].frame) }) else { fail("ambiguous test window or clipped frame") }
-                window = owned[0]; down = false
+                func ownedWindow() async throws -> SCWindow {
+                    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                    let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width >= minWidth }
+                    guard owned.count == 1, content.displays.contains(where: { $0.frame.contains(owned[0].frame) }) else { fail("ambiguous test window or clipped frame") }
+                    return owned[0]
+                }
+                var candidate = try await ownedWindow()
+                nativeScale = nil
+                if native {
+                    // The initial frame can still include a transient launch border.
+                    var stable = false
+                    for _ in 0..<10 {
+                        await pauseMs(50)
+                        let next = try await ownedWindow()
+                        guard !focus.lost, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                              next.windowID == candidate.windowID else { fail("test window changed during attach") }
+                        stable = candidate.frame == next.frame
+                        candidate = next
+                        if stable { break }
+                    }
+                    guard stable, let scale = Int(exactly: SCContentFilter(desktopIndependentWindow: candidate).pointPixelScale),
+                          scale > 0 else { fail("unstable frame or unsupported pixel scale") }
+                    nativeScale = scale
+                }
+                window = candidate; down = false
                 let frame = focused().frame
-                write(["size": [Int(frame.width), Int(frame.height)]])
+                let size = [Int(frame.width), Int(frame.height)]
+                var geometry: [String:Any] = ["size": size]
+                if let scale = nativeScale {
+                    geometry["pixel_scale"] = scale
+                    geometry["pixel_size"] = size.map { $0 * scale }
+                }
+                write(geometry)
                 continue
             }
             let w = focused()
@@ -111,9 +139,22 @@ import Vision
             case "check": break
             case "screen":
                 let config = SCStreamConfiguration()
-                config.width = Int(w.frame.width); config.height = Int(w.frame.height); config.showsCursor = false
-                let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: config)
+                let filter = SCContentFilter(desktopIndependentWindow: w)
+                let scale = nativeScale ?? 1
+                if nativeScale != nil, filter.pointPixelScale != Float(scale) { fail("window pixel scale changed") }
+                let width = Int(w.frame.width), height = Int(w.frame.height)
+                config.width = width * scale; config.height = height * scale; config.showsCursor = false
+                var image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                 _ = focused()
+                guard image.width == config.width, image.height == config.height else { fail("unexpected capture size") }
+                if let region = cmd["region"] {
+                    guard nativeScale != nil, let r = region as? [Int], r.count == 4,
+                          r[0] >= 0, r[1] >= 0, r[2] > 0, r[3] > 0,
+                          r[0] <= width - r[2], r[1] <= height - r[3] else { fail("invalid capture region") }
+                    let rect = CGRect(x: r[0] * scale, y: r[1] * scale, width: r[2] * scale, height: r[3] * scale)
+                    guard let crop = image.cropping(to: rect) else { fail("capture crop failed") }
+                    image = crop
+                }
                 let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
                 write(["png": png.base64EncodedString()]); continue
             case "tree":

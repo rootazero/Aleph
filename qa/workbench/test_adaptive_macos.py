@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import io
 import json
@@ -8,6 +9,78 @@ from unittest.mock import Mock, patch
 
 import adaptive
 from test_adaptive import temporary
+
+
+class MacNativePixels(unittest.TestCase):
+    def panel(self, scale):
+        panel = object.__new__(adaptive.MacPanel)
+        panel.check = Mock()
+        panel.run = {'conditions': {'host': 'macos', 'mac_window': {
+            'size': [7, 5], 'pixel_scale': scale, 'pixel_size': [7 * scale, 5 * scale], 'resampling': 'BOX'}}}
+        panel.observer = Mock()
+        return panel
+
+    @staticmethod
+    def encoded(image):
+        data = io.BytesIO()
+        image.save(data, format='PNG')
+        return {'png': base64.b64encode(data.getvalue()).decode()}
+
+    def test_screen_and_edge_strip_match_box_at_native_resolution(self):
+        from PIL import Image
+        for scale in (1, 2):
+            with self.subTest(scale=scale):
+                panel = self.panel(scale)
+                raw = Image.frombytes('RGB', (7 * scale, 5 * scale),
+                                      bytes(i * 73 % 256 for i in range(105 * scale * scale)))
+                expected = raw.resize((7, 5), Image.Resampling.BOX)
+                panel.observer.return_value = self.encoded(raw)
+                self.assertEqual(panel.screen(), expected)
+                panel.observer.return_value = self.encoded(raw.crop((3 * scale, scale, raw.width, raw.height)))
+                self.assertEqual(panel.strip(3, 1, 4, 4), expected.crop((3, 1, 7, 5)))
+                panel.observer.assert_called_with('screen', region=[3, 1, 4, 4])
+                self.assertEqual(panel.check.call_count, 2)
+
+    def test_reject_invalid_strip_before_capture(self):
+        panel = self.panel(2)
+        for rect in ((-1, 0, 1, 1), (0, -1, 1, 1), (0, 0, 0, 2), (1, 1, 1, -1), (6, 0, 2, 1), (0, 4, 1, 2)):
+            with self.assertRaises(ValueError):
+                panel.strip(*rect)
+        panel.observer.assert_not_called()
+
+    def test_reject_rescaled_or_uncropped_png(self):
+        from PIL import Image
+        panel = self.panel(2)
+        for size, capture in [((7, 5), panel.screen), ((14, 10), lambda: panel.strip(0, 0, 2, 2))]:
+            image = Image.new('RGB', size)
+            image.putpixel((0, 0), (255, 255, 255))
+            panel.observer.return_value = self.encoded(image)
+            with self.assertRaises(ValueError):
+                capture()
+
+    def test_native_observation_requires_consistent_pixel_conditions(self):
+        for change in ({'pixel_scale': 1}, {'pixel_size': [7, 5]}, {'resampling': 'BILINEAR'}):
+            panel = self.panel(2)
+            panel.run['conditions']['mac_window'].update(change)
+            with self.assertRaises(ValueError):
+                panel.screen()
+            panel.observer.assert_not_called()
+
+    def test_native_attach_checks_same_window_and_latched_focus_until_stable(self):
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        settle = source.split('var candidate = try await ownedWindow()')[1].split('window = candidate')[0]
+        for check in ('guard !focus.lost', 'next.windowID == candidate.windowID',
+                      'candidate.frame == next.frame', 'guard stable'):
+            self.assertIn(check, settle)
+        self.assertNotIn('focus.lost = false', settle)
+
+    def test_swift_crops_native_pixels_before_encoding(self):
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        screen = source.split('case "screen":')[1].split('case "tree":')[0]
+        self.assertIn('pointPixelScale', source)
+        self.assertNotIn('sourceRect', screen)
+        steps = ['captureImage(', '_ = focused()', '.cropping(to:', 'NSBitmapImageRep(']
+        self.assertEqual([screen.index(step) for step in steps], sorted(screen.index(step) for step in steps))
 
 
 class MacNativeInput(unittest.TestCase):
@@ -21,7 +94,10 @@ class MacNativeInput(unittest.TestCase):
             process.return_value.create_time.return_value = 100
             adaptive.mac.attach(panel, 'chrome')
             self.assertFalse(observer.call_args.kwargs.get('native', False))
+            panel.run = {'conditions': {}}
+            observer.return_value = {'size': [1180, 800], 'pixel_scale': 2, 'pixel_size': [2360, 1600]}
             adaptive.mac.attach(panel, 'host', native=True)
+            self.assertEqual(panel.run['conditions']['mac_window']['resampling'], 'BOX')
             self.assertTrue(observer.call_args.kwargs['native'])
             panel.child.poll.return_value = 1
             with self.assertRaises(RuntimeError):
@@ -505,7 +581,8 @@ class MacCapture(unittest.TestCase):
             device = platform.node()
             conditions = dict(host='macos', build='release', connection='desktop-ipc-only', stage=1, device=device,
                               platform=platform.platform(), load=adaptive.LOAD, mac_observer=adaptive.mac_observer(),
-                              core_options=baseline.MAC_OPTIONS, metal='Metal', mac_window={'size': [180, 50]})
+                              core_options=baseline.MAC_OPTIONS, metal='Metal', mac_window=dict(
+                                  size=[180, 50], pixel_scale=2, pixel_size=[360, 100], resampling='BOX'))
             run = dict(run='a'*32, revision=revision, conditions=conditions, scope={}, rows=[], workbench_get=dict(reads=0, passed=True))
             for name, n in adaptive.LOAD.items():
                 for seq in range(1, n+1):

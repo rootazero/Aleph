@@ -2220,7 +2220,7 @@ class MacPanel(Panel):
         self.pid = child.pid
         mac.attach(self, host, native=True)
         self.size = run['conditions']['mac_window']['size']
-        # ScreenCaptureKit emits one pixel per AX point for this probe.
+        # The normalized image uses one pixel per AX point.
         run['conditions']['window'] = {'size': self.size, 'dpi': 96}
         self.locate('打开聊天 工作空间样本', 'Open chat 工作空间样本')
         self.screen().save(folder / f'window-{self.pid}.png')
@@ -2278,7 +2278,7 @@ class MacPanel(Panel):
         return self.observer('check')['down']
 
     def strip(self, x, y, width, height):
-        return self.screen().crop((x, y, x + width, y + height))
+        return mac.screen(self, [x, y, width, height])
 
     def enter_value(self):
         time.sleep(.25)
@@ -2414,6 +2414,8 @@ def validate_mac_release(folder, run):
             or conditions['core_options'] != MAC_OPTIONS or conditions['device'] != platform.node()
             or conditions['platform'] != platform.platform() or resolve(run['revision']) != run['revision']):
         raise ValueError('macOS 观测器、机器或构建参数不符')
+    if not web:
+        mac.native_scale(conditions['mac_window'])
     release_dir = (ROOT / build['archive']).resolve()
     if not release_dir.is_relative_to(ROOT) or not (release_dir / 'source').is_dir():
         raise ValueError('缺少原始构建归档')
