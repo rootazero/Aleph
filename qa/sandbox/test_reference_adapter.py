@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -37,11 +38,17 @@ class ReferenceAdapter(unittest.TestCase):
             [BINARY], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, env={},
         )
+        self.abandoned_stdout = False
         self.addCleanup(self.stop)
 
     def stop(self):
         if self.child.poll() is None:
             self.child.kill()
+        if self.abandoned_stdout:
+            self.child.stdin.close()
+            self.child.stderr.close()
+            self.child.wait(timeout=5)
+            return
         self.child.communicate(timeout=5)
 
     def exchange(self, frame, expected, timeout=5):
@@ -61,6 +68,9 @@ class ReferenceAdapter(unittest.TestCase):
         try:
             frame = pending.result(timeout=timeout)
         except BaseException:
+            # The reader owns stdout until it returns, even if the child is gone.
+            self.abandoned_stdout = True
+            pending.add_done_callback(lambda _: stream.close())
             self.child.kill()
             raise
         self.assertTrue(frame.endswith(b"\n"), frame)
@@ -85,25 +95,36 @@ class ReferenceAdapter(unittest.TestCase):
         self.finish()
 
     def test_blocked_reader_has_bounded_wait_and_cannot_keep_process_alive(self):
-        release = threading.Event()
         reader = Future()
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(read_fd, 'rb', buffering=0)
+        readline = stream.readline
 
         def blocked_read():
             reader.set_result(threading.current_thread())
-            release.wait(5)
-            return b""
+            return readline()
 
-        with patch.object(self, 'child') as child:
-            child.stdout.readline.side_effect = blocked_read
-            try:
+        # Keep a real writer open across the adapter's registered cleanup.
+        with self.child.stdout, os.fdopen(write_fd, 'wb', buffering=0):
+            self.child.stdout = stream
+            with patch.object(stream, 'readline', side_effect=blocked_read) as read, \
+                    patch.object(self.child, 'kill', wraps=self.child.kill) as kill, \
+                    patch.object(self.child, 'communicate', wraps=self.child.communicate) as drain:
                 with self.assertRaises(TimeoutError):
                     self.exchange(HELLO, {}, timeout=0.1)
-                child.kill.assert_called_once_with()
+                kill.assert_called_once_with()
                 worker = reader.result(timeout=5)
                 self.assertTrue(worker.daemon)
+                self.assertTrue(self.doCleanups())
+                self.assertIsNotNone(self.child.returncode)
+                self.assertTrue(self.child.stdin.closed)
+                self.assertTrue(self.child.stderr.closed)
                 self.assertTrue(worker.is_alive())
-            finally:
-                release.set()
+                read.assert_called_once_with()
+                drain.assert_not_called()
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(stream.closed)
 
     def test_windows_exe_path_and_portable_manifest_entry_stem(self):
         windows = reference_binary('win32')
