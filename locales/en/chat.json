@@ -299,7 +299,6 @@
     "sheet_editor_saving": "Saving",
     "sheet_editor_saved": "Saved",
     "sheet_editor_rejected_edit_or_discard_the_draft": "Rejected. Edit or discard the draft.",
-    "sheet_editor_session_replaced_copy_or_discard_the": "Session replaced. Copy or discard the old draft.",
     "sheet_editor_unconfirmed": "Unconfirmed",
     "sheet_editor_access_denied": "Access denied",
     "sheet_editor_conflict_remote_version": "Conflict · remote version",

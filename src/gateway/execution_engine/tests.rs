@@ -678,7 +678,7 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
     let temp = tempfile::tempdir().unwrap();
     let agent_id = format!("exact-chat-{}", uuid::Uuid::new_v4());
     let agent = gate_test_agent(&temp, &agent_id).await;
-    let request = gate_test_request(&SessionKey::main(&agent_id), "exact-chat");
+    let request = gate_test_request(&SessionKey::main(&agent_id), &agent_id);
     let agents = Arc::new(AgentRegistry::new());
     let manager = AgentRunManager::new(
         Arc::new(crate::gateway::router::AgentRouter::new()),

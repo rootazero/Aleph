@@ -7,6 +7,7 @@ import { defaultKey } from "../../shell/commands";
 import { updateGlassBackdrop } from "../../ui/Glass";
 import { AlephMark } from "../../ui/AlephMark";
 import { chatGlass, PanelAction, PanelEmpty, PanelStatus } from "../../ui";
+import type { ResultActions } from "./workspaceReferences";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { OutcomeRef, SessionOutcome } from "./SessionActivity";
 import type { PanelSdk } from "../../shell/sdk";
@@ -43,6 +44,7 @@ function TranscriptItem(props: {
   bindLauncher: (key: string, ref?: ViewRef) => void;
   onToggle: (key: string) => void;
   onFullscreen: (key: string) => void;
+  results: ResultActions;
   onThoughts: (run: string) => void;
   retryLastPrompt?: () => void;
   canRetryLastPrompt: boolean;
@@ -149,7 +151,7 @@ function TranscriptItem(props: {
             </If>
             <View testID="chat-assistant-body" class="min-w-0 max-w-full"
               ref={(node) => bodyRef.set(node)} onLayout={() => props.layoutBody(body()?.key ?? "")}>
-              <MessageBody t={props.t} text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
+              <MessageBody t={props.t} results={props.results} run={body()?.settled_run_id} text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
             <If when={body()?.settled_run_id}>
@@ -166,7 +168,7 @@ function TranscriptItem(props: {
         <Text class="border-t border-border py-2 text-muted-foreground">{body()?.text}</Text>
       </If>
     }>
-      <ToolCard t={props.t} row={tool} reader={() => props.reader(tool().key)}
+      <ToolCard t={props.t} results={props.results} row={tool} reader={() => props.reader(tool().key)}
         diff={props.diff}
         focusedReader={() => props.fullscreen() === tool().key}
         bindFullscreen={(ref) => launcherRef.set(ref)}
@@ -204,6 +206,7 @@ export function TranscriptList(props: {
   inspectRequest: () => { key: string } | null;
   dismissInspectRequest: () => void;
   setFullscreen: (key: string | null) => void;
+  results: ResultActions;
   onThoughts: (run: string) => void;
   retryLastPrompt?: () => void;
   scrollback: () => Scrollback;
@@ -553,7 +556,7 @@ export function TranscriptList(props: {
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
     onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-    sdk={props.sdk} session={props.session} verbose={props.verbose} bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts}
+    sdk={props.sdk} session={props.session} verbose={props.verbose} bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} results={props.results}
     desktop={props.dockHeight > 0} retryLastPrompt={props.retryLastPrompt} canRetryLastPrompt={key() === tail()} />;
   cleanup(() => {
     stop();

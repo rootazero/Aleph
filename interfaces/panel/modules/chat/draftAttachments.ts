@@ -1,4 +1,5 @@
 import { cleanup, Picker, signal, untracked } from "nsh";
+import { appendFeedback, type SelectionFeedback } from "./workspaceReferences";
 import type { DesignCapture } from "./DesignPreview";
 
 export const MAX_ATTACHMENT_COUNT = 10;
@@ -6,10 +7,11 @@ export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
 export type DraftPayload = { name: string; mime_type: string; data: string };
 export type DraftFile = { id: number } & (
-  { file: File } | { capture: DesignCapture } | { encoded: DraftPayload; size: number }
+  { selection: Omit<SelectionFeedback, "note">; owner: string } | { file: File } | { capture: DesignCapture; view: "browser" | "design"; owner: string } | { encoded: DraftPayload; size: number }
 );
 
 export function draftAttachmentName(entry: DraftFile) {
+  if ("selection" in entry) return entry.selection.summary;
   if ("file" in entry) return entry.file.name;
   if ("encoded" in entry) return entry.encoded.name;
   return entry.capture.locator === ":root" ? entry.capture.page_url : entry.capture.locator;
@@ -21,6 +23,7 @@ export function draftAttachmentImage(entry: DraftFile) {
 }
 
 function attachmentBytes(entry: DraftFile) {
+  if ("selection" in entry) return 0;
   if ("encoded" in entry) return entry.size;
   if ("file" in entry) return entry.file.size;
   const screenshot = entry.capture.screenshot;
@@ -48,6 +51,7 @@ export function encodeBase64(bytes: Uint8Array) {
 }
 
 export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPayload | null> {
+  if ("selection" in entry) return null;
   if ("encoded" in entry) return entry.encoded;
   if ("file" in entry) {
     const { file } = entry;
@@ -61,10 +65,13 @@ export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPay
 }
 
 export function withDesignFeedback(text: string, entries: DraftFile[]) {
+  for (const entry of entries) {
+    if ("selection" in entry) text = appendFeedback(text, JSON.stringify(entry.selection.ref));
+  }
   const captures = entries.flatMap((entry) => {
     if (!("capture" in entry)) return [];
     const { locator, page_url, bounds, screenshot } = entry.capture;
-    return [{ locator, page_url, bounds, screenshot: screenshot.status === "image" ? captureName(entry.id) : null }];
+    return [{ locator, page_url, bounds, ...entry.capture.source, screenshot: screenshot.status === "image" ? captureName(entry.id) : null }];
   });
   if (!captures.length) return text;
   const comment = text ? `${text}\n\n` : "";
@@ -166,8 +173,14 @@ export function createDraftAttachments(active: () => boolean,
       files.set([...saved, { id: ++nextId, encoded, size }]);
       return true;
     },
-    addDesignCapture(capture: DesignCapture) {
-      const entry = { id: nextId + 1, capture };
+    addSelection(selection: Omit<SelectionFeedback, "note">, owner: string) {
+      const saved = files();
+      if (!isCurrent() || picking() || remainingCount(saved) <= 0) return false;
+      files.set([...saved, { id: ++nextId, selection, owner }]);
+      return true;
+    },
+    addDesignCapture(capture: DesignCapture, view: "browser" | "design", owner: string) {
+      const entry = { id: nextId + 1, capture, view, owner };
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0 || attachmentBytes(entry) > remainingBytes(saved)) return false;
       ++nextId;

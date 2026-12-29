@@ -168,6 +168,8 @@ const cellKey = (row: string, column: string) => JSON.stringify([row, column]);
 
 // Pending requests survive a remount. Authority always comes from a new read.
 export type SheetMemory = {
+  view?: import("../../shell/view").ViewId;
+  workspace?: { key: import("./Workbench").ResourceKey; view: import("../../shell/view").ViewId; instance: string; pinned: boolean; open: boolean };
   design?: { viewport?: import("./Workbench").Viewport };
   inputs?: Map<string, CellDraft>;
   catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: CatalogSend };
@@ -181,7 +183,9 @@ export type SheetMemory = {
 export function officeMemory(sdk: PanelSdk, session: string, instance: string, operation: "import" | "export", resource: Pick<ResourceKey, "kind" | "id">, format: string) {
   const { endpoint, subject } = sdk.connection();
   if (!subject || !instance) return null;
-  return sdk.sheetMemory?.(session, JSON.stringify(["office", endpoint, subject, instance, operation, resource.kind, resource.id, format]));
+  const memory = sdk.sheetMemory?.(session, JSON.stringify(["office", endpoint, subject, instance, operation, resource.kind, resource.id, format]));
+  if (memory) memory.view = resource.kind;
+  return memory;
 }
 export type Draft = ReturnType<typeof createDraft>;
 export function sameKey(a: ResourceKey | undefined, b: ResourceKey) {
@@ -217,13 +221,15 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const { endpoint, subject } = sdk.connection();
   const generation = sdk.workspaceGeneration();
   const memory: SheetMemory = sdk.sheetMemory?.(key.session, JSON.stringify([project, key.kind, key.id])) ?? { staged: [] };
+  memory.view = key.kind;
   const owner = memory.owner = {};
   const current = () => memory.owner === owner && sdk.connection().endpoint === endpoint && sdk.connection().subject === subject &&
     sdk.workspaceGeneration() === generation && sheetAvailable(sdk, key.session, key.kind);
   const document = signal<Document | null>(null);
   const editable = signal(false);
   let instance: string | undefined;
-  const status = signal<"loading" | "saved" | "unsaved" | "saving" | "unknown" | "conflict" | "denied" | "replaced" | "rejected">("loading");
+  let invalidated: (() => void) | undefined;
+  const status = signal<"loading" | "saved" | "unsaved" | "saving" | "unknown" | "conflict" | "denied" | "rejected">("loading");
   const undo = signal<Change[]>([]);
   const redo = signal<Change[]>([]);
   const selected = signal(memory.selected);
@@ -266,7 +272,6 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     return body.kind === "sheet" ? inverse(body, op) : [];
   }
   function latest(grid: Grid, row: string, column: string, block?: string) {
-    if (status() === "replaced") return;
     for (const op of local().reverse()) {
       const edits = op.op === "edit_grid" && op.block_id === block ? op.edits : op.op === "paste" || op.op === "set_cell" ? [op] : [];
       for (let i = edits.length - 1; i >= 0; i--) {
@@ -358,6 +363,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     blocked.set(undefined);
     memory.inputs = undefined; memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
     memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
+    memory.selectedBlock = undefined; selectedBlock.set(undefined);
     forgetHistory();
   }
   function failure(error: unknown) {
@@ -375,20 +381,22 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     const next = await readSheet(sdk, key, "editor");
     if (!current()) return;
     const revision = next.document.revision;
+    const previous = instance;
     instance = typeof next.session_instance === "string" && next.session_instance.trim() ? next.session_instance : undefined;
-    const dirty = !!memory.pending || !!memory.staged.length;
-    const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply", key.kind);
-    if (!allowed) clearLocal();
-    if (!instance || memory.instance !== instance) {
-      forgetHistory();
-      memory.inputs = undefined;
-      memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
-      if (dirty && allowed) {
-        editable.set(false); document.set(next.document); status.set("replaced");
-        return;
-      }
-      memory.instance = instance;
+    if (previous && previous !== instance) {
+      // A mounted input may still have a local value. Retire its owner before blur can submit it.
+      memory.owner = undefined;
+      clearLocal(); editable.set(false); document.set(null); status.set("denied");
+      invalidated?.();
+      return;
     }
+    if (!instance) {
+      document.set(null); editable.set(false); status.set("unknown");
+      return;
+    }
+    const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply", key.kind);
+    if (!allowed || memory.instance !== instance) clearLocal();
+    memory.instance = instance;
     const selectionGrid = findGrid(next.document.body, memory.selectedBlock);
     if (memory.selected && (!selectionGrid?.rows.includes(memory.selected[0]) || !selectionGrid.columns.includes(memory.selected[1]))) {
       memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
@@ -429,6 +437,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     else if (memory.rejected) status.set("rejected");
     else if (memory.pending) status.set("unknown");
     else status.set(memory.staged.length ? "saving" : memory.inputs?.size ? "unsaved" : "saved");
+    return revision;
   }
   function checkReceipt(value: Receipt, pending: Pending) {
     if (!sameKey(value?.key, key) || value.request_id !== pending.edit.request_id || typeof value.revision !== "string" || !/^[1-9]\d*$/.test(value.revision)) throw new Error("Invalid receipt");
@@ -482,17 +491,18 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     running = send(direction, history).finally(() => { running = null; });
     return running;
   }
-  async function recover(retry = key.kind === "sheet"): Promise<void> {
+  async function recover(retry = key.kind === "sheet", passive = false): Promise<string | undefined> {
+    let readRevision: string | undefined;
     while (running) await running;
     if (!current()) return;
     if (!sheetPermission(sdk, key.session, "workbench.apply", key.kind)) clearLocal();
     running = (async () => {
       try {
         const pending = memory.pending;
-        const receipt = pending && !memory.rejected ? await sdk.invokeOnConnection("workbench.receipt", { key, request_id: pending.edit.request_id }) as Receipt | null : null;
+        const receipt = !passive && pending && !memory.rejected ? await sdk.invokeOnConnection("workbench.receipt", { key, request_id: pending.edit.request_id }) as Receipt | null : null;
         if (!current()) return null;
-        await refresh(receipt && pending ? checkReceipt(receipt, pending) : undefined);
-        if (!current() || memory.rejected || status() === "replaced") return null;
+        readRevision = await refresh(receipt && pending ? checkReceipt(receipt, pending) : undefined);
+        if (passive || !current() || memory.rejected || !instance) return null;
         // A passive read must drain fresh input, but never replay an uncertain request.
         if (!retry && pending && memory.pending === pending && !receipt) return null;
         if (status() === "unknown" && !receipt && pending && editable()) status.set("saving");
@@ -501,6 +511,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       } catch (error) { failure(error); return null; }
     })().finally(() => { running = null; });
     await running;
+    return readRevision;
   }
   function inputTargetsExist() {
     const body = document()?.body;
@@ -509,11 +520,11 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const canReapply = () => inputTargetsExist() && status() === "conflict" && editable() && instance === memory.instance &&
     (!memory.pending || memory.pending.direction === "edit");
   function resolve(reapply: boolean) {
-    if (!current() || !["conflict", "unknown", "rejected", "replaced"].includes(status())) return;
+    if (!current() || !["conflict", "unknown", "rejected"].includes(status())) return;
     if (reapply && !canReapply()) return;
     const ops = local();
     memory.inputs = undefined; memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
-    if (status() === "replaced" || status() === "unknown") {
+    if (status() === "unknown") {
       clearLocal(); status.set("loading"); void recover(false); return;
     }
     if (status() !== "rejected") forgetHistory();
@@ -521,6 +532,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
   return { key, document, selected, blocked, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
+    onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);

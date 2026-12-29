@@ -116,7 +116,8 @@ export function BrowserWorkspace(props: {
       }
       // Attach only pixels the user actually saw, never a later animation or dialog.
       const { width, height } = painted.viewport;
-      const attached = finish({ locator: ":root", page_url: tab.url, bounds: { x: 0, y: 0, width, height },
+      const attached = finish({ source: { tab_id: tab.id, generation: tab.generation, document_epoch: painted.document_epoch },
+        locator: ":root", page_url: tab.url, bounds: { x: 0, y: 0, width, height },
         screenshot: { status: "image", jpeg_base64: painted.jpeg_base64_chunks.join("") } });
       if (!attached) problem.set({ key: "workbench.panel.the_draft_changed_or_is_full_try_again", args: undefined });
     } catch (error) {

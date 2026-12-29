@@ -29,7 +29,7 @@ async def measure(root, binary, provider_path, profile):
                 await drive.model_demand(port, requests)
                 await drive.wait_publication(client)
                 await drive.verify_sampling(client, requests)
-                await drive.verify_catalog_update(client)
+                await drive.verify_catalog_update(client, root)
                 await drive.verify_echo(client, 'first-after-catalog')
                 for index in range(35):
                     marker = f'lease-{index:02d}'

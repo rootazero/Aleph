@@ -17,6 +17,7 @@ type ResearchPaneProps = {
   openHistory(explicit: boolean): void;
   openStudy: (identity: ResearchIdentity) => void;
   viewport: Viewport | null;
+  interact?(): void;
   capture(fn: () => Viewport): void;
 };
 
@@ -161,6 +162,7 @@ export function ResearchPane(props: ResearchPaneProps) {
   // A notification may already be refreshing the revision when typing starts.
   const pendingEdit = signal<ResearchIdentity | null>(null);
   function beginEdit() {
+    props.interact?.();
     const item = snapshot();
     if (item && needsDraftPause(item) && updating() !== "pause") pendingEdit.set(selected);
   }
@@ -191,12 +193,13 @@ export function ResearchPane(props: ResearchPaneProps) {
         }</Each>
       </Scroll>
     }>{study => <Study study={study} t={t} busy={busy} inputBusy={inputBusy} update={update} beginEdit={beginEdit}
-      viewport={props.viewport} capture={props.capture} drafts={sdk.researchDrafts(sessionKey)?.fields ?? new Map()} />}</If>
+      viewport={props.viewport} interact={props.interact} capture={props.capture} drafts={sdk.researchDrafts(sessionKey)?.fields ?? new Map()} />}</If>
   </View>;
 }
 
 type StudyProps = {
   viewport: Viewport | null;
+  interact?(): void;
   capture(fn: () => Viewport): void;
   study: () => ResearchSnapshot;
   t: Translator;
@@ -288,6 +291,7 @@ function Study(props: StudyProps) {
   const citations = (ids: () => string[], label: string) => <View class="flex-row flex-wrap gap-1">
     <Each of={ids()} key={id => id}>{id =>
       <PanelAction tone="quiet" disabled={!title(id())} label={`${label} · ${title(id()) || id()}`} onPress={() => {
+        props.interact?.();
         if (citedFinding(id())) {
           focused.set(id());
           section.set("findings");
@@ -335,9 +339,9 @@ function Study(props: StudyProps) {
     <PanelTabs label={t("chat.panel.research_pane_research_sections")} items={[
       { key: "questions", label: t("chat.panel.research_pane_questions") }, { key: "sources", label: t("chat.panel.research_pane_sources") },
       { key: "findings", label: t("chat.panel.research_pane_findings") },
-    ]} selected={section()} select={key => { source.set(null); focused.set(null); section.set(key); }} />
+    ]} selected={section()} select={key => { props.interact?.(); source.set(null); focused.set(null); section.set(key); }} />
     <Scroll class="flex-1 min-h-0" scrollbar contentOffset={{ x: 0, y: initial?.scroll ?? 0 }}
-      onScroll={({ offset }) => { scroll = Math.round(offset.y); }}>
+      onScroll={({ offset }) => { if (scroll !== Math.round(offset.y)) props.interact?.(); scroll = Math.round(offset.y); }}>
       <View class="gap-2">
         <Text class="text-base font-semibold text-foreground">{study().brief}</Text>
         <If when={study().reason}>{reason => <PanelStatus message={reason()} />}</If>
@@ -390,7 +394,7 @@ function Study(props: StudyProps) {
         <If when={section() === "sources"}>
           <If when={editable()}><SourceScope {...props} /></If>
           <PanelInput accessibilityLabel={t("chat.panel.research_pane_filter_sources")} placeholder={t("chat.panel.research_pane_filter_sources")} value={filter()}
-            onChange={({ value }) => { source.set(null); filter.set(value); }} />
+            onChange={({ value }) => { props.interact?.(); source.set(null); filter.set(value); }} />
           <If when={source()}><PanelAction label={t("chat.panel.research_pane_all_sources")} onPress={() => source.set(null)} /></If>
           <If when={!sources().length}><PanelEmpty text={t("chat.panel.research_pane_no_matching_sources")} /></If>
           <Each of={sources()} key={item => item.id}>{item =>

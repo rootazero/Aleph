@@ -1,6 +1,6 @@
 
 // Appended by qa/panel_altitude/context_opening.sh, never committed into App.test.tsx.
-// Times press("Context") until the request breakdown is visible: 5 warmups, 30 samples.
+// Times opening Context until the request breakdown is visible: 5 warmups, 30 samples.
 test("BENCH context opening", async () => {
   const { handlers } = chatGateway({
     "context.breakdown": () => ({
@@ -14,12 +14,12 @@ test("BENCH context opening", async () => {
   const samples: number[] = [];
   for (let run = 0; run < 35; run += 1) {
     const started = performance.now();
-    await app.press("label:Context");
+    await openChatView(app, "Context");
     await app.waitFor("Last measured request · turn 7");
     const elapsed = performance.now() - started;
     if (run >= 5) samples.push(elapsed);
-    await app.press("Close Context");
-    await app.waitFor("Close Context", { state: "gone" });
+    await app.press("id:workspace-close");
+    await app.waitFor("id:workspace-close", { state: "gone" });
   }
   console.log(`CONTEXT_OPENING_MS ${JSON.stringify(samples.map((value) => Number(value.toFixed(2))))}`);
-});
+}, 120_000); // Allow 35 full picker and Context layouts in debug builds.

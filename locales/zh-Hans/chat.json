@@ -296,7 +296,6 @@
     "sheet_editor_saving": "保存中",
     "sheet_editor_saved": "已保存",
     "sheet_editor_rejected_edit_or_discard_the_draft": "修改被拒绝，请修正或放弃草稿",
-    "sheet_editor_session_replaced_copy_or_discard_the": "会话已重建，请复制或放弃旧草稿",
     "sheet_editor_unconfirmed": "结果待确认",
     "sheet_editor_access_denied": "访问已拒绝",
     "sheet_editor_conflict_remote_version": "冲突 · 对方版本",

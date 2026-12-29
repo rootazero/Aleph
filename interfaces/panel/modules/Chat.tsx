@@ -1,11 +1,11 @@
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
-import type { CatalogSend } from "./chat/workbenchDraft";
+import { readSheet, type CatalogSend } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
+import { batch, cleanup, computed, effect, horizontalSizeClass, host, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, token, untracked, View } from "nsh";
 import { ChatModel, PanelModel } from "aleph/panel";
 import { paneBackdrop, type Density, type DiffViewMode } from "../shell/prefs";
 import { bleedTopInset, PanelTitleDragMargins } from "../ui/TitleBand";
@@ -70,7 +70,8 @@ import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTr
 import { Questionnaire } from "./chat/Questionnaire";
 import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
-import type { Change, DiffSource } from "./chat/Diff";
+import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
+import { Diff, type Change, type DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -102,10 +103,10 @@ type History = {
   session_key: string;
   plan?: unknown;
   plan_stamp?: unknown;
-  messages: {
+  messages: (HistoryResult & {
     role: string; run_id?: string; message_id?: string; timestamp?: string; author_agent_id?: string;
     content?: string; context_tokens?: number; context_window?: number; total_tokens?: number;
-  }[];
+  })[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
@@ -253,7 +254,6 @@ export function Chat(props: {
   let researchHistory = false;
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
-  let lastCanvasEvent: CanvasReveal | null = null;
   const resolution = signal<{ run: string; model: ResolvedModel } | null>(null);
   type SendEvents = { model?: ResolvedModel; canvas?: CanvasReveal; context?: PendingContextFrame; window?: RequestWindow };
   let pendingSendEvents: Map<string, SendEvents> | null = null;
@@ -268,7 +268,7 @@ export function Chat(props: {
     fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
-    hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing(), dirty: () => !!draft() || attachments.files().length > 0,
+    compact: () => horizontalSizeClass() === "compact", hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing(), dirty: () => !!draft() || attachments.files().length > 0,
     focusComposer: () => focusComposer(), openerVisible: view => view === "design" ? showDesignOpener() : view === "approvals" ? awaitingApproval() :
       view === "activity" || view === "files" ? showHistoryTools() : true,
     onShow: () => unreadFiles.set(0),
@@ -278,20 +278,20 @@ export function Chat(props: {
       researchHistory = false;
       browserTab.set(null);
       unreadFiles.set(0);
-      lastCanvasEvent = null;
       pendingSendEvents = null;
     },
   });
   const { open: workspaceOpen, visible: visibleWorkspace, from: openWorkspaceFrom, remember: rememberOpener,
-    button: workspaceButtonRef, close: closeWorkspace, toggle: toggleWorkspace, hide: hideWorkspace,
+    button: workspaceButtonRef, toggle: toggleWorkspace, hide: hideWorkspace,
     reset: resetWorkspace, select: selectWorkspace } = workbench;
   const setFullscreen = (key: string | null) => {
-    if (key) {
-      showContext.set(false);
-      hideWorkspace();
-    }
-    fullscreen.set(key);
-    props.setReaderMode(key !== null);
+    const apply = () => {
+      if (key) showContext.set(false);
+      fullscreen.set(key);
+      props.setReaderMode(key !== null);
+    };
+    if (key) hideWorkspace(apply);
+    else apply();
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
@@ -375,7 +375,7 @@ export function Chat(props: {
   const canViewOutcome = () => sdk.chatForeground() && historyReady() && !historyFailed() && !loading() &&
     !recovering() && !waitingForAdmission() && !fullscreen() && !thoughtTarget() && !showContext() &&
     !team() && !voiceOpen() && !conversationActionsOpen() && !confirmingClear() && !tierPickerOpen() &&
-    !visibleWorkspace() && !scrolling().needsLatest;
+    !visibleWorkspace() && !workbench.picking() && !scrolling().needsLatest;
   const onOutcomeVisible = async (key: string, result: OutcomeRef) => {
     if (key !== sessionKey() || result !== outcome()?.result || !canViewOutcome()) return;
     const id = JSON.stringify([key, result.generation, result.run_id, result.seq]);
@@ -652,6 +652,7 @@ export function Chat(props: {
   const savingSessionOption = signal(false);
   const sending = () => sdk.chatSendPending(sessionKey());
   const composing = signal(false);
+  const workspaceBlocked = signal(false);
   const scrolling = signal(NO_SCROLLBACK);
   const loadingOlder = signal(false);
   const olderFailed = signal(false);
@@ -678,7 +679,10 @@ export function Chat(props: {
   let childRequest: { refresh: boolean } | null = null;
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
+  const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
+    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision);
   const resetWindowRequests = () => {
+    historyResults.clear();
     ++historyEpoch;
     ++olderRequest;
     detailOwners.clear();
@@ -865,7 +869,7 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       showContext.set(false);
-      resetWorkspace();
+      workbench.clearContext();
       thoughtTarget.set(null);
       setFullscreen(null);
     });
@@ -1031,6 +1035,7 @@ export function Chat(props: {
       });
       if (deferred && deferred === deferredSessionOptionRefresh && history.session) deferredSessionOptionRefresh = null;
       flushSessionOptionRefresh();
+      historyResults.add(messages);
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
       if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
@@ -1071,7 +1076,10 @@ export function Chat(props: {
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
       replace(snapshot);
-      if (!snapshot.needsLatest) void loadDetails(key, history.messages, false);
+      if (!snapshot.needsLatest) {
+        historyResults.add(history.messages);
+        void loadDetails(key, history.messages, false);
+      }
     } catch (failure) {
       if (!current() || before !== scrolling().nextBefore) return;
       olderFailed.set(true);
@@ -1129,12 +1137,44 @@ export function Chat(props: {
     }
   };
 
+  const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink }[]>([]);
+  const evidence = signal<EvidenceRef | null>(null);
+  function resultOwner() {
+    const scope = workbench.scope();
+    return scope && JSON.stringify([scope.endpoint, scope.subject, scope.connection, scope.project, scope.project_generation, scope.session]);
+  }
+  async function rememberResults(run: string, call: unknown, tool: string, output: unknown) {
+    const owner = resultOwner(), session = sessionKey();
+    if (!owner || !session || recovering() || !historyReady()) return;
+    const callId = typeof call === "string" ? call : undefined;
+    const objects = toolObjects(session, tool, output);
+    if (!objects.length) return;
+    const links: ResultLink[] = [];
+    if (tool === "canvas") links.push(...objects.map(ref => ({ ref })));
+    else {
+      // Core tool replies omit the session instance. Bind only while the original directory is authorized.
+      try {
+        const directory = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as {
+          session_instance: string; keys: ResultLink["ref"]["key"][] };
+        if (!directory.session_instance) return;
+        for (const ref of objects) if (directory.keys.some(key => sameResource(key, ref.key))) {
+          links.push({ ref, instance: directory.session_instance });
+        }
+      } catch { return; }
+    }
+    if (owner !== resultOwner() || !sdk.active()) return;
+    resultLinks.update(previous => {
+      const retained = previous.filter(item => item.owner === owner);
+      const fresh = links.filter(link => !retained.some(item => item.run === run && item.call === callId &&
+        sameResource(item.link.ref.key, link.ref.key)));
+      return [...retained, ...fresh.map(link => ({ owner, run, call: callId, link }))].slice(-HISTORY_LIMIT);
+    });
+  }
+
   function revealCanvas(event: CanvasReveal) {
     if (!sdk.active() || !sessionKey() || (event.session && event.session !== sessionKey()) || !historyReady() ||
-        recovering() || waitingForAdmission() || fullscreen() || team() || thoughtTarget() ||
-        (lastCanvasEvent?.run === event.run && lastCanvasEvent.seq >= event.seq)) return;
-    lastCanvasEvent = event;
-    workbench.offerResource({ kind: "canvas", session: sessionKey()!, id: event.id }, event.run);
+        recovering() || waitingForAdmission()) return;
+    workbench.offerResource({ kind: "canvas", session: sessionKey()!, id: event.id }, event.run, event.seq);
   }
 
   const onStream = (event: PanelEvent) => {
@@ -1170,9 +1210,14 @@ export function Chat(props: {
       if (data.run_id === run) resolution.set({ run, model: data.model_info });
       else if (pendingSendEvents) holdSendEvent(data.run_id, { model: data.model_info });
     }
+    if (event.topic === "stream.agent_trace" && data?.run_id && data.run_id === run &&
+        (!data.session_key || data.session_key === sessionKey()) && data.event?.kind === "tool_call_completed" &&
+        data.event.call?.tool_name && data.event.result?.Success && Number.isSafeInteger(data.seq) && data.seq! >= 0) {
+      void rememberResults(run, data.event.call.tool_id, data.event.call.tool_name, data.event.result.Success.output);
+    }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
-        data.event.call?.tool_name === "canvas" && typeof data.seq === "number" && Number.isSafeInteger(data.seq) &&
+        data.event.call?.tool_name === "canvas" && typeof data.seq === "number" && Number.isSafeInteger(data.seq) && data.seq >= 0 &&
         (data.run_id === run || pendingSendEvents) && (!data.session_key || !sessionKey() || data.session_key === sessionKey())) {
       let output = data.event.result?.Success?.output;
       if (typeof output === "string") {
@@ -1300,9 +1345,16 @@ export function Chat(props: {
 
   const canChangeConversation = () => !composing() && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
-    { name = null, preparedHistory, restoreDraft, fresh }: { name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean } = {},
-  ) => {
-    if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
+    { name = null, preparedHistory, restoreDraft, fresh, newCommand }: {
+      name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean; newCommand?: () => boolean;
+    } = {}, discard = false,
+  ): boolean => {
+    if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey())) return false;
+    if (newCommand && !newCommand()) return false;
+    if (!force && !newCommand && !workbench.saveBeforeSwitch(next => switchConversation(key, false,
+      { name, preparedHistory, restoreDraft, fresh }, next), discard)) return false;
+    if (!sdk.rememberChat(key)) return false;
+    if (newCommand) draft.set("");
     ++conversationEpoch;
     exporting.set(null);
     recovery.reset();
@@ -1331,7 +1383,8 @@ export function Chat(props: {
     const restored = key === null ? retained?.firstTurn : sessionDraft;
     if (key !== null) desktopDrafts.delete(key);
     composing.set(false);
-    resetWorkspace();
+    workspaceBlocked.set(false);
+    workbench.clearContext();
     invalidateHistory();
     ++titleRequest;
     firstMode = null;
@@ -1735,8 +1788,43 @@ export function Chat(props: {
     }
   }
 
+  function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
+    const owner = resultOwner();
+    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== ref.key.kind || composing() || sending() ||
+        !sameResource(workbench.resource()?.key, ref.key) || (instance && workbench.loaded()?.sheet?.instance() !== instance) ||
+        !attachments.addSelection({ ref, instance, summary }, owner)) {
+      notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
+      return;
+    }
+    draft.set(appendFeedback(draft(), note));
+    workbench.close();
+  }
+
+  async function currentSelection(entry: DraftFile) {
+    if (!("selection" in entry)) return true;
+    const { ref, instance } = entry.selection;
+    const { key, revision, selection } = ref;
+    if (entry.owner !== resultOwner() || key.session !== sessionKey()) return false;
+    try {
+      if (key.kind === "sheet" && "row_id" in selection && instance && workbench.available("sheet")) {
+        const result = await readSheet(sdk, { ...key, kind: "sheet" }, "editor");
+        const grid = result.document.body;
+        return entry.owner === resultOwner() && workbench.available("sheet") && result.session_instance === instance &&
+          result.document.revision === revision && grid.kind === "sheet" && grid.rows.includes(selection.row_id) && grid.columns.includes(selection.column_id);
+      }
+      if (key.kind === "canvas" && "shape_id" in selection && workbench.available("canvas")) {
+        const { canvas } = await sdk.invoke("canvas.get", { canvas_id: key.id }) as {
+          canvas: { id: string; revision: number; shapes: { id: string }[] } };
+        return entry.owner === resultOwner() && workbench.available("canvas") && canvas.id === key.id &&
+          String(canvas.revision) === revision && canvas.shapes.some(shape => shape.id === selection.shape_id);
+      }
+    } catch { return false; }
+    return false;
+  }
+
   function beginDesignCapture(view: "design" | "browser" = "design") {
-    if (!canSend() || !attachments.available() || !designAvailable()) return null;
+    const owner = resultOwner();
+    if (!owner || !canSend() || !attachments.available() || !designAvailable() || !workbench.available(view)) return null;
     const routeRevision = designRouteRevision;
     const revision = draftRevision;
     const epoch = conversationEpoch;
@@ -1747,7 +1835,7 @@ export function Chat(props: {
     return (capture: DesignCapture) => canSend() && visibleWorkspace() === view && designAvailable() &&
       routeRevision === designRouteRevision && workspaceVersion === workbench.revision() && revision === draftRevision &&
       epoch === conversationEpoch && navigation === childNavigation &&
-      text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
+      owner === resultOwner() && text === draft() && files === attachments.files() && attachments.addDesignCapture(capture, view, owner);
   }
 
   const selectedModelOverride = (): CatalogSend["model_override"] => {
@@ -1800,7 +1888,19 @@ export function Chat(props: {
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
+    const originalFiles = attachments.files();
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
+    const expiredCaptures = () => submittedFiles.filter(file => "capture" in file &&
+      (file.owner !== resultOwner() || !designAvailable() || !workbench.available(file.view)));
+    const rejectCaptures = (files: DraftFile[]) => {
+      for (const file of files) attachments.remove(file.id);
+      notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+      return "refused" as const;
+    };
+    if (!canvasAttachments) {
+      const expired = expiredCaptures();
+      if (expired.length) return rejectCaptures(expired);
+    }
     const message = canvasAttachments || retry?.catalogRequest ? text : withDesignFeedback(text, submittedFiles);
     if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
@@ -1838,10 +1938,27 @@ export function Chat(props: {
     } else if (submittedFiles.length) {
       try {
         const directoryUnchanged = directory.guardSubmission();
+        for (const file of submittedFiles) {
+          if ("selection" in file && !await currentSelection(file)) {
+            if (!sendIsStale() && originalFiles === attachments.files()) {
+              attachments.remove(file.id);
+              notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+            }
+            lease.finish("refused");
+            return "refused";
+          }
+        }
         const payload = await attachments.payload(submittedFiles);
-        if (!attachments.active() || sendIsStale() || submittedRevision !== draftRevision || !directoryUnchanged()) {
+        if (!attachments.active() || sendIsStale() || originalFiles !== attachments.files() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
+        }
+        // File encoding can outlive the grant that authorized the captured pixels.
+        const expired = expiredCaptures();
+        if (expired.length) {
+          // Refusal restores submitted attachments. Remove revoked captures after settlement.
+          lease.finish("refused");
+          return rejectCaptures(expired);
         }
         if (!encodedAttachmentsWithinLimit(payload)) {
           notice.set(attachmentLimit);
@@ -2347,14 +2464,17 @@ export function Chat(props: {
               throw failure;
             }
           },
-          select: key => { draft.set(""); if (!switchConversation(key)) throw new MessageError(props.t, { key: "chat.panel.open_failed", args: undefined }); },
+          beforeNew: async (topic, create) => canChangeConversation() ? workbench.beforeNew(topic, create) : null,
+          select: (key, current) => {
+            if (!switchConversation(key, false, { newCommand: current })) throw new MessageError(props.t, { key: "chat.panel.open_failed", args: undefined });
+          },
           retryReceipt: () => retryProvenance()?.receipt,
           retry: async (text, receipt) => {
             if (receipt) await sendMessageInternal(text, undefined, undefined, { receipt });
             else { draft.set(text); await sendMessage(text); }
           },
         }, action, match[2]?.trim() ?? "");
-        if (unchanged()) { draft.set(""); if (result) notice.set(result); }
+        if (result !== false && unchanged()) { draft.set(""); if (result) notice.set(result); }
       } catch (failure) {
         if (sdk.active() && epoch === conversationEpoch) report(failure);
       } finally { actionPending = false; }
@@ -2495,12 +2615,12 @@ export function Chat(props: {
   };
   const requestedTask = signal<{ id: string; runId: string } | undefined>(undefined);
   const openTeam = (selected: TeamConversation, task?: { id: string; runId: string }) => {
-    requestedTask.set(task);
-    exporting.set(null);
-    resetWorkspace();
-    thoughtTarget.set(null);
-    team.set(selected);
-    hideWorkspace();
+    resetWorkspace(() => {
+      requestedTask.set(task);
+      exporting.set(null);
+      thoughtTarget.set(null);
+      team.set(selected);
+    });
   };
   const canCreateTeam = () => canChangeConversation() && (!desktopHost || sessionKey() === null ||
     (historyReady() && !historyFailed() && !recovering() && sessionAgent() !== null &&
@@ -2522,10 +2642,8 @@ export function Chat(props: {
     selected: sessionKey, localRun,
     disabled: () => !canChangeConversation(),
     select: (key, name) => {
-      if (key === sessionKey() || switchConversation(key, false, { name })) {
-        team.set(null);
-        hideWorkspace();
-      }
+      if (key === sessionKey()) hideWorkspace(() => team.set(null));
+      else if (switchConversation(key, false, { name })) team.set(null);
     },
     deleted: (key) => {
       desktopDrafts.delete(key);
@@ -2538,9 +2656,10 @@ export function Chat(props: {
   const startConversation = () => {
     if (!canChangeConversation()) return;
     if (desktopHost ? switchConversation(null, false, { fresh: true }) : !needsNewDraft() || switchConversation(null)) {
-      team.set(null);
-      resetWorkspace();
-      focusComposer();
+      resetWorkspace(() => {
+        team.set(null);
+        focusComposer();
+      });
     }
   };
   effect(() => {
@@ -2580,6 +2699,12 @@ export function Chat(props: {
       };
     },
   });
+  const composingForWorkspace = () => platform.os === "web" && composing();
+  if (platform.os === "web" && host.available()) {
+    cleanup(host.on("aleph.workspace.compositionBlocked", () => {
+      if (sdk.chatForeground() && composingForWorkspace()) workspaceBlocked.set(true);
+    }));
+  }
   const mention = createDirectMention(sdk, draft, () => desktopHost, composing, sessionKey, draftSelection);
   function resetAgentOptions() {
     firstMode = null;
@@ -3121,11 +3246,11 @@ export function Chat(props: {
       <ContextVial level={contextLevel} progress={currentProgress} omitted={hasOmissions} t={props.t} />
     </PanelAction>
   );
-  const contextPanel = (close: () => void) => (
+  const contextPanel = (close?: () => void) => (
     <If when={sessionKey()}>
       <View class="gap-1">
         <View class="flex-row flex-wrap gap-2">
-          <PanelMeta numeric>{() => vialShort(occupancy()) ?? contextStatus()}</PanelMeta>
+          <If when={vialShort(occupancy())}>{short => <PanelMeta numeric>{short()}</PanelMeta>}</If>
           <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{contextStatus()}</Text>
           <If when={cachePercentage() !== null}>
             <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
@@ -3152,7 +3277,7 @@ export function Chat(props: {
     const run = researchRun();
     const key = sessionKey();
     const scope = workbench.scope();
-    if (!run || !key || scope?.run !== run || scope.session !== key || !workbench.available("research") || team() || fullscreen() || thoughtTarget() || !sdk.chatForeground()) return;
+    if (!run || !key || scope?.run !== run || scope.session !== key || !workbench.available("research")) return;
     try {
       const items = await listResearch(sdk, key);
       const match = items.find(item => item.run_id === run);
@@ -3164,12 +3289,13 @@ export function Chat(props: {
   };
   effect(() => { void discoverResearch(); });
   effect(() => {
-    if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sdk.chatForeground() || !sessionKey() || team() || fullscreen() || thoughtTarget()) return;
+    if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sessionKey()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
-      const event = data as { session_key: string; run_id?: string; kind: string; id: string };
+      const event = data as { session_key: string; run_id?: string; kind: string; id: string; revision?: string };
       if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
-          !event.run_id || event.run_id !== activeRun() || !event.id || (event.kind === "surface" && workbench.resource()?.key.kind === "surface" && workbench.resource()?.key.id === event.id) || (workbench.loaded()?.sheet?.key.kind === event.kind && workbench.loaded()?.sheet?.key.id === event.id)) return;
-      workbench.offerResource({ session: event.session_key, kind: event.kind, id: event.id }, event.run_id);
+          !event.run_id || event.run_id !== activeRun() || !event.id) return;
+      const key = { session: event.session_key, kind: event.kind, id: event.id } as const;
+      workbench.handleChange(key, event.run_id, event.revision);
     });
   });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
@@ -3177,6 +3303,36 @@ export function Chat(props: {
       void discoverResearch();
     }
   }));
+  const selectedEvidence = () => {
+    const ref = evidence();
+    if (!ref || !keys().includes(ref.message)) return null;
+    const row = rows.get(ref.message)?.();
+    return row?.kind === "tool" ? evidenceRow(ref, sessionKey(), [row]) : null;
+  };
+  const results: ResultActions = {
+    history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
+    restore: historyResults.restore,
+    links(run, call) {
+      const owner = resultOwner();
+      const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call));
+      return links.flatMap(({ link }, index) => {
+        const kind = link.ref.key.kind;
+        const view = kind === "simulation" ? "trade" : kind === "surface" ? "catalog" : kind === "webpage" ? "browser" : kind;
+        return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key)) === index ? [link] : [];
+      });
+    },
+    open(link) {
+      if (resultLinks().some(item => item.link === link && item.owner === resultOwner())) workbench.openResult(link);
+    },
+    available: () => workbench.available("activity"),
+    evidence(row) {
+      const session = sessionKey();
+      if (!session || !row.run_id || !results.available()) return;
+      evidence.set({ type: "evidence", session, run: row.run_id, message: row.key, call: row.tool_call_id });
+      if (!selectedEvidence()) { inspectTool.set({ key: row.key }); return; }
+      workbench.directory("activity");
+    },
+  };
   const recentTools = () => keys().slice(-100).reverse().flatMap((key) => {
     const row = rows.get(key)?.();
     return row?.kind === "tool" ? [row] : [];
@@ -3196,7 +3352,7 @@ export function Chat(props: {
       </If>
       <Workbench sdk={sdk} controller={workbench} hidden={team() !== null || thoughtTarget() !== null}
         windowTop={windowTop()}
-        band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, buttonRef: workspaceButtonRef,
+        band={fullscreen() ? null : { unread: unreadFiles, toggle: toggleWorkspace, composing: composingForWorkspace, buttonRef: workspaceButtonRef,
           floatingChat: fullTranscript, mainHandlesWindowDrag: transcriptAtWindowTop, onMainInsets }}
         preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth} t={props.t} main={
       <PanelBleed enabled={transcriptAtWindowTop()}>
@@ -3233,8 +3389,8 @@ export function Chat(props: {
                 </If>
               </View>
               <If when={touchLayout()}>
-                <WorkspaceToggle open={visibleWorkspace() !== null} t={props.t} icon={enlargedCompact()}
-                  buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
+                <WorkspaceToggle open={workspaceOpen()} t={props.t} icon={enlargedCompact()}
+                  buttonRef={workspaceButtonRef} composing={composingForWorkspace()} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
             <View class={showConversationTools() ? "flex-row flex-wrap items-center gap-2" : "hidden"}>
@@ -3297,9 +3453,9 @@ export function Chat(props: {
             liveTimeline={() => !!activeRun() || !!settling() || sending()}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} t={props.t}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
-            onThoughts={(run) => {
+            results={results} onThoughts={(run) => {
               const session = sessionKey();
-              if (session && sdk.active()) thoughtTarget.set({ session, run });
+              if (session && sdk.active()) hideWorkspace(() => thoughtTarget.set({ session, run }));
             }}
             retryLastPrompt={retryLastPrompt}
             scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -3340,7 +3496,7 @@ export function Chat(props: {
           input={(style, measure) => (
             <PanelInput
               style={style()} onContentSizeChange={({ size }) => measure(size.height)}
-              ref={(node) => { composer = node; }}
+              testID="chat-message-input" ref={(node) => { composer = node; }}
               value={draft()}
               onPaste={({ text }) => mention.paste(text)} onSelectionChange={mention.selection.set}
               onChange={({ value }) => editComposer(value)}
@@ -3348,7 +3504,10 @@ export function Chat(props: {
               onCompositionChange={({ composing: active }) => {
                 if (active) desktopControls?.cancelSidebarAutoFocus?.();
                 composing.set(active);
-                if (!active) finishDirectMention();
+                if (!active) {
+                  workspaceBlocked.set(false);
+                  finishDirectMention();
+                }
               }}
               onKeyPress={({ key }) => {
                 if (key !== "Escape" || composing() || thinking.open()) return;
@@ -3438,6 +3597,10 @@ export function Chat(props: {
             <PanelAction onPress={() => providers.set(null)}><Text>{props.t("chat.panel.close")}</Text></PanelAction>
           </View>
         </View>}</If>
+        <If when={workspaceBlocked() && composingForWorkspace()}>
+          <Text class="absolute top-12 self-center rounded-md bg-background px-2 py-1 text-sm text-foreground pointer-events-none"
+            accessibilityLiveRegion="polite">{props.t("workbench.panel.finish_composition")}</Text>
+        </If>
         <If when={noticeText()}>{(text) => <>
           <PanelStatus error={noticeError()} message={text()} />
           <If when={props.openProviderSettings && /provider|model[_ ]not[_ ]found|api[_ ]key|quota|authentication|模型|密钥|余额/i.test(text())}>
@@ -3514,7 +3677,7 @@ export function Chat(props: {
                         accessibilityLabel={props.t("chat.panel.element_screenshot")} />
                     )}</If>
                     <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
-                    <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                    <If when={trayAvailable() && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
                       <PanelAction disabled={pinningDraft()}
                         accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                         label={props.t("chat.panel.pin")} />
@@ -3620,8 +3783,9 @@ export function Chat(props: {
         </GrowingComposer>
       </View>
       </PanelBleed>} render={{
-        context: () => contextPanel(closeWorkspace),
-        catalog: () => <CatalogPanel t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        context: () => contextPanel(),
+        catalog: () => <CatalogPanel setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+          catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}
           send={(request, recovery) => {
@@ -3630,20 +3794,20 @@ export function Chat(props: {
             return recovery ? recoverCatalogSend(request)
               : sendMessageInternal(request.message, undefined, undefined, { catalogRequest: request });
           }} />,
-        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
-        document: () => <SheetPane kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance}
+          onSelectRecord={workbench.selectRecord} onRecord={workbench.recordLoaded}
+          onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
+        document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
-        sheet: () => <SheetPane sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
-          feedback={text => {
-            if (workbench.loaded()?.sheet?.key.session !== sessionKey() || visibleWorkspace() !== "sheet") return;
-            draft.set(draft() ? `${draft()}\n${text}` : text);
-            workbench.close();
-          }} />,
-        files: () => <ConversationFiles t={props.t} openOffice={key => workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
+          feedback={returnSelection} />,
+        files: () => <ConversationFiles t={props.t} openOffice={(key, source) => source
+          ? workbench.openResult({ ref: { type: "object", key, revision: source.revision }, instance: source.instance })
+          : workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
-          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} capture={workbench.capture}
+          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           historyOnly={researchHistory} openHistory={explicit => {
             researchHistory = explicit;
             workbench.directory("research");
@@ -3653,15 +3817,15 @@ export function Chat(props: {
           }} />,
         tray: () => <WorkspaceTray sdk={sdk} t={props.t} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
-          attach={attachments.addEncoded} attached={closeWorkspace} />,
+          attach={attachments.addEncoded} attached={workbench.close} />,
         design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
           requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
-          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "design_draft", session: sessionKey()!, id }) : workbench.directory("design_draft")} />,
-        canvas: () => <CanvasLibrary t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
+        canvas: () => <CanvasLibrary feedbackSession={sessionKey() ?? undefined} feedback={returnSelection} t={props.t} sdk={sdk} requestedCanvas={workbench.resource()?.key.id} canSend={canSend} send={sendMessage}
           draft={() => canvasTitle} setDraft={value => { canvasTitle = value; }}
-          initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} capture={workbench.capture}
+          setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           onSelect={id => id ? workbench.openResource({ kind: "canvas", session: sessionKey() ?? "", id }) : workbench.directory("canvas")} />,
         browser: () => <BrowserWorkspace t={props.t} sdk={sdk} beginFeedback={designAvailable() ? () => beginDesignCapture("browser") : undefined}
           selectedTab={workbench.loaded()?.selectedTab ?? browserTab()}
@@ -3670,6 +3834,12 @@ export function Chat(props: {
         activity: () =>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
+              <If when={selectedEvidence()}>{row => <View class="gap-2">
+                <Text>{`${row().display_name} · ${toolStatus(row().status)}`}</Text>
+                <If when={row().has_diff}><Diff t={props.t} source={diff} callKey={() => row().key} /></If>
+                <PanelAction label={props.t("transcript.panel.expand_title", { title: row().display_name })}
+                  onPress={() => inspectTool.set({ key: row().key })} />
+              </View>}</If>
               <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation}
                 fontFactor={props.fontFactor} expanded openChild={openChild} t={props.t} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={

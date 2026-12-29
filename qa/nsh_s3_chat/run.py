@@ -359,7 +359,7 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
                 native_text(desktop, pid, 'desktop-file-content', re.compile(r'Back to files|返回文件列表', re.I), chinese=True)
                 verify_image_preview(attachment, desktop.out / 'desktop-file-content.png')
             native_press(desktop, pid, 'Back to files', '返回文件列表')
-            native_press(desktop, pid, 'Close workspace', '收起工作区', '关闭工作区')
+            native_press(desktop, pid, 'Close workspace', '关闭工作区', 'Back to Chat', '返回对话')
             focus_composer(desktop, pid)
         if continuity is not None:
             native_text(desktop, pid, 'desktop-before-settings', reply_marker)
@@ -532,7 +532,7 @@ def receipt(args):
                             rf'最近完成的?回合累计\s*[·•]\s*{RICH_TURN_TOKENS}\s*个\s*token)$', re.I),
                             chinese=True)
                         report['desktop_turn_usage'] = total['text']
-                        native_press(desktop, pid, 'Close Context', '关闭上下文')
+                        native_press(desktop, pid, 'Close workspace', '关闭工作区', 'Back to Chat', '返回对话')
                     if args.native_composer:
                         composer.update(replay_composer(desktop, pid, args.native_composer))
                     if args.restoration:

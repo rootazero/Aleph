@@ -4638,18 +4638,26 @@ Linux 自动化等待连接超时时，用 [GTK 连接标签判断](../../qa/nsh
 
 ### 对话右栏工作台
 
-“上下文”是 [Workbench](../../interfaces/panel/modules/chat/Workbench.tsx) 的本地标签。完整对话可读且 `files` 可用时才显示，打开时沿用 `files` 的授权。核对 [Panel 渲染分支](../../qa/test_workbench_docs.py)时，单独检查 `context` 恰好出现一次。
+在对话中选择“打开成果”可继续编辑原对象。“查看证据”打开原工具调用，活动视图用那次调用保存的差异。历史消息的“查看成果”按会话、运行和调用读取获准输出。等待期间若手动切换对象、取消选择或关闭工作区，迟到的结果不会打断当前操作。只有完整且唯一的来源才能打开，缺失时可查看原工具记录。对象按原键读取最新获准版本，引用版本已知且变化时同时显示两版编号。文件中的“打开来源”沿用导出记录，导出文件仍是当时的快照。
 
-在已打开的会话中，选择“展开工作区”或“打开会话文件”。宽屏可边看对话边编辑，窄屏可返回对话。恢复时按原资源重新检查权限。用户正在操作其他视图时，新资源显示提示。同一轮手动关闭后不自动重开。
+[引用解析](../../interfaces/panel/modules/chat/workspaceReferences.ts) · [对话集成](../../interfaces/panel/modules/Chat.tsx) · [会话附件](../../interfaces/panel/modules/chat/ConversationFiles.tsx) · [选区草稿](../../interfaces/panel/modules/chat/draftAttachments.ts)。表格、画布、网页和原型选区都须由用户主动发送。
+
+在已打开的会话中选择“展开工作区”。若恢复了最近的内容，点击[工作区标题](../../interfaces/panel/shell/WorkspacePane.tsx)即可切换；也可从“更多工作区操作”选择“打开”。宽屏可边看对话边编辑，窄屏可返回对话。恢复时按原资源重新检查权限。用户正在操作其他视图时，新资源显示提示。同一轮手动关闭后不自动重开。
+
+要查看会话文件，在工作区列表中选择“文件”。仅在非完整对话布局、非全屏模式下，当前会话的历史工具和 `files` 可用时，对话工具栏才显示“文件”按钮。它的无障碍名称是“打开会话文件”。
+
+在[工作区列表](../../interfaces/panel/modules/chat/WorkspacePicker.tsx)中选择“上下文”，也可在“搜索工作区”中输入名称筛选。仅当[对话](../../interfaces/panel/modules/Chat.tsx)采用完整对话布局且 `files` 可用时，[工作台](../../interfaces/panel/modules/chat/Workbench.tsx)才列出此项。打开时沿用 `files` 的授权。
 
 | 要找的内容 | 入口与实现 |
 | --- | --- |
-| 原八项 | 会话文件 `files`、画布 `canvas`、研究 `research`、浏览器 `browser`、原型预览 `design`、托盘 `tray`、活动 `activity`、执行审批 `approvals`。顺序见[协议](../../shared/protocol/src/workbench.rs)，可用性见[连接投影](../../src/gateway/handlers/panel_capabilities.rs) |
+| 原八项 | 列表中的文件 `files`、画布 `canvas`、研究 `research`、浏览器 `browser`、设计预览 `design`、托盘 `tray`、活动 `activity`、审批 `approvals`。顺序见[协议](../../shared/protocol/src/workbench.rs)，可用性见[连接投影](../../src/gateway/handlers/panel_capabilities.rs) |
 | 显示与恢复 | [Chat 渲染分派](../../interfaces/panel/modules/Chat.tsx)、[共享工作台](../../interfaces/panel/modules/chat/Workbench.tsx)、[Rust 状态机](../../shared/ui_logic/src/panel/workbench.rs)。原生浏览器和原型预览要求 Desktop IPC。Windows Local 使用同账户命名管道，Remote 和 Web 使用 Gateway，见[宿主](DESKTOP_SHELL.md) |
-| 表格、周报 | `sheet`、`document`。在周报中插入已有表格时复制该版本。之后修改原表不会更新周报。实例校验和传输预算见[工作台能力](CAPABILITY_SETTINGS.md)，按行列标识恢复的独立单元格输入和逆操作见[草稿](../../interfaces/panel/modules/chat/workbenchDraft.ts)。[编辑器](../../interfaces/panel/modules/chat/OfficeEditor.tsx)与[写入和导出](../../src/gateway/handlers/workbench.rs) |
-| 设计与反馈 | `design_draft` 关联[画布](CANVAS.md)。[设计工作流](DESIGN_WORKFLOW.md)区分可保存的设计稿、受管原型和普通网页反馈 |
+| 表格、文档 | `sheet`、`document`。在周报中插入已有表格时复制该版本。之后修改原表不会更新周报。实例校验和传输预算见[工作台能力](CAPABILITY_SETTINGS.md)，按行列标识恢复的独立单元格输入和逆操作见[草稿](../../interfaces/panel/modules/chat/workbenchDraft.ts)。[编辑器](../../interfaces/panel/modules/chat/OfficeEditor.tsx)与[写入和导出](../../src/gateway/handlers/workbench.rs) |
+| 设计稿与反馈 | `design_draft` 关联[画布](CANVAS.md)。[设计工作流](DESIGN_WORKFLOW.md)区分可保存的设计稿、受管原型和普通网页反馈 |
 | 模拟交易 | `trade` 的[回执恢复](../../interfaces/panel/modules/chat/TradePanel.tsx)支持同号显式重试。使用[模拟账本](../../src/workbench/trade.rs)。[模式](MODE_SYSTEM.md)包括六个固定模式与 Auto。选择 Trade 不会自动创建委托，不支持实盘 |
 | 表单与仪表盘 | `catalog` 按标的切换模拟来源，时间保留十进制精度。共用[目录组件](../../interfaces/panel/modules/chat/CatalogView.tsx)。可先“保存输入和布局”。要发回对话，核对接收方及字段，再“确认发送”。[能力与授权](CAPABILITY_SETTINGS.md) |
+
+使用装有 `websockets`（含 `websockets.sync`）的 Python，在仓库根目录运行 `python -m unittest discover -s qa -p "test_workbench_d*.py"`，核对[Panel 渲染分支](../../qa/test_workbench_docs.py)（含 `context` 恰好出现一次）和[双端验证逻辑](../../qa/test_workbench_dual.py)。运行 `python -m unittest discover -s qa/workbench -p test_adaptive.py -k revoked_picker`，用[无障碍树样例](../../qa/workbench/test_adaptive.py)检查工作区列表、文件和最近内容的识别。这些检查不启动产品，也不测量上屏延迟。
 
 [双端场景](../../qa/workbench_dual.py)使用 `--case all`，需要当前发行服务、旧版发行服务和可构建的历史提交。[运行记录与平台边界](../superpowers/runs/2026-12-17-workbench.md)列出可复测的操作与证据。
 

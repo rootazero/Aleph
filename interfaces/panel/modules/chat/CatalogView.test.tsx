@@ -42,18 +42,20 @@ const declaration = {
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
 
-for (const width of [1320, 540]) test(`open, save, review and confirm from chat at ${width}`, async () => {
+async function survey(width = 1320, manualClock = false) {
+  const reads: { presentation?: string }[] = [];
+  let gate: Promise<void> | undefined;
   const view = declaration;
   const key = { session: "s", kind: "surface", id: "survey" };
-  const state = { revision: "1", instance: "one", unsupported: true, editable: false };
+  const state = { revision: "1", instance: "one", unsupported: true, editable: false, error: 0 };
   const requests: string[] = [];
   const receipts: string[] = [];
   const ref = { id: "r", key: { kind: width === 1320 ? "simulation" as const : "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
   let rows = width === 1320 ? [["AAA", "1700000000", "8"], ["BBB", "1700000000", "6"],
     ["AAA", "1700000060", "10"], ["AAA", "1700000120", "10"], ["BBB", "1700000120", "7"]] : [["42"]];
   let body: Surface = { ...surface, complete: false, inputs: { name: "" } };
-  const change = (kind = "surface", id = "survey") => app.host.send("aleph.event", {
-    topic: "workbench.changed", data: { session_key: "s", kind, id, revision: state.revision },
+  const change = (kind = "surface", id = "survey", revision: string | undefined = kind === "surface" ? state.revision : undefined) => app.host.send("aleph.event", {
+    topic: "workbench.changed", data: { session_key: "s", kind, id, revision },
   });
   const sent: string[] = [];
   const attempts: Record<string, unknown>[] = [];
@@ -61,11 +63,11 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
   const connection = () => ({ state: "connected", endpoint: endpoint, subject: subject, pairing: false, workspace_v1: true });
-  const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
+  const app = await open("../../App.tsx", { platform: "macos", width, height: 800, clock: manualClock ? {} : null,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
       "aleph.connection": connection,
-      "aleph.rpc": ({ method, params }: { method: string; params: any }) => {
+      "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
           case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [view], project_context: { project_id: null, generation: 0 } });
@@ -80,7 +82,10 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
           case "workbench.get": {
             const document = { key, revision: state.revision, body: state.unsupported
               ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
-            return ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, sources: ref.available ? [{ ...ref, rows }] : [] } : document);
+            reads.push(params);
+            const response = ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, sources: ref.available ? [{ ...ref, rows }] : [] } : document);
+            if (gate) await gate;
+            return state.error ? { error: { code: state.error, message: "read failed" } } : response;
           }
           case "workbench.receipt":
             receipts.push(params.request_id);
@@ -109,7 +114,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
         }
       },
     } } });
-  async function directory() {
+  async function enterChat() {
     await app.setLocaleSettings({ languages: ["en-US"] });
     await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("label:Open chat Catalog room") || app.shows("Catalog ready"));
     if (!app.shows("Catalog ready")) {
@@ -118,13 +123,376 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.press("label:Open chat Catalog room");
       await app.waitFor("Catalog ready");
     }
+  }
+  async function directory() {
+    await enterChat();
     await app.press("label:Choose chat model");
     await app.press("label:Choose Fixture First");
     if (width === 540) await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · First");
     else await app.waitFor("Fixture · First");
     await app.type("label:Message", "untouched draft");
     await app.press("label:Open workspace");
+    await app.press("label:Workspace views >> Forms");
     await app.waitFor("survey");
+  }
+  await directory();
+  return { app, state, reads, change, connection, enterChat, ref, sent, attempts, requests, receipts, edits,
+    get body() { return body; }, set body(value: Surface) { body = value; }, set rows(value: string[][]) { rows = value; },
+    hold() { let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
+}
+
+test("catalog refresh batch", async () => {
+  const fixture = await survey(1320, true);
+  const { app, reads, change, state } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, layout: [{ id: "survey" }], components: [{ id: "survey", type: "text", text: "Initial" }] };
+  await app.press("survey");
+  await app.waitFor("survey · v1");
+  expect(app.shows("role:header[survey · v1]")).toBe(true);
+  expect(app.count("text:survey · v1")).toBe(1);
+  const before = reads.length;
+  fixture.body = { ...fixture.body, components: [{ id: "survey", type: "text", text: "Updated" }] };
+  state.revision = "2";
+  app.clock!.pause();
+  await Promise.all(Array.from({length: 100}, () => change()));
+  expect(reads.length).toBe(before);
+  await app.clock!.runFor(17);
+  await app.waitFor("survey");
+  expect(reads.length - before).toBe(1);
+  expect(app.shows("survey")).toBe(true);
+  await app.waitFor("survey · v2");
+  expect(app.shows("Updated")).toBe(true);
+  await Promise.all(Array.from({length: 100}, () => change("sheet", "other")));
+  await app.clock!.runFor(17);
+  expect(reads.length - before).toBe(1);
+  state.revision = "3";
+  await Promise.all([change(), ...Array.from({length: 99}, () => change("sheet", "other"))]);
+  await app.clock!.runFor(17);
+  await app.waitFor("survey · v3");
+  expect(reads.length - before).toBe(2);
+  expect(before).toBe(1);
+  expect(reads.every(r => r.presentation === "editor")).toBe(true);
+  state.revision = "4";
+  await change();
+  await app.press("Close");
+  await change();
+  await app.clock!.runFor(17);
+  expect(reads.length - before).toBe(2);
+});
+
+test("catalog pending dependency", async () => {
+  const fixture = await survey();
+  const { app, reads, change, state, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [ref] };
+  const release = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length > 0);
+  await change("sheet", "other");
+  release();
+  await app.waitFor("survey · v1");
+  expect(reads.length).toBe(1);
+  const finish = fixture.hold();
+  state.revision = "2";
+  await change();
+  await app.waitUntil(() => reads.length === 2);
+  expect(app.shows("survey · v1")).toBe(true);
+  state.revision = "3";
+  await change(ref.key.kind, ref.key.id);
+  await change();
+  expect(reads.length).toBe(2);
+  finish();
+  await app.waitFor("survey · v3");
+  expect(reads.length).toBe(3);
+});
+
+test("catalog pending dependency rechecks newly discovered sources and hides invalidated rows", async () => {
+  const fixture = await survey();
+  const { app, reads, state, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  const release = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  ref.revision = "2";
+  fixture.rows = [["fresh"]];
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  await change(ref.key.kind, ref.key.id, "2");
+  release();
+  await app.waitFor("fresh");
+  expect(reads.length).toBe(2);
+  state.error = -32090;
+  await change(ref.key.kind, ref.key.id, "3");
+  await app.waitFor("Could not load. Check permissions or reconnect.");
+  expect(app.shows("fresh")).toBe(false);
+  expect(app.shows("survey · v1")).toBe(true);
+  state.error = 0;
+  ref.revision = "3";
+  fixture.rows = [["recovered"]];
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  await app.press("Reload");
+  await app.waitFor("recovered");
+});
+
+test("catalog mixed source notifications recover automatically and after manual reload", async () => {
+  const fixture = await survey();
+  const { app, reads, state, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  fixture.rows = [["original"]];
+  await app.press("survey");
+  await app.waitFor("original");
+  for (const revision of ["3", "4"]) {
+    const before = reads.length;
+    const release = fixture.hold();
+    ref.revision = revision;
+    fixture.body = { ...fixture.body, references: [{ ...ref }] };
+    fixture.rows = [["outdated"]];
+    await change();
+    await app.waitUntil(() => reads.length === before + 1);
+    await change(ref.key.kind, ref.key.id, revision);
+    await change(ref.key.kind, ref.key.id);
+    expect(app.shows(revision === "3" ? "original" : "fresh 3")).toBe(false);
+    fixture.rows = [["fresh " + revision]];
+    if (revision === "4") state.error = -32090;
+    release();
+    if (state.error) {
+      await app.waitFor("Could not load. Check permissions or reconnect.");
+      state.error = 0;
+      await app.press("Reload");
+    }
+    await app.waitFor("fresh " + revision);
+    expect(app.shows("outdated")).toBe(false);
+  }
+});
+
+test("catalog stalled source remains hidden until a manual retry covers its revision", async () => {
+  const fixture = await survey();
+  const { app, reads, state, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  fixture.rows = [["old source"]];
+  await app.press("survey");
+  await app.waitFor("old source");
+  await change(ref.key.kind, ref.key.id, "3");
+  await app.waitFor("Could not load. Check permissions or reconnect.");
+  expect(app.shows("old source")).toBe(false);
+  expect(reads.length).toBe(3);
+  ref.revision = "3";
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  fixture.rows = [["new source"]];
+  await app.press("Reload");
+  await app.waitFor("new source");
+  expect(reads.length).toBe(4);
+});
+
+test("catalog separate frames reach each new revision", async () => {
+  const { app, reads, state, change } = await survey();
+  await app.press("survey");
+  await app.waitFor("survey · v1");
+  for (const revision of ["2", "3", "4"]) {
+    state.revision = revision;
+    await change();
+    await app.waitFor("survey · v" + revision);
+    expect(reads.length).toBe(Number(revision));
+  }
+});
+
+for (const dependency of ["existing", "added", "removed", "replaced"]) test(`catalog initial recheck resolves ${dependency} source targets`, async () => {
+  const fixture = await survey();
+  const { app, state, reads, change, ref } = fixture;
+  state.unsupported = false;
+  function table(revision: string) {
+    ref.revision = revision;
+    fixture.rows = [["row " + revision]];
+    fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+      components: [{ id: "grid", type: "table", reference: ref.id }] };
+  }
+  if (dependency === "added") fixture.body = surface;
+  else table("2");
+  const first = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  await change();
+  await change(ref.key.kind, ref.key.id, "4");
+  if (dependency === "replaced") state.instance = "two";
+  if (dependency === "removed") fixture.body = surface;
+  else table("3");
+  const second = fixture.hold();
+  first();
+  await app.waitUntil(() => reads.length === 2);
+  expect(app.shows("row 2")).toBe(false);
+  table("4");
+  const third = fixture.hold();
+  second();
+  if (dependency === "removed" || dependency === "replaced") {
+    await app.waitFor(dependency === "removed" ? "label:Name" : "row 3");
+    expect(reads.length).toBe(2);
+    third();
+    return;
+  }
+  await app.waitUntil(() => reads.length === 3);
+  expect(app.shows("row 3")).toBe(false);
+  third();
+  await app.waitFor("row 4");
+  expect(reads.length).toBe(3);
+});
+
+test("catalog initial recheck stops on repeated same-revision invalidations and retries safely", async () => {
+  const fixture = await survey();
+  const { app, state, reads, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [{ ...ref }], layout: [{ id: "grid" }],
+    components: [{ id: "grid", type: "table", reference: ref.id }] };
+  fixture.rows = [["private"]];
+  const first = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  await change(ref.key.kind, ref.key.id, "4");
+  await change();
+  const second = fixture.hold();
+  first();
+  await app.waitUntil(() => reads.length === 2);
+  await change();
+  const third = fixture.hold();
+  second();
+  await app.waitUntil(() => reads.length > 2 || app.shows("Could not load. Check permissions or reconnect."));
+  expect(reads.length).toBe(2);
+  expect(app.shows("private")).toBe(false);
+  await change(ref.key.kind, ref.key.id, "5");
+  ref.revision = "4";
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  await app.press("Reload");
+  await app.waitUntil(() => reads.length === 3);
+  ref.revision = "5";
+  fixture.body = { ...fixture.body, references: [{ ...ref }] };
+  fixture.rows = [["confirmed"]];
+  third();
+  await app.waitFor("confirmed");
+  expect(reads.length).toBe(4);
+});
+
+test("catalog initial recheck cannot schedule a source read after closing", async () => {
+  const fixture = await survey();
+  const { app, state, reads, change, ref } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [ref] };
+  const first = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  await change();
+  await change(ref.key.kind, ref.key.id, "4");
+  const second = fixture.hold();
+  first();
+  await app.waitUntil(() => reads.length === 2);
+  await app.press("Close");
+  second();
+  await change();
+  expect(reads.length).toBe(2);
+  expect(app.shows("label:Name")).toBe(false);
+});
+
+test("catalog verifies a same-revision replacement during the initial read", async () => {
+  const fixture = await survey();
+  const { app, state, reads, change } = fixture;
+  state.unsupported = false;
+  fixture.body = surface;
+  const release = fixture.hold();
+  await app.press("survey");
+  await app.waitUntil(() => reads.length === 1);
+  state.instance = "two";
+  fixture.body = { ...surface, inputs: { name: "replacement" } };
+  await change();
+  release();
+  await app.waitFor("label:Name");
+  await app.waitUntil(() => app.value("label:Name") === "replacement");
+});
+
+test("catalog replaces an instance without restoring its draft and clears access denials", async () => {
+  const fixture = await survey();
+  const { app, state, change } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = surface;
+  await app.press("survey");
+  await app.waitFor("label:Name");
+  state.revision = "2";
+  await change();
+  await app.waitFor("survey · v2");
+  expect(fixture.reads.length).toBe(2);
+  await app.type("label:Name", "private");
+  state.instance = "two";
+  fixture.body = { ...surface, inputs: { name: "replacement" } };
+  await change();
+  await app.waitUntil(() => app.value("label:Name") === "replacement");
+  expect(fixture.reads.length).toBe(4);
+  state.error = -32008;
+  state.revision = "2";
+  await change();
+  await app.waitFor("Could not load. Check permissions or reconnect.");
+  expect(app.shows("label:Name")).toBe(false);
+});
+
+test("catalog stalled refresh keeps the last authorized form and retries on request", async () => {
+  const fixture = await survey();
+  const { app, reads, state, change } = fixture;
+  state.unsupported = false;
+  fixture.body = surface;
+  await app.press("survey");
+  await app.waitFor("label:Name");
+  await change("surface", "survey", "2");
+  await app.waitFor("Could not load. Check permissions or reconnect.");
+  expect(reads.length).toBe(3);
+  expect(app.shows("label:Name")).toBe(true);
+  state.revision = "2";
+  await app.press("Reload");
+  await app.waitFor("survey · v2");
+  expect(reads.length).toBe(4);
+});
+
+test("catalog reconnect restores local fields only after a fresh read", async () => {
+  const fixture = await survey();
+  const { app, state, connection, enterChat, reads, edits, sent } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = surface;
+  await app.press("survey");
+  await app.waitFor("label:Name");
+  await app.type("label:Name", "local");
+  const value = app.value("label:Name");
+  const before = reads.length;
+  const release = fixture.hold();
+  await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", connection());
+  await enterChat();
+  await app.waitUntil(() => reads.length > before);
+  expect(app.shows("label:Name")).toBe(false);
+  release();
+  await app.waitFor("label:Name");
+  expect(app.value("label:Name")).toBe(value);
+  expect(edits).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
+test("catalog lost event recovers", async () => {
+  const { app, reads, state, connection, enterChat } = await survey();
+  await app.press("survey");
+  await app.waitFor("survey · v1");
+  const before = reads.length;
+  await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
+  state.revision = "2";
+  await app.host.send("aleph.connection", connection());
+  await enterChat();
+  await app.waitFor("survey · v2");
+  expect(reads.length - before).toBe(1);
+});
+
+for (const width of [1320, 540]) test(`open, save, review and confirm from chat at ${width}`, async () => {
+    const fixture = await survey(width);
+    const { app, state, change, ref, sent, attempts, requests, receipts, edits } = fixture;
     await app.setLocaleSettings({ languages: ["zh-CN"] });
     await app.press("survey");
     await app.waitFor("复制原稿");
@@ -135,7 +503,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     await app.waitFor("表单 · 生成中，暂不可操作");
     expect(app.shows("确认发送")).toBe(false);
     state.editable = true;
-    body = { ...body, complete: true, surface_kind: "dashboard", references: [ref], layout: [...surface.layout, { id: "chart" }],
+    fixture.body = { ...fixture.body, complete: true, surface_kind: "dashboard", references: [ref], layout: [...surface.layout, { id: "chart" }],
       components: [...surface.components, { type: "chart", id: "chart", reference: "r" }] };
     await change();
     await app.waitFor("label:数值图");
@@ -148,7 +516,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.drag("label:数值图", { x: -160 });
       expect(app.shows("1700000000 · 6")).toBe(true);
       ref.revision = "2";
-      rows = [["BBB", "9007199254740992", "12"], ["BBB", "9007199254740993", "13"]];
+      fixture.rows = [["BBB", "9007199254740992", "12"], ["BBB", "9007199254740993", "13"]];
       await change("simulation", "data");
       await app.waitFor("9007199254740993 · 13");
       await app.drag("label:数值图", { x: -160 });
@@ -170,7 +538,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     await app.waitFor("survey · v2");
     expect(requests.length).toBe(1);
     expect(receipts).toEqual(width === 540 ? requests : []);
-    body = { ...surface, inputs: body.inputs, layout: [...surface.layout, { id: "pick" }, { id: "choice" }, { id: "save" }], components: [...surface.components,
+    fixture.body = { ...surface, inputs: fixture.body.inputs, layout: [...surface.layout, { id: "pick" }, { id: "choice" }, { id: "save" }], components: [...surface.components,
       { type: "design_selection", id: "pick", options: ["A", "B"] },
       { type: "button", label: "Choice", id: "choice", action: { type: "save_inputs", fields: ["pick"] } },
       { type: "button", label: "Save", id: "save", action: { type: "save_inputs", fields: ["name", "pick"] } }] };
@@ -208,7 +576,7 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     if (width === 540) {
       await app.waitFor("已核对记录，允许新提交");
       await app.setLocaleSettings({ languages: ["en-US"] });
-      await app.press("label:Close forms");
+      await app.press("id:workspace-close");
       await app.press("label:Back to sessions");
       await app.press("label:Open chat Other room");
       await app.waitFor("Other ready");
@@ -219,8 +587,11 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       expect(app.accessibility("label:Choose chat model")?.disabled).toBe(true);
       expect(app.accessibility("label:Choose chat model")?.description).toBe("Use Agent model");
       await app.press("label:Open workspace");
+      if (app.shows("label:Workspace views")) {
+        await app.press("label:Workspace views >> Forms");
+        await app.press("survey");
+      }
       await app.setLocaleSettings({ languages: ["zh-CN"] });
-      if (app.shows("survey")) await app.press("survey");
       await app.waitFor("查询原请求结果");
       await app.press("查询原请求结果");
       await app.waitUntil(() => attempts.length === 2);
@@ -230,13 +601,16 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
       await app.press("已核对记录，允许新提交");
       expect(app.shows("未查到原请求结果，请核对会话记录后再决定是否新提交")).toBe(false);
       await app.setLocaleSettings({ languages: ["en-US"] });
-      await app.press("label:Close forms");
+      await app.press("id:workspace-close");
       await app.press("label:Choose chat model");
       await app.press("label:Choose Fixture Second");
       await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · Second");
       await app.press("label:Open workspace");
+      if (app.shows("label:Workspace views")) {
+        await app.press("label:Workspace views >> Forms");
+        await app.press("survey");
+      }
       await app.setLocaleSettings({ languages: ["zh-CN"] });
-      if (app.shows("survey")) await app.press("survey");
       await app.waitFor("核对 · Go");
       await app.press("核对 · Go");
       await app.waitFor("确认发送");
@@ -249,8 +623,6 @@ for (const width of [1320, 540]) test(`open, save, review and confirm from chat 
     if (app.shows("label:Message")) expect(app.value("label:Message")).toBe("untouched draft");
     expect(sent).toEqual(Array(width === 540 ? 3 : 1).fill('表单数据\n{"name":"/approve"}'));
     expect(!!attempts[0].catalog_submission).toBe(true);
-  }
-  await directory();
 });
 
 test("a changed recipient, source event or actor cancels even an in-flight confirmation", async () => {

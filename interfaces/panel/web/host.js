@@ -271,10 +271,40 @@ export async function createHost(player, env = globalThis) {
   }
 }
 
+const compositionListeners = new WeakMap();
+
+// NSH handles pointerdown before the browser's focus change. Waiting for click
+// or cancelling mousedown lets Chromium commit the unfinished preedit first.
+function protectChatComposition(player, env) {
+  if (!env.document || !env.addEventListener) return;
+  compositionListeners.get(env)?.abort();
+  const controller = new AbortController();
+  compositionListeners.set(env, controller);
+  const options = { capture: true, signal: controller.signal };
+  let composing = null;
+  env.addEventListener("compositionstart", ({ target }) => {
+    composing = target?.closest?.('[data-testid="chat-message-input"]') ? target : null;
+  }, options);
+  const finish = ({ target }) => {
+    if (target === composing) composing = null;
+  };
+  env.addEventListener("compositionend", finish, options);
+  env.addEventListener("blur", finish, options);
+  env.addEventListener("pagehide", () => { composing = null; }, options);
+  env.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !composing || env.document.activeElement !== composing ||
+        !event.target?.closest?.('[data-testid="panel-workspace-toggle"]')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    player.hostEvent("aleph.workspace.compositionBlocked", null);
+  }, options);
+}
+
 async function initializeHost(player, env) {
   if (env.location?.pathname === VIEWER_ASSET_PATH) return createViewerHost(player, env);
   let panelLocale;
   const t = createTranslator(() => panelLocale ?? resolveLocale(env.navigator?.language ?? "en"));
+  protectChatComposition(player, env);
   const cancelledVoiceTurn = () => failure(HOST_UNAVAILABLE, t("web.cancelled"));
   // Without a page origin or WebSocket (an embedding runtime that is not a
   // browser) the host loads, reports "unavailable" and never connects.

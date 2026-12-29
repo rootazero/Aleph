@@ -83,6 +83,7 @@ async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: st
 
 async function openChatView(app: Awaited<ReturnType<typeof openPanel>>, view: string) {
   if (app.shows("label:Open workspace")) await app.press("label:Open workspace");
+  if (!app.shows("label:Workspace views")) await app.press("id:workspace-title");
   await app.press(`label:Workspace views >> ${view}`);
 }
 
@@ -2270,7 +2271,7 @@ test("Desktop keeps native Browser and paired browser Panel navigation on the sa
   await app.waitFor("label:Browser address");
   expect(app.shows(notes)).toBe(false);
   expect(rpcParams(app, "browser.workspace")).toContainEqual({ action: "list" });
-  await app.press("Back to Chat");
+  await app.press("id:workspace-close");
   await app.waitFor("label:Message");
   await app.press(trigger);
   await app.press(notes);
@@ -2836,6 +2837,29 @@ test("workspace title controls restore keyboard focus after animated opening and
   await app.waitUntil(() => app.layout("id:panel-workspace-pane")?.width === 400);
   await app.keyboard.press("escape");
   expect(app.shows("label:Open workspace")).toBe(true);
+});
+
+test("workspace toggle clears open actions so one Escape closes the reopened workspace", async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "web", width: 1320, reducedMotion: true });
+  const toggle = "id:panel-workspace-toggle";
+  const more = "label:More workspace actions";
+  const reset = "label:Reset workspace width";
+  await app.type("label:Message", "local-draft-dismissal");
+  await openChatView(app, "Context");
+  await app.waitFor("text:Context occupancy unknown");
+  await app.press(more);
+  await app.waitFor(reset);
+  await app.press(toggle);
+  await app.waitFor("label:Open workspace");
+  await app.press(toggle);
+  await app.waitFor(more);
+  expect(app.shows(reset)).toBe(false);
+  expect(app.accessibility(more)?.expanded).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(app.value("label:Message")).toBe("local-draft-dismissal");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:workspace-close");
 });
 
 test("workspace title controls keep focus on the chosen control through the remaining frames", async () => {
@@ -3716,18 +3740,18 @@ test("desktop light full transcript", async () => {
   await app.press("label:Open workspace");
   expect(app.layout("id:chat-dock")!.width).toBeLessThan(850);
   expect(Math.abs(app.layout("text:Earlier answer")!.x - app.layout("id:chat-dock")!.x)).toBeLessThan(1);
-  await app.press("label:Workspace views >> Context");
-  expect(app.shows("Close Context")).toBe(true);
+  await openChatView(app, "Context");
+  expect(app.shows("Refresh Context")).toBe(true);
   await app.press("label:Collapse workspace");
-  await app.press("label:Open workspace");
-  expect(app.shows("Close Context")).toBe(true);
+  await openChatView(app, "Context");
+  expect(app.shows("Refresh Context")).toBe(true);
 });
 
 test("workspace title and resize handle reach the window edge without moving chat", async () => {
   const handlers = { ...chatGateway().handlers, "aleph.windowChrome": () => ({ top: 32, left: 0, right: 138 }) };
   const app = await openChat(handlers, { platform: "windows", width: 1200, height: 815, reducedMotion: true });
   const chatTop = app.layout("id:chat-transcript")!.y;
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   expect(app.layout("id:panel-workspace-pane")!.y).toBe(0);
   expect(app.layout("label:Resize workspace")!.y).toBe(0);
   expect(app.layout("id:chat-transcript")!.y).toBe(chatTop);
@@ -3735,8 +3759,8 @@ test("workspace title and resize handle reach the window edge without moving cha
   expect(title().x).toBe(812);
   expect(title().y).toBeLessThan(40);
   expect(title().x + title().width).toBe(1200 - 138 - 12);
-  const reset = "label:Reset workspace width";
-  const close = "label:Close conversation files";
+  const reset = "label:More workspace actions";
+  const close = "id:workspace-close";
   expect(app.layout(reset)!.y).toBeGreaterThanOrEqual(40);
   expect(app.layout(close)!.y).toBeGreaterThanOrEqual(40);
   await app.host.send("aleph.windowChrome.changed", { top: 46, left: 78, right: 96 });
@@ -3753,6 +3777,7 @@ test("workspace title and resize handle reach the window edge without moving cha
   ] }]);
   expect(title().x).toBe(764);
   await app.press(reset);
+  await app.press("label:Reset workspace width");
   expect(title().x).toBe(812);
   await app.press(close);
   expect(app.shows("id:panel-workspace-pane")).toBe(false);
@@ -3771,6 +3796,10 @@ test("workspace title leaves the keyboard path to resize, reset and close intact
   await app.keyboard.press("home");
   expect(app.layout("id:panel-workspace-pane")!.width).toBe(280);
   await app.keyboard.press("enter");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
   expect(app.layout("id:panel-workspace-pane")!.width).toBe(400);
   await app.keyboard.press("tab");
   await app.keyboard.press("enter");
@@ -3780,31 +3809,31 @@ test("workspace title leaves the keyboard path to resize, reset and close intact
 test("workspace title fits between live caption controls in compact mode", async () => {
   const handlers = { ...chatGateway().handlers, "aleph.windowChrome": () => ({ top: 46, left: 80, right: 96 }) };
   const app = await openChat(handlers, { platform: "linux", width: 1200, height: 815, reducedMotion: true });
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.setViewport(780, 815);
   const title = () => app.layout("role:header[Conversation files]")!;
   expect(app.layout("id:panel-title-drag")?.height).toBe(40);
   expect(title().x + title().width).toBeLessThan(app.layout("label:Alerts")!.x);
-  expect(app.layout("label:Close conversation files")!.y).toBeGreaterThanOrEqual(46);
+  expect(app.layout("label:Back to Chat")!.y).toBeGreaterThanOrEqual(46);
   expect(app.shows("label:Reset workspace width")).toBe(false);
   await app.press("label:Hide sidebar");
   await app.setViewport(500, 815);
   const sidebar = app.layout("label:Show sidebar")!;
   expect(title().x).toBeGreaterThan(sidebar.x + sidebar.width);
   expect(title().x + title().width).toBeLessThan(app.layout("label:Alerts")!.x);
-  await app.press("label:Close conversation files");
+  await app.press("label:Back to Chat");
   expect(app.shows("label:Open workspace")).toBe(true);
 });
 
 test("workspace title on desktop Web leaves the full width available", async () => {
   const app = await openChat(chatGateway().handlers, { platform: "web", width: 1200, height: 815, reducedMotion: true });
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   const title = app.layout("role:header[Conversation files]")!;
   expect(title.y).toBeLessThan(40);
   expect(title.x + title.width).toBe(1200 - 12);
   await app.setViewport(390, 815);
   const touchTitle = app.layout("id:panel-workspace-pane >> text:Conversation files")!;
-  const back = app.layout("label:Close conversation files")!;
+  const back = app.layout("label:Back to Chat")!;
   expect(touchTitle.y).toBeGreaterThanOrEqual(back.y);
   expect(touchTitle.y + touchTitle.height).toBeLessThanOrEqual(back.y + back.height);
   await app.press("Back");
@@ -5557,6 +5586,7 @@ test("Security form edits rule rows, limits, and built-in PII in one save", asyn
   await app.type("label:Dangerous rule 1 pattern", "^sample-two");
   await app.type("label:Dangerous rule 1 reason", "Sample confirmation");
   await app.press("label:Add virtual key");
+  await app.waitFor("label:Virtual key 1 alias");
   await app.type("label:Virtual key 1 alias", "sample-alias");
   await app.type("label:Virtual key 1 secret name", "SAMPLE_KEY");
   await app.press("label:Add leak pattern");
@@ -6028,7 +6058,7 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   await app.waitFor("Open Canvas HTML in browser");
   expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
   const canvasReads = rpcCalls(app, "canvas.get");
-  await app.press("label:Close Canvas library");
+  await app.press("id:workspace-close");
   await app.waitFor("label:Open workspace");
   await app.keyboard.press("enter");
   await app.waitFor("Open Canvas HTML in browser");
@@ -6051,16 +6081,17 @@ test("Chat workspace restores focus to its toggle for the original and switched 
   await app.press("Search the web");
   expect(app.value("label:Message")).toContain("Search today's tech headlines");
   await openChatView(app, "Browser");
-  await app.press("label:Back to Chat");
+  await app.press("label:Close workspace");
   await app.waitFor("label:Open workspace");
   await app.keyboard.press("enter");
-  await app.waitFor("label:Back to Chat");
-  await app.press("label:Workspace views >> Canvas");
-  await app.press("label:Close Canvas library");
+  await openChatView(app, "Browser");
+  await app.waitFor("label:Close workspace");
+  await openChatView(app, "Canvas");
+  await app.press("id:workspace-close");
   await app.waitFor("label:Open workspace");
   await app.keyboard.press("enter");
   await app.waitFor("label:Collapse workspace");
-  expect(app.shows("label:Close Canvas library")).toBe(true);
+  expect(app.shows("id:workspace-close")).toBe(true);
 });
 
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
@@ -8355,6 +8386,7 @@ test("Gateway Skills keeps inventory after install and removal refusals", async 
     "skills.install": () => new FixtureRefusal("Fixture install refused"),
     "skills.remove": () => new FixtureRefusal("Fixture removal refused"),
   }) } });
+  await app.waitFor("label:Settings");
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
   await app.waitFor("Fixture skill");
@@ -11442,9 +11474,15 @@ for (const compact of [false, true]) test(`Agent settings workspace confirms ori
     await app.waitUntil(() => app.enabled("Retry Agent settings confirmation"));
     await app.press("Retry Agent settings confirmation");
     await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
-    if (compact) await app.press("All agents");
+    if (compact) {
+      await app.press("All agents");
+      await app.waitFor("label:Agent directory");
+    }
     expect(app.shows("label:Open agent Release reviewer draft")).toBe(true);
-    if (compact) await app.press("label:Open agent Release reviewer draft");
+    if (compact) {
+      await app.press("label:Open agent Release reviewer draft");
+      await app.waitFor("label:Agent name");
+    }
     expect(app.value("label:Agent name")).toBe("Release reviewer draft");
     expect(rpcCalls(app, "agents.update")).toBe(1);
   } finally { held.resolve(); await save; }
@@ -16172,7 +16210,8 @@ test("Chat activity visible receipt retries a bodyless failure only after recove
   expect(rpcParams(app, "sessions.acknowledge")).toEqual(Array(2).fill({ session_key: "s-1", result: outcomeB.result }));
 });
 
-test("Chat activity visible receipt ignores obscured history and an old account", async () => {
+for (const close of [false, true]) test(close ? "Chat activity visible receipt resumes once after closing the picker" :
+  "Chat activity visible receipt ignores obscured history and an old account", async () => {
   const held = deferredReply<void>();
   let old = false;
   const { handlers } = chatGateway({
@@ -16193,7 +16232,16 @@ test("Chat activity visible receipt ignores obscured history and an old account"
   expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
   await app.host.send("aleph.chat.foreground", true);
   await app.waitFor("label:Workspace views >> Context");
-  await app.press("label:Workspace views >> Context");
+  await app.wait(100);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  if (close) {
+    await app.press("id:workspace-close");
+    await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
+    await app.wait(100);
+    expect(rpcParams(app, "sessions.acknowledge")).toEqual([{ session_key: "s-1", result: outcomeA.result }]);
+    return;
+  }
+  await openChatView(app, "Context");
   await app.wait(100);
   expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
   old = true;
@@ -16446,6 +16494,33 @@ test("team paste of the same handwritten handle keeps Enter on send", async () =
   await app.waitUntil(() => app.value(input) === "");
   expect(rpcParams(app, "teams.chat.send").map(({ message }) => message)).toEqual(["@ops"]);
 });
+
+test("team mention restores the deferred caret inside a sentence only for the original draft", () => {
+  const input = createTeamDraftInput();
+  input.changeText("@qa hello");
+  const result = input.choose(matchMention(input.draft(), 3, false)!, "qa", "ops (qa)");
+  expect(input.draft()).toBe("@ops (qa) hello");
+  const positions: number[] = [];
+  const composer = { setSelection: (start: number) => { positions.push(start); } };
+  input.selectionChanged({ start: 15, end: 15 });
+  input.applyMentionCaret(result, composer);
+  expect(positions).toEqual([10]);
+  input.changeText("new draft");
+  input.applyMentionCaret(result, composer);
+  expect(positions).toEqual([10]);
+});
+
+for (const [start, end] of [[0, 10], [1, 4]]) {
+  test(`team mention preserves selection ${start}..${end} before the deferred caret runs`, () => {
+    const input = createTeamDraftInput();
+    input.changeText("@qa");
+    const result = input.choose(matchMention(input.draft(), 3, false)!, "qa", "ops (qa)");
+    input.selectionChanged({ start, end });
+    const positions: number[] = [];
+    input.applyMentionCaret(result, { setSelection: (position) => { positions.push(position); } });
+    expect(positions).toEqual([]);
+  });
+}
 
 function selectedTeamAlias(display = "ops") {
   const input = createTeamDraftInput();
@@ -17327,7 +17402,7 @@ test("Research history resumes a partial report and accepts a notified run chang
   }, null));
   await app.waitFor("Last turn Research");
   await app.press("label:Open workspace");
-  await app.press("label:Workspace views >> Research");
+  await openChatView(app, "Research");
   await app.press("Compare runtimes");
   await app.waitFor("Partial");
   await app.waitFor("Resume research");
@@ -17482,7 +17557,7 @@ test("desktop light resource hint ignores research discovery across connection l
   expect(reads).toBe(before);
   await app.waitFor("Open Research · current");
   expect(app.shows("Open Research · old")).toBe(false);
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
 });
 
 test("desktop light resource hint survives denied access to a different study", async () => {
@@ -17504,7 +17579,7 @@ test("desktop light resource hint survives denied access to a different study", 
   await notify();
   await app.waitUntil(() => reads === 2);
   expect(app.shows("Open Research · first")).toBe(true);
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
 });
 
 test("desktop light resource hint disappears on denied access after run completion", async () => {
@@ -17523,7 +17598,7 @@ test("desktop light resource hint disappears on denied access after run completi
   denied = true;
   await app.press("Open Research · study");
   await app.waitFor("Cannot open this resource");
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   expect(app.shows("Open Research · study")).toBe(false);
   expect(rpcCalls(app, "research.get")).toBe(0);
 });
@@ -17542,7 +17617,7 @@ test("desktop light completed run keeps the new research result over an older se
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: study, revision: "1" } });
   await app.waitFor("Open Research · next-study");
   await run.finish(app, 1);
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   expect(app.shows("Open Research · next-study")).toBe(true);
   await app.press("Open Research · next-study");
   await app.waitFor("Which is faster?");
@@ -17567,7 +17642,7 @@ test("desktop light completed run opens its research result while the next run i
   await app.type("label:Message", "Next study");
   await app.press("Send");
   await app.waitUntil(() => rpcCalls(app, "research.list") > lists);
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   await app.press("Open Research · study");
   await app.waitFor("Compare runtimes");
   expect(app.shows("Which is faster?")).toBe(true);
@@ -17608,7 +17683,7 @@ test("desktop light review only notifies Files of a newer research revision", as
   }), { reducedMotion: true });
   await app.waitFor("Revision 9");
   await openChatView(app, "Files");
-  await app.waitFor("label:Close conversation files");
+  await app.waitFor("role:header[Conversation files]");
   expect(app.shows("Open Research · study")).toBe(false);
   revision = "10";
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision } });
@@ -17622,12 +17697,12 @@ test("desktop light notifies about live research without replacing selected file
   const app = await openChat(researchGateway("auto", {
     "research.list": () => ({ items: available ? [researchSnapshot()] : [] }),
   }), { reducedMotion: true });
-  await app.press("label:Open workspace");
-  await app.waitFor("label:Close conversation files");
+  await openChatView(app, "Files");
+  await app.waitFor("role:header[Conversation files]");
   available = true;
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "1" } });
   await app.waitFor("Open Research · study");
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   expect(rpcCalls(app, "research.get")).toBe(0);
   await app.press("Open Research · study");
   await app.waitFor("Which is faster?");
@@ -17638,13 +17713,13 @@ test("Research auto routing follows only the live run and respects workspace dis
   await app.waitFor("Which is faster?");
   const toggle = app.layout("id:panel-workspace-toggle")!;
   expect(toggle.x + toggle.width).toBe(app.layout("id:panel-workspace-pane")!.x - 8);
-  await app.press("label:Close research");
+  await app.press("id:workspace-close");
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "4" } });
   expect(app.shows("Which is faster?")).toBe(false);
   await app.clock!.runFor(100);
   await app.keyboard.press("enter");
   await app.waitFor("Which is faster?");
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Canvas");
   await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "5" } });
   expect(app.shows("Which is faster?")).toBe(false);
 });
@@ -17672,7 +17747,7 @@ test("workspace opens decimal research revisions without rounding", async () => 
     "research.list": () => ({ items: [study] }), "research.get": () => study,
   }));
   await app.waitFor("Revision 9007199254740993");
-  await app.press("label:Close research");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
   await app.waitFor("Revision 9007199254740993");
 });
@@ -17683,7 +17758,7 @@ test("Research history is explicit even if the last run routed to research", asy
   expect(app.shows("Which is faster?")).toBe(false);
   expect(rpcParams(app, "research.list")).toHaveLength(0);
   await app.press("label:Open workspace");
-  await app.press("label:Workspace views >> Research");
+  await openChatView(app, "Research");
   await app.waitFor("Compare runtimes");
   expect(app.shows("Which is faster?")).toBe(false);
   await app.press("Compare runtimes");
@@ -17733,9 +17808,9 @@ test("Research keeps drafts across same-user reconnect but requires a fresh auth
   allowed = false;
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("Earlier answer");
-  if (!app.shows("label:Close research")) {
+  if (!app.shows("label:Research sections")) {
     await app.press("label:Open workspace");
-    await app.press("label:Workspace views >> Research");
+    await openChatView(app, "Research");
   }
   await app.waitFor("Permission denied");
   expect(app.shows("Resume this edit")).toBe(false);
@@ -17752,7 +17827,7 @@ test("Research does not select another run and renders an empty list", async () 
   expect(app.shows("Which is faster?")).toBe(false);
   items = [];
   await app.press("label:Open workspace");
-  await app.press("label:Workspace views >> Research");
+  await openChatView(app, "Research");
   await app.waitFor("No research in this conversation yet.");
 });
 
@@ -18098,7 +18173,7 @@ test("Chat refreshes inherited Auto and Design preview without pinning an old ro
   await app.press("label:Open workspace");
   await app.waitFor("label:Workspace views >> Design preview");
   expect(rpcParams(app, "browser.design_preview")).toHaveLength(0);
-  await app.press("label:Workspace views >> Design preview");
+  await openChatView(app, "Design preview");
   await app.waitFor("Open preview 1");
   await app.press("label:Collapse workspace");
   defaultMode = "work";
@@ -18106,7 +18181,7 @@ test("Chat refreshes inherited Auto and Design preview without pinning an old ro
   await app.waitFor("Mode · Default");
   expect(app.shows("Last turn Design")).toBe(false);
   expect(rpcCalls(app, "browser.design_preview")).toBe(1);
-  await app.press("label:Open workspace");
+  await openChatView(app, "Design preview");
   await app.waitFor("Open preview 1");
   expect(rpcCalls(app, "browser.design_preview")).toBe(2);
   mode = "work";
@@ -18208,7 +18283,7 @@ test("Chat Design captures stay in the originating draft and send through image 
   await app.press("Refresh preview");
   await app.waitFor("The prototype preview runtime is unavailable.");
   runtimeAvailable = true;
-  await app.press("Close preview");
+  await app.press("id:workspace-close");
   await openPreview();
   frameError = -32033;
   const opened = viewerCount;
@@ -18311,7 +18386,7 @@ test("Chat Design captures stay in the originating draft and send through image 
 });
 
 for (const [initialMode, hasScreenshot] of [["design", true], ["design", false], ["auto", false]] as const) {
-  test(`Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment (${initialMode})`, async () => {
+  test(`workspace selection keeps composer · Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment (${initialMode})`, async () => {
     const { encoded, capture, screenshot } = designSelectionFixture();
     let mode: string = initialMode;
     const { handlers } = chatGateway({
@@ -18374,6 +18449,8 @@ for (const [initialMode, hasScreenshot] of [["design", true], ["design", false],
     const [sent] = rpcParams(app, "chat.send");
     expect(sent.session_key).toBe("s-1");
     expect(sent.message).toContain(capture.locator);
+    expect(sent.message).toContain('"resource_id": "prototype"');
+    expect(sent.message).toContain('"revision": 1');
     if (hasScreenshot) {
       const files = sent.attachments as { name: string; mime_type: string; data: string }[];
       expect(files).toHaveLength(1);
@@ -19086,7 +19163,7 @@ test("Chat keeps its ordinary composer when Canvas sends a generation", async ()
   await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
   expect(rpcParams(app, "chat.send")[0].attachments).toBe(undefined);
   await app.press("Back to canvases");
-  await app.press("Close Canvas library");
+  await app.press("id:workspace-close");
   await app.waitFor("ordinary.txt");
   expect(app.value("label:Message")).toBe("ordinary draft");
   await app.press("label:Start new conversation");
@@ -19121,7 +19198,7 @@ test("Chat Canvas first acknowledgement keeps pending text edits and unsent atta
     await held.started;
     expect(rpcParams(app, "chat.send").length).toBe(1);
     await app.press("Back to canvases");
-    await app.press("Close Canvas library");
+    await app.press("id:workspace-close");
     await app.clear("label:Message");
     await app.type("label:Message", "edited while pending");
   } finally {
@@ -19351,7 +19428,7 @@ for (const viewport of [
     inView(omissions);
     await progress(2, "full", "window", { estimated: false });
     await app.waitUntil(() => !app.shows(omissions) && !app.shows("text:Omitted"));
-    await app.press("Close Context");
+    await app.press(viewport.platform === "web" ? "Close Context" : "id:workspace-close");
     await progress(3, "first", "queued");
     await app.waitFor("text:Queued");
     await progress(4, "first", "running");
@@ -19366,9 +19443,10 @@ for (const viewport of [
     const failure = "text:Context compaction · Failed · Compaction unavailable";
     await app.waitFor(failure);
     inView(failure);
-    await app.press("Close Context");
+    await app.press(viewport.platform === "web" ? "Close Context" : "id:workspace-close");
     expect(app.shows(failure)).toBe(false);
     await app.keyboard.press("enter");
+    if (viewport.platform !== "web") await app.press("label:Workspace views >> Context");
     await app.waitFor(failure);
 
     await progress(6, "retry", "running");
@@ -19381,7 +19459,7 @@ for (const viewport of [
     await progress(8, "retry", "committed", { ...receipt, continued: true });
     await app.waitFor("text:Continued");
     inView(`${detail} · Same run continued`);
-    await app.press("Close Context");
+    await app.press(viewport.platform === "web" ? "Close Context" : "id:workspace-close");
 
     await progress(9, "last", "running");
     await app.waitFor("text:Compacting");
@@ -19430,9 +19508,10 @@ test("desktop Context mounts only one sheet after Files recovers", async () => {
   await app.waitFor("label:Open workspace");
   await openChatView(app, "Context");
   await app.waitFor("Last measured request · turn 2");
-  expect(app.count("text:Close Context")).toBe(1);
+  expect(app.count("text:Refresh Context")).toBe(1);
+  expect(app.shows("text:Close Context")).toBe(false);
   expect(app.shows("Last measured request · turn 1")).toBe(false);
-  await app.press("Close Context");
+  await app.press("id:workspace-close");
   available = false;
   await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
   await app.waitFor("label:Context");
@@ -19480,9 +19559,9 @@ test("Context restores trigger focus and ignores replies after closing or changi
     let dismissing: Promise<void> | undefined;
     try {
       expect(await Promise.race([requested, opening.then(() => false)])).toBe(true);
-      await waitForView("Close Context to be shown", () => app.shows("Close Context"));
+      await waitForView("Refresh Context to be shown", () => app.shows("Refresh Context"));
       dismissing = dismiss();
-      await waitForView("Close Context to be gone", () => !app.shows("Close Context"));
+      await waitForView("Refresh Context to be gone", () => !app.shows("Refresh Context"));
       if (switched) await waitForView("Earlier answer to be gone", () => !app.shows("Earlier answer"));
     } finally {
       observeRequest = undefined;
@@ -19491,10 +19570,10 @@ test("Context restores trigger focus and ignores replies after closing or changi
     }
     expect(app.shows("Last measured request · turn 7")).toBe(false);
   };
-  const close = () => app.press("Close Context");
-  const reopenWithKeyboard = () => app.keyboard.press("enter");
+  const close = () => app.press("id:workspace-close");
+  const reopenWithKeyboard = async () => { await app.keyboard.press("enter"); await app.press("label:Workspace views >> Context"); };
   await app.press("label:Open workspace");
-  await discardPendingContext(() => app.press("label:Workspace views >> Context"), close);
+  await discardPendingContext(() => openChatView(app, "Context"), close);
   await discardPendingContext(reopenWithKeyboard, close);
   await discardPendingContext(reopenWithKeyboard, () => app.press("label:Start new conversation"), true);
   expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
@@ -19614,8 +19693,8 @@ for (const rename of [false, true]) test(`workbench regression Canvas ${rename ?
   await openCanvasWorkspace(app);
   await app.press(rename ? "label:Rename canvas Original" : "New canvas");
   await app.type("label:Canvas title", " draft");
-  await app.press("label:Workspace views >> Files");
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Files");
+  await openChatView(app, "Canvas");
   await app.waitFor("label:Canvas title");
   expect(app.value("label:Canvas title")).toBe(rename ? "Original draft" : " draft");
   expect(rpcCalls(app, "canvas.list")).toBe(2);
@@ -19636,9 +19715,9 @@ for (const onReturn of [true, false]) test(`workbench regression Canvas rename c
   await openCanvasWorkspace(app);
   await app.press("label:Rename canvas Original");
   await app.type("label:Canvas title", " draft");
-  if (onReturn) await app.press("label:Workspace views >> Files");
+  if (onReturn) await openChatView(app, "Files");
   row = { ...row, title: "Remote", revision: 4 };
-  if (onReturn) await app.press("label:Workspace views >> Canvas");
+  if (onReturn) await openChatView(app, "Canvas");
   else await app.press("Save canvas title");
   await app.waitFor("Current title: Remote");
   expect(app.value("label:Canvas title")).toBe("Original draft");
@@ -19680,7 +19759,7 @@ test("workbench regression Canvas rename conflict keeps input when reloading fai
   row.revision = 4;
   await app.press("Refresh canvases");
   await app.waitFor("Use current revision");
-  await app.press("label:Workspace views >> Files");
+  await openChatView(app, "Files");
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
   await app.waitFor("label:Open workspace");
   await openCanvasWorkspace(app);
@@ -19702,17 +19781,17 @@ test("workbench regression Canvas rename conflict ignores a late reply after a n
   const saving = app.press("Save canvas title");
   try {
     await held.started;
-    await app.press("label:Workspace views >> Files");
+    await openChatView(app, "Files");
     row.revision = 4;
-    await app.press("label:Workspace views >> Canvas");
+    await openChatView(app, "Canvas");
     await app.waitFor("label:Canvas title");
     await app.type("label:Canvas title", " newer");
   } finally {
     held.resolve();
     await saving;
   }
-  await app.press("label:Workspace views >> Files");
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Files");
+  await openChatView(app, "Canvas");
   await app.waitFor("Use current revision");
   expect(app.value("label:Canvas title")).toBe("Original draft newer");
   expect(rpcCalls(app, "canvas.apply")).toBe(1);
@@ -19750,9 +19829,9 @@ test("workbench regression Canvas does not restore a rename after access is lost
   await openCanvasWorkspace(app);
   await app.press("label:Rename canvas Original");
   await app.type("label:Canvas title", " private");
-  await app.press("label:Workspace views >> Files");
+  await openChatView(app, "Files");
   allowed = false;
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Canvas");
   await app.waitFor("No canvases");
   expect(app.shows("label:Canvas title")).toBe(false);
   allowed = true;
@@ -19772,7 +19851,7 @@ test("workbench regression denied Canvas offer preserves Files", async () => {
       result: { Success: { output: JSON.stringify({ action: "create", canvas_id: "private" }) } } } } });
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 1);
   await app.wait(100);
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
 });
 
 test("workbench regression Research restores each live study and its history independently", async () => {
@@ -19813,8 +19892,8 @@ test("workbench regression Research restores each live study and its history ind
   await app.waitFor("label:Filter sources");
   expect(app.layout(next.brief)!.y).toBe(nextY);
   await app.press("Research history");
-  await app.press("label:Workspace views >> Files");
-  await app.press("label:Workspace views >> Research");
+  await openChatView(app, "Files");
+  await openChatView(app, "Research");
   await app.waitFor(first.brief);
   expect(app.shows("label:Filter sources")).toBe(false);
 });
@@ -19871,18 +19950,18 @@ test("workspace restores composer focus when the opener loses authorization", as
   });
   const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
   await openChatView(app, "Browser");
-  await app.waitFor("label:Back to Chat");
+  await app.waitFor("id:workspace-close");
   await app.wait(100);
   granted = false;
   await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-  await app.waitUntil(() => !app.shows("label:Back to Chat"));
+  await app.waitUntil(() => !app.shows("id:workspace-close"));
   await app.wait(100);
   await app.keyboard.press("a");
   expect(app.value("label:Message")).toBe("a");
 });
 
 for (const change of ["none", "switch", "tab", "document", "generation", "url", "denied", "missing epoch"] as const) {
-  test(`Website feedback checks the displayed browser frame · ${change}`, async () => {
+  test(`workspace selection keeps composer · Website feedback checks the displayed browser frame · ${change}`, async () => {
     const tabs = ["alpha", "beta"].map(id => ({ id, generation: 3, engine: "chromium", url: `https://${id}.test/` }));
     const { screenshot } = designSelectionFixture();
     let checking = false;
@@ -19917,6 +19996,11 @@ for (const change of ["none", "switch", "tab", "document", "generation", "url", 
       expect(sent.message).toContain("Website feedback");
       expect(sent.message).toContain("https://alpha.test/");
       expect(sent.message).toContain('"width": 320');
+      expect(sent.message).toContain('"tab_id": "alpha"');
+      expect(sent.message).toContain('"generation": 3');
+      expect(sent.message).toContain('"document_epoch": 7');
+      expect(sent.session_key).toBe("s-1");
+      expect(rpcParams(app, "chat.send")).toHaveLength(1);
       expect(sent.attachments).toMatchObject([{ mime_type: "image/jpeg", data: screenshot }]);
     } else {
       expect(sent.message).toBe("Check the page");
@@ -19934,10 +20018,11 @@ test("workspace resumes the last browser tab with its fresh generation", async (
     return request.action === "list" ? { type: "tabs", tabs: tabs() } : { type: "tab", tab: tabs().find(row => row.id === request.tab) };
   } }).handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {} });
   await submitLocal(app, "/browser alpha");
+  await app.waitFor("text:https://beta.test");
   await app.press("text:https://beta.test");
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Canvas");
   generation++;
-  await app.press("label:Workspace views >> Browser");
+  await openChatView(app, "beta · Browser");
   await app.waitFor("label:Browser address");
   const frames = rpcParams(app, "browser.workspace").filter(row => row.action === "tab");
   expect(frames[frames.length - 1]).toMatchObject({ tab: "beta", generation: 2 });
@@ -19950,7 +20035,7 @@ test("workspace releases hidden viewers after a tab switch", async () => {
     "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) }, { clock: {}, reducedMotion: true });
   await openChatView(app, "Browser");
   await app.waitUntil(() => rpcCalls(app, "browser.workspace") > 1);
-  await app.press("label:Workspace views >> Canvas");
+  await openChatView(app, "Canvas");
   await app.waitFor("New canvas");
   const before = rpcCalls(app, "browser.workspace");
   await app.wait(1500);
@@ -19962,17 +20047,20 @@ for (const platform of ["linux", "macos", "web"] as const) test(`workspace resiz
   const app = await openChat(chatGateway().handlers, { platform });
   await app.setViewport(1480, 844);
   await app.press("label:Open workspace");
-  await app.waitFor("label:Reset workspace width");
+  await app.waitFor("label:More workspace actions");
   const width = () => app.layout("id:panel-workspace-pane")!.width;
   const initial = width();
   await app.wait(100);
+  await app.press("label:More workspace actions");
   await app.press("label:Reset workspace width");
   await app.keyboard.press("ArrowLeft");
   await app.waitUntil(() => width() === initial + 24);
+  await app.press("label:More workspace actions");
   await app.press("label:Reset workspace width");
   await app.waitUntil(() => width() === initial);
   await app.drag("label:Resize workspace", { x: -70 });
   await app.waitUntil(() => width() > initial);
+  await app.press("label:More workspace actions");
   await app.press("label:Reset workspace width");
   await app.waitUntil(() => width() === initial);
 });
@@ -19985,7 +20073,7 @@ test("workspace opens a Canvas link without a session and rechecks on return", a
   await openModuleTab(app, "Chat");
   await app.host.send("aleph.route.changed", { canvas: canvas.id });
   await app.waitFor("Back to canvases");
-  await app.press("Close Canvas library");
+  await app.press("id:workspace-close");
   await app.press("label:Open workspace");
   await app.waitFor("Back to canvases");
   expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: canvas.id }, { canvas_id: canvas.id }]);
@@ -19995,19 +20083,19 @@ test("workspace opens a Canvas link without a session and rechecks on return", a
   await app.waitFor("label:Canvas title");
 });
 
-test("Chat toggles the workspace and restores its selected view", async () => {
+test("Chat toggles the workspace and returns to search when no object was opened", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.setViewport(1320, 844);
-  await app.press("label:Open workspace");
-  await app.waitFor("label:Close conversation files");
+  await openChatView(app, "Files");
+  await app.waitFor("role:header[Conversation files]");
   await app.press("label:Collapse workspace");
   await openCanvasWorkspace(app);
-  await app.waitFor("label:Close Canvas library");
+  await app.waitFor("role:header[Canvas library]");
   await app.press("label:Collapse workspace");
   await app.setViewport(390, 844);
   await app.press("label:Open workspace");
-  await app.waitFor("label:Close Canvas library");
+  await app.waitFor("label:Search workspace");
   expect(app.shows("label:Message")).toBe(false);
   await app.press("Back");
   await app.waitFor("label:Open workspace");
@@ -20034,7 +20122,7 @@ test("Chat counts distinct conversation files from live invalidations without re
   await app.waitUntil(() => rpcCalls(app, "artifacts.summary") === 3);
   expect(app.shows("1")).toBe(true);
   expect(app.shows("2")).toBe(false);
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.waitFor("label:Preview new.txt");
   expect(app.shows("1")).toBe(false);
   expect(rpcCalls(app, "artifacts.summary")).toBe(3);
@@ -20069,7 +20157,7 @@ test("desktop light rejects Canvas output while history loads and after account 
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "another-member" });
   await output(3);
   expect(rpcCalls(app, "canvas.get")).toBe(0);
-  expect(app.shows("label:Close Canvas library")).toBe(false);
+  expect(app.shows("id:workspace-close")).toBe(false);
 });
 
 async function openLiveCanvasChat(platform: "macos" | "web") {
@@ -20123,7 +20211,7 @@ test("desktop light Canvas ignores a pending automatic read after connection los
   recovery.resolve();
   await loading;
   await app.waitFor("Finished work");
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   expect(app.shows("Open Canvas · drawing")).toBe(false);
   expect(hintedDuringRecovery).toBe(false);
 });
@@ -20161,7 +20249,7 @@ test("desktop light completed run keeps the new Canvas result over an older sele
   await complete(2, { action: "create", canvas_id: "drawing-b" });
   await app.waitFor("Open Canvas · drawing-b");
   await run.finish(app, 3);
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   expect(app.shows("Open Canvas · drawing-b")).toBe(true);
   await app.press("Open Canvas · drawing-b");
   await app.waitFor("Second drawing");
@@ -20186,7 +20274,7 @@ for (const reset of ["session", "connection", "account"]) test(`desktop light co
     await app.waitFor("Finished work");
     await openChatView(app, "Files");
   }
-  await app.waitFor("label:Close conversation files");
+  await app.waitFor("role:header[Conversation files]");
   expect(app.shows("Open Canvas · drawing")).toBe(false);
   // The offer was checked once before the switch. No new read may cross it.
   expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: "drawing" }]);
@@ -20197,26 +20285,33 @@ test("desktop light review preserves Files after a canvas route and a live resul
   await app.host.send("aleph.route.changed", { canvas: canvas.id });
   await app.waitFor("Back to canvases");
   await openChatView(app, "Files");
-  await app.waitFor("label:Close conversation files");
+  await app.waitFor("role:header[Conversation files]");
   await complete(1, { action: "apply", revision: 1 });
-  expect(app.shows("label:Close conversation files")).toBe(true);
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
   expect(app.shows("Open Canvas · drawing")).toBe(true);
   await app.host.send("aleph.route.changed", { canvas: "drawing-b" });
   await app.waitFor("Back to canvases");
   expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual([canvas.id, canvas.id, "drawing-b"]);
   await app.waitFor("Second drawing");
-  expect(app.shows("Open Canvas · drawing")).toBe(false);
+  expect(app.count("role:header[Second drawing]")).toBe(1);
+  expect(app.shows("role:header[Drawing]")).toBe(false);
+  expect(app.count("Open Canvas · drawing")).toBe(1);
   await openChatView(app, "Files");
-  await openCanvasWorkspace(app);
+  await openChatView(app, "drawing-b · Canvas");
   await app.waitFor("Second drawing");
   expect(rpcParams(app, "canvas.get").map(params => params.canvas_id)).toEqual([canvas.id, canvas.id, "drawing-b", "drawing-b"]);
+  expect(app.count("Open Canvas · drawing")).toBe(1);
+  await app.press("Open Canvas · drawing");
+  await app.waitFor("role:header[Drawing]");
+  expect(app.shows("Open Canvas · drawing")).toBe(false);
+  expect(app.shows("Second drawing")).toBe(false);
 });
 
 test("desktop light review ignores asset reads after closing Canvas and respects dismissal for the rest of the run", async () => {
   const { app, canvas, complete } = await openLiveCanvasChat("macos");
   await complete(1, { action: "create", title: canvas.title, revision: 0 });
   await app.waitFor("Back to canvases");
-  await app.press("label:Close Canvas library");
+  await app.press("id:workspace-close");
   await complete(2, { action: "read_asset", asset_id: "html", mime_type: "text/html", text: "<p>Drawing</p>" });
   expect(app.shows("label:Open workspace")).toBe(true);
   await complete(3, { action: "apply", revision: 1 });
@@ -20256,7 +20351,8 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await app.waitFor("Back to canvases");
   await completion(run, 3, "new-drawing", "s-1", "drawing-call");
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 2);
-  await app.press("label:Close Canvas library");
+  await app.waitFor("role:header[new-drawing]");
+  await app.press("id:workspace-close");
   await completion(run, 4, "new-drawing", "s-1", "drawing-call");
   await completion(run, 2, "out-of-order");
   await completion(run, 4, "duplicate-sequence");
@@ -20267,10 +20363,10 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await openChatView(app, "Files");
   await completion(run, 6, "while-reading");
   expect(app.shows("Open Canvas · while-reading")).toBe(false);
-  expect(app.shows("label:Close conversation files")).toBe(true);
-  // Reopening the last workspace verifies the first drawing again.
-  expect(rpcParams(app, "canvas.get").map(p => p.canvas_id)).toEqual(["first-drawing", "new-drawing", "first-drawing"]);
-  await app.press("label:Close conversation files");
+  expect(app.shows("role:header[Conversation files]")).toBe(true);
+  // Reopening rechecks the last drawing displayed before dismissal.
+  expect(rpcParams(app, "canvas.get").map(p => p.canvas_id)).toEqual(["first-drawing", "new-drawing", "new-drawing"]);
+  await app.press("id:workspace-close");
   await completion(run, 7, "while-reading");
   expect(app.shows("label:Open workspace")).toBe(true);
   running = null;
@@ -20291,7 +20387,7 @@ test("Chat reveals live Canvas output and respects dismissal of the same result"
   await app.waitFor("Back to canvases");
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 4);
   expect(rpcParams(app, "canvas.get")).toEqual([
-    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "first-drawing" }, { canvas_id: "second-drawing" },
+    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "second-drawing" },
   ]);
 });
 
@@ -20305,6 +20401,7 @@ test("conversation file actions stay distinct in a narrow Chinese workspace", as
   await app.press("label:打开聊天 Release notes");
   await app.waitFor("Earlier answer");
   await app.press("label:展开工作区");
+  await app.press("label:工作区视图 >> 文件");
   await app.drag("label:调整工作区宽度", { x: 140 });
   await app.waitFor("当前会话暂无文件。");
   const pane = app.layout("id:panel-workspace-pane")!;
@@ -20351,6 +20448,7 @@ test("conversation file actions name the native save button by filename", async 
     await app.press(language === "zh-CN" ? "label:打开聊天 Release notes" : "label:Open chat Release notes");
     await app.waitFor("Earlier answer");
     await app.press(`label:${workspace}`);
+    await app.press(language === "zh-CN" ? "label:工作区视图 >> 文件" : "label:Workspace views >> Files");
     await app.waitFor(`text:${text}`);
     expect(app.shows(`label:${name}`)).toBe(true);
   }
@@ -20362,7 +20460,7 @@ test("conversation file actions keep English touch targets and Markdown export o
     "session.export_html": () => ({ filename: "notes.md" }),
   });
   const app = await openChat(handlers, { platform: "web", width: 390, height: 844 });
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.waitFor("No files in this conversation.");
   for (const name of ["Refresh conversation files", "Export HTML", "Export Markdown"]) {
     const bounds = app.layout(`label:${name}`)!;
@@ -20389,7 +20487,7 @@ test("i18n_workbench_switch conversation file previews render Markdown and prese
   });
   const app = await openChat(handlers);
   await app.setViewport(1320, 844);
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.waitFor("label:Preview release.md");
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.waitFor("label:预览 release.md");
@@ -20413,7 +20511,7 @@ test("i18n_workbench_switch conversation file previews render Markdown and prese
   expect(rpcParams(app, "artifacts.read_text")).toEqual([
     { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
   ]);
-  await app.press("label:Close conversation files");
+  await app.press("id:workspace-close");
   await app.waitFor("label:Open workspace");
   expect(app.shows("text:" + content)).toBe(false);
 });
@@ -20434,7 +20532,7 @@ test("Chat pins a session artifact and attaches the retained bytes from its tray
   handlers["aleph.connection"] = () => ({ ...CONNECTED, workspace_tray: true });
   const app = await openChat(handlers);
   await app.setViewport(1320, 844);
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.press("label:Pin release.md");
   await app.press("label:Attach release.md");
   await app.waitFor("label:Remove release.md");
@@ -20460,7 +20558,7 @@ test("project chat reopens its bound workspace and opens a published document on
   const app = await openChat({ ...handlers,
     "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
   });
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.waitFor("label:Open summary.html in browser");
   expect(rpcCalls(app, "artifacts.list")).toBe(0);
   expect(app.openedUrls()).toEqual([]);
@@ -20483,7 +20581,7 @@ test("Web conversation downloads address the selected file even without a previe
   });
   const downloadHost = { ...handlers, "aleph.downloadArtifact": () => ({ error: { code: 404 } }) };
   const app = await openChat(downloadHost, { platform: "web" });
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.press("label:Download archive.bin");
   await app.waitFor("Could not download this file.");
   expect(app.host.calls().filter(({ name }) => name === "aleph.downloadArtifact").map(({ data }) => data))
@@ -20501,7 +20599,7 @@ test("conversation image preview uses scoped bytes and clears when closed", asyn
     "artifacts.read_image": () => ({ ...image, data: png }),
   });
   const app = await openChat(handlers);
-  await app.press("label:Open workspace");
+  await openChatView(app, "Files");
   await app.waitFor("screenshot.png");
   expect(app.shows("label:Preview vector.svg")).toBe(false);
   await app.press("label:Preview screenshot.png");
@@ -21941,6 +22039,14 @@ async function submitLocal(app: Awaited<ReturnType<typeof openChat>>, text: stri
   await app.submit("label:Message");
   await app.waitUntil(() => app.value("label:Message") === "");
 }
+
+test("action_parity /new --help does not create a session", async () => {
+  const app = await openChat(chatGateway().handlers);
+  await submitLocal(app, "/new --help");
+  await app.waitFor("/new [closing topic]");
+  expect(rpcCalls(app, "sessions.new")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
 
 test("action_parity /new closes the named session and loads its replacement", async () => {
   const app = await openChat(chatGateway({
@@ -25677,7 +25783,7 @@ for (const remountBeforeAck of [false, true]) test(`Chat transfers the Canvas-fi
     await held.started;
     expect(rpcParams(app, "chat.send").length).toBe(1);
     await app.press("Back to canvases");
-    await app.press("Close Canvas library");
+    await app.press("id:workspace-close");
     await app.clear("label:Message");
     await app.type("label:Message", "edited while pending");
     await app.press("label:Settings");
@@ -25951,6 +26057,7 @@ for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers
   } });
   const app = await openPanel({ host: { handlers } });
   await openModuleTab(app, "Chat");
+  await app.waitFor("label:Attach files");
   app.onPick(() => [{ name: "alpha.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
   await app.waitFor("alpha.txt");
@@ -26906,4 +27013,493 @@ test("Project room rescue opens the confirmed independent conversation without s
   expect(app.shows("Back to project")).toBe(false);
   expect(rpcCalls(app, "chat.send")).toBe(0);
   expect(rpcCalls(app, "agent.resume")).toBe(0);
+});
+
+test("workspace opens without permanent tabs on a restricted projection", async () => {
+  const app = await openChat(chatGateway().handlers, { width: 1200, reducedMotion: true });
+  await app.press("label:Open workspace");
+  expect(app.shows("label:Search workspace")).toBe(true);
+  expect(app.shows("label:Workspace views >> Documents")).toBe(false);
+  await app.type("label:Search workspace", "cont");
+  expect(app.shows("label:Workspace views >> Files")).toBe(false);
+  await app.press("label:Workspace views >> Context");
+  expect(app.shows("label:Workspace views")).toBe(false);
+  expect(app.count("label:Close workspace")).toBe(1);
+  expect(app.count("id:workspace-title")).toBe(1);
+  expect(app.shows("Close Context")).toBe(false);
+  await app.press("id:workspace-title");
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Search workspace")).toBe(false);
+  expect(app.shows("label:Close workspace")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Open workspace");
+});
+
+const workspacePaths = [
+  ["files", "Files", "file", "session project"], ["canvas", "Canvas", "canvas", "session"],
+  ["research", "Research", "research", "session run"], ["browser", "Browser", "webpage", "session"],
+  ["design", "Design preview", "prototype", "session project"], ["tray", "Tray", "tray", "subject"],
+  ["activity", "Activity", "activity", "session run"], ["approvals", "Approvals", "approval", "session subject"],
+  ["sheet", "Sheets", "sheet", "session project"], ["design_draft", "Design drafts", "design_draft", "session project"],
+  ["document", "Documents", "document", "session project"], ["trade", "Simulated trading", "simulation", "session project"],
+  ["catalog", "Forms", "surface", "session project subject"],
+];
+function projectedChat(paths = workspacePaths, answers: Answers = {}) {
+  const declarations = () => paths.map(([id, , kind, context], order) => {
+    const desktop = id === "browser" || id === "design";
+    return { descriptor: { key: { plugin_id: "aleph", tab_id: id }, icon: id, label: id, order, entry: `./workspace/${id}`,
+      api_major: 1, trust: "verified", permissions: [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
+      renderer: desktop ? "pixel_stream" : "native", document_kind: kind, accepts: [kind], capability: id,
+      availability: desktop ? "desktop_ipc" : id === "tray" ? "tray_feature" : "session", context: context.split(" ") },
+      origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 4 };
+  });
+  return { ...chatGateway({ ...answers, "panel.capabilities.snapshot": () => ({ revision: 4, declarations: declarations(), project_context: { project_id: null, generation: 0 } }) }).handlers,
+    "aleph.connection": () => ({ ...CONNECTED, workspace_v1: true, native_browser_workspace: true, workspace_tray: true }) };
+}
+
+test("workspace opens without permanent tabs for all fourteen paths", async () => {
+  const app = await openChat(projectedChat(), { width: 1280, height: 860, reducedMotion: true });
+  await app.press("label:Open workspace");
+  for (const label of [...workspacePaths.map(path => path[1]), "Context"]) {
+    await app.press(`label:Workspace views >> ${label}`);
+    expect(app.shows("label:Workspace views")).toBe(false);
+    expect(app.count("id:workspace-title")).toBe(1);
+    expect(app.count("label:Close workspace")).toBe(1);
+    await app.press("id:workspace-title");
+  }
+});
+
+for (const commit of [true, false]) test(`workspace focus and announcements retain the narrow chat draft on repeated returns without files · ${commit ? "commit" : "cancel"}`, async () => {
+  const app = await openChat(projectedChat(workspacePaths.slice(1)), { width: 540, reducedMotion: true });
+  await app.type("label:Message", "草稿");
+  await app.keyboard.press("mod+a");
+  const anchor = app.layout("text:Earlier answer")!.y;
+  await app.compose("label:Message", "zhong");
+  for (let i = 0; i < 3; ++i) {
+    await app.press("label:Open workspace");
+    expect(app.shows("label:Workspace views >> Context")).toBe(false);
+    await app.press("label:Workspace views >> Documents");
+    await app.press("label:Back to Chat");
+    await app.waitFor("Earlier answer");
+    expect(app.value("label:Message")).toContain("草稿");
+    expect(app.layout("text:Earlier answer")!.y).toBe(anchor);
+  }
+  await app.wait(80);
+  if (commit) await app.keyboard.press("enter");
+  else {
+    await app.compose("label:Message", "");
+    await app.keyboard.press("x");
+  }
+  expect(app.value("label:Message")).toBe(commit ? "zhong" : "x");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("workspace focus and announcements preserve the composer, merge offers and keep approval reachable", async () => {
+  const run = workspaceRun();
+  const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
+    reason: "Fixture reason", allowed_decisions: ["deny"] }, remaining_ms: 60000 }];
+  const app = await openChat(chatGateway({
+    "chat.history": run.history,
+    "exec.approvals.pending": () => ({ pending }),
+    "canvas.get": raw => ({ canvas: { id: (raw as { canvas_id: string }).canvas_id, title: "Drawing", revision: 1,
+      shapes: [], created_at_ms: 1, updated_at_ms: 1 }, selection: [] }),
+  }).handlers, { platform: "linux", width: 1280, height: 900, reducedMotion: true });
+  const offer = (seq: number, canvas_id: string) => app.host.send("aleph.event", { topic: "stream.agent_trace",
+    data: { run_id: "r-1", seq, event: { kind: "tool_call_completed", call: { tool_name: "canvas", tool_id: `call-${seq}` },
+      result: { Success: { output: JSON.stringify({ action: "create", canvas_id }) } } } } });
+  await app.type("label:Message", "");
+  await offer(1, "drawing");
+  await app.waitFor("Back to canvases");
+  expect(app.count("text:Drawing")).toBe(1);
+  expect(app.shows("role:header[Drawing]")).toBe(true);
+  await app.keyboard.press("a");
+  expect(app.value("label:Message")).toBe("a");
+  await app.press("Pin");
+  for (const [index, id] of ["other", "other", "third"].entries()) await offer(index + 2, id);
+  await app.waitFor("Open Canvas · third +1");
+  expect(app.shows("Open Canvas · other")).toBe(false);
+  expect(app.shows("role:button[Waiting for approval]")).toBe(true);
+  await app.press("id:workspace-title");
+  expect(app.shows("label:Workspace views >> other · Canvas")).toBe(true);
+  await app.press("id:workspace-close");
+  await app.press("role:button[Waiting for approval]");
+  await app.waitFor("Fixture reason");
+  expect(app.shows("Deny")).toBe(true);
+});
+
+test("workspace removes revoked views during search and withholds context without the transcript", async () => {
+  const paths = workspacePaths.slice();
+  const app = await openChat(projectedChat(paths), { width: 390, platform: "web" });
+  await app.press("label:Open workspace");
+  expect(app.shows("label:Workspace views >> Files")).toBe(true);
+  expect(app.shows("label:Workspace views >> Context")).toBe(false);
+  await app.type("label:Search workspace", "browser");
+  await app.waitFor("label:Workspace views >> Browser");
+  paths.splice(paths.findIndex(([id]) => id === "browser"), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("No matching results. Try a different search.");
+  expect(app.shows("label:Workspace views >> Browser")).toBe(false);
+  await app.press("Cancel");
+  await app.waitFor("Earlier answer");
+});
+
+test("workspace focus and announcements keep a manual search ahead of an automatic result", async () => {
+  const { app, complete } = await openLiveCanvasChat("macos");
+  await app.press("label:Open workspace");
+  await app.type("label:Search workspace", "canvas");
+  await complete(1, { action: "create" });
+  expect(app.value("label:Search workspace")).toBe("canvas");
+  expect(app.shows("Back to canvases")).toBe(false);
+  await app.press("label:Workspace views >> drawing · Canvas");
+  await app.waitFor("Back to canvases");
+});
+
+for (const directory of ["Canvas", "Files"])
+for (const deleted of [false, true]) test(`workspace rechecks the last opened object across directories · ${directory} · ${deleted ? "deleted" : "available"}`, async () => {
+  const run = workspaceRun();
+  const canvas = { id: "confirmed", title: "Confirmed drawing", revision: 1, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  let removed = false;
+  const app = await openChat(chatGateway({ "chat.history": run.history,
+    "canvas.get": raw => {
+      const id = (raw as { canvas_id: string }).canvas_id;
+      if (removed && id === canvas.id) return new FixtureRefusal("Not found", -32009);
+      return { canvas: { ...canvas, id }, selection: [] };
+    },
+  }).handlers, { platform: "web", width: 1300, reducedMotion: true });
+  await app.host.send("aleph.route.changed", { canvas: canvas.id });
+  await app.waitFor("Back to canvases");
+  await openChatView(app, directory);
+  const heading = directory === "Canvas" ? "role:header[Canvas library]" : "role:header[Conversation files]";
+  await app.waitFor(heading);
+  await app.host.send("aleph.chat.foreground", false);
+  await app.host.send("aleph.chat.foreground", true);
+  await app.waitFor(heading);
+  expect(rpcParams(app, "canvas.get").map(row => row.canvas_id)).toEqual(["confirmed"]);
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", seq: 1,
+    event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+      result: { Success: { output: JSON.stringify({ action: "create", canvas_id: "unopened" }) } } } } });
+  await app.waitFor("Open Canvas · unopened");
+  await app.press("id:workspace-close");
+  removed = deleted;
+  await app.press("label:Open workspace");
+  expect(rpcParams(app, "canvas.get").map(row => row.canvas_id)).toEqual(["confirmed", "unopened", "confirmed"]);
+  if (deleted) {
+    await app.waitFor("label:Search workspace");
+    expect(app.shows("Confirmed drawing")).toBe(false);
+    expect(app.shows("label:Workspace views >> confirmed · Canvas")).toBe(false);
+  } else {
+    await app.waitFor("role:header[Confirmed drawing]");
+    expect(app.shows("label:Search workspace")).toBe(false);
+  }
+});
+
+test("workspace rechecks the last opened object after returning to the Sheets directory", async () => {
+  const key = { session: "s-1", kind: "sheet", id: "sample-sheet" };
+  const document = { key, revision: "1", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } };
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": () => ({ session_instance: "one", document, can_edit: true }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const reads = () => rpcParams(app, "workbench.get").map(row => row.key);
+  await openChatView(app, "Sheets");
+  await app.press("sample-sheet");
+  await app.waitFor("label:A 1");
+  await openChatView(app, "Sheets");
+  await app.waitFor("New sheet");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(reads()).toEqual([key]);
+  await app.press("id:workspace-close");
+  await app.press("label:Open workspace");
+  expect(reads()).toEqual([key, key]);
+  await app.waitFor("label:A 1");
+});
+
+test("workspace Context shows unknown occupancy once in English and Chinese", async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Context");
+  await app.waitFor("text:Context occupancy unknown");
+  expect(app.count("text:Context occupancy unknown")).toBe(1);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("text:上下文占用未知");
+  expect(app.count("text:上下文占用未知")).toBe(1);
+});
+
+for (const width of [390, 1320]) test(`Web workspace waits for Message composition at ${width}`, async () => {
+  const app = await openChat(chatGateway().handlers, { platform: "web", width, reducedMotion: true });
+  await app.type("label:Message", "草稿");
+  await app.compose("label:Message", "zhong");
+  expect(app.accessibility("id:panel-workspace-toggle")?.disabled).toBe(true);
+  await app.host.send("aleph.workspace.compositionBlocked", null);
+  await app.waitFor("Finish typing before opening the workspace.");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("请先完成输入，再打开工作区。");
+  await app.keyboard.press("enter");
+  expect(app.value("label:消息")).toBe("草稿zhong");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(app.shows("请先完成输入，再打开工作区。")).toBe(false);
+  await app.press("id:panel-workspace-toggle");
+  await app.waitFor("id:workspace-close");
+});
+
+test("workspace Context keeps the measured summary and cache through refresh", async () => {
+  const app = await openChat(chatGateway({ "chat.history": workspaceRun().history,
+    "context.breakdown": () => ({ session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
+      messages: { tool_results: 0, reasoning: 0, other: 0 } }),
+  }).handlers, { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Context");
+  await app.waitFor("Last measured request · turn 7");
+  await app.host.send("aleph.event", { topic: "stream.context_gauge", data: {
+    run_id: "r-1", seq: 1, context_tokens: 2000, context_window: 8000 } });
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", seq: 2,
+    event: { kind: "provider_usage", input_tokens: 60, cache_read_tokens: 40 } } });
+  await app.press("Refresh Context");
+  await app.waitFor("Last measured request · turn 7");
+  expect(rpcCalls(app, "context.breakdown")).toBe(2);
+  expect(app.count("text:2K / 8K")).toBe(1);
+  expect(app.count("text:2,000 / 8,000 tokens (25%)")).toBe(1);
+  expect(app.count("text:Cache 40%")).toBe(1);
+  expect(app.shows("text:Context occupancy unknown")).toBe(false);
+});
+
+test("workspace evidence shows only the recorded diff from the original call", async () => {
+  const app = await openChat(projectedChat(workspacePaths, { "chat.history": workspaceRun().history }), { width: 1300 });
+  await app.host.send("aleph.event", toolEvent(toolStart, 1));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, change: { ...toolFinish.change,
+    presentation: { kind: "file_changes", changes: [{ path: "src/main.rs", kind: "modified", added: 1, removed: 1,
+      hunks: [{ old_start: 3, new_start: 3, lines: [{ tag: "del", text: "old line" }, { tag: "add", text: "new line" }] }] }] },
+  } }, 2));
+  await app.waitFor("View evidence");
+  await app.press("View evidence");
+  await app.waitFor("src/main.rs · +1 -1");
+  await app.host.send("aleph.event", toolEvent({ ...toolStart, tool_call_id: "other" }, 3));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: "other" }, 4));
+  expect(app.shows("src/main.rs · +1 -1")).toBe(true);
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+});
+
+for (const action of ["remove", "send", "changed"]) test(`workspace selection keeps composer for canvas · ${action}`, async () => {
+  const canvas = { id: "art", title: "Drawing", revision: 2, shapes: [] as { id: string }[], created_at_ms: 1, updated_at_ms: 1 };
+  const app = await openChat(chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": params => {
+      canvas.shapes = [(params as { ops: { shape: { id: string } }[] }).ops[0].shape];
+      return { revision: ++canvas.revision };
+    },
+  }).handlers, { width: 1300 });
+  await app.type("label:Message", "Unsent");
+  await openCanvasWorkspace(app);
+  await app.press("label:Open canvas Drawing");
+  await app.press("Add rectangle");
+  await app.waitFor("label:Selection note");
+  await app.type("label:Selection note", "Review");
+  await app.press("Return selection to chat");
+  const shape = canvas.shapes[0].id;
+  const summary = `Canvas · art · ${shape} · v3`;
+  await app.waitFor(summary);
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  if (action === "remove") await app.press(`label:Remove ${summary}`);
+  if (action === "changed") ++canvas.revision;
+  await app.press("Send");
+  if (action === "changed") {
+    await app.waitFor("This selection is no longer available. Select it again.");
+    expect(rpcParams(app, "chat.send")).toHaveLength(0);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    return;
+  }
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  const [sent] = rpcParams(app, "chat.send");
+  expect(sent.session_key).toBe("s-1");
+  if (action === "remove") expect(sent.message).toBe("Unsent\nReview");
+  else expect(JSON.parse(String(sent.message).split("\n")[2])).toEqual({ key: { session: "s-1", kind: "canvas", id: "art" }, revision: "3", selection: { shape_id: shape } });
+});
+
+for (const mode of ["changed", "unversioned", "deleted", "expired", "partial", "masked", "ambiguous"]) {
+  test(`workspace historical result keeps provenance after reload · ${mode}`, async () => {
+    const call = { run_id: "r-1", call_id: "make", name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 9 };
+    const output = JSON.stringify({ action: "create", canvas_id: mode === "masked" ? "[REDACTED]" : "drawing", revision: mode === "unversioned" ? undefined : 3 });
+    const canvas = { id: mode === "deleted" ? "replacement" : "drawing", title: "Same title", revision: 5, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+    const app = await openChat(projectedChat(workspacePaths, {
+      "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+        { role: "tool", message_id: "tool-1", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+        ...(mode === "ambiguous" ? [{ role: "tool", message_id: "other", run_id: "r-1", tool_call: { ...call, name: "workspace_document" }, timestamp: "t2", content: "{}" }] : []),
+        { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t3" },
+      ] }),
+      "trace.tool_output": () => ({ tool_call_id: "make", source: mode === "expired" ? "expired" : "inline", offset: 0,
+        text: output, total_bytes: output.length + Number(mode === "partial"), truncated: mode === "partial" }),
+      "canvas.get": () => ({ canvas, selection: [] }),
+      "canvas.list": () => ({ canvases: [canvas] }),
+    }), { width: 1300 });
+    expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+    await app.waitFor("View result");
+    await app.press("View result");
+    if (mode === "changed" || mode === "unversioned") {
+      await app.waitFor("label:Canvas drawing");
+      expect(app.shows("Referenced v3 · Current v5")).toBe(mode === "changed");
+    } else await app.waitFor("Cannot open this resource");
+    if (mode === "ambiguous") expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+    else expect(rpcParams(app, "trace.tool_output")).toEqual([{ session_key: "s-1", run_id: "r-1", tool_call_id: "make", offset: 0, limit: 20480 }]);
+    const reads = rpcParams(app, "canvas.get");
+    if (["changed", "deleted", "unversioned"].includes(mode)) expect(reads).toEqual([{ canvas_id: "drawing" }]);
+    else expect(reads).toHaveLength(0);
+  });
+}
+
+test("workspace historical result merges the request and delivery of a single sheet write", async () => {
+  const key = { session: "s-1", kind: "sheet", id: "sample-sheet" };
+  const call = { run_id: "r-1", call_id: "apply", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const output = JSON.stringify({ key, request_id: "request", revision: "2" });
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "tool", message_id: "request", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+      { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t2", content: "{}" },
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t3" },
+    ] }),
+    "trace.tool_output": () => ({ tool_call_id: "apply", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: {
+      key, revision: "3", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} },
+    } }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("View result");
+  expect(app.texts().filter(text => text === "View result")).toHaveLength(1);
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+  await app.press("View result");
+  await app.waitFor("Referenced v2 · Current v3");
+  await app.waitFor("label:A 1");
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(1);
+  expect(rpcParams(app, "workbench.get").map(read => read.key)).toEqual([key]);
+});
+
+test("workspace delayed historical output cannot open or move focus in another conversation", async () => {
+  const held = deferredReply<void>();
+  const call = { run_id: "old", call_id: "draw", name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 2 };
+  const output = JSON.stringify({ action: "create", canvas_id: "private" });
+  const app = await openChat(projectedChat(workspacePaths, {
+    "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", message_count: 1 }, { key: "s-2", label: "Other draft", message_count: 1 }] }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, active_run: null, messages: session_key === "s-1" ? [
+        { role: "tool", message_id: "req", run_id: "old", tool_call: call, timestamp: "t1", content: "{}" },
+        { role: "assistant", message_id: "reply", content: "Earlier answer", run_id: "old", timestamp: "t2" },
+      ] : [{ role: "assistant", content: "Other answer", timestamp: "t3" }] };
+    },
+    "trace.tool_output": async () => {
+      await held.wait();
+      return { tool_call_id: "draw", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
+    },
+  }), { width: 1320, reducedMotion: true });
+  await app.waitFor("View result");
+  const click = app.press("View result");
+  try {
+    await held.started;
+    if (!app.shows("label:Open chat Other draft")) await openModuleTab(app, "Sessions");
+    await app.press("label:Open chat Other draft");
+    await app.waitFor("Other answer");
+    await app.type("label:Message", "Keep");
+  } finally { held.resolve(); await click; }
+  await app.keyboard.press("x");
+  expect(app.value("label:Message")).toBe("Keepx");
+  expect(rpcParams(app, "canvas.get")).toHaveLength(0);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(app.shows("id:workspace-close")).toBe(false);
+});
+
+test("workspace historical result hides call identifiers and keeps numbered actions distinct", async () => {
+  const ids = ["sheet_8937036f-6965-4fa6-a39b-92ab1a355bc0", "sheet_2ca2693e-687b-41ad-8d22-12bbb924fe52"];
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      ...ids.map((call_id, index) => ({ role: "tool", message_id: `message-${index}`, run_id: "r-1", timestamp: `t${index}`, content: "{}",
+        tool_call: { run_id: "r-1", call_id, name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 8 } })),
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+    ] }),
+    "workbench.list": () => ({ session_instance: "one", keys: [] }),
+    "trace.tool_output": params => ({ tool_call_id: (params as { tool_call_id: string }).tool_call_id, source: "expired", offset: 0, total_bytes: 0, text: "", truncated: true }),
+  }), { width: 390, reducedMotion: true });
+  expect(app.texts().some(text => ids.some(id => text.includes(id)))).toBe(false);
+  await app.waitFor("View result 1");
+  await app.press("View result 2");
+  await app.waitFor("Cannot open this resource");
+  expect(rpcParams(app, "trace.tool_output").map(call => call.tool_call_id)).toEqual([ids[1]]);
+});
+
+for (const view of ["design", "browser"]) test(`workspace feedback refuses revoked ${view} after attaching without sending the comment`, async () => {
+  const paths = workspacePaths.slice();
+  const { encoded, capture, screenshot } = designSelectionFixture();
+  const tab = { id: "alpha", generation: 3, engine: "chromium", url: "https://alpha.test/" };
+  const app = await openChat(projectedChat(paths, {
+    "browser.workspace": params => (params as { action: string }).action === "list" ? { type: "tabs", tabs: [tab] } :
+      { type: "frame", tab, frame: { document_epoch: 7, viewport: { width: 320, height: 240 }, jpeg_base64_chunks: [screenshot] } },
+    "browser.design_preview": params => {
+      switch ((params as { operation: { action: string } }).operation.action) {
+        case "list": return { resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] };
+        case "open": return { viewer_id: "viewer" };
+        case "frame": return { frame: encoded };
+        case "capture": return capture;
+        case "close": return { closed: true };
+      }
+    },
+  }), { width: 1320, clock: {}, reducedMotion: true });
+  await app.type("label:Message", "Keep my comment");
+  if (view === "design") {
+    await openChatView(app, "Design preview");
+    await app.waitFor("Open preview 1");
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+    await app.press("id:design-preview-frame");
+  } else {
+    await openChatView(app, "Browser");
+    await app.waitFor("id:desktop-browser-frame");
+    await app.press("Website feedback");
+  }
+  const remove = `label:Remove ${view === "design" ? capture.locator : tab.url}`;
+  await app.waitFor(remove);
+  paths.splice(paths.findIndex(([id]) => id === view), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("label:Open workspace");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("Keep my comment");
+  await app.waitFor("This selection is no longer available. Select it again.");
+  expect(app.shows(remove)).toBe(false);
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("Keep my comment");
+  expect(rpcParams(app, "chat.send")[0].attachments ?? []).toEqual([]);
+});
+
+for (const action of ["open B", "close", "cancel"]) test(`workspace delayed historical output respects newer navigation · ${action}`, async () => {
+  const held = deferredReply<void>();
+  const call = { run_id: "old", call_id: "draw", name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 2 };
+  const output = JSON.stringify({ action: "create", canvas_id: "A" });
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "tool", message_id: "req", run_id: "old", tool_call: call, timestamp: "t1", content: "{}" },
+      { role: "assistant", message_id: "reply", content: "Earlier answer", run_id: "old", timestamp: "t2" },
+    ] }),
+    "trace.tool_output": async () => {
+      await held.wait();
+      return { tool_call_id: "draw", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
+    },
+    "canvas.list": () => ({ canvases: [{ id: "B", title: "Second drawing", shape_count: 0, revision: 1 }] }),
+    "canvas.get": params => ({ canvas: { id: (params as { canvas_id: string }).canvas_id, title: "Second drawing", revision: 1,
+      shapes: [], created_at_ms: 1, updated_at_ms: 1 }, selection: [] }),
+  }), { width: 1320, reducedMotion: true });
+  await app.waitFor("View result");
+  if (action !== "open B") await openChatView(app, "Canvas");
+  const click = app.press("View result");
+  try {
+    await held.started;
+    if (action === "open B") {
+      await openChatView(app, "Canvas");
+      await app.waitFor("label:Open canvas Second drawing");
+      await app.press("label:Open canvas Second drawing");
+      await app.waitFor("Back to canvases");
+    } else if (action === "close") await app.press("id:workspace-close");
+    else { await app.press("id:workspace-title"); await app.press("Cancel"); }
+  } finally { held.resolve(); await click; }
+  expect(rpcParams(app, "canvas.get").map(row => row.canvas_id)).toEqual(action === "open B" ? ["B"] : []);
+  expect(app.shows("id:workspace-close")).toBe(action !== "close");
+  expect(app.shows("Back to canvases")).toBe(action === "open B");
 });

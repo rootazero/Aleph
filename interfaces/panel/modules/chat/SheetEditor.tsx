@@ -37,7 +37,7 @@ function columnLabel(index: number): string {
   return result;
 }
 type Focus = { focus(): void };
-type Editor = { grid: Grid; draft: Draft | ReturnType<Draft["grid"]>; readOnly: boolean; t: Translator; };
+type Editor = { interact?(): void; grid: Grid; draft: Draft | ReturnType<Draft["grid"]>; readOnly: boolean; t: Translator; };
 function Cell(props: Omit<Editor, "t"> & { row: string; column: string; label: string; highlighted: boolean;
   bind(node?: Focus): void; move(key: string): void }) {
   const { draft, row, column } = props;
@@ -79,6 +79,7 @@ function Cell(props: Omit<Editor, "t"> & { row: string; column: string; label: s
     const bindings = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"].map(key =>
       keymap.bind(key.toLowerCase(), () => {
         if (!navigating() || props.readOnly) return;
+        props.interact?.();
         if (key === "Escape") { if ("forgetInput" in draft) draft.forgetInput(row, column); editing.set(undefined); input.focus(draft.text(row, column)); }
         else { finish(); props.move(key); }
       }, { when: "always" }));
@@ -88,7 +89,7 @@ function Cell(props: Omit<Editor, "t"> & { row: string; column: string; label: s
   return <PanelInput class={`${panelInputClass()} w-32 ${style().bold ? "font-bold" : ""} ${style().italic ? "italic" : ""} ${props.highlighted ? "bg-accent border-primary" : ""}`}
     accessibilityLabel={props.label} ref={node => props.bind(node)} selectTextOnFocus
     value={editing() ?? draft.text(row, column)} disabled={props.readOnly}
-    onFocus={() => { navigating.set(true); input.focus(draft.text(row, column)); draft.select(row, column); }}
+    onFocus={() => { props.interact?.(); navigating.set(true); input.focus(draft.text(row, column)); draft.select(row, column); }}
     onBlur={() => { navigating.set(false); input.blur(); compositionBase = undefined; finish(); }}
     submitBehavior="submit" onSubmit={finish} pasteBehavior="report" onPaste={({ text }) => {
       if (!text) return;
@@ -99,7 +100,7 @@ function Cell(props: Omit<Editor, "t"> & { row: string; column: string; label: s
       if (composing) compositionBase ??= draft.document()?.revision;
       input.composition(composing);
       if (!composing) compositionBase = undefined;
-    }} onChange={({ value }) => input.change(value)} />;
+    }} onChange={({ value }) => { props.interact?.(); input.change(value); }} />;
 }
 
 export function SheetEditor(props: Editor) {
@@ -162,12 +163,12 @@ export function SheetEditor(props: Editor) {
     <If when={anchor() && range()}>{box => <Text>{`${columnLabel(box().left)}${box().top + 1}:${columnLabel(box().right)}${box().bottom + 1}`}</Text>}</If>
     <If when={draft.selected() && !props.readOnly}><Text class="text-xs text-muted-foreground">{t("chat.panel.sheet_editor_enter_to_save_esc_to_cancel")}</Text></If>
     <If when={selectedSource()}>{text => <Text>{text()}</Text>}</If>
-    <Scroll class="flex-1 min-h-0" scrollbar><Scroll horizontal scrollbar>
+    <Scroll class="flex-1 min-h-0" scrollbar onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><Scroll horizontal scrollbar onScroll={({ offset }) => { if (offset.x) props.interact?.(); }}>
       <View class="gap-1">
         <View class="flex-row gap-1"><Text class="w-10" /><Each of={props.grid.columns} key={id => id}>{col => <Text class="w-32">{columnLabel(props.grid.columns.indexOf(col()))}</Text>}</Each></View>
         <Each of={props.grid.rows} key={id => id}>{row => <View class="flex-row items-center gap-1">
           <Text class="w-10">{String(props.grid.rows.indexOf(row()) + 1)}</Text>
-          <Each of={props.grid.columns} key={id => id}>{col => <Cell grid={props.grid} draft={draft} row={row()} column={col()} readOnly={props.readOnly || !draft.writable()}
+          <Each of={props.grid.columns} key={id => id}>{col => <Cell interact={props.interact} grid={props.grid} draft={draft} row={row()} column={col()} readOnly={props.readOnly || !draft.writable()}
             label={`${columnLabel(props.grid.columns.indexOf(col()))} ${props.grid.rows.indexOf(row()) + 1}`} highlighted={highlighted(row(), col())}
             bind={node => node ? nodes.set(key(row(), col()), node) : nodes.delete(key(row(), col()))} move={arrow => move(row(), col(), arrow)} />}</Each>
         </View>}</Each>
@@ -176,8 +177,10 @@ export function SheetEditor(props: Editor) {
   </View>;
 }
 
-type Props = { kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
-  open(key: ResourceKey): void; directory(): void; feedback?(text: string): void };
+import type { SelectionFeedback } from "./workspaceReferences";
+
+type Props = { interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
+  open(key: ResourceKey): void; directory(): void; feedback?(feedback: SelectionFeedback): void };
 export function SheetPane(props: Props) {
   const { sdk, session } = props;
   const kind = props.kind ?? "sheet";
@@ -193,6 +196,7 @@ export function SheetPane(props: Props) {
     let read = 0;
     const instance = signal("");
     const directory: SheetMemory = sdk.sheetMemory?.(session, JSON.stringify([kind])) ?? { staged: [] };
+    directory.view = kind;
     const retry = signal(!!directory.creation);
     async function list() {
       if (!active()) return;
@@ -304,12 +308,13 @@ export function SheetPane(props: Props) {
     const token = update;
     const revision = draft.document()?.revision;
     const selection = draft.selected();
+    const description = note();
     if (!ready() || !revision || !draft.current()) return;
     busy.set(true);
     try {
       const result = await readSheet(sdk, draft.key, mode === "preview" ? mode : "editor");
       if (!active() || !draft.current()) return;
-      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
+      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && (draft.selectionRevision() !== revision || selection !== draft.selected() || description !== note())) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
         message.set({ key: "chat.panel.sheet_editor_sheet_changed_refresh_selection", args: undefined });
         await draft.recover(false); return;
       }
@@ -318,7 +323,15 @@ export function SheetPane(props: Props) {
       if (mode === "preview" && result.preview_html) preview.set({ html: result.preview_html, revision });
       if (mode === "feedback" && selection && note().trim()) {
         const [row_id, column_id] = selection;
-        props.feedback?.(JSON.stringify({ key: draft.key, revision, selection: { row_id, column_id }, note: note().trim() }));
+        const grid = result.document.body as Grid;
+        const row = grid.rows.indexOf(row_id), column = grid.columns.indexOf(column_id);
+        if (row < 0 || column < 0) {
+          message.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+          return;
+        }
+        props.feedback?.({ ref: { key: draft.key, revision, selection: { row_id, column_id } },
+          instance: result.session_instance, note: description.trim(),
+          summary: t("workbench.panel.sheet_reference", { id: draft.key.id, revision, cell: `${columnLabel(column)} ${row + 1}` }) });
       }
     } catch { if (active()) { message.set({ key: "chat.panel.sheet_editor_read_failed", args: undefined }); await draft.recover(false); } }
     finally { busy.set(false); }
@@ -331,7 +344,6 @@ export function SheetPane(props: Props) {
   }));
   const labels = () => ({ unsaved: t("chat.panel.sheet_editor_unsaved"), loading: t("chat.panel.sheet_editor_loading"), saving: report ? t("chat.panel.sheet_editor_unsaved") : t("chat.panel.sheet_editor_saving"), saved: t("chat.panel.sheet_editor_saved"),
     rejected: t("chat.panel.sheet_editor_rejected_edit_or_discard_the_draft"),
-    replaced: t("chat.panel.sheet_editor_session_replaced_copy_or_discard_the"),
     unknown: t("chat.panel.sheet_editor_unconfirmed"), denied: t("chat.panel.sheet_editor_access_denied"), conflict: t("chat.panel.sheet_editor_conflict_remote_version") });
   return <View class="flex-1 min-h-0 gap-2 p-2">
     <View class="flex-row flex-wrap items-center gap-1">
@@ -351,7 +363,7 @@ export function SheetPane(props: Props) {
       <Text>{t("chat.panel.sheet_editor_the_original_export_may_already_exist")}</Text>
       <PanelAction label={t("chat.panel.sheet_editor_end_format_recovery_for_v_revision", { format: String(pending().format.toUpperCase()), revision: String(pending().request.revision) })} disabled={!ready()} onPress={endRecovery} />
     </View>}</If>
-    <If when={["conflict", "unknown", "rejected", "replaced"].includes(draft.status())}>
+    <If when={["conflict", "unknown", "rejected"].includes(draft.status())}>
       <Scroll class="max-h-32" scrollbar><Each of={draft.local()}>{(op, index) => <View class="gap-1">
         <Text>{describe(op()).slice(0, 240)}</Text>
         <If when={draft.canRemoveRejected()}><PanelAction label={removeLabel(op())}
@@ -374,14 +386,14 @@ export function SheetPane(props: Props) {
         <If when={!draft.editable()}><Text>{t("chat.panel.sheet_editor_read_only")}</Text></If>
       </View>
       <If when={report} else={<View class="flex-1 min-h-0">
-      <SheetEditor t={props.t} grid={doc().body as Grid} draft={draft} readOnly={!draft.writable() || busy()} />
+      <SheetEditor interact={props.interact} t={props.t} grid={doc().body as Grid} draft={draft} readOnly={!draft.writable() || busy()} />
       <If when={draft.selected()}>{cell => <View class="gap-1">
         <Text>{`${columnLabel((doc().body as Grid).columns.indexOf(cell()[1]))} ${(doc().body as Grid).rows.indexOf(cell()[0]) + 1}`}</Text>
         <PanelInput accessibilityLabel={t("chat.panel.sheet_editor_selection_note")} placeholder={t("chat.panel.sheet_editor_selection_note")} value={note()} onChange={({value}) => note.set(value)} />
         <PanelAction label={t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={!ready() || !note().trim()} onPress={() => void check("feedback")} />
       </View>}</If>
       </View>}>
-        <OfficeEditor sdk={sdk} draft={draft} t={props.t} readOnly={!draft.writable() || busy()} />
+        <OfficeEditor interact={props.interact} sdk={sdk} draft={draft} t={props.t} readOnly={!draft.writable() || busy()} />
       </If>
     </View>}</If>
   </View>;

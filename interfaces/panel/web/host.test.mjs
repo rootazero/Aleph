@@ -1810,3 +1810,41 @@ test('i18n_host_load_failure renders the diagnostic as text', async () => {
     assert.equal(Object.hasOwn(body, 'innerHTML'), false);
   }
 });
+
+test("only a composing chat input blocks workspace pointerdown before NSH and browser focus", async () => {
+  const { env, player, events } = harness();
+  const window = new EventTarget();
+  env.addEventListener = window.addEventListener.bind(window);
+  env.removeEventListener = window.removeEventListener.bind(window);
+  const input = { closest: selector => selector === '[data-testid="chat-message-input"]' };
+  const toggle = { closest: selector => selector === '[data-testid="panel-workspace-toggle"]' };
+  env.document = { activeElement: input };
+  function fire(type, target, button = 0) {
+    const event = new Event(type, { cancelable: true });
+    Object.defineProperty(event, "target", { value: target });
+    Object.defineProperty(event, "button", { value: button });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  await createHost(player, env);
+  await createHost(player, env);
+  let presses = 0;
+  window.addEventListener("pointerdown", () => presses++, true);
+  assert.equal(fire("pointerdown", toggle), false);
+  fire("compositionstart", input);
+  assert.equal(fire("pointerdown", {}), false);
+  assert.equal(fire("pointerdown", toggle, 2), false);
+  assert.equal(fire("pointerdown", toggle), true);
+  assert.equal(presses, 3);
+  assert.equal(events.filter(row => row.name === "aleph.workspace.compositionBlocked").length, 1);
+  for (const end of ["compositionend", "blur", "pagehide"]) {
+    fire("compositionstart", input);
+    fire(end, input);
+    assert.equal(fire("pointerdown", toggle), false);
+  }
+  fire("compositionstart", input);
+  env.document.activeElement = {};
+  assert.equal(fire("pointerdown", toggle), false);
+  fire("compositionstart", env.document.activeElement);
+  assert.equal(fire("pointerdown", toggle), false);
+});

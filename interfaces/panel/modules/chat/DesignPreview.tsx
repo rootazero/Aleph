@@ -14,6 +14,7 @@ function needsResourceRefresh(error: unknown) {
 }
 
 export type DesignCapture = {
+  source?: { resource_id: string; revision: number } | { tab_id: string; generation: number; document_epoch: number };
   locator: string;
   page_url: string;
   bounds: { x: number; y: number; width: number; height: number };
@@ -173,6 +174,8 @@ export function DesignPreview(props: {
     if (!frame || !id || !current() || busy()) return;
     const point = viewportPoint(position, box(), frame.viewport);
     if (!point) return;
+    const resource = selectedSafeResource();
+    if (!resource || resource.resource_id !== frame.resource_id) return;
     const finish = props.beginCapture();
     if (!finish) return;
     void run(async () => {
@@ -180,11 +183,12 @@ export function DesignPreview(props: {
         resource_id: frame.resource_id, frame: frame.frame, ...point,
       } });
       if (!current() || viewer !== id || displayed() !== frame) return;
+      const capture = { ...result, source: { resource_id: frame.resource_id, revision: resource.revision } };
       if (result.screenshot.status === "unavailable") {
-        pendingDetails.set({ capture: result, finish });
+        pendingDetails.set({ capture, finish: value => current() && viewer === id && displayed() === frame && finish(value) });
         return;
       }
-      attach(result, finish);
+      attach(capture, finish);
     });
   }
 
