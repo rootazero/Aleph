@@ -597,11 +597,12 @@ async def verify_consumers(mcp, root):
     report('tool_resource_prompt', methods=sorted(methods))
 
 
-async def verify_catalog_update(mcp):
+async def verify_catalog_update(mcp, root):
     updated_tool = f'{SERVER_ID}__{CATALOG_TOOL}'
     check(updated_tool not in await mcp.tools(), 'update tool was visible in the initial revision')
     with mcp.events() as events:
         await verify_echo(mcp, CATALOG_MARKER)
+        (root / 'catalog-ack').touch(exist_ok=False)
         await asyncio.to_thread(wait_list_changed, events)
     check(updated_tool in await mcp.tools(), 'resource update did not publish the new tool')
     resources = tool_json(await mcp.invoke(RESOURCE_LIST, {'server': SERVER_ID}))['resources']
@@ -779,7 +780,7 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
             await verify_echo(client, 'after-explicit-start')
             report('explicit_start', owned_pids=sorted(running), revision=provider.parent.name)
             await verify_sampling(client, requests)
-            await verify_catalog_update(client)
+            await verify_catalog_update(client, root)
             await verify_live_expose(owner, client, root)
             await crash_while_inflight(tree, client, running)
 
