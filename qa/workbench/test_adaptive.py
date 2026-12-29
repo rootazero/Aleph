@@ -157,6 +157,44 @@ class AdaptiveTests(unittest.TestCase):
                                               input_bounds=[1, 2, 3, 4], first_workspace='picker',
                                               actions=['open'], picker_available=True)
 
+    def test_expand_rejects_duplicate_pane_with_unnamed_copy_without_retry(self):
+        for name in (None, ''):
+            with self.subTest(name=name):
+                panel, pending, title, search = self.opening_picker()
+                panel.tree.side_effect = [pending + [pending[0] | {'name': name}], pending + [title, search]]
+                with self.assertRaisesRegex(RuntimeError, '不唯一'):
+                    panel.expand('warm', 1)
+                panel.tree.assert_called_once()
+                panel.activate.assert_called_once()
+                panel.visible.assert_not_called()
+
+    def test_expand_accepts_single_unnamed_pane_until_deadline(self):
+        from unittest.mock import patch
+        for name in (None, ''):
+            with self.subTest(name=name), patch('adaptive.now', side_effect=[0, 11969, 11999]):
+                panel, pending, title, search = self.opening_picker()
+                pending[0]['name'] = name
+                panel.tree.side_effect = [pending, pending + [title, search]]
+                panel.expand('warm', 1)
+                panel.activate.assert_called_once()
+                self.assertEqual(panel.visible.call_args.args[2], 17)
+
+    def test_expand_rejects_complete_picker_returned_at_or_after_deadline(self):
+        from unittest.mock import patch
+        for returned in (12000, 12029):
+            with self.subTest(returned=returned), temporary() as tmp, patch(
+                    'adaptive.now', side_effect=[0, 11999, returned]):
+                panel, pending, title, search = self.opening_picker()
+                panel.folder = Path(tmp)
+                complete = pending + [title, search]
+                panel.tree.side_effect = [pending, complete]
+                with self.assertRaisesRegex(RuntimeError, '不完整'):
+                    panel.expand('warm', 1)
+                self.assertEqual(json.loads((panel.folder / 'unmatched.json').read_text()), complete)
+                self.assertEqual(panel.tree.call_count, 2)
+                panel.activate.assert_called_once()
+                panel.visible.assert_not_called()
+
     def test_expand_preserves_last_incomplete_picker_on_timeout(self):
         from unittest.mock import patch
         panel, pending, title, _ = self.opening_picker()

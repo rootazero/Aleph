@@ -861,9 +861,9 @@ def pending_picker_text(rows):
     title = [(r['role'], r['name']) for r in rows if r['id'] == 'workspace-title']
     search = [r['name'] for r in rows if r['role'] == 'Edit' and r['name'] in SEARCH]
     opened = ('打开', 'Open')[lang]
-    panes = [r['name'] for r in rows if r['id'] == 'panel-workspace-pane' and r['name']]
+    panes = [r['name'] for r in rows if r['id'] == 'panel-workspace-pane']
     if (title not in ([], [('Button', opened)]) or search not in ([], [SEARCH[lang]])
-            or panes not in ([], [opened])
+            or panes not in ([], [None], [''], [opened])
             or any(r['role'] == 'Edit' and r['name'] == 'A 1' for r in rows)
             or sum(name in FILES + SHEETS for name in buttons) != 2):
         raise RuntimeError('工作区选择器与对象冲突或控件不唯一')
@@ -1198,14 +1198,16 @@ class Panel:
         pending = pending_picker_text(rows)
         if pending:
             deadline = now() + 12000
+            current = pending
             while True:
                 if now() >= deadline:
                     save(self.folder / 'unmatched.json', rows)
                     raise RuntimeError('工作区选择器、标题或对象不完整')
+                if current != pending:
+                    break
                 time.sleep(.03)
                 rows = self.tree()
-                if pending_picker_text(rows) != pending:
-                    break
+                current = pending_picker_text(rows)
         first, expected = workspace_state(rows)
         if pending and (first, expected) != ('picker', pending):
             raise RuntimeError('展开期间工作区对象发生变化')
