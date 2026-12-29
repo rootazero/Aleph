@@ -10,6 +10,33 @@ from test_adaptive import temporary
 
 
 class WorkspaceComposition(unittest.TestCase):
+    def test_open_sample_from_dashboard_or_existing_sessions(self):
+        for zh, path in [
+            (False, ['More', 'More: Chat', 'Back to sessions']),
+            (True, ['更多', '更多：聊天', '返回会话列表']),
+            (False, ['Chat tools and pages', 'More: Sessions']),
+            (True, ['聊天工具与页面', '更多：会话']),
+            (False, ['Open sessions']), (True, ['会话']), (False, []), (True, []),
+        ]:
+            with self.subTest(path=path, zh=zh):
+                panel = ime.adaptive.WebPanel.__new__(ime.adaptive.WebPanel)
+                panel.page, panel.check, panel.locate = Mock(), Mock(), Mock()
+                steps = path + [('打开聊天 ' if zh else 'Open chat ') + '工作空间样本']
+                def button(role, *, name, exact=False):
+                    self.assertEqual(role, 'button')
+                    locator = Mock()
+                    locator.first = locator
+                    locator.is_visible.side_effect = lambda: (name == steps[0] if exact else bool(name.search(steps[0])))
+                    return locator
+                def click(locator):
+                    self.assertTrue(locator.is_visible(), steps[0])
+                    steps.pop(0)
+                panel.page.get_by_role.side_effect = button
+                panel.click_locator = click
+                ime.open_sample(panel, zh)
+                self.assertEqual(steps, [])
+                panel.locate.assert_called_once_with('固定工作空间内容')
+
     def test_old_cli_and_mac_matrix(self):
         old = ime.arguments(['before', '390'])
         self.assertEqual((old.stage, old.width, old.branch, old.native_ime), ('before', 390, 'both', False))

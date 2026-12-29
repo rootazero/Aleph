@@ -1819,18 +1819,35 @@ class WebPanel(Panel):
             raise RuntimeError('最近表格缺少 A 1 外框')
         return [round(box['x'])-44, round(box['y'])-24, 58, 48]
 
-    def open_sessions(self):
+    def open_sessions(self, sample=None):
         self.check()
-        row = self.page.get_by_role('button', name=re.compile('^(Open sessions|会话)$')).first
+        def button(pattern):
+            return self.page.get_by_role('button', name=re.compile(pattern)).first
+
+        row = button(r'^(Open sessions|会话)$')
+        switcher = button(r'^(Chat tools and pages|聊天工具与页面)$')
+        more = button(r'^(?:More(?:,|$)|更多(?:，|$))')
+        if sample is not None:
+            sample.or_(row).or_(switcher).or_(more).first.wait_for(state='visible')
+            self.check()
+            if sample.is_visible():
+                return
         if row.is_visible():
             self.click_locator(row)
             return
-        switcher = self.page.get_by_role('button', name='Chat tools and pages', exact=True)
-        more = self.page.get_by_role('button', name=re.compile(r'^More(?:,|$)')).first
         if switcher.is_visible() or more.is_visible():
             self.click_locator(switcher if switcher.is_visible() else more)
             self.check()
-            self.click_locator(self.page.get_by_role('button', name='More: Sessions', exact=True))
+            legacy = button(r'^(More: Sessions|更多：会话)$')
+            chat = button(r'^(More: Chat|更多：聊天)$')
+            legacy.or_(chat).first.wait_for(state='visible')
+            self.check()
+            if legacy.is_visible():
+                self.click_locator(legacy)
+            else:
+                self.click_locator(chat)
+                self.check()
+                self.click_locator(button(r'^(Back to sessions|返回会话列表)$'))
 
     def activate(self, rect, names):
         self.check()
@@ -2005,6 +2022,17 @@ class WebPanel(Panel):
             handle.Close()
 
 
+def web_profile(root):
+    directory = root / ('chrome-' + uuid.uuid4().hex)
+    if sys.platform == 'darwin':
+        directory.mkdir()
+        default = directory / 'Default'
+        default.mkdir()
+        with (default / 'Preferences').open('x', encoding='utf-8') as preferences:
+            json.dump({'translate': {'enabled': False}}, preferences)
+    return directory
+
+
 @contextmanager
 def web_client(gateway, server, root, env, port, folder, run, group, *, viewport=None, locale='en-US',
                native_ime=False, observe_sent=None):
@@ -2022,7 +2050,7 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
         try:
             viewport = viewport or {'width': 1320, 'height': 844}
             context = driver.chromium.launch_persistent_context(
-                user_data_dir=root / ('chrome-' + uuid.uuid4().hex), executable_path=chrome, locale=locale, viewport=viewport,
+                user_data_dir=web_profile(root), executable_path=chrome, locale=locale, viewport=viewport,
                 headless=sys.platform != 'darwin', env=env if sys.platform == 'darwin' else None,
                 service_workers='block', args=['--ignore-certificate-errors-spki-list=' + spki]
                 + (['--force-renderer-accessibility'] if native_ime else []))

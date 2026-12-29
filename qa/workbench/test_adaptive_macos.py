@@ -122,6 +122,21 @@ class MacCapture(unittest.TestCase):
             self.assertEqual(pending, adaptive.read(out / pending['run'] / 'run.json'))
             self.assertTrue(pending['review_pending'])
 
+    def test_web_profile_disables_translation_only_in_new_mac_directory(self):
+        with temporary() as tmp, patch.object(adaptive.uuid, 'uuid4') as token:
+            token.return_value.hex = 'fresh'
+            root = Path(tmp)
+            with patch.object(adaptive.sys, 'platform', 'win32'):
+                self.assertEqual(adaptive.web_profile(root), root / 'chrome-fresh')
+                self.assertFalse((root / 'chrome-fresh').exists())
+            with patch.object(adaptive.sys, 'platform', 'darwin'):
+                preferences = adaptive.web_profile(root) / 'Default/Preferences'
+                self.assertEqual(json.loads(preferences.read_text()), {'translate': {'enabled': False}})
+                preferences.write_text('existing')
+                with self.assertRaises(FileExistsError):
+                    adaptive.web_profile(root)
+                self.assertEqual(preferences.read_text(), 'existing')
+
     def web_panel(self):
         panel = adaptive.WebPanel.__new__(adaptive.WebPanel)
         panel.gateway, panel.page, panel.observer, panel.client = Mock(), Mock(), Mock(), Mock()

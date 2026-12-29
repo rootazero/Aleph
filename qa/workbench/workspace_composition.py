@@ -231,17 +231,7 @@ def blocked_click(panel, toggle):
 def open_sample(panel, zh):
     page = panel.page
     chat = page.get_by_role('button', name=('打开聊天 ' if zh else 'Open chat ') + '工作空间样本', exact=True)
-    sessions = page.get_by_role('button', name='会话' if zh else 'Open sessions', exact=True).first
-    switcher = page.get_by_role('button', name='聊天工具与页面' if zh else 'Chat tools and pages', exact=True)
-    more = page.get_by_role('button', name=re.compile(r'^(?:More(?:,|$)|更多(?:，|$))')).first
-    chat.or_(sessions).or_(switcher).or_(more).first.wait_for(state='visible')
-    panel.check()
-    if not chat.is_visible():
-        if sessions.is_visible():
-            panel.click_locator(sessions)
-        else:
-            panel.click_locator(switcher if switcher.is_visible() else more)
-            panel.click_locator(page.get_by_role('button', name='更多：会话' if zh else 'More: Sessions', exact=True))
+    panel.open_sessions(sample=chat)
     panel.click_locator(chat)
     panel.locate('固定工作空间内容')
     panel.check()
