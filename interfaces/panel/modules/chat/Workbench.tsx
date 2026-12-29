@@ -676,7 +676,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     const view = controller.mountedView();
     return view ? [{ view, instance: controller.instance() }] : [];
   };
-  const notices = () => <View class="shrink-0">
+  const notices = () => <View class="shrink-0 gap-1 px-3">
     <If when={controller.loaded()?.originalRevision === controller.resource()?.revision ? undefined : controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
       original: original(), current: String(controller.resource()?.revision) })}</Text>}</If>
     <If when={controller.pendingLeave()}>

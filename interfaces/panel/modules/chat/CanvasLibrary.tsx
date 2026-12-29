@@ -211,12 +211,12 @@ export function CanvasLibrary(props: {
 
   return (
     <View class="min-h-0 min-w-0 flex-1">
-      <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
+      <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-3 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={session && writable()}><PanelAction disabled={busy() || !!editor()} onPress={() => importing.set(!importing())}
           label={importing() ? props.t("chat.panel.canvas_session_designs") : props.t("chat.panel.canvas_link")} /></If>
-        <PanelAction disabled={busy() || (loaded() && !!editor())} onPress={() => void reload()} label={props.t("chat.panel.canvas_refresh")} />
-        <PanelAction disabled={busy() || !loaded() || !writable() || !!editor()} onPress={() => edit(null)} label={session ? props.t("chat.panel.canvas_new_design") : props.t("chat.panel.canvas_new_canvas")} />
+        <PanelAction tone="quiet" disabled={busy() || (loaded() && !!editor())} onPress={() => void reload()} label={props.t("chat.panel.canvas_refresh")} />
+        <PanelAction tone="primary" disabled={busy() || !loaded() || !writable() || !!editor()} onPress={() => edit(null)} label={session ? props.t("chat.panel.canvas_new_design") : props.t("chat.panel.canvas_new_canvas")} />
       </View>
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={editor()}>
@@ -234,7 +234,7 @@ export function CanvasLibrary(props: {
           </View>
         </PanelSection>
       </If>
-      <If when={loaded() && visibleRows().length === 0}><PanelEmpty text={props.t("chat.panel.canvas_empty")} /></If>
+      <If when={loaded() && !editor() && visibleRows().length === 0}><PanelEmpty text={props.t("chat.panel.canvas_empty")} /></If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
           <Each of={visibleRows()} key={(row) => row.id}>

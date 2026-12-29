@@ -175,9 +175,9 @@ export function WorkspacePane(props: {
                   overlayInsets={compact() ? overlayInsets() : undefined} />
               </If>
               <View class={touchLayout() ? "shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2"
-                : "shrink-0 flex-row flex-wrap items-center gap-2 px-3 pb-1"}>
+                : "shrink-0 flex-row flex-wrap items-center justify-end gap-1 px-3 pb-1"}>
                 <If when={touchLayout() && !props.pick}>
-                  <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+                  <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{props.title}</Text>
                 </If>
                 <If when={touchLayout() && props.pick}>
                   <PanelAction testID="workspace-title" class="min-w-0 flex-1" tone="quiet" accessibilityLabel={props.title} onPress={pick}>
@@ -195,10 +195,10 @@ export function WorkspacePane(props: {
                     </PanelAction>
                   </View>
                 </If>
-                <PanelAction ref={(node) => { closeButton = node; }} testID="workspace-close"
+                <PanelAction tone="quiet" ref={(node) => { closeButton = node; }} testID="workspace-close"
                   accessibilityLabel={compact() && props.pick ? props.t("workbench.panel.back_to_chat") : props.closeLabel}
                   onPress={() => props.close()}>
-                  <Text class="text-foreground">{compact() ? props.t("workbench.panel.back") : props.t("workbench.panel.close")}</Text>
+                  <Text class="text-sm text-foreground">{compact() ? props.t("workbench.panel.back") : props.t("workbench.panel.close")}</Text>
                 </PanelAction>
               </View>
               <If when={more()}>

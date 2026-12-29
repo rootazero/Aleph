@@ -628,6 +628,8 @@ impl RemovedAgent {
 pub struct AgentRegistry {
     agents: Arc<RwLock<HashMap<String, AgentEntry>>>,
     access_changes: tokio::sync::watch::Sender<()>,
+    // A removed ID keeps its replacement stamp even while the registry slot is vacant.
+    replacements: RwLock<crate::tasks::pr_delegation::bootstrap::AgentStamps>,
     default_agent: String,
     /// Optional L0 writer carried onto every agent this registry
     /// instantiates. Set once at startup. Nothing on [`AgentInstance`] reads
@@ -667,6 +669,7 @@ impl AgentRegistry {
         Self {
             agents: Arc::new(RwLock::new(HashMap::new())),
             access_changes: tokio::sync::watch::channel(()).0,
+            replacements: Default::default(),
             default_agent: "main".to_string(),
             raw_memory_writer: Arc::new(RwLock::new(None)),
         }
@@ -701,7 +704,7 @@ impl AgentRegistry {
         };
         let mut agents = self.agents.write().await;
         if agents.contains_key(&id) {
-            self.access_changes.send_replace(());
+            self.replaced(&id).await;
         }
         agents.insert(id.clone(), AgentEntry::Instance(Arc::new(instance)));
         info!("Registered agent: {}", id);
@@ -716,7 +719,7 @@ impl AgentRegistry {
         let id = config.agent_id.clone();
         let mut agents = self.agents.write().await;
         if agents.contains_key(&id) {
-            self.access_changes.send_replace(());
+            self.replaced(&id).await;
         }
         agents.insert(
             id.clone(),
@@ -847,6 +850,32 @@ impl AgentRegistry {
 
     /// A queue can outlive an authorization read. Invalidate before mutating
     /// the entry, while the next authorization read still waits for the writer.
+    async fn replaced(&self, id: &str) {
+        let mut stamps = self.replacements.write().await;
+        self.access_changes.send_replace(());
+        stamps.replace(id);
+    }
+
+    pub(crate) async fn bind_delegation_agents(
+        &self,
+        owner: &Arc<crate::tasks::pr_delegation::runtime::Exclusive>,
+        witnesses: Option<&std::collections::BTreeMap<String, uuid::Uuid>>,
+    ) -> crate::tasks::pr_delegation::domain::Result<()> {
+        let agents = self.agents.read().await;
+        self.replacements.write().await.bind(
+            owner,
+            witnesses,
+            agents.values().map(|entry| match entry {
+                AgentEntry::Config { config, .. } => config,
+                AgentEntry::Instance(instance) => instance.config(),
+            }),
+        )
+    }
+
+    pub(crate) async fn delegation_stamp(&self, id: &str) -> uuid::Uuid {
+        self.replacements.read().await.stamp(id)
+    }
+
     pub(crate) fn watch_access(&self) -> tokio::sync::watch::Receiver<()> {
         self.access_changes.subscribe()
     }
@@ -911,7 +940,7 @@ impl AgentRegistry {
     pub async fn remove(&self, agent_id: &str) -> Option<RemovedAgent> {
         let mut agents = self.agents.write().await;
         if agents.contains_key(agent_id) {
-            self.access_changes.send_replace(());
+            self.replaced(agent_id).await;
         }
         match agents.remove(agent_id) {
             Some(AgentEntry::Instance(inst)) => Some(RemovedAgent::Instance(inst)),

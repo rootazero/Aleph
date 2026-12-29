@@ -64,7 +64,7 @@
     ["interfaces/panel/modules/Chat.tsx", "for (const file of submittedFiles)", "if (!encodedAttachmentsWithinLimit(payload))"],
     ["interfaces/panel/modules/Chat.tsx", "const selectedEvidence =", "const recentTools ="],
     ["interfaces/panel/modules/Chat.tsx", "results={results}", "results={results}"],
-    ["interfaces/panel/modules/Chat.tsx", "                  <If when={trayAvailable() && !(\"selection\"", "                  <If when={trayAvailable() && !(\"selection\""],
+    ["interfaces/panel/modules/Chat.tsx", "<If when={trayAvailable() && !(\"selection\"", "<If when={trayAvailable() && !(\"selection\""],
     ["interfaces/panel/modules/chat/BrowserWorkspace.tsx", "const attached = finish({ source:", "if (!attached) problem.set("],
     ["interfaces/panel/modules/chat/CanvasLibrary.tsx", "import type { SelectionFeedback }", "import type { SelectionFeedback }"],
     ["interfaces/panel/modules/chat/CanvasLibrary.tsx", "feedbackSession?:", "feedbackSession?:"],

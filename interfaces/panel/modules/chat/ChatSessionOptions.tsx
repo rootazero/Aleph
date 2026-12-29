@@ -114,7 +114,7 @@ export function ChatSessionOptions(props: {
   return (
     <ComposerPopover selector returnFocus={trigger.current} open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
-        <ComposerTool buttonRef={trigger.ref} display={props.toolDisplay} icon={props.kind === "mode" ? "galaxy" : "check"}
+        <ComposerTool buttonRef={trigger.ref} display={props.toolDisplay} icon={props.kind === "mode" ? "mode" : "check"}
           label={optionLabel()} value={shortPermissions() ? optionLabel(props.t("chat_controls.permissions")) : undefined}
           description={shortPermissions() ? "" : undefined} disabled={props.disabled || props.fixed}>
           <PanelAction ref={trigger.ref} class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>

@@ -939,6 +939,8 @@ async fn start_server_body(
         alephcore::utils::paths::get_data_dir()?.join("mcp-provider"),
         loaded_app_config.effective_mcp_provider_policy(),
     );
+    use alephcore::tasks::pr_delegation::bootstrap::{Bootstrap, Prepared};
+    let delegation;
     let mcp_handle = match alephcore::mcp::McpManagerHandle::new_provider(
         mcp_runtime.clone(),
         None,
@@ -949,6 +951,9 @@ async fn start_server_body(
         Ok((handle, worker)) => {
             handle.apply_server_activation(&loaded_app_config.mcp.server_enabled);
             startup_resources.install_mcp_manager(handle.clone(), worker);
+            delegation = Prepared::load(&loaded_app_config.cron, Some(&handle))
+                .await
+                .map_err(|error| alephcore::error::AlephError::other(error.to_string()))?;
             handle.install_secret_resolver(Arc::new(alephcore::secrets::VaultSecretResolver::new(
                 auth_bundle.auth_ctx.shared_token_mgr.clone(),
             )));
@@ -966,6 +971,9 @@ async fn start_server_body(
         }
         Err(error) => {
             let _ = mcp_runtime.shutdown().await;
+            delegation = Prepared::load(&loaded_app_config.cron, None)
+                .await
+                .map_err(|error| alephcore::error::AlephError::other(error.to_string()))?;
             tracing::warn!(%error, "MCP definitions could not be loaded");
             None
         }
@@ -1673,36 +1681,39 @@ async fn start_server_body(
             .await;
     }
     server.install_browser_workspace(browser_provider.clone());
-    let agent_result = register_agent_handlers(
-        &mut server,
-        session_store.clone(),
-        subagents.clone(),
-        event_bus.clone(),
-        router.clone(),
-        &full_config,
-        &*app_config.read().await,
-        app_config.clone(),
-        memory_runtime.clone(),
-        raw_store.clone(),
-        workspace_manager.clone(),
-        agent_manager.clone(),
-        acp_manager.clone(),
-        Arc::downgrade(&projection_host.facade()),
-        a2a_tool_handle.clone(),
-        cron_service.clone(),
-        heartbeat_service.clone(),
-        args.daemon,
-        auth_bundle.auth_ctx.shared_token_mgr.clone(),
-        auth_bundle.security_store.clone(),
-        Some(sandbox.clone()),
-        early_catalog_cache,
-        early_marketplace_configs,
-        mcp_handle.clone(),
-        canvas_store.clone(),
-        tool_registry_phase2.clone(),
-        diagnostics_control,
-        Arc::clone(&capability_policy),
-        browser_provider.clone(),
+    let agent_result = Prepared::with_tools(
+        delegation.as_ref(),
+        register_agent_handlers(
+            &mut server,
+            session_store.clone(),
+            subagents.clone(),
+            event_bus.clone(),
+            router.clone(),
+            &full_config,
+            &*app_config.read().await,
+            app_config.clone(),
+            memory_runtime.clone(),
+            raw_store.clone(),
+            workspace_manager.clone(),
+            agent_manager.clone(),
+            acp_manager.clone(),
+            Arc::downgrade(&projection_host.facade()),
+            a2a_tool_handle.clone(),
+            cron_service.clone(),
+            heartbeat_service.clone(),
+            args.daemon,
+            auth_bundle.auth_ctx.shared_token_mgr.clone(),
+            auth_bundle.security_store.clone(),
+            Some(sandbox.clone()),
+            early_catalog_cache,
+            early_marketplace_configs,
+            mcp_handle.clone(),
+            canvas_store.clone(),
+            tool_registry_phase2.clone(),
+            diagnostics_control,
+            Arc::clone(&capability_policy),
+            browser_provider.clone(),
+        ),
     )
     .await?;
     auth_bundle
@@ -1789,6 +1800,25 @@ async fn start_server_body(
         if !args.daemon {
             println!("MCP tool bridge wired");
         }
+    }
+
+    if let Some(prepared) = delegation {
+        let service = session_service_for_orchestrator.clone().ok_or_else(|| {
+            alephcore::error::AlephError::other("PR delegation requires the session service")
+        })?;
+        let running = Bootstrap::new(
+            prepared,
+            agent_result.run_manager.clone(),
+            service,
+            tool_registry_phase2.clone(),
+            projection_host.clone(),
+            app_config.clone(),
+        )
+        .start()
+        .await
+        .map_err(|error| alephcore::error::AlephError::other(error.to_string()))?;
+        server.handlers_mut().register_pr_delegation(&running);
+        startup_resources.delegation = Some(running);
     }
 
     // Register TeamEventLogger on GlobalBus.

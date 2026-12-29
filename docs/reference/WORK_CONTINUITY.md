@@ -52,6 +52,13 @@ A 等待人工继续，B 只接续可证明安全的工作，C 还可核对可�
 
 当前单个副本代的文件总量上限为 128 MiB，单段最多 64 MiB，清单最多 16 MiB。达到上限后，恢复详情在对应来源显示 `replica_limit_exceeded`。其他发布错误显示 `replica_publication_failed`。此前成功发布的清单仍可读取，滞后的部分只在主库中确认。该来源再次发布成功后清除错误标记。历史段的校验开销仍随历史增长。
 
+<a id="clear-replica"></a>
+## 清空会话与副本保护
+
+Unix 上首次注册本地副本与清空可能使用不同的 SQLite 连接。注册、退役前检查和准备恢复均通过 `revocation::has_recovery_bindings` 查询当前事务可见的 `main.sqlite_schema`。主库的 `session_recovery_bindings` 表名按 SQLite 的 NOCASE 规则匹配。临时库和附加库的同名对象不能证明主表存在。主库只有同名非表对象或查询失败时，调用方返回错误。
+
+退役前仍需核对授权目录、绑定、可见性和待完成的撤销。授权仍在却缺少对应的绑定时，清空应当报错。退役事务提交后的清理失败要单独核实持久化状态。参见[回执语义](GATEWAY.md#chat-clear)和[双连接回归与实测](../superpowers/runs/2026-12-28-nsh-liquid-glass-phase-7-clear.md)。
+
 ## 离线检查
 
 Unix 上使用原设备受保护副本目录的绝对路径。命令向标准输出写 JSON，无需启动 Gateway。`--id` 精确匹配完整键，`--workspace` 和 `--keyword` 限定检索范围。示例中的变量由操作员设置。

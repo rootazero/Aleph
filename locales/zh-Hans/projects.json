@@ -15,7 +15,7 @@
     "cancel_creation": "取消创建",
     "new_project": "新建项目",
     "loading_projects": "正在加载项目…",
-    "no_visible_projects": "没有可见项目。",
+    "no_visible_projects": "暂无可见项目",
     "open_project_name": "打开项目 {name}",
     "refresh_projects": "刷新项目",
     "project_directory": "项目目录",

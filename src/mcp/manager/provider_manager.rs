@@ -34,7 +34,12 @@ const CATALOG_RESCAN: Duration = Duration::from_secs(60);
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(60);
 const CALLBACK_LIMIT: usize = 16;
 
+pub(crate) type RetireDefinition = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 pub(super) struct ProviderManager {
+    pub(super) definition_guards: SyncMutex<std::collections::HashMap<String, RetireDefinition>>,
+    pub(super) provider_status:
+        tokio::sync::watch::Receiver<crate::gateway::mcp_provider::ProviderSnapshot>,
     pub(super) runtime: McpProviderRuntime,
     pub(super) definitions: SyncMutex<Definitions>,
     pub(super) events: broadcast::Sender<McpManagerEvent>,
@@ -64,6 +69,8 @@ impl ProviderManager {
             .ok_or("MCP provider control already owned")?;
         let (events, _) = broadcast::channel(256);
         let manager = Arc::new(Self {
+            definition_guards: SyncMutex::default(),
+            provider_status: runtime.subscribe(),
             runtime,
             definitions: SyncMutex::new(definitions),
             events,
@@ -198,6 +205,15 @@ impl ProviderManager {
         Some(attempt)
     }
 
+    pub(super) fn sampling_enabled(&self, attempt: &Attempt) -> bool {
+        !attempt.dedicated
+            && self
+                .sampling
+                .read()
+                .expect("MCP sampling lock poisoned")
+                .is_some()
+    }
+
     async fn connect(
         &self,
         attempt: &Arc<Attempt>,
@@ -215,11 +231,7 @@ impl ProviderManager {
             }
         };
         let key = attempt.key(session.generation(), &config.id);
-        let sampling = self
-            .sampling
-            .read()
-            .expect("MCP sampling lock poisoned")
-            .is_some();
+        let sampling = self.sampling_enabled(attempt);
         let secrets = self
             .secrets
             .read()
@@ -403,7 +415,7 @@ impl ProviderManager {
         .then_some(attempt)
     }
 
-    async fn handle_callback(&self, callback: ProviderCallback) {
+    pub(super) async fn handle_callback(&self, callback: ProviderCallback) {
         let deadline = Instant::now() + CALLBACK_TIMEOUT;
         let result = if let Some(attempt) = self.exact_attempt(callback.key()) {
             let live = attempt

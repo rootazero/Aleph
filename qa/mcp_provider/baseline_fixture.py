@@ -71,14 +71,14 @@ def single_text(content):
     return content if isinstance(content, str) else ''
 
 
-def request_role(body):
+def request_role(body, message=MESSAGE):
     messages = body.get('messages')
     if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
         return 'unknown'
     user = single_text(messages[0].get('content'))
-    if messages[0].get('role') != 'user' or MESSAGE not in user:
+    if messages[0].get('role') != 'user' or message not in user:
         return 'unknown'
-    if user == MESSAGE:
+    if user == message:
         return 'decision'
     if len(messages) != 1:
         return 'unknown'

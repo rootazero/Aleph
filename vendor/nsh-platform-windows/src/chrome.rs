@@ -65,8 +65,8 @@ use windows::{
                 ClientToScreen, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER,
                 DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FillRect,
                 GetMonitorInfoW, GetSysColor, GetWindowDC, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST,
-                MONITORINFO, MonitorFromRect, MonitorFromWindow, ReleaseDC, ScreenToClient, SetBkMode, SetTextColor,
-                TRANSPARENT,
+                MONITORINFO, MonitorFromRect, MonitorFromWindow, ReleaseDC, ScreenToClient,
+                SetBkMode, SetTextColor, TRANSPARENT,
             },
         },
         System::{
@@ -364,7 +364,10 @@ fn caption_height(hwnd: HWND) -> f32 {
 }
 
 fn caption_height_for(attrs: crate::shell::Attrs) -> f32 {
-    attrs.title_bar.height.map_or(DEFAULT_CAPTION_HEIGHT, |h| h.0)
+    attrs
+        .title_bar
+        .height
+        .map_or(DEFAULT_CAPTION_HEIGHT, |h| h.0)
 }
 
 /// Where the drawn caption buttons sit, in points: `(top, bottom, right)`,
@@ -3802,7 +3805,10 @@ mod tests {
         let before = area(92.0);
         let after = area(46.0);
         let hidden = area(0.0);
-        assert_eq!(button_damage(Some(before), after), [Some(before), Some(after)]);
+        assert_eq!(
+            button_damage(Some(before), after),
+            [Some(before), Some(after)]
+        );
         assert_eq!(button_damage(Some(after), after), [None, Some(after)]);
         assert_eq!(button_damage(Some(after), hidden), [Some(after), None]);
         assert_eq!(button_damage(None, after), [None, Some(after)]);

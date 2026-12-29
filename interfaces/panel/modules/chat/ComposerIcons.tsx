@@ -1,4 +1,4 @@
-import { Canvas, colorScheme, Path2D, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
+import { Canvas, Path2D, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
 
 const TAU = Math.PI * 2;
 const MICROPHONE = "M8 2a2 2 0 0 0-2 2v4a2 2 0 0 0 4 0V4a2 2 0 0 0-2-2z";
@@ -9,19 +9,14 @@ const SEND = "M16.72 8.97 Q18 6.35 19.28 8.97 L26.98 24.73 C27.75 26.34 26.43 27
 export function SendArrow() {
   return <Canvas testID="chat-send-arrow" class="size-9 shrink-0" accessibilityElementsHidden
     draw={(cx, { width, height }) => {
-      const dark = colorScheme() === "dark";
       cx.clearRect(0, 0, width, height);
       cx.save();
       cx.scale(width / 36, height / 36);
-      const face = cx.createLinearGradient(0, 0, 0, 36);
-      face.addColorStop(0, dark ? "#ffffff" : "#494b50");
-      face.addColorStop(0.55, dark ? "#f1f2f5" : "#202226");
-      face.addColorStop(1, dark ? "#d6d8df" : "#2a2b30");
       const circle = new Path2D();
       circle.arc(18, 18, 18, 0, TAU);
-      cx.fillStyle = face;
+      cx.fillStyle = token("foreground");
       cx.fill(circle);
-      cx.fillStyle = dark ? "#191a1d" : "#ffffff";
+      cx.fillStyle = token("background");
       cx.fill(new Path2D(SEND));
       cx.restore();
     }} />;

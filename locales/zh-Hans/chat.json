@@ -445,8 +445,8 @@
       "$plural": "count",
       "other": "{count} 次工具调用"
     },
-    "welcome_title": "我们从哪里开始？",
-    "welcome_hint": "直接输入消息，或输入 / 调用命令与技能。",
+    "welcome_title": "与 Aleph 对话",
+    "welcome_hint": "输入 / 选择命令或技能",
     "starter_search": "搜索网络",
     "starter_search_prompt": "帮我搜索今天的科技要闻，并总结 3 个重点",
     "starter_draft": "起草文字",

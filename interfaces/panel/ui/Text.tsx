@@ -8,7 +8,7 @@ import { springTransition } from "./motion";
 
 const HEADING = {
   1: PANEL_HEADING,
-  2: "text-sm font-semibold text-foreground",
+  2: "text-base font-medium text-foreground",
 } as const;
 
 /** A page title (level 1) or a section title (level 2). */
@@ -40,7 +40,7 @@ export function PanelKey(props: { children: string }) {
 /** A short status or tag that fits beside a title. */
 export function PanelBadge(props: { label: string; tone?: "positive" | "error" }) {
   const colors = () => props.tone === "error" ? "text-destructive" : props.tone === "positive" ? "text-primary" : "text-muted-foreground";
-  return <Text class={`self-start rounded-sm bg-muted px-1.5 py-px text-2xs font-medium ${colors()}`}>{props.label}</Text>;
+  return <Text class={`self-start rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium ${colors()}`}>{props.label}</Text>;
 }
 
 export function PanelConnectionMark(props: { connected: boolean; label: string }) {
@@ -76,7 +76,7 @@ export function PanelDisclosure(props: { title: string; persistKey: string; chil
   };
   return <View class="gap-2">
     <Button accessibilityLabel={props.title} expanded={open()} accessibilityState={{ expanded: open() }} onPress={toggle}
-      class="min-h-7 flex-row items-center gap-1.5 self-start rounded-(--radius) px-1 hover:bg-muted focus-visible:bg-muted">
+      class="min-h-7 flex-row items-center gap-2 self-start rounded-(--radius) px-1 hover:bg-muted focus-visible:bg-muted">
       <View accessibilityElementsHidden class={`transition ${springTransition("snap")} ${open() ? "rotate-90" : ""}`}>
         <Text class="text-xs text-muted-foreground">›</Text>
       </View>

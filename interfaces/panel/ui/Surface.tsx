@@ -16,7 +16,7 @@ export const PANEL_DIVIDER = "border-border";
 // hairline border so it holds its shape on light altitudes); a popover
 // floats above everything with the edge highlight and a deeper shadow.
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-(--pane-raised)";
-const FLOAT_SHAPE = "rounded-(--radius) border border-(--edge) shadow-lg";
+const FLOAT_SHAPE = "rounded-(--radius) border border-(--edge) shadow-md";
 export const PANEL_POPOVER = `${FLOAT_SHAPE} bg-(--float)`;
 
 export function popupSurface(selector = true) {
@@ -46,7 +46,7 @@ export function rowSurface(selected = false) {
 
 // The main column floats over the altitude ground: translucent fill, a 1 px
 // highlight along its top edge, the user's corner radius and a soft shadow.
-export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
+export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-sm";
 
 export const panelGround = () => resolvePanelGround(platform.os, colorScheme(), paneAppearance(), windowScheme());
 
@@ -67,10 +67,10 @@ export const NavigationColumn = context(false);
 
 // The rim and tint share the column's glass. Never allocate a material per row.
 export function navigationHighlight(selected: boolean, hovered?: boolean, disabled = false) {
-  const hover = "border-(--edge) bg-primary/10";
+  const hover = "border-(--edge) bg-muted";
   const appearance = selected ? "border-(--edge) bg-sidebar-accent"
     : hovered && !disabled ? hover : "border-transparent";
-  const feedback = disabled ? "" : `${!selected && hovered === undefined ? "hover:border-(--edge) hover:bg-primary/10" : ""} active:bg-primary/25 focus-visible:border-ring`;
+  const feedback = disabled ? "" : `${!selected && hovered === undefined ? "hover:border-(--edge) hover:bg-muted" : ""} active:bg-sidebar-accent focus-visible:border-ring`;
   return `rounded-(--radius) border ${appearance} ${feedback} disabled:opacity-40`;
 }
 

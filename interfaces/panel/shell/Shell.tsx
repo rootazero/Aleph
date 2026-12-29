@@ -15,6 +15,7 @@ import { SidebarFocus } from "../modules/Sessions";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { createMemoryBatchScopes } from "../modules/MemoryVault";
+import { type DelegationMemory, utc } from "../modules/prDelegationFields";
 import { Overview } from "../modules/Overview";
 import { TaskMemory, revalidateTaskAccess, type ProjectChange } from "../modules/worktrees/memory";
 import { Projects } from "../modules/Projects";
@@ -173,6 +174,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const notice = messageSignal(props.i18n.t);
   const settingsSection = signal<SettingsSection | null>(null);
   const i18n = props.i18n;
+  if (platform.os === "web" && host.available()) {
+    effect(() => {
+      void host.call("aleph.panelLanguage", i18n.locale()).catch(() => {});
+    });
+  }
   const general = createGatewayGeneral(i18n);
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
@@ -195,6 +201,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const listeners = new Set<(state: ConnectionState) => void>();
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
+  let delegations: DelegationMemory = { pendingIds: [], asOf: null };
   const intents = new Map<string, Intent>();
   const approvalSession = signal<string | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
@@ -293,6 +300,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
+    delegations = { pendingIds: [], asOf: null };
     approvalSession.set(null);
     observationPositions.clear();
     researchDrafts.clear();
@@ -397,6 +405,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   effect(() => {
     const current = view();
     if (!current || workspacePending()) return;
+    if (!current.prDelegationAvailable) delegations.asOf = null;
     for (const documents of sheets.values()) {
       for (const [id, memory] of documents) {
         const view = memory.workspace?.view ?? memory.view;
@@ -1414,7 +1423,14 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             <If
               when={settingsOpen()}
               else={
-                <If when={connection().state === "connected"} else={<Offline connection={connection} t={i18n.t} />}>
+                <If when={connection().state === "connected"} else={<View class="flex-1">
+                  <If when={delegations.asOf !== null}>
+                    <Text accessibilityLiveRegion="polite" class="p-3 text-muted-foreground">
+                      {i18n.t("pr_delegations.panel.stale", { time: utc(delegations.asOf) })}
+                    </Text>
+                  </If>
+                  <Offline connection={connection} t={i18n.t} />
+                </View>}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
@@ -1430,6 +1446,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                         };
                         cleanup(() => { setSidebarContent(null); sdk.dispose(); });
                         return <ModuleSlot t={i18n.t} slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
+                          delegations={() => view()?.prDelegationAvailable ? delegations : null}
+                          recentChat={() => {
+                            const session = intents.get(CHAT)?.session_key;
+                            return typeof session === "string" ? session : null;
+                          }}
                           voiceAvailable={() => view()?.voiceAvailable === true}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           density={() => current().density} traceAlertCount={() => traceWarnings().length}
@@ -1560,6 +1581,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
 function ModuleSlot(props: {
   t: import("../i18n").Translator;
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
+  delegations: () => DelegationMemory | null;
+  recentChat: () => string | null;
   voiceAvailable: () => boolean;
   revision: number; projectGeneration: number;
   density: () => Prefs["density"];
@@ -1609,7 +1632,7 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview t={props.t} sdk={sdk} density={props.density} traceAlertCount={props.traceAlertCount}
+      return workspace(<Overview sdk={sdk} delegations={props.delegations} recentChat={props.recentChat} t={props.t} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
         setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);

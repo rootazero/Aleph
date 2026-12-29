@@ -8,18 +8,39 @@ no provider, so Core runs the simulated engine and streams real `stream.*` frame
 在 macOS 上对一个隔离 Gateway 驱动 TSX Chat 模块：桌面壳走 Desktop IPC，Chrome 走 Web v1。Gateway 无
 provider，Core 使用模拟引擎推送真实 `stream.*` 帧。使用 `--rich` 时改用临时回环脚本模型；写入和编辑仍由真实 Core 工具执行。
 
+<a id="clear-live"></a>
+## 真实服务清空回归
+
+在独立测试环境使用与检出版本匹配的 `aleph-server`、私有 HOME 和合成会话。以下命令从仓库根目录运行。Unix 夹具会在 `/tmp` 下创建短路径，限制树外写入时使用已隔离的测试机和私有短路径。没有设置 `ALEPH_TEST_SERVER` 时，真实服务用例会跳过。
+
+```bash
+export ALEPH_TEST_SERVER="$PWD/target/debug/aleph-server"
+test -x "$ALEPH_TEST_SERVER" && PYTHONPATH=qa:qa/nsh_s3_chat python3 -B -m unittest -v \
+  test_handoff_live.LiveTests.test_clear_discards_queued_message \
+  test_handoff_live.LiveTests.test_send_after_clear_while_old_model_is_held \
+  test_handoff_live.LiveTests.test_clear_preserves_other_session
+```
+
+分别核对 file 和 sqlite 子用例。前两项在旧模型挂起时立即清空，检查队列与新发送。第三项从 Gateway 两次清空同一会话，用 Desktop IPC 复查两份历史。首次应有退役事件，再次应为零，另一会话内容始终不变。Windows 的连接方式以夹具实际支持为准。详见[实测和限制](../../docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-7-clear.md)。
+
 ## 玻璃实窗与设备验收
 
 - `glass_macos.py` 和 `glass_scenes.py` 默认按 macOS 系统侧栏检查。系统侧栏与玻璃分列，聊天常规、弹窗、关闭共 10、11、10 个原生玻璃视图。旧版玻璃侧栏宿主加 `--v2`，通透场景保留旧计数。标准模式为零。
 - Windows 和 Linux 用 `glass_desktop.py` 采集每个新进程的 6 次滚动、20 键输入和 3 次模型弹窗。只点窗口内唯一的“选择对话模型”。`response.json` 保留每次注入、抓图起止、变化像素和首次过阈时间。首像素包含采样开销，不能代表可操作时间或显示帧率。另用 `--record` 录像。
-- Linux 在临时西湖会话上加 `--model-fixture` 启用本地回环提供方。计时后经同一 Gateway 查询 `chat.models.list` 并写 `catalog.json`，检查 UI 与 Core 是否一致。运行前先打包并编译带 TSX 的宿主，再执行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle interfaces/panel/out-bundle/bundle.js --shell "$shell"`。在隔离目录和独立 X11 会话中按下例采集，去掉 `--model-fixture` 并更换输出路径可复测无提供方的对照。
+- Linux 和 Windows 在临时西湖会话上加 `--model-fixture` 启用本地回环提供方。除 `--record` 录像外，计时结束后经同一服务查询 `chat.models.list`，写入 `catalog.json` 和 `response.json`。页面与 Core 的结果须一致，开启夹具时还必须有可选模型。运行前先打包并编译带 TSX 的宿主，再执行 `python3 -B qa/nsh_s3_chat/glass_desktop.py --verify-bundle interfaces/panel/out-bundle/bundle.js --shell "$shell"`。在隔离目录和独立 X11 会话中按下例采集。Windows 在已登录、解锁且可获得焦点的用户桌面上直接运行下方 Python 命令，使用本机路径和相应的引号。去掉 `--model-fixture` 并更换输出路径可复测无提供方的对照。
   ```sh
   LIGHT_XVFB=1 xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- \
     python3 -B qa/nsh_s3_chat/glass_desktop.py --server "$server" --shell "$shell" \
     --out "$out" --material frosted --expect-floating --model-fixture
   ```
-- `glass_desktop.py --summary` 后依次传入同版本、同材质、同结果的各轮 response.json。错误、空列表、可选列表和无分类的旧档分开复算。`popup_ms` 记录像素过阈的可见延迟。加载中只可通过 `summarize(runs, diagnostic=True)` 诊断，普通采集与汇总拒收。可选列表只识别合成的 `qa-s3` 提供方。每次通过“关闭模型选择”按钮关闭并复查触发器位置。启动后直接首开和实际选中另轮记录，见五期证据目录 `.superpowers/verification/phase5/direct.py` 和 `linux/data/direct-choice1/after.json`。首次操作始终进入总分位。`repeat` 只含每轮扣除前两键、第一次滚动或第一次弹窗后的对应样本。
-- 仅在已隔离的 API 36 ARM64 模拟器上运行 `python3 -B qa/nsh_s3_chat/glass_android.py --avd "$AVD" --serial "$ANDROID_SERIAL"`。预先设置 ANDROID_HOME、ANDROID_AVD_HOME、PATH、ANDROID_SERIAL 和独立 ADB_SERVER_SOCKET。PATH 中首先匹配的 adb 和 emulator 必须分别位于该 SDK 的 `platform-tools` 与 `emulator` 目录，Windows 使用 `.exe`。按[组件说明](../../packages/nsh-liquid-glass/README.md)分两次采集。每个目录单独执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --folder "$folder"`。保留非零退出码及原图。
+- `glass_desktop.py --summary` 后依次传入同版本、同材质、同结果的各轮 response.json。错误、空列表、可选列表和无分类的旧档分开复算。`popup_ms` 记录像素过阈的可见延迟。加载中只可通过 `summarize(runs, diagnostic=True)` 诊断，普通采集与汇总拒收。可选列表只识别合成的 `qa-s3` 提供方。每次通过“关闭模型选择”按钮关闭并复查触发器位置。带 `catalog_required` 的新档须通过内嵌目录校验。启动直开、输入滚动后首开和同进程热开另用独立进程做单击试验。用 [glass_picker.py](glass_picker.py) 核对请求代际、稳定矩形和首次画面区间。按注入操作的实际起止时间报告，复查选中标签、关窗和重开状态。步骤和证据边界见[第六轮实测](../../docs/superpowers/runs/2026-12-28-nsh-liquid-glass-phase-6.md)。首次操作始终进入总分位。`repeat` 只含每轮扣除前两键、第一次滚动或第一次弹窗后的对应样本。
+- 仅在已隔离的 API 36 ARM64 模拟器上运行 `python3 -B qa/nsh_s3_chat/glass_android.py --avd "$AVD" --serial "$ANDROID_SERIAL"`。预先设置 ANDROID_HOME、ANDROID_AVD_HOME、PATH、ANDROID_SERIAL 和独立 ADB_SERVER_SOCKET。PATH 中首先匹配的 adb 和 emulator 必须分别位于该 SDK 的 `platform-tools` 与 `emulator` 目录，Windows 使用 `.exe`。按[组件说明](../../packages/nsh-liquid-glass/README.md)分两次采集。每个目录单独执行 `python3 -B qa/nsh_s3_chat/glass_platform.py --platform android --verify-geometry --folder "$folder"`。原场景的 16 对轮廓须全部通过。另查 `refracted` 和两侧的位移、相关及增益，保留非零退出码、标准错误和原图。
+
+### Linux 模型选择器单击与画面复算
+
+在仓库根运行 `python3 -B -m unittest discover -s qa/nsh_s3_chat -p 'test_glass_picker*.py'`。用 [frame_bounds](glass_picker.py) 分开计算首次变化、250 像素过阈、首行与关闭按钮可辨区间。没有真实显示时间戳时，只报告抓屏区间。
+
+[assess_click](glass_picker_trace.py) 分别返回注入是否准时、最终选择结果和按下归因。用同一单调时钟记录动作，每次点击独立启动。按实际注入开始落在 `[d,d+1)` 毫秒分组。按下缺样或位置变化时保留结果，归因记为未知。重开核对提供方与模型，采集结束后再读目录。`summarize_matrix` 按场景、延迟和轮次配对，拒收后整对补测。原始事件、诊断副本与离线复算方法见[第七轮实测](../../docs/superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7-linux-picker.md)。
 
 ## Run / 运行
 
@@ -118,6 +139,10 @@ python3 qa/nsh_s3_chat/run_remote_macos.py \
 运行器验证原 Tauri TokenWall、ticket/shared token、两种自动重连、真实 Chat 和空存储 loopback 免 token；临时 CA 使用唯一 Subject CN 并在结束后精确删除，token 不使用 Keychain。Core `security.db` 仍只保存哈希 token。/ The runner verifies the original TokenWall, ticket/shared tokens, both automatic reconnects, real Chat and credential-free loopback. The temporary CA has a unique Subject CN and is deleted exactly afterward; tokens never use Keychain. Core SQLite still stores only hashed tokens.
 
 ## Linux GTK Local Chat / Linux GTK 本地会话
+
+[run_linux.py](run_linux.py) 的 `is_connected` 供本地、远程和动效采集共用，接受 `Connected`、`Connection: Connected` 和含活动会话数的完整英文标签。控件名缺失、断开或正在连接时继续等待。标签只说明 UI 的连接状态，真实验收还要确认 IPC 健康、交互结果和历史。
+
+第七轮在独立显示器内另用本地夹具组合 GTK 的 `exercise` 与 [Web 阶段](run.py) 验证富文本。下方常规命令没有执行浏览器和剪贴板步骤。实测调用、截图与失败记录见[第七轮汇总](../../docs/superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7.md)。
 
 On a Linux system with the GTK shell build dependencies and `xvfb`, `xauth`, `dbus`, `openbox`, `wmctrl`, `xdotool`, `at-spi2-core`, and `python3-pyatspi`, build the bundle and both binaries with the commands above. Run the native slice inside its own X11 display and session bus. / 在装有 GTK 构建依赖和上述工具的 Linux 上构建 bundle 与两个二进制，在独立的 X11 显示和会话总线中运行。
 

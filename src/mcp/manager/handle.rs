@@ -101,6 +101,75 @@ impl McpManagerHandle {
         Ok((Self { provider }, worker))
     }
 
+    pub(crate) async fn guard_definition(
+        &self,
+        expected: &McpManagerConfig,
+        instance: uuid::Uuid,
+        retire: super::provider_manager::RetireDefinition,
+    ) -> bool {
+        let _mutation = self.provider.mutation.write().await;
+        let config = self.provider.config.lock().await;
+        let id = &expected.id;
+        let Ok(expected) = serde_json::to_value(expected) else {
+            return false;
+        };
+        if config.definition_instances.get(id) != Some(&instance)
+            || !config
+                .servers
+                .get(id)
+                .is_some_and(|stored| serde_json::to_value(stored).ok().as_ref() == Some(&expected))
+            || !self.provider.definitions().get(id).is_some_and(|row| {
+                row.owner == DefinitionOwner::Persisted
+                    && serde_json::to_value(&row.config).ok().as_ref() == Some(&expected)
+            })
+        {
+            return false;
+        }
+        let Ok(mut guard) = self.provider.definition_guards.lock() else {
+            return false;
+        };
+        if !self.provider.definitions().restrict_callbacks(id) {
+            return false;
+        }
+        guard.insert(id.clone(), retire);
+        true
+    }
+
+    /// A disabled or replaced definition has no authority, even when offline.
+    /// The callback receives a live binding only for a verified provider generation.
+    pub(crate) fn with_active_definition<T>(
+        &self,
+        id: &str,
+        revision: &str,
+        check: impl FnOnce(
+            Option<&McpBinding>,
+            tokio::sync::watch::Ref<'_, crate::gateway::mcp_provider::ProviderSnapshot>,
+        ) -> T,
+    ) -> Option<T> {
+        let definitions = self.provider.definitions();
+        let row = definitions.active_persisted(id)?;
+        let provider = self.provider.provider_status.borrow();
+        if !provider.enabled
+            || provider
+                .provider_revision
+                .as_deref()
+                .is_some_and(|desired| desired != revision)
+            || provider
+                .active_revision
+                .as_deref()
+                .is_some_and(|active| active != revision)
+        {
+            return None;
+        }
+        let binding = if provider.accepting && provider.active_revision.is_some() {
+            row.live_binding(&PluginAccess::global())
+                .filter(|binding| provider.generation == binding.key().provider_generation)
+        } else {
+            None
+        };
+        Some(check(binding, provider))
+    }
+
     /// Apply committed per-server admission before admitting new work.
     pub fn apply_server_activation(&self, enabled: &std::collections::BTreeMap<String, bool>) {
         self.provider.definitions().apply_server_activation(enabled);

@@ -248,6 +248,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.task.journal.list",
     "goal.list",
     "loop.list",
+    "pr.delegation.manage",
     "loop.wakeup.manage",
     "heartbeat.list",
     "heartbeat.get",
@@ -1048,6 +1049,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "heartbeat.task.changed",
     "projects.changed",
     "loop.wakeup.changed",
+    "pr.delegation.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
@@ -1540,12 +1542,13 @@ pub async fn handle_connection(
             .as_ref()
             .is_some_and(|manager| Arc::ptr_eq(store, manager.store()))
     });
-    let rpc_peer = dispatch::DispatchPeer::panel(
+    let mut rpc_peer = dispatch::DispatchPeer::panel(
         ctx.connections.clone(),
         conn_id.clone(),
         ctx.client_is_local,
         paired_store.cloned(),
     );
+    let mut _management = rpc_peer.bind_management();
     let mut ui_effects = acknowledged_effects::AcknowledgedEffects::new();
     let ui_dispatch = acknowledged_effects::EffectDispatch {
         middleware: ctx.middleware_chain.clone(),
@@ -2107,6 +2110,7 @@ pub async fn handle_connection(
                                                                 );
                                                             state.caller_role = resolved_role.to_string();
                                                             state.caller_user = resolved_user;
+                                                            _management = rpc_peer.bind_management();
                                                             state.verified_user = verified_user;
                                                             state.verified_device_token_id = token_id;
                                                             state.replace_remote_workspace(granted);

@@ -92,7 +92,9 @@ Windows [会话可见性补丁](../../vendor/nsh-platform-windows/src/presence.r
 
 Windows、Linux 的 `tsx-panel` 启用 NSH 的 `shader` 功能。组件通过 `sample_backdrop` 读取下层画面，设备拒绝管线时整套组件回退。GTK 滚动按整点偏移更新背景。空闲语音球在 Linux 玻璃模式下静止，忙碌时保留反馈。Debian 13 上 GTK 4.18 配合软件 Vulkan 下载纹理会卡住。[Linux 可执行入口](../../desktop/nsh-shell/src/main.rs)在未显式指定 GDK_DISABLE 和 GSK_RENDERER 时仅为进程设置 `GDK_DISABLE=vulkan`。[GTK 适配层](../../desktop/nsh-shell/src/panel_surface/linux.rs)对未确认禁用 Vulkan 的启动方式（包括直接使用 NSH 打包运行器）停用背景采样。设置仍保留用户选择并提示当前回退。详见[三期设备记录](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-3.md) · [四期系统侧栏、跨端计时和 Android 折射限制](../superpowers/runs/2026-12-26-nsh-liquid-glass-phase-4.md)。
 
-左栏由 `PaneFrame` 的导航列统一承载。选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。回到原文或重启提醒出现时提问消隐。离开消息末尾时，`chat-bottom` 显示一枚向下箭头。开启玻璃的桌面浮动聊天使用独立的 36 点玻璃圆钮，实色使用浮层底色。快捷键与新增消息数显示在悬停提示中，按钮名称和消息计数通过辅助功能提供。回到底部后按钮消失。
+[模型选择器](../../interfaces/panel/modules/chat/ModelPicker.tsx)打开后向 Core 请求 `chat.models.list`。Windows 与 Linux 的[实窗采集](../../qa/nsh_s3_chat/glass_desktop.py)在计时结束后复核目录。首个像素变化、首行可辨和实际选中是三个不同事件。Linux 软件渲染下，按下事件可能延后送达，也可能命中默认代理。关窗后需要核对触发器标签、重新打开后的选中项和同次目录。按下时缺少稳定位置证据时，目标归因保留未知。见[第七轮实测](../superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7-linux-picker.md)。
+
+左栏由 `PaneFrame` 的导航列统一承载。 选中行保留前导标记，悬浮行使用较轻的着色，行数增加不创建额外玻璃。内嵌列表保留原有表面。顶部提问出现时，正文在标题安全区内逐渐淡出，滚动内容仍能被玻璃采样。[聊天页](../../interfaces/panel/modules/Chat.tsx)仅在完整记录已就绪、关闭玻璃且没有加载或欢迎页时设置非零 `bottomFade`。玻璃模式下，[记录列表](../../interfaces/panel/modules/chat/TranscriptList.tsx)不添加这层底部遮罩。回到原文或重启提醒出现时提问消隐。离开消息末尾时，`chat-bottom` 显示一枚向下箭头。开启玻璃的桌面浮动聊天使用独立的 36 点玻璃圆钮，实色使用浮层底色。快捷键与新增消息数显示在悬停提示中，按钮名称和消息计数通过辅助功能提供。回到底部后按钮消失。
 
 macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linux 的独立弹出层保留可读底色。自定义选择器给 `PanelPopover` 传入 `selector`，并提供触发器引用。外点和焦点转移由新目标接管，关闭后立即重开会取消上次的焦点恢复。普通卡片、动作菜单和内嵌补全保持原状。[二期实拍与例外清单](../superpowers/runs/2026-12-25-nsh-liquid-glass-phase-2.md)
 
@@ -132,7 +134,7 @@ Terminal 和 Viewer 使用各自的 NSH 呈现入口。Canvas HTML 与社区 DOM
 
 下列条目记录各迁移切片当时的验收范围和实现。桌面与 Web 的现役 Panel 共用 `interfaces/panel` 中的 NSH 源码。Tauri、Leptos 及原 Leptos/WASM 前端已经退役。NSH Web 发行包中的 WebAssembly 文件由 NSH 运行时使用。 / The entries below record the acceptance scope and implementation of each migration milestone. Desktop and Web now share the NSH sources in `interfaces/panel`. Tauri, Leptos, and the original Leptos/WASM frontend are retired. The NSH runtime uses the WebAssembly assets in its Web package.
 
-NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留回补，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph carries the fix for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux backport](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows backport](../../vendor/nsh-platform-windows/ALEPH.md)
+NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留本地补丁，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph maintains local patches for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux 补丁](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows 补丁](../../vendor/nsh-platform-windows/ALEPH.md)
 
 <a id="panel-appearance"></a>
 

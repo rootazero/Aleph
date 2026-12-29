@@ -1,5 +1,19 @@
 import { expect, test } from "nsh/test";
-import { chatColumnWidth } from "./chatColumn";
+import { chatColumnWidth, chatToolDisplay } from "./chatColumn";
+
+test("desktop composer sheds labels one at a time and keeps permissions longest", () => {
+  const labels = (width: number, factor = 1) =>
+    (["directory", "model", "mode", "tier", "reasoning"] as const)
+      .filter((tool) => chatToolDisplay(tool, width, factor) === "label");
+  expect(labels(758)).toEqual(["directory", "model", "mode", "tier", "reasoning"]);
+  expect(labels(600)).toEqual(["directory", "model", "mode", "tier"]);
+  expect(labels(492)).toEqual(["model", "mode", "tier"]);
+  expect(labels(430)).toEqual(["model", "tier"]);
+  expect(labels(370)).toEqual(["tier"]);
+  expect(labels(320)).toEqual([]);
+  expect(labels(600, 1.5)).toEqual(["model", "tier"]);
+  expect(labels(430, 1.5)).toEqual([]);
+});
 
 test("chat column grows continuously with the visible pane", () => {
   expect(chatColumnWidth(320)).toBe(280);

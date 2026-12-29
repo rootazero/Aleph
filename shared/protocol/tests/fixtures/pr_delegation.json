@@ -1,0 +1,390 @@
+[
+  {
+    "result": "list",
+    "version": 1,
+    "as_of": 0,
+    "views": []
+  },
+  {
+    "result": "list",
+    "version": 1,
+    "as_of": 0,
+    "views": [],
+    "presets": [
+      {
+        "source": "checks",
+        "account": "A",
+        "destination": "inbox"
+      }
+    ]
+  },
+  {
+    "result": "draft",
+    "version": 1,
+    "draft": {
+      "session": "S",
+      "source": "checks",
+      "account": "A",
+      "repository": "example/app",
+      "pr": 412,
+      "step": "unit-test",
+      "deadline": 720000,
+      "read_limit": 3,
+      "destination": "inbox"
+    },
+    "panel": "Scheduled tasks / PR delegations"
+  },
+  {
+    "result": "preview",
+    "version": 1,
+    "operation_id": "create",
+    "handle": "fixture-only",
+    "expires_at": 300000,
+    "previous_agent": null,
+    "terms": {
+      "draft": {
+        "session": "S",
+        "source": "checks",
+        "account": "A",
+        "repository": "example/app",
+        "pr": 412,
+        "step": "unit-test",
+        "deadline": 720000,
+        "read_limit": 3,
+        "destination": "inbox"
+      },
+      "owner": "alice",
+      "scope": "personal:alice",
+      "agent": {
+        "agent_id": "second",
+        "revision": 1
+      },
+      "source_instance": "fixture-source",
+      "recipient": "alice",
+      "interval_ms": 240000,
+      "last_planned_read": 480000,
+      "reads_remaining": 3,
+      "notifications_remaining": 1
+    }
+  },
+  {
+    "result": "detail",
+    "version": 1,
+    "view": {
+      "delegation_id": "d",
+      "control_version": 1,
+      "as_of": 0,
+      "phase": "waiting",
+      "delivery": "unused",
+      "reason": null,
+      "available_actions": [
+        "pause",
+        "revoke"
+      ],
+      "details": {
+        "terms": {
+          "draft": {
+            "session": "S",
+            "source": "checks",
+            "account": "A",
+            "repository": "example/app",
+            "pr": 412,
+            "step": "unit-test",
+            "deadline": 720000,
+            "read_limit": 3,
+            "destination": "inbox"
+          },
+          "owner": "alice",
+          "scope": "personal:alice",
+          "agent": {
+            "agent_id": "second",
+            "revision": 1
+          },
+          "source_instance": "fixture-source",
+          "recipient": "alice",
+          "interval_ms": 240000,
+          "last_planned_read": 480000,
+          "reads_remaining": 3,
+          "notifications_remaining": 1
+        },
+        "confirmed_at": 0,
+        "next_read": 0,
+        "observation": null,
+        "gap": null,
+        "attempts": []
+      }
+    }
+  },
+  {
+    "result": "detail",
+    "version": 1,
+    "view": {
+      "delegation_id": "d",
+      "control_version": 2,
+      "as_of": 1,
+      "phase": "revoked",
+      "delivery": "unknown",
+      "reason": "revoked",
+      "available_actions": [],
+      "details": null
+    }
+  },
+  {
+    "result": "error",
+    "version": 1,
+    "reason": "forbidden"
+  },
+  {
+    "result": "list",
+    "version": 1,
+    "as_of": 240050,
+    "views": [
+      {
+        "delegation_id": "d",
+        "control_version": 2,
+        "as_of": 240050,
+        "phase": "paused",
+        "delivery": "unused",
+        "reason": "paused",
+        "available_actions": [
+          "resume",
+          "revoke"
+        ],
+        "details": {
+          "terms": {
+            "draft": {
+              "session": "S",
+              "source": "checks",
+              "account": "A",
+              "repository": "example/app",
+              "pr": 412,
+              "step": "unit-test",
+              "deadline": 720000,
+              "read_limit": 3,
+              "destination": "inbox"
+            },
+            "owner": "alice",
+            "scope": "personal:alice",
+            "agent": {
+              "agent_id": "first",
+              "revision": 4
+            },
+            "source_instance": "fixture-source",
+            "recipient": "alice",
+            "interval_ms": 240000,
+            "last_planned_read": null,
+            "reads_remaining": 2,
+            "notifications_remaining": 1
+          },
+          "confirmed_at": 0,
+          "next_read": null,
+          "observation": {
+            "observed_at": 12,
+            "head": "abc123",
+            "run": "run-7",
+            "check": {
+              "status": "failed",
+              "failed_step": "integration"
+            }
+          },
+          "gap": {
+            "start": 240000,
+            "end": null,
+            "reason": "paused"
+          },
+          "attempts": []
+        }
+      }
+    ],
+    "presets": [
+      {
+        "source": "checks",
+        "account": "A",
+        "destination": "inbox"
+      }
+    ]
+  },
+  {
+    "result": "preview",
+    "version": 1,
+    "operation_id": "resume",
+    "handle": "fixture-only",
+    "expires_at": 300000,
+    "previous_agent": {
+      "agent_id": "first",
+      "revision": 4
+    },
+    "terms": {
+      "draft": {
+        "session": "S",
+        "source": "checks",
+        "account": "A",
+        "repository": "example/app",
+        "pr": 412,
+        "step": "unit-test",
+        "deadline": 720000,
+        "read_limit": 3,
+        "destination": "inbox"
+      },
+      "owner": "alice",
+      "scope": "personal:alice",
+      "agent": {
+        "agent_id": "second",
+        "revision": 1
+      },
+      "source_instance": "fixture-source",
+      "recipient": "alice",
+      "interval_ms": 240000,
+      "last_planned_read": 480000,
+      "reads_remaining": 2,
+      "notifications_remaining": 1
+    }
+  },
+  {
+    "result": "detail",
+    "version": 1,
+    "view": {
+      "delegation_id": "d",
+      "control_version": 2,
+      "as_of": 240050,
+      "phase": "paused",
+      "delivery": "unused",
+      "reason": "paused",
+      "available_actions": [
+        "resume",
+        "revoke"
+      ],
+      "details": {
+        "terms": {
+          "draft": {
+            "session": "S",
+            "source": "checks",
+            "account": "A",
+            "repository": "example/app",
+            "pr": 412,
+            "step": "unit-test",
+            "deadline": 720000,
+            "read_limit": 3,
+            "destination": "inbox"
+          },
+          "owner": "alice",
+          "scope": "personal:alice",
+          "agent": {
+            "agent_id": "first",
+            "revision": 4
+          },
+          "source_instance": "fixture-source",
+          "recipient": "alice",
+          "interval_ms": 240000,
+          "last_planned_read": null,
+          "reads_remaining": 2,
+          "notifications_remaining": 1
+        },
+        "confirmed_at": 0,
+        "next_read": null,
+        "observation": {
+          "observed_at": 12,
+          "head": "abc123",
+          "run": "run-7",
+          "check": {
+            "status": "failed",
+            "failed_step": "integration"
+          }
+        },
+        "gap": {
+          "start": 240000,
+          "end": null,
+          "reason": "paused"
+        },
+        "attempts": [
+          {
+            "attempt_id": "read-1",
+            "admitted_at": 1,
+            "settled_at": 12,
+            "kind": "read",
+            "reason": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "result": "detail",
+    "version": 1,
+    "view": {
+      "delegation_id": "d",
+      "control_version": 4,
+      "as_of": 480050,
+      "phase": "completed",
+      "delivery": "unknown",
+      "reason": "unknown_outcome",
+      "available_actions": [],
+      "details": {
+        "terms": {
+          "draft": {
+            "session": "S",
+            "source": "checks",
+            "account": "A",
+            "repository": "example/app",
+            "pr": 412,
+            "step": "unit-test",
+            "deadline": 720000,
+            "read_limit": 3,
+            "destination": "inbox"
+          },
+          "owner": "alice",
+          "scope": "personal:alice",
+          "agent": {
+            "agent_id": "second",
+            "revision": 1
+          },
+          "source_instance": "fixture-source",
+          "recipient": "alice",
+          "interval_ms": 240000,
+          "last_planned_read": null,
+          "reads_remaining": 1,
+          "notifications_remaining": 0
+        },
+        "confirmed_at": 0,
+        "next_read": null,
+        "observation": {
+          "observed_at": 480012,
+          "head": "abc456",
+          "run": "run-8",
+          "check": {
+            "status": "failed",
+            "failed_step": "unit-test"
+          }
+        },
+        "gap": {
+          "start": 240000,
+          "end": 480000,
+          "reason": "paused"
+        },
+        "attempts": [
+          {
+            "attempt_id": "read-1",
+            "admitted_at": 1,
+            "settled_at": 12,
+            "kind": "read",
+            "reason": null
+          },
+          {
+            "attempt_id": "read-2",
+            "admitted_at": 480001,
+            "settled_at": 480012,
+            "kind": "read",
+            "reason": null
+          },
+          {
+            "attempt_id": "send-1",
+            "admitted_at": 480013,
+            "settled_at": 480050,
+            "kind": "send",
+            "reason": "unknown_outcome"
+          }
+        ]
+      }
+    }
+  }
+]

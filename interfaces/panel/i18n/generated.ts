@@ -3083,6 +3083,121 @@ export type Args = {
   "policies.panel.usage_mode": undefined;
   "policies.panel.use_the_standard_tool_set_for_general_tasks": undefined;
   "policies.panel.work": undefined;
+  "pr_delegations.panel.agent": { "id": string, "revision": string };
+  "pr_delegations.panel.as_of": undefined;
+  "pr_delegations.panel.attempts": undefined;
+  "pr_delegations.panel.authorization": undefined;
+  "pr_delegations.panel.cancel_creation": undefined;
+  "pr_delegations.panel.cancel_preview": undefined;
+  "pr_delegations.panel.check_operation": undefined;
+  "pr_delegations.panel.checking": undefined;
+  "pr_delegations.panel.checks.failed": undefined;
+  "pr_delegations.panel.checks.passed": undefined;
+  "pr_delegations.panel.checks.pending": undefined;
+  "pr_delegations.panel.checks.running": undefined;
+  "pr_delegations.panel.conditions": undefined;
+  "pr_delegations.panel.confirm_creation": undefined;
+  "pr_delegations.panel.confirm_resume": undefined;
+  "pr_delegations.panel.confirm_stop": undefined;
+  "pr_delegations.panel.confirmed": undefined;
+  "pr_delegations.panel.create": undefined;
+  "pr_delegations.panel.data_changed": undefined;
+  "pr_delegations.panel.deadline": undefined;
+  "pr_delegations.panel.deadline_help": undefined;
+  "pr_delegations.panel.deadline_utc": undefined;
+  "pr_delegations.panel.deliveries.delivered": undefined;
+  "pr_delegations.panel.deliveries.not_sent": undefined;
+  "pr_delegations.panel.deliveries.rejected": undefined;
+  "pr_delegations.panel.deliveries.sending": undefined;
+  "pr_delegations.panel.deliveries.unknown": undefined;
+  "pr_delegations.panel.deliveries.unused": undefined;
+  "pr_delegations.panel.details_unavailable": undefined;
+  "pr_delegations.panel.draft_help": undefined;
+  "pr_delegations.panel.draft_json": undefined;
+  "pr_delegations.panel.empty": undefined;
+  "pr_delegations.panel.expired_preview": undefined;
+  "pr_delegations.panel.failed_step": undefined;
+  "pr_delegations.panel.first_failure": { "step": string };
+  "pr_delegations.panel.gap": undefined;
+  "pr_delegations.panel.interval": { "seconds": string };
+  "pr_delegations.panel.invalid_fields": undefined;
+  "pr_delegations.panel.invalid_import": undefined;
+  "pr_delegations.panel.keep_tracking": undefined;
+  "pr_delegations.panel.last_observation": undefined;
+  "pr_delegations.panel.last_planned_read": undefined;
+  "pr_delegations.panel.load_draft": undefined;
+  "pr_delegations.panel.new": undefined;
+  "pr_delegations.panel.new_agent": { "id": string, "revision": string };
+  "pr_delegations.panel.next_read": undefined;
+  "pr_delegations.panel.no_observation": undefined;
+  "pr_delegations.panel.no_presets": undefined;
+  "pr_delegations.panel.no_sessions": undefined;
+  "pr_delegations.panel.notifications_left": undefined;
+  "pr_delegations.panel.ongoing": undefined;
+  "pr_delegations.panel.open": { "id": string };
+  "pr_delegations.panel.owner_scope": undefined;
+  "pr_delegations.panel.pause": undefined;
+  "pr_delegations.panel.phases.candidate": undefined;
+  "pr_delegations.panel.phases.completed": undefined;
+  "pr_delegations.panel.phases.expired": undefined;
+  "pr_delegations.panel.phases.paused": undefined;
+  "pr_delegations.panel.phases.reading": undefined;
+  "pr_delegations.panel.phases.revoked": undefined;
+  "pr_delegations.panel.phases.sending": undefined;
+  "pr_delegations.panel.phases.waiting": undefined;
+  "pr_delegations.panel.pr_number": undefined;
+  "pr_delegations.panel.preset_option": { "name": string };
+  "pr_delegations.panel.presets": undefined;
+  "pr_delegations.panel.preview": undefined;
+  "pr_delegations.panel.preview_expires": undefined;
+  "pr_delegations.panel.preview_resume": undefined;
+  "pr_delegations.panel.previous_agent": { "id": string, "revision": string };
+  "pr_delegations.panel.read": undefined;
+  "pr_delegations.panel.read_limit": undefined;
+  "pr_delegations.panel.reads_remaining": undefined;
+  "pr_delegations.panel.reason": undefined;
+  "pr_delegations.panel.reasons.backoff": undefined;
+  "pr_delegations.panel.reasons.binding_changed": undefined;
+  "pr_delegations.panel.reasons.budget_exhausted": undefined;
+  "pr_delegations.panel.reasons.clock_rollback": undefined;
+  "pr_delegations.panel.reasons.conflict": undefined;
+  "pr_delegations.panel.reasons.disconnected": undefined;
+  "pr_delegations.panel.reasons.expired": undefined;
+  "pr_delegations.panel.reasons.forbidden": undefined;
+  "pr_delegations.panel.reasons.invalid_confirmation": undefined;
+  "pr_delegations.panel.reasons.invalid_draft": undefined;
+  "pr_delegations.panel.reasons.invalid_snapshot": undefined;
+  "pr_delegations.panel.reasons.paused": undefined;
+  "pr_delegations.panel.reasons.rate_limited": undefined;
+  "pr_delegations.panel.reasons.restarted": undefined;
+  "pr_delegations.panel.reasons.revoked": undefined;
+  "pr_delegations.panel.reasons.unavailable": undefined;
+  "pr_delegations.panel.reasons.unknown_outcome": undefined;
+  "pr_delegations.panel.recipient": undefined;
+  "pr_delegations.panel.refresh": undefined;
+  "pr_delegations.panel.repository": undefined;
+  "pr_delegations.panel.repository_help": undefined;
+  "pr_delegations.panel.review": undefined;
+  "pr_delegations.panel.revoke": undefined;
+  "pr_delegations.panel.run": { "head": string, "run": string };
+  "pr_delegations.panel.select": undefined;
+  "pr_delegations.panel.send": undefined;
+  "pr_delegations.panel.session": undefined;
+  "pr_delegations.panel.session_option": { "name": string };
+  "pr_delegations.panel.settled": undefined;
+  "pr_delegations.panel.source_account_destination": undefined;
+  "pr_delegations.panel.source_changed": undefined;
+  "pr_delegations.panel.source_instance": undefined;
+  "pr_delegations.panel.stale": { "time": string };
+  "pr_delegations.panel.stop_tracking": undefined;
+  "pr_delegations.panel.stop_warning": undefined;
+  "pr_delegations.panel.tab": undefined;
+  "pr_delegations.panel.title": undefined;
+  "pr_delegations.panel.unknown_outcome": undefined;
+  "pr_delegations.panel.unsettled": undefined;
+  "pr_delegations.panel.use_chat_draft": undefined;
+  "pr_delegations.panel.verify_failed": undefined;
+  "pr_delegations.panel.your_session": undefined;
   "projects.panel.absolute_folder_path_on_the_gateway": undefined;
   "projects.panel.active": undefined;
   "projects.panel.add_a_member": undefined;
@@ -17558,15 +17673,15 @@ export function createTranslator(current: () => Locale): Translator {
       case "chat.panel.welcome_hint":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Type a message, or use / to invoke commands and skills.";
-          case "zh-Hans": return "直接输入消息，或输入 / 调用命令与技能。";
+          case "en": return "Type / for commands and skills";
+          case "zh-Hans": return "输入 / 选择命令或技能";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.welcome_title":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Where shall we start?";
-          case "zh-Hans": return "我们从哪里开始？";
+          case "en": return "Chat with Aleph";
+          case "zh-Hans": return "与 Aleph 对话";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.withdraw_unconfirmed":
@@ -26655,6 +26770,811 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "工作";
         }
         throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.agent":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Agent · " + String(args["id"]) + " · v" + String(args["revision"]);
+          case "zh-Hans": return "智能体 · " + String(args["id"]) + " · v" + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.as_of":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "As of";
+          case "zh-Hans": return "数据时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.attempts":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Attempts";
+          case "zh-Hans": return "尝试与结算";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.authorization":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Authorization";
+          case "zh-Hans": return "授权";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.cancel_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel creation";
+          case "zh-Hans": return "取消创建";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.cancel_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Cancel preview";
+          case "zh-Hans": return "取消预览";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.check_operation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check operation";
+          case "zh-Hans": return "核对原操作";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.checking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Checking delegations…";
+          case "zh-Hans": return "正在核对委托…";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.checks.failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed";
+          case "zh-Hans": return "失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.checks.passed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Passed";
+          case "zh-Hans": return "通过";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.checks.pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pending";
+          case "zh-Hans": return "待开始";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.checks.running":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Running";
+          case "zh-Hans": return "运行中";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.conditions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Only the latest PR head is checked. Failures between reads may be missed. The first read and errors count. Pausing does not extend the deadline. One send attempt, even if delivery is unknown.";
+          case "zh-Hans": return "仅读取 PR 最新 head，间隔内的失败可能漏报。首次读取和出错均计入预算，暂停不延长期限。最多尝试发送一次，结果未知也不补发。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.confirm_creation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm creation";
+          case "zh-Hans": return "确认创建";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.confirm_resume":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirm resume";
+          case "zh-Hans": return "确认恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.confirm_stop":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "I checked the list. Stop tracking";
+          case "zh-Hans": return "已核对列表，停止跟踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.confirmed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirmed";
+          case "zh-Hans": return "确认时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.create":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create PR delegation";
+          case "zh-Hans": return "创建 PR 委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.data_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Data changed. Preview again.";
+          case "zh-Hans": return "数据已变化，请重新预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deadline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deadline";
+          case "zh-Hans": return "截止时间";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deadline_help":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "YYYY-MM-DD HH:mm";
+          case "zh-Hans": return "YYYY-MM-DD HH:mm";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deadline_utc":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deadline (UTC)";
+          case "zh-Hans": return "截止时间 (UTC)";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deliveries.delivered":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delivered";
+          case "zh-Hans": return "已送达";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deliveries.not_sent":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not sent";
+          case "zh-Hans": return "未发送";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deliveries.rejected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delivery rejected";
+          case "zh-Hans": return "发送被拒绝";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deliveries.sending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sending notification";
+          case "zh-Hans": return "正在发送通知";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deliveries.unknown":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delivery unknown · No automatic resend";
+          case "zh-Hans": return "送达结果未知 · 不会自动重发";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.deliveries.unused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Notification unused";
+          case "zh-Hans": return "未使用通知";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.details_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Details unavailable";
+          case "zh-Hans": return "详情不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.draft_help":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paste the complete v1 draft reply.";
+          case "zh-Hans": return "粘贴完整的 v1 草稿回复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.draft_json":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Chat draft JSON";
+          case "zh-Hans": return "聊天草稿 JSON";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No PR delegations.";
+          case "zh-Hans": return "暂无 PR 委托。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.expired_preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview expired. Preview again.";
+          case "zh-Hans": return "预览已过期，请重新预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.failed_step":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failed step";
+          case "zh-Hans": return "失败步骤";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.first_failure":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "step") || typeof args["step"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "First observed failure of " + String(args["step"]);
+          case "zh-Hans": return "首次观察到失败步骤 " + String(args["step"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.gap":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Gap";
+          case "zh-Hans": return "观测缺口";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.interval":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "seconds") || typeof args["seconds"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interval · " + String(args["seconds"]) + " s";
+          case "zh-Hans": return "预计间隔 · " + String(args["seconds"]) + " 秒";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.invalid_fields":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a session and preset, complete all fields and check the UTC deadline and positive numbers.";
+          case "zh-Hans": return "请选择会话和预置组合，补齐所有字段，检查 UTC 截止时间及正整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.invalid_import":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the draft, owned session and current preset.";
+          case "zh-Hans": return "请核对草稿、本人会话和当前预置组合。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.keep_tracking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Keep tracking";
+          case "zh-Hans": return "继续跟踪";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.last_observation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last observation";
+          case "zh-Hans": return "最后一次观测";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.last_planned_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Last planned read";
+          case "zh-Hans": return "最晚计划读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.load_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Load draft";
+          case "zh-Hans": return "载入草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.new":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New PR delegation";
+          case "zh-Hans": return "新建 PR 委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.new_agent":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "New agent · " + String(args["id"]) + " · v" + String(args["revision"]);
+          case "zh-Hans": return "新智能体 · " + String(args["id"]) + " · v" + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.next_read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next read";
+          case "zh-Hans": return "下次读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.no_observation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No observation yet";
+          case "zh-Hans": return "暂无观测";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.no_presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No presets. Check the source and refresh.";
+          case "zh-Hans": return "没有可用预置，请检查来源后刷新。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.no_sessions":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No owned sessions. Start a chat first.";
+          case "zh-Hans": return "没有本人会话，请先开始聊天。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.notifications_left":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Notifications left";
+          case "zh-Hans": return "剩余通知";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.ongoing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "ongoing";
+          case "zh-Hans": return "持续中";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.open":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open PR delegation " + String(args["id"]);
+          case "zh-Hans": return "打开 PR 委托 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.owner_scope":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Owner · Scope";
+          case "zh-Hans": return "所有者 · 授权范围";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.pause":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Pause delegation";
+          case "zh-Hans": return "暂停委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.candidate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Failure observed";
+          case "zh-Hans": return "已观察到失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.completed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Completed";
+          case "zh-Hans": return "已结束";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Expired";
+          case "zh-Hans": return "已到期";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.paused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paused";
+          case "zh-Hans": return "已暂停";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.reading":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reading";
+          case "zh-Hans": return "读取中";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.revoked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoked";
+          case "zh-Hans": return "已撤销";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.sending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sending";
+          case "zh-Hans": return "发送中";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.phases.waiting":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Tracking";
+          case "zh-Hans": return "跟踪中";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.pr_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "PR number";
+          case "zh-Hans": return "PR 编号";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.preset_option":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preset " + String(args["name"]);
+          case "zh-Hans": return "预置 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.presets":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delegation presets";
+          case "zh-Hans": return "委托预置";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.preview":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview delegation";
+          case "zh-Hans": return "预览委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.preview_expires":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview expires";
+          case "zh-Hans": return "预览到期";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.preview_resume":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview resume";
+          case "zh-Hans": return "预览恢复";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.previous_agent":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Previous agent · " + String(args["id"]) + " · v" + String(args["revision"]);
+          case "zh-Hans": return "原智能体 · " + String(args["id"]) + " · v" + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.read":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read";
+          case "zh-Hans": return "读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.read_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read limit";
+          case "zh-Hans": return "读取上限";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reads_remaining":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reads remaining";
+          case "zh-Hans": return "剩余读取";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reason":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reason";
+          case "zh-Hans": return "原因";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.backoff":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Waiting after an error";
+          case "zh-Hans": return "出错后退避等待中";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.binding_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Binding changed. Preview again.";
+          case "zh-Hans": return "绑定已改变，请重新预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.budget_exhausted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Insufficient budget";
+          case "zh-Hans": return "预算不足";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.clock_rollback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Clock moved backwards";
+          case "zh-Hans": return "时钟回拨";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.conflict":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Control version changed. Check the refreshed details.";
+          case "zh-Hans": return "控制版本已改变，请核对最新详情。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.disconnected":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Disconnected";
+          case "zh-Hans": return "连接断开";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.expired":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Deadline reached";
+          case "zh-Hans": return "已到期";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.forbidden":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Access denied or record unavailable";
+          case "zh-Hans": return "无权访问或记录不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.invalid_confirmation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Confirmation invalid. Preview again.";
+          case "zh-Hans": return "确认已失效，请重新预览。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.invalid_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid draft";
+          case "zh-Hans": return "草稿无效";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.invalid_snapshot":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Invalid snapshot";
+          case "zh-Hans": return "快照无效";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.paused":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paused";
+          case "zh-Hans": return "已暂停";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.rate_limited":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rate limited";
+          case "zh-Hans": return "受到限流";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.restarted":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Service restarted";
+          case "zh-Hans": return "服务已重启";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.revoked":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoked";
+          case "zh-Hans": return "已撤销";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Service unavailable";
+          case "zh-Hans": return "服务不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.reasons.unknown_outcome":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Outcome unknown";
+          case "zh-Hans": return "结果未知";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.recipient":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Recipient";
+          case "zh-Hans": return "接收人";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.refresh":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Refresh delegations";
+          case "zh-Hans": return "刷新委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.repository":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Repository";
+          case "zh-Hans": return "仓库";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.repository_help":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "owner/repo";
+          case "zh-Hans": return "owner/repo";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.review":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review delegation";
+          case "zh-Hans": return "核对委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.revoke":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Revoke delegation";
+          case "zh-Hans": return "撤销委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.run":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "head") || typeof args["head"] !== "string" || !Object.hasOwn(args, "run") || typeof args["run"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "head · " + String(args["head"]) + " · Run · " + String(args["run"]);
+          case "zh-Hans": return "head · " + String(args["head"]) + " · 运行 · " + String(args["run"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.select":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a PR delegation.";
+          case "zh-Hans": return "请选择 PR 委托。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.send":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Send";
+          case "zh-Hans": return "发送";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Session";
+          case "zh-Hans": return "会话";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.session_option":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Delegation session " + String(args["name"]);
+          case "zh-Hans": return "委托会话 " + String(args["name"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.settled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Settled";
+          case "zh-Hans": return "已结算";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.source_account_destination":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source · Account · Destination";
+          case "zh-Hans": return "来源 · 账户 · 通知位置";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.source_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose a current preset. The source changed.";
+          case "zh-Hans": return "来源已变化，请选择当前可用预置。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.source_instance":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source instance";
+          case "zh-Hans": return "来源实例";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.stale":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "time") || typeof args["time"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "PR delegations may be stale · " + String(args["time"]);
+          case "zh-Hans": return "PR 委托数据可能已过期 · " + String(args["time"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.stop_tracking":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Stop tracking operation";
+          case "zh-Hans": return "停止跟踪操作";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.stop_warning":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This request may still execute. Stopping tracking does not cancel it. A new request may duplicate it.";
+          case "zh-Hans": return "原操作仍可能执行。停止跟踪不会取消原操作，再次提交可能重复。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.tab":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "PR delegations tab";
+          case "zh-Hans": return "PR 委托页签";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "PR delegations";
+          case "zh-Hans": return "PR 委托";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.unknown_outcome":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Operation outcome unknown. Check the original request.";
+          case "zh-Hans": return "操作结果未知，请核对原请求。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.unsettled":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Unsettled";
+          case "zh-Hans": return "待结算";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.use_chat_draft":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Use chat draft";
+          case "zh-Hans": return "使用聊天草稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.verify_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not verify PR delegations. Refresh to check again.";
+          case "zh-Hans": return "无法核实 PR 委托，请刷新重查。";
+        }
+        throw new RangeError("Unknown locale");
+      case "pr_delegations.panel.your_session":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Your session";
+          case "zh-Hans": return "本人会话";
+        }
+        throw new RangeError("Unknown locale");
       case "projects.panel.absolute_folder_path_on_the_gateway":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -27148,8 +28068,8 @@ export function createTranslator(current: () => Locale): Translator {
       case "projects.panel.no_visible_projects":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "No visible projects.";
-          case "zh-Hans": return "没有可见项目。";
+          case "en": return "No visible projects";
+          case "zh-Hans": return "暂无可见项目";
         }
         throw new RangeError("Unknown locale");
       case "projects.panel.no_workspace_bound":

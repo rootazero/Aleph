@@ -454,8 +454,8 @@
       "one": "{count} tool call",
       "other": "{count} tool calls"
     },
-    "welcome_title": "Where shall we start?",
-    "welcome_hint": "Type a message, or use / to invoke commands and skills.",
+    "welcome_title": "Chat with Aleph",
+    "welcome_hint": "Type / for commands and skills",
     "starter_search": "Search the web",
     "starter_search_prompt": "Search today's tech headlines and summarise the three that matter most.",
     "starter_draft": "Draft something",

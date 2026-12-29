@@ -10,6 +10,16 @@ Rust Core 提供 `aleph config capabilities` 与共享 NSH 设置页使用的启
 
 Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resource `aleph/gateway/network`. Core saves `[gateway] network_enabled` through a revision-checked write and preserves sibling settings. `configured_enabled` shows the saved intent or launch default. `effective_enabled` reports the active HTTP/WebSocket listener. A regular Desktop IPC launch applies changes in the same process. `runtime_state` reports states including `starting`, `ready`, `stopping`, `disabled`, and `retryable_error`. After resolving a bind conflict, resubmit the saved intent with the current revision. Core rejects stale revisions. Network-only launches still use `restart_required`. A forced IPC launch reports its override. [启动矩阵与恢复 / Startup matrix and recovery](GATEWAY.md#serving-lifecycle--监听生命周期)
 
+## 单个 PR 委托的隔离开关
+
+普通构建不挂载委托工具、管理方法或工作台页签。只在 Linux 隔离验收中按[构建和启动说明](../../qa/mcp_provider/README.md#单个-pr-委托的跨进程验收)同时启用 `pr-delegation-qa` 特性并设置 `ALEPH_PR_DELEGATION_QA`。该变量指向私有 `ALEPH_HOME` 直属的本机清单。即使编入特性，未设置变量也不挂载。Panel 的 MCP 开关无法开启委托。
+
+[启动校验](../../src/tasks/pr_delegation/bootstrap/fixture.rs)要求清单为当前用户所有的普通文件，目录仅本人可访问，Cron 数据库位于该目录内。按[夹具示例](../../qa/mcp_provider/delegation.py)设置 `agents` 与 `sources`，保持来源与 `mcp_config.json` 中的定义及实例一致，关闭该来源的 `auto_start`。可选的 `clock`、`barriers`、`read_ceiling` 和 `rollback` 只供夹具使用。清单无效或同库调度锁已占用时启动失败。保持夹具、数据库和锁文件隔离，勿接入真实凭据或收件人。
+
+要保留本人管理通道，先正常停服，在同一清单中设置 `"rollback": true` 并同库重启。Core 先恢复未结算尝试，再暂停可调度记录，允许列举、查看、按操作号查回、暂停和撤销，禁止创建与恢复。清除该标记重启后，暂停项仍需本人[重新预览并确认](GATEWAY.md#单个-pr-委托管理)。
+
+要彻底关闭入口，先核实暂停或撤销结果，再停服并撤去环境变量或换回普通构建。直接撤去开关不会撤销库中的委托。
+
 ## NSH extension settings / NSH 扩展设置
 
 [对话中的成果引用](FEATURE_LOCATOR.md#对话右栏工作台)复用已投影的视图和 Core 的读取权限。会话附件用 `artifact_id` 查找唯一的导出来源。打开模拟记录时用 `workbench.list` 核对实例和原键，再用 `workbench.get` 核对文档。只读视图不得发起交易。历史工具记录只按原会话、运行和调用读取 `trace.tool_output`。过期、截断或键被遮蔽时，保留原记录并报告无法打开。

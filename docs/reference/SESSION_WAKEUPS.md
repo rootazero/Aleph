@@ -6,9 +6,20 @@
 | --- | --- | --- |
 | `/loop`、`loop` 工具、Dashboard → Scheduled Tasks → Session wakeups | 唤醒原会话，继承已验证的创建者权限和对话上下文。 / Wake the originating conversation with the verified creator's permissions and conversation context. | Gateway 停止期间无唤醒。重启后固定间隔和日历任务取下一时点，漏过的模型节奏进入暂停。 / No wakes while Gateway is offline. Fixed and calendar schedules advance to the next slot. Adaptive schedules pause after a missed deadline. |
 | `/cron manage`、CLI `cron`、Dashboard → Scheduled Tasks → Cron | Gateway 创建独立作业，按作业设置使用稳定作业会话或单次运行会话。 / Gateway starts an independent job with either a stable job session or a separate session for each run. | Gateway 依现有作业策略处理补跑，运行记录在 Cron 历史。 / Gateway applies the job’s catch-up settings and records run history. |
+| [单个 PR 委托](#单个-pr-委托的等待与停止)（仅隔离 QA） | Core 定时只读一个 PR，等待和命中都不唤醒会话。 | 沿用原截止时间、剩余额度和退避。缺失的观察不能补证。 |
 | 操作系统 cron / OS cron | 由操作系统启动命令行。 / The operating system launches the command. | 由操作系统和调用的命令决定。 / Recovery follows the OS scheduler and the invoked command. |
 
 `/cron manage list`、`/cron manage run <id>` 和 `/cron manage create --name "Review" --prompt "Summarize changes" --schedule '{"type":"every","every_ms":3600000}'` 使用同一 Cron 服务。 / These forms use the canonical Cron service. [Cron 服务 / Cron service](../../src/tasks/cron/service/mod.rs)
+
+## 单个 PR 委托的等待与停止
+
+在[计划任务工作台](FEATURE_LOCATOR.md#单个-pr-委托)确认后，Core 跟随指定 PR 的最新提交。首次有效读取就发现指定步骤失败时也会尝试提醒。提醒只说明观察时刻的提交、运行和失败步骤，送达时状态可能已改变。两次读取之间发生又消失的失败可能漏掉。
+
+- **读取预算**按准入次数扣减，失败也计入。预览时按剩余毫秒数除以读取上限向上取整，间隔至少 60 秒。例如一小时 12 次，首读可立即开始，按计划每五分钟读一次，最后一读在第 55 分钟。暂时错误从两倍间隔开始[指数退避](../../src/tasks/pr_delegation/schedule.rs)，上限取 15 分钟与基础间隔的较大值。更晚的 `retry_at` 优先。最后一读命中仍可在截止前发送，未命中且额度用完则暂停。
+- **暂停、撤销或到期**都会阻止新派发，已经交出的请求仍可能完成。撤销不可恢复。暂停后须在截止前、没有未结算尝试且两种额度均有剩余时，由本人[重新确认](GATEWAY.md#单个-pr-委托管理)。恢复沿用原预算和退避。只有等待中的详情显示仍有效的读取计划。
+- **重启后**，每个数据库仍由一个[调度器](../../src/tasks/pr_delegation/runtime.rs)独占。未完成的读取留下观察缺口。等待中错过计划读取时，从第一次错过的时刻起标记缺口，下一次有效观察或委托终止时结束。若已命中但尚未申请发送，须重新读取才能提醒。发送最多准入一次，无法确定是否送达时[记录为](../../src/tasks/pr_delegation/transition.rs) `unknown`，不重发。工作台分别显示委托阶段和送达结果，`completed` 也可能是拒收或结果未知。
+
+[委托记录](../../src/tasks/pr_delegation/store.rs)与 Cron 共用数据库和 `history_retention_days`，有独立的状态和尝试记录。清理只删除超过保留期且没有待结算尝试的终态委托。
 
 ## 配置会话唤醒 / Configure a session wakeup
 
