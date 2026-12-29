@@ -50,6 +50,8 @@ impl CommunityRegistry {
     /// Registry writes use atomic replacement. This read is also used at the
     /// synchronous native submission fence, where waiting for flock is unsafe.
     pub(super) fn read_passive<T: serde::de::DeserializeOwned>(&self) -> Result<Option<T>> {
+        #[cfg(windows)]
+        self.verify_user_state()?;
         let path = self.root.join("registry.json");
         match fs::symlink_metadata(&self.root) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -60,7 +62,7 @@ impl CommunityRegistry {
             other => ensure!(other?.is_file(), "invalid sandbox state"),
         }
         Ok(Some(serde_json::from_reader(std::io::BufReader::new(
-            File::open(path)?,
+            state::open_state_file(&path, File::options().read(true))?,
         ))?))
     }
 
@@ -97,6 +99,8 @@ impl CommunityRegistry {
     /// The caller supplies the authenticated workspace root, never the cwd.
     /// Only Ok(None) permits the native route. All errors are terminal.
     pub fn resolve(&self, workspace: &Path) -> Result<Option<Selection>> {
+        #[cfg(windows)]
+        self.verify_user_state()?;
         if !self.root.try_exists()? {
             return Ok(None);
         }
@@ -167,7 +171,10 @@ impl CommunityRegistry {
         );
         let snapshot = self.authorized(state, &selection.binding)?;
         let job = Uuid::new_v4();
-        let owner = state::OwnedLock::try_exclusive(File::create_new(self.job_path(job))?)?;
+        let owner = state::OwnedLock::try_exclusive(state::open_state_file(
+            &self.job_path(job),
+            File::options().read(true).write(true).create_new(true),
+        )?)?;
         state.jobs.insert(job, selection.binding.id.clone());
         state.record(&selection.binding.id, "begin")?;
         locked.save()?;

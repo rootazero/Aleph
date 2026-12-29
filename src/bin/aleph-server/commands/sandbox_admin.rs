@@ -113,6 +113,10 @@ pub fn run(request: Request) -> Result<()> {
     let home = aleph_protocol::paths::aleph_home().context("unknown user state directory")?;
     check_owner(&home)?;
     let registry = CommunityRegistry::open()?;
+    #[cfg(windows)]
+    registry
+        .verify_user_state()
+        .context("unsafe sandbox user state")?;
     let result = match &request {
         Request::Status {} => render(&registry.status()?)?,
         Request::Inspect { id, workspace } => render(&registry.inspect(id, workspace)?)?,

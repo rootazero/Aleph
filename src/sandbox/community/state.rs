@@ -26,6 +26,13 @@ struct AuditSegment {
     events: Vec<AuditEvent>,
 }
 
+fn read_segment(path: &Path) -> Result<Vec<u8>> {
+    let mut file = open_state_file(path, File::options().read(true))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(bytes)
+}
+
 fn segment_path(root: &Path, digest: AuditDigest) -> PathBuf {
     root.join(format!("audit-{}.json", hex::encode(digest)))
 }
@@ -56,6 +63,8 @@ impl State {
         let digest = Sha256::digest(&bytes).into();
         let path = segment_path(root, digest);
         let mut temp = tempfile::NamedTempFile::new_in(root)?;
+        #[cfg(windows)]
+        windows_state::check_file(temp.as_file())?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
         if let Err(error) = temp.persist_noclobber(&path) {
@@ -63,7 +72,7 @@ impl State {
                 return Err(error.into());
             }
             ensure!(
-                fs::symlink_metadata(&path)?.is_file() && fs::read(path)? == bytes,
+                fs::symlink_metadata(&path)?.is_file() && read_segment(&path)? == bytes,
                 "conflicting sandbox audit segment"
             );
         }
@@ -183,7 +192,7 @@ impl Locked {
                 fs::symlink_metadata(&path)?.is_file(),
                 "invalid sandbox audit file"
             );
-            let bytes = fs::read(path)?;
+            let bytes = read_segment(&path)?;
             ensure!(
                 AuditDigest::from(Sha256::digest(&bytes)) == digest,
                 "sandbox audit digest mismatch"
@@ -214,6 +223,8 @@ impl Locked {
             .then(|| self.state.clone().archive(parent))
             .transpose()?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        #[cfg(windows)]
+        windows_state::check_file(temp.as_file())?;
         {
             let mut writer = BufWriter::new(&mut temp);
             serde_json::to_writer(&mut writer, archived.as_ref().unwrap_or(&self.state))?;
@@ -237,8 +248,24 @@ impl Locked {
     }
 }
 
+// Verify Windows state on the same handle that will be read or locked.
+pub(super) fn open_state_file(path: &Path, options: &mut fs::OpenOptions) -> std::io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    windows_state::check_file(&file)?;
+    Ok(file)
+}
+
 impl CommunityRegistry {
     fn lock_file(&self) -> Result<File> {
+        #[cfg(windows)]
+        self.verify_user_state()?;
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -247,6 +274,8 @@ impl CommunityRegistry {
             builder.mode(0o700);
         }
         builder.create(&self.root)?;
+        #[cfg(windows)]
+        self.verify_user_state()?;
         let meta = fs::symlink_metadata(&self.root)?;
         ensure!(meta.is_dir(), "invalid sandbox state directory");
         #[cfg(unix)]
@@ -264,7 +293,10 @@ impl CommunityRegistry {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
         }
-        Ok(options.open(self.root.join("registry.lock"))?)
+        Ok(open_state_file(
+            &self.root.join("registry.lock"),
+            &mut options,
+        )?)
     }
 
     pub(super) fn lock(&self) -> Result<Locked> {
@@ -317,7 +349,10 @@ impl CommunityRegistry {
         let state = match fs::symlink_metadata(&path) {
             Ok(meta) => {
                 ensure!(meta.is_file(), "invalid sandbox state file");
-                serde_json::from_reader(BufReader::new(File::open(&path)?))?
+                serde_json::from_reader(BufReader::new(open_state_file(
+                    &path,
+                    File::options().read(true),
+                )?))?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e.into()),
@@ -367,15 +402,12 @@ impl CommunityRegistry {
     // The OS releases this separate lock on process death. A persisted job
     // without its owner remains blocked until the operator verifies cleanup.
     pub(super) fn running(&self, job: Uuid) -> Result<bool> {
-        let file = match File::options()
-            .read(true)
-            .write(true)
-            .open(self.job_path(job))
-        {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e.into()),
-        };
+        let file =
+            match open_state_file(&self.job_path(job), File::options().read(true).write(true)) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e.into()),
+            };
         match OwnedLock::try_exclusive(file) {
             Ok(_probe) => Ok(false),
             Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(true),

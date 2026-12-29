@@ -40,9 +40,9 @@ class ToolModel(GitDialogueModel):
 @asynccontextmanager
 async def channel(server, root, config, env, port, desktop, digest):
     if desktop:
-        # Keep the same user state across restarts, with a fresh socket path for each process.
-        with tempfile.TemporaryDirectory(dir=root, prefix='ipc-') as launch, \
-                shell_policy_desktop(server, Path(launch), config, env, expected=digest) as (rpc, child):
+        # Only the socket needs a short launch path on macOS. HOME stays under --work-root.
+        with tempfile.TemporaryDirectory(dir=server.parent.parent, prefix='ipc-') as launch, \
+                shell_policy_desktop(server, Path(launch), config, env, expected=digest, errors_dir=root) as (rpc, child):
             assert not desktop_network_listeners(child.pid)
 
             async def call(method, params):
@@ -220,6 +220,11 @@ async def exercise(server, root, peer, digest, desktop, plugin):
             blocked = await turn(call, model, arguments={'cmd': f'/usr/bin/touch "{marker}"'})
             assert blocked.get('is_error') or blocked.get('success') is False, blocked
             assert not marker.exists() and before == admin('status')
+            interactive = await turn(call, model, arguments={
+                'cmd': f'{cli} sandbox revoke demo', 'interactive': True,
+            })
+            assert interactive.get('is_error') and 'invalid protected Bash request' in str(interactive), interactive
+            assert admin('status') == before and not (output / 'pid').exists()
             native = await turn(call, model)
             assert native['success'] and 'sample' in native['stdout'] and not (output / 'pid').exists(), native
             authorize()
@@ -295,7 +300,8 @@ async def exercise(server, root, peer, digest, desktop, plugin):
         assert not final['bindings'] and not final['running'] and not final['cleanup_unconfirmed'], final
         return {'desktop_ipc': desktop, 'plugin': plugin, 'execution_id': frame['execution_id'],
                 'code_exec': js['execution_id'], 'agent_write_denied': not marker.exists(),
-                'rejected_rpc': rejected_rpc, 'native_before': native['stdout'].strip(),
+                'interactive_refused_revision': before['revision'], 'rejected_rpc': rejected_rpc,
+                'native_before': native['stdout'].strip(),
                 'selected_idle': selected, 'revoked_after_restart': revoked,
                 'cancelled': (output / 'cancelled').read_text(), 'revision': final['revision'],
                 'audit': [event['action'] for event in final['audit']], 'native_after': restored['stdout'].strip()}
@@ -303,14 +309,23 @@ async def exercise(server, root, peer, digest, desktop, plugin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ('server', 'cli', 'provider', 'peer', 'receipt'):
+    for key in ('server', 'cli', 'provider', 'peer', 'receipt', 'work-root'):
         parser.add_argument('--' + key, type=Path, required=True)
     args = parser.parse_args()
     if sys.platform != 'darwin' or not __debug__:
         parser.error('requires macOS and Python assertions')
+    work_root = args.work_root.resolve()
+    qa = Path(__file__).resolve().parents[2] / 'target/qa'
+    if not work_root.is_relative_to(qa.resolve()):
+        parser.error('--work-root must be inside target/qa')
+    if not args.receipt.resolve().is_relative_to(work_root):
+        parser.error('--receipt must be inside --work-root')
+    work_root.mkdir(parents=True, exist_ok=True)
     evidence = {key: sha256(getattr(args, key)) for key in ('server', 'cli', 'provider', 'peer')}
     evidence['runs'] = []
-    with tempfile.TemporaryDirectory(prefix='aleph-5d-') as folder:
+    # The installed binary chain rejects group-writable ancestors of the checkout.
+    with tempfile.TemporaryDirectory(prefix='aleph-5d-') as folder, \
+            tempfile.TemporaryDirectory(dir=work_root, prefix='community-') as work:
         base = Path(folder).resolve()
         server = base / 'bin/aleph-server'
         revision = 'dev-' + evidence['provider']
@@ -325,7 +340,7 @@ def main():
             'platform': 'macos-' + target, 'sha256': evidence['provider']}))
         for desktop in (False, True):
             for plugin in (False, True):
-                run = asyncio.run(exercise(server, base / f'{int(desktop)}{int(plugin)}', args.peer.resolve(),
+                run = asyncio.run(exercise(server, Path(work) / f'{int(desktop)}{int(plugin)}', args.peer.resolve(),
                                            evidence['server'], desktop, plugin))
                 print(json.dumps(run), flush=True)
                 evidence['runs'].append(run)
