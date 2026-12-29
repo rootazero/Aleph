@@ -757,3 +757,84 @@ async fn native_admission_requires_confirmed_absence_even_with_relative_home() {
         assert_eq!(native.0.load(Ordering::SeqCst), 1);
     }
 }
+
+#[tokio::test]
+async fn human_confirmation_and_elevation_pause_only_the_execution_clock() {
+    use crate::sandbox::hooks::{SandboxBeforeHook, SandboxHookContext, SandboxHookResult};
+    async fn delay(seconds: u64) {
+        // Timing out during advance drops the hook before it resumes.
+        struct Resume;
+        impl Drop for Resume {
+            fn drop(&mut self) {
+                tokio::time::resume();
+            }
+        }
+        tokio::time::pause();
+        let _resume = Resume;
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+    }
+    struct Confirm;
+    #[async_trait::async_trait]
+    impl SandboxBeforeHook for Confirm {
+        async fn before(&self, _: SandboxHookContext<'_>) -> SandboxHookResult {
+            delay(2).await;
+            SandboxHookResult::Confirm {
+                reason: "confirm".into(),
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Delayed(AtomicUsize);
+    #[async_trait::async_trait]
+    impl ApprovalRequester for Delayed {
+        async fn request_approval(&self, _: &ApprovalAction) -> ApprovalResponse {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            delay(20).await;
+            ApprovalOutcome::Approved.into()
+        }
+    }
+    let f = peer("ok");
+    f.register();
+    f.select();
+    let gate = Arc::new(Delayed::default());
+    let sandbox = WorkspaceSandbox::new(
+        f._temp.path().join("sessions"),
+        Arc::new(Native::default()),
+        Arc::new(ApprovalGate::new(Some(gate.clone()))),
+        SandboxHooks::new().with_before(Arc::new(Confirm)),
+    )
+    .with_registry(f.store.clone())
+    .with_community(
+        SandboxConfig::default(),
+        SandboxProvider::new(Default::default()),
+    );
+    let execute = |seconds| {
+        let mut command = request(&f).command;
+        command.timeout = Some(Duration::from_secs(seconds));
+        command.capabilities.network = NetworkPolicy::AllowAll;
+        with_exec_workspace(
+            Some(f.workspace.clone()),
+            sandbox.execute_foreground(crate::sandbox::ForegroundCommand {
+                command,
+                mode: Mode::Bash,
+                pass_env: &[],
+            }),
+        )
+    };
+    let error = execute(1).await.output.unwrap_err();
+    assert!(
+        matches!(error, SandboxError::Timeout { elapsed_ms, .. } if elapsed_ms >= 2_000),
+        "{error:?}"
+    );
+    assert_eq!(gate.0.load(Ordering::SeqCst), 0);
+    assert!(!f._temp.path().join("pid").exists());
+    let output = execute(10).await.output.unwrap();
+    assert_eq!(gate.0.load(Ordering::SeqCst), 2);
+    assert!((2_000..10_000).contains(&output.duration_ms), "{output:?}");
+    let CoreFrame::Execute(sent) =
+        serde_json::from_slice(&fs::read(f._temp.path().join("request")).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    assert!(sent.remaining_ms.get() <= 8_000);
+}

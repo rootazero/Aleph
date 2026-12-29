@@ -203,7 +203,7 @@ impl CommunityRegistry {
         cancel: CancellationToken,
         shutdown: CancellationToken,
     ) -> Result<CommunityReceipt> {
-        self.execute_owned(selection, req, cancel, shutdown, None)
+        self.execute_owned(selection, req, cancel, shutdown, None, Instant::now())
             .await
     }
 
@@ -214,11 +214,11 @@ impl CommunityRegistry {
         cancel: CancellationToken,
         shutdown: CancellationToken,
         runtime: Option<&super::catalog::CommunityRuntime>,
+        started: Instant,
     ) -> Result<CommunityReceipt> {
         let tracked = runtime
             .map(|owner| owner.track(self, selection))
             .transpose()?;
-        let started = Instant::now();
         let budget = req
             .command
             .timeout

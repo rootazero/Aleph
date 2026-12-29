@@ -1,5 +1,6 @@
 use crate::sync_primitives::RwLock;
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc, time::Duration};
+use tokio::time::Instant;
 
 use async_trait::async_trait;
 
@@ -33,6 +34,12 @@ pub trait ApprovalRequester: Send + Sync {
 }
 
 pub use aleph_slot_api::approval::{ApprovalOutcome, ApprovalResponse};
+
+// Only the requester parks on a human. Event storage, grant locks and the
+// decision ledger remain on the execution clock. None means currently parked.
+tokio::task_local! {
+    pub(in crate::sandbox) static APPROVAL_WAIT: Cell<Option<Duration>>;
+}
 
 pub struct ApprovalGate {
     /// Swappable so boot can construct the gate before the channel registry
@@ -116,10 +123,20 @@ impl ApprovalGate {
             return ApprovalOutcome::Unavailable.into();
         }
         let response = match requester {
-            Some(requester) => match publication {
-                Some(guard) => requester.request_guarded(action, guard).await,
-                None => requester.request_approval(action).await,
-            },
+            Some(requester) => {
+                let parked = APPROVAL_WAIT
+                    .try_with(|wait| wait.take().map(|prior| (prior, Instant::now())))
+                    .ok()
+                    .flatten();
+                let response = match publication {
+                    Some(guard) => requester.request_guarded(action, guard).await,
+                    None => requester.request_approval(action).await,
+                };
+                if let Some((prior, since)) = parked {
+                    APPROVAL_WAIT.with(|wait| wait.set(Some(prior + since.elapsed())));
+                }
+                response
+            }
             None => {
                 tracing::warn!(
                     tool = %action.tool_name,

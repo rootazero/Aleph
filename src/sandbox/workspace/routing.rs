@@ -3,13 +3,17 @@ use super::{approval, SandboxCommand, SandboxError, WorkspaceSandbox};
 use crate::sandbox::{
     community::{Binding, CommunityError, CommunityRegistry, CommunityRequest, Directory},
     context::{self, ExecWorkspace},
+    exec_approval::gate::APPROVAL_WAIT,
     provider::SandboxProvider,
     ForegroundCommand, ForegroundResult, Sandbox, SandboxConfig,
 };
 use aleph_slot_api::sandbox::RejectionReason;
 use std::{
+    cell::Cell,
+    future::{poll_fn, Future},
     path::{Path, PathBuf},
     sync::Arc,
+    task::Poll,
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -223,7 +227,8 @@ impl WorkspaceSandbox {
                     .map(std::time::Duration::from_secs)
             })
             .unwrap_or(self.default_timeout);
-        let deadline = Instant::now()
+        let started = Instant::now();
+        let deadline = started
             .checked_add(budget)
             .ok_or_else(|| unsupported("deadline"))?;
         let prepare = async {
@@ -268,21 +273,61 @@ impl WorkspaceSandbox {
             }
             Ok((ticket, req))
         };
-        let timed_out = || SandboxError::Timeout {
-            elapsed_ms: budget.as_millis().try_into().unwrap_or(u64::MAX),
-            partial_stdout: vec![],
-            partial_stderr: vec![],
-            drain_incomplete: false,
+        // Poll the clock after preparation: a single poll may enter or leave a
+        // requester. A timer armed before the park must not expire the request.
+        let prepare = async {
+            tokio::pin!(prepare);
+            let timer = tokio::time::sleep_until(deadline);
+            tokio::pin!(timer);
+            poll_fn(|cx| {
+                let result = prepare.as_mut().poll(cx);
+                let Some(wait) = APPROVAL_WAIT.with(Cell::get) else {
+                    return Poll::Pending;
+                };
+                let end = deadline
+                    .checked_add(wait)
+                    .ok_or_else(|| unsupported("deadline"))?;
+                if timer.deadline() != end {
+                    timer.as_mut().reset(end);
+                }
+                let active_start = started + wait;
+                if Instant::now() >= end || timer.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(SandboxError::Timeout {
+                        elapsed_ms: active_start
+                            .elapsed()
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u64::MAX),
+                        partial_stdout: vec![],
+                        partial_stderr: vec![],
+                        drain_incomplete: false,
+                    }));
+                }
+                result.map(|result| {
+                    result.map(|(ticket, mut req)| {
+                        req.deadline = end;
+                        (ticket, req, active_start)
+                    })
+                })
+            })
+            .await
         };
-        let (ticket, req) = tokio::select! {
+        let (ticket, req, active_start) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(SandboxError::ExecutionFailed("third-party sandbox cancelled".into())),
             _ = shutdown.cancelled() => return Err(SandboxError::Disabled),
-            result = tokio::time::timeout_at(deadline,prepare) => result.map_err(|_| timed_out())??,
+            result = APPROVAL_WAIT.scope(Cell::new(Some(Default::default())), prepare) => result?,
         };
         let session = req.command.session_id.clone();
         let result = registry
-            .execute_owned(&ticket, req, cancel, shutdown, Some(&provider.community))
+            .execute_owned(
+                &ticket,
+                req,
+                cancel,
+                shutdown,
+                Some(&provider.community),
+                active_start,
+            )
             .await;
         let (output, report) = match result {
             Ok(receipt) => (
