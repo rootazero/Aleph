@@ -269,6 +269,40 @@ class MacCapture(unittest.TestCase):
             adaptive.prepare_mac_release(source, revision)
             commands.assert_not_called()
 
+    def test_release_rejects_environment_overrides_before_moving_binaries(self):
+        import baseline
+        for key, value in (
+            ('CARGO_PROFILE_RELEASE_OPT_LEVEL', '0'), ('CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG', 'true'),
+            ('CARGO_BUILD_RUSTFLAGS', '-Copt-level=0'), ('CARGO_BUILD_TARGET', 'x86_64-apple-darwin'),
+            ('CARGO_BUILD_TARGET_DIR', 'other'), ('CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS', '-g'),
+            ('CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER', 'other'), ('CARGO_INCREMENTAL', '1'),
+            ('RUSTC', 'other'), ('RUSTC_WRAPPER', 'other'), ('RUSTFLAGS', ''),
+        ):
+            with self.subTest(key=key), temporary() as tmp, patch.object(baseline, 'release') as release, \
+                    patch.dict(adaptive.os.environ, {key: value}, clear=True):
+                source = Path(tmp).resolve() / 'source'
+                server = source / 'target/release/aleph-server'
+                server.parent.mkdir(parents=True)
+                server.write_text('original')
+                with self.assertRaisesRegex(ValueError, '构建环境'):
+                    adaptive.prepare_mac_release(source, 'revision')
+                release.assert_not_called()
+                self.assertEqual(server.read_text(), 'original')
+                self.assertFalse((source.parent / 'mac-release.json').exists())
+
+    def test_release_allows_build_jobs_wasm_archiver_and_disabled_wrapper_but_rejects_old_receipt(self):
+        env = {'CARGO_BUILD_JOBS': '4', 'AR_wasm32_unknown_unknown': 'llvm-ar', 'RUSTC_WRAPPER': ''}
+        with temporary() as tmp, patch.dict(adaptive.os.environ, env):
+            source = Path(tmp).resolve() / 'source'
+            revision = adaptive.resolve('HEAD')
+            self.prepare_release(source, revision)
+            adaptive.mac_build(source, revision, False)
+            receipt = source.parent / 'mac-release.json'
+            contents = adaptive.read(receipt)
+            adaptive.save(receipt, {key: contents[key] for key in ('commands', 'artifacts', 'builder')})
+            with self.assertRaisesRegex(ValueError, '生产构建收据不符'):
+                adaptive.mac_build(source, revision, False)
+
     def test_release_rejects_swapped_server_or_paired_shell_before_first_capture(self):
         for target in ('server', 'shell', 'command'):
             with self.subTest(target=target), temporary() as tmp:

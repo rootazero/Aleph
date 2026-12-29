@@ -2289,6 +2289,9 @@ def mac_artifacts(source, revision):
     return build
 
 
+MAC_RELEASE_POLICY = 'cargo-env-v2'
+
+
 def prepare_mac_release(source, revision):
     import baseline
     out = source.parent
@@ -2299,11 +2302,16 @@ def prepare_mac_release(source, revision):
         raise ValueError('构建收据路径不符')
     if receipt.exists():
         return
+    # Even empty RUSTFLAGS can mask the archive's configured compiler flags.
+    for key, value in os.environ.items():
+        if key == 'CARGO_BUILD_JOBS' or (key == 'RUSTC_WRAPPER' and not value):
+            continue
+        if (key.startswith(('CARGO_PROFILE_', 'CARGO_BUILD_', 'CARGO_TARGET_'))
+                or key in ('CARGO_INCREMENTAL', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS',
+                           'RUSTC', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER')):
+            raise ValueError(f'构建环境含外部编译覆盖参数 {key}')
     # Cargo may hard-link the final executables to deps. Set both aside so a
     # receipt-less archive must relink, while preserving the dependency cache.
-    if any(os.environ.get(key) for key in ('CARGO_TARGET_DIR', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS',
-                                           'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER')):
-        raise ValueError('构建环境含外部编译覆盖参数')
     binaries = source / 'target/release'
     previous = out / ('unverified-' + uuid.uuid4().hex)
     for name in ('aleph-server', 'aleph-nsh-shell'):
@@ -2317,7 +2325,7 @@ def prepare_mac_release(source, revision):
     baseline.release(out, revision, executed=commands)
     if commands != baseline.RELEASE_COMMANDS or archive(revision, out) != source:
         raise ValueError('生产构建命令或归档不符')
-    save(receipt, dict(commands=commands, artifacts=mac_artifacts(source, revision),
+    save(receipt, dict(policy=MAC_RELEASE_POLICY, commands=commands, artifacts=mac_artifacts(source, revision),
                        builder=digest(HERE / 'baseline.py')))
 
 
@@ -2327,7 +2335,8 @@ def mac_build(source, revision, web):
     if not receipt.is_file() or receipt.is_symlink():
         raise ValueError('缺少生产构建收据')
     build = mac_artifacts(source, revision)
-    if read(receipt) != dict(commands=baseline.RELEASE_COMMANDS, artifacts=build, builder=digest(HERE / 'baseline.py')):
+    if read(receipt) != dict(policy=MAC_RELEASE_POLICY, commands=baseline.RELEASE_COMMANDS,
+                             artifacts=build, builder=digest(HERE / 'baseline.py')):
         raise ValueError('生产构建收据不符')
     build['receipt_sha256'] = digest(receipt)
     if web:
