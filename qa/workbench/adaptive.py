@@ -1839,7 +1839,7 @@ class WebPanel(Panel):
             self.click_locator(switcher if switcher.is_visible() else more)
             self.check()
             legacy = button(r'^(More: Sessions|更多：会话)$')
-            chat = button(r'^(More: Chat|更多：聊天)$')
+            chat = button(r'^(More: Chat|更多：对话|更多：聊天)$')
             legacy.or_(chat).first.wait_for(state='visible')
             self.check()
             if legacy.is_visible():

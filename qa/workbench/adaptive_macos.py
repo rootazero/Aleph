@@ -19,14 +19,18 @@ SOURCES = [HERE / 'macos.swift', HERE / 'adaptive_macos.swift']
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 
+def compile_helper(cache, sources, binary):
+    subprocess.run(['swiftc', '-parse-as-library', '-D', 'ADAPTIVE', '-target', platform.machine() + '-apple-macos14',
+                    '-module-cache-path', cache / 'adaptive-swift-cache', *sources, '-o', binary], check=True)
+
+
 @lru_cache(maxsize=1)
 def probe():
     cache = HERE.parents[1] / 'target/qa'
     cache.mkdir(parents=True, exist_ok=True)
     temp = tempfile.TemporaryDirectory(dir=cache)
     binary = Path(temp.name) / 'observer'
-    subprocess.run(['swiftc', '-parse-as-library', '-D', 'ADAPTIVE', '-target', platform.machine() + '-apple-macos14',
-                    '-module-cache-path', cache / 'adaptive-swift-cache', *SOURCES, '-o', binary], check=True)
+    compile_helper(cache, SOURCES, binary)
     child = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     lock = threading.Lock()
 

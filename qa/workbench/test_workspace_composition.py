@@ -13,6 +13,7 @@ class WorkspaceComposition(unittest.TestCase):
     def test_open_sample_from_dashboard_or_existing_sessions(self):
         for zh, path in [
             (False, ['More', 'More: Chat', 'Back to sessions']),
+            (True, ['更多', '更多：对话', '返回会话列表']),
             (True, ['更多', '更多：聊天', '返回会话列表']),
             (False, ['Chat tools and pages', 'More: Sessions']),
             (True, ['聊天工具与页面', '更多：会话']),
@@ -42,6 +43,26 @@ class WorkspaceComposition(unittest.TestCase):
         self.assertEqual((old.stage, old.width, old.branch, old.native_ime), ('before', 390, 'both', False))
         mac = ime.arguments(['m0/release', '1320', '--locale', 'zh-Hans', '--branch', 'cancel', '--native-ime'])
         self.assertEqual((mac.locale, mac.branch, mac.native_ime), ('zh-Hans', 'cancel', True))
+
+    def test_native_ime_and_observer_share_swift_target_and_cache(self):
+        mac = ime.adaptive.mac
+        with temporary() as tmp, patch.object(ime.sys, 'platform', 'darwin'), \
+                patch.object(ime.sys, 'argv', ['tool', 'before', '390', '--native-ime']), \
+                patch.object(ime.adaptive, 'ROOT', Path(tmp)), patch.object(mac, 'HERE', Path(tmp) / 'qa/workbench'), \
+                patch.object(mac.platform, 'machine', return_value='arm64'), \
+                patch.object(subprocess, 'run', side_effect=RuntimeError('compile')) as compile_call, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(mac.tempfile, 'TemporaryDirectory') as directory:
+                directory.return_value.name = tmp
+                with self.assertRaisesRegex(RuntimeError, 'compile'):
+                    mac.probe.__wrapped__()
+            with self.assertRaisesRegex(RuntimeError, 'compile'):
+                ime.main()
+            for invocation in compile_call.call_args_list:
+                args = invocation.args[0]
+                self.assertIn('-target', args)
+                self.assertEqual(args[args.index('-target') + 1], 'arm64-apple-macos14')
+                self.assertEqual(args[args.index('-module-cache-path') + 1], Path(tmp) / 'target/qa/adaptive-swift-cache')
 
     def test_windows_still_uses_original_package_core_and_check(self):
         with temporary() as tmp, patch.object(ime.sys, 'platform', 'win32'), \

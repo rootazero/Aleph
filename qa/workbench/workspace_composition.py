@@ -389,9 +389,7 @@ def main():
             helper = None
             if args.native_ime:
                 helper = Path(tmp) / 'ime'
-                subprocess.run(['swiftc', '-parse-as-library', '-D', 'ADAPTIVE', '-module-cache-path',
-                                qa / 'adaptive-swift-cache', adaptive.HERE / 'macos.swift',
-                                adaptive.HERE / 'workspace_ime.swift', '-o', helper], check=True)
+                adaptive.mac.compile_helper(qa, [adaptive.HERE / 'macos.swift', adaptive.HERE / 'workspace_ime.swift'], helper)
             with paired_panel((qa / args.stage).resolve(), None, output, run=run, args=args, sends=sends) as panel:
                 run['pid'] = panel.pid
                 print('仅操作配对测试 Chrome PID', panel.pid, args.width, args.locale, flush=True)
