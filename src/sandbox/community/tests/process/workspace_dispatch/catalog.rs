@@ -327,3 +327,110 @@ async fn catalog_shutdown_drains_an_unresponsive_peer_within_the_cleanup_budget(
     reaped(&f, true);
     assert!(!call.await.success);
 }
+
+#[tokio::test]
+async fn catalog_retires_exited_peer_while_descendant_holds_stdout() {
+    let mut f = peer("exit-with-open-pipe");
+    let home = f._temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let _home = HomeEnvGuards::acquire_and_set(&home, &home);
+    f.store = CommunityRegistry::open().unwrap();
+    f.register();
+    f.select();
+    let provider = SandboxProvider::new(Default::default());
+    let projection = mount(&f, provider.clone());
+    assert!(projection.wait_until_ready().await);
+    let facade = projection.facade();
+    let sandbox = host(&f, Default::default(), Some(provider.clone()), None);
+    let mut call = Box::pin(bash(&f, sandbox, json!({"cmd":"echo sample"})));
+    tokio::select! {
+        out = &mut call => panic!("unexpected completion: {out:?}"),
+        _ = wait_for(&f, || f._temp.path().join("request").exists()) => {}
+    }
+    assert_eq!(status(&projection).await["available"], true);
+    let lease = facade.resolve(reference()).unwrap();
+    fs::write(f._temp.path().join("exit-now"), "").unwrap();
+    wait_for(&f, || f._temp.path().join("holding-stdout").exists()).await;
+    let retired = timeout(Duration::from_secs(2), async {
+        while facade.validate_lease(&lease).is_ok() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let row = status(&projection).await;
+    let resolved = facade.resolve(reference());
+    fs::write(f._temp.path().join("release-stdout"), "").unwrap();
+    assert!(!call.await.success);
+    reaped(&f, true);
+    assert!(
+        retired.is_ok(),
+        "exited peer retained its lease with stdout open"
+    );
+    assert_eq!(row["available"], false);
+    assert!(resolved.is_err());
+    assert_eq!(status(&projection).await["failed"], true);
+    projection.close_and_await().await;
+}
+
+#[tokio::test]
+async fn catalog_concurrent_confirmed_finish_preserves_live_lease() {
+    use crate::sandbox::community::catalog::FINISH_BEFORE_PROBE;
+    let mut f = peer("wait");
+    let home = f._temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let _home = HomeEnvGuards::acquire_and_set(&home, &home);
+    f.store = CommunityRegistry::open().unwrap();
+    f.register();
+    let ticket = f.select();
+    let provider = SandboxProvider::new(Default::default());
+    let projection = mount(&f, provider.clone());
+    assert!(projection.wait_until_ready().await);
+    let facade = projection.facade();
+    let sandbox = host(&f, Default::default(), Some(provider.clone()), None);
+    let mut call = Box::pin(bash(&f, sandbox, json!({"cmd":"echo sample"})));
+    tokio::select! {
+        out = &mut call => panic!("unexpected completion: {out:?}"),
+        _ = wait_for(&f, || f._temp.path().join("request").exists()) => {}
+    }
+    let before = status(&projection).await;
+    let lease = facade.resolve(reference()).unwrap();
+    *FINISH_BEFORE_PROBE.lock().unwrap() = Some(f.store.begin(&ticket).unwrap());
+    let row = status(&projection).await;
+    assert!(FINISH_BEFORE_PROBE.lock().unwrap().is_none());
+    *FINISH_BEFORE_PROBE.lock().unwrap() = Some(f.store.begin(&ticket).unwrap());
+    let validation = facade.validate_lease(&lease);
+    assert!(FINISH_BEFORE_PROBE.lock().unwrap().is_none());
+    drop(call);
+    provider.close().await.unwrap();
+    reaped(&f, false);
+    assert_eq!(
+        row, before,
+        "a confirmed sibling was mistaken for a lost job"
+    );
+    validation.unwrap();
+    projection.close_and_await().await;
+}
+
+#[tokio::test]
+async fn catalog_nonzero_user_exit_is_not_an_adapter_failure() {
+    let mut f = peer("nonzero");
+    let home = f._temp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let _home = HomeEnvGuards::acquire_and_set(&home, &home);
+    f.store = CommunityRegistry::open().unwrap();
+    f.register();
+    f.select();
+    let provider = SandboxProvider::new(Default::default());
+    let projection = mount(&f, provider.clone());
+    assert!(projection.wait_until_ready().await);
+    let sandbox = host(&f, Default::default(), Some(provider), None);
+    let output = bash(&f, sandbox, json!({"cmd":"echo sample"})).await;
+    assert_eq!(output.exit_code, 23, "{output:?}");
+    assert!(!output.success);
+    let row = status(&projection).await;
+    assert_eq!(row["failed"], false);
+    assert_eq!(row["cleanup_unconfirmed"], false);
+    assert_eq!(row["available"], false);
+    reaped(&f, false);
+    projection.close_and_await().await;
+}

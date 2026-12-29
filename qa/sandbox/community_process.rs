@@ -8,6 +8,17 @@ use std::{
 };
 
 fn main() {
+    if let Some(directory) = env::args_os().nth(1) {
+        let directory = PathBuf::from(directory);
+        fs::write(directory.join("holding-stdout"), "").unwrap();
+        for _ in 0..1000 {
+            if directory.join("release-stdout").exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        return;
+    }
     let root = env::current_dir().unwrap();
     assert_eq!(
         root.canonicalize().unwrap(),
@@ -84,6 +95,21 @@ fn main() {
         );
         return;
     }
+    if case == "exit-with-open-pipe" {
+        while !directory.join("exit-now").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        // The fixed helper inherits stdout and deliberately outlives this peer.
+        let _holder = std::process::Command::new(env::current_exe().unwrap())
+            .arg(&directory)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while !directory.join("holding-stdout").exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        std::process::exit(17);
+    }
     if case == "disconnect" {
         return;
     }
@@ -111,6 +137,9 @@ fn main() {
         output("stdout", &"YWFh".repeat(21846));
     }
     let mut status = r#"{"type":"exited","exit_code":0}"#;
+    if case == "nonzero" {
+        status = r#"{"type":"exited","exit_code":23}"#;
+    }
     if matches!(case, "wait" | "ignore") {
         assert_eq!(
             receive(&mut input),

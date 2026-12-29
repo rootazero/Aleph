@@ -33,13 +33,49 @@ pub(crate) struct AdapterStatus {
     generation: u64,
 }
 
+// Complete one exact job after reading its registry row but before probing its lock.
+#[cfg(test)]
+pub(super) static FINISH_BEFORE_PROBE: Mutex<Option<Dispatch>> = Mutex::new(None);
+
 impl Catalog {
     fn blocked(&self, store: &CommunityRegistry, id: &str) -> bool {
-        self.cleanup_unconfirmed.contains(id)
-            || self
-                .jobs
+        #[cfg(test)]
+        {
+            let mut pending = FINISH_BEFORE_PROBE.lock().unwrap();
+            if pending.as_ref().is_some_and(|job| {
+                self.jobs
+                    .get(&job.execution_id())
+                    .is_some_and(|owner| owner == id)
+            }) {
+                pending
+                    .take()
+                    .unwrap()
+                    .finish(aleph_slot_api::sandbox::Cleanup::Confirmed)
+                    .unwrap();
+            }
+        }
+        if self.cleanup_unconfirmed.contains(id) {
+            return true;
+        }
+        let missing: Vec<_> = self
+            .jobs
+            .iter()
+            .filter_map(|(&job, owner)| {
+                (owner == id && !store.running(job).unwrap_or(false)).then_some(job)
+            })
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        // finish_locked removes a job before releasing its lock. Recheck all
+        // suspect UUIDs in one atomic image taken after the last lock probe.
+        let Ok(Some(latest)) = store.read_passive::<Catalog>() else {
+            return true;
+        };
+        latest.cleanup_unconfirmed.contains(id)
+            || missing
                 .iter()
-                .any(|(&job, owner)| owner == id && !store.running(job).unwrap_or(false))
+                .any(|job| latest.jobs.get(job).is_some_and(|owner| owner == id))
     }
 
     fn grants<'a>(&'a self, id: &'a str) -> impl Iterator<Item = Uuid> + 'a {

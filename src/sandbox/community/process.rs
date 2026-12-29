@@ -368,6 +368,20 @@ fn check_paths(paths: &[Directory; 2]) -> Result<()> {
     Ok(())
 }
 
+// Await the primary peer independently of EOF. Tokio caches a reaped Unix
+// exit status. On Windows the final wait must still drain the whole job.
+async fn peer_exit(child: &mut Child) -> Result<()> {
+    #[cfg(windows)]
+    let status = child.wait_for_exit().await;
+    #[cfg(not(windows))]
+    let status = child.wait().await;
+    if status.map_err(|_| Protocol)?.success() {
+        Ok(())
+    } else {
+        Err(Protocol)
+    }
+}
+
 async fn run(
     job: &Dispatch,
     mut prepared: Prepared,
@@ -418,6 +432,11 @@ async fn run(
         .map_err(|_| control.check().err().unwrap_or(Unavailable))??;
     let mut capture = Capture::new(req.config.max_output_bytes);
     let id = job.execution_id().to_string();
+    let retire = || {
+        if let Some(owner) = adapter {
+            owner.stop(job.execution_id(), false);
+        }
+    };
     let result = async {
         let mut input = child.stdin.take().ok_or(Launch)?;
         let mut output = BufReader::new(child.stdout.take().ok_or(Launch)?);
@@ -436,7 +455,24 @@ async fn run(
             return Err(Protocol);
         };
         execution.execution_id = id.clone();
-        let mut input = finish.send_execution(job, &control, input, prepared).await?;
+        let (mut input, exited) = {
+            let writing = Control { cancel: control.cancel.child_token(), ..control.clone() };
+            let send = finish.send_execution(job, &writing, input, prepared);
+            tokio::pin!(send);
+            tokio::select! {
+                biased;
+                exit = peer_exit(&mut child) => {
+                    retire();
+                    // Stop pending writes to an inherited stdin, but collect any
+                    // committed first write for the cleanup record.
+                    writing.cancel.cancel();
+                    let sent = send.await;
+                    exit?;
+                    (sent.map_err(|_| control.check().err().unwrap_or(Protocol))?, true)
+                }
+                sent = &mut send => (sent?, false),
+            }
+        };
         drop(turn);
         let (terminal, stop, until) = {
             let replies = transport::collect(&mut output, &id, &mut capture);
@@ -444,7 +480,7 @@ async fn run(
             tokio::select! {
                 biased;
                 error = control.stopped(job) => {
-                    if let Some(owner) = adapter { owner.stop(job.execution_id(),false); }
+                    retire();
                     let until = finish.deadline();
                     let terminal = timeout_at(until, async {
                         transport::send(&mut input, &CoreFrame::Cancel { execution_id: id.clone() }).await?;
@@ -452,10 +488,19 @@ async fn run(
                     }).await.map_err(|_| CleanupUnconfirmed)??;
                     (terminal, Some(error), until)
                 }
+                exit = async { if exited { Ok(()) } else { peer_exit(&mut child).await } } => {
+                    retire();
+                    exit?;
+                    // The terminal may already be buffered. Keep the same reader
+                    // and partially consumed frame, bounded by the cleanup budget.
+                    let until = finish.deadline();
+                    let terminal = timeout_at(until, replies).await.map_err(|_| CleanupUnconfirmed)??;
+                    (terminal, None, until)
+                }
                 reply = &mut replies => (reply?, None, finish.deadline()),
             }
         };
-        if let Some(owner) = adapter { owner.stop(job.execution_id(),false); }
+        retire();
         drop(input);
         // A valid terminal must be unique and followed by a clean peer exit.
         timeout_at(until, async {
@@ -477,6 +522,8 @@ async fn run(
             Terminal::Finished(status, _) => Ok(status),
         }
     }.await;
+    // Every early protocol error must revoke the lease before waiting to reap.
+    retire();
     finish.deadline();
     if child.id().is_some() {
         let _ = child.start_kill();

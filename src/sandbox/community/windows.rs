@@ -181,7 +181,7 @@ impl Child {
         check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
     }
 
-    pub(super) async fn wait(&mut self) -> io::Result<ExitStatus> {
+    pub(super) async fn wait_for_exit(&mut self) -> io::Result<ExitStatus> {
         loop {
             match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
                 WAIT_OBJECT_0 => break,
@@ -191,6 +191,11 @@ impl Child {
         }
         let mut code = 0;
         check(unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) })?;
+        Ok(ExitStatus::from_raw(code))
+    }
+
+    pub(super) async fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.wait_for_exit().await?;
         if active_processes(&self.job)? != 0 {
             self.start_kill()?;
             while active_processes(&self.job)? != 0 {
@@ -198,7 +203,7 @@ impl Child {
             }
         }
         self.pid = None;
-        Ok(ExitStatus::from_raw(code))
+        Ok(status)
     }
 }
 
