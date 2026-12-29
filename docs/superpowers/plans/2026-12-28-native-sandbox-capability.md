@@ -154,6 +154,14 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 先用测试覆盖要改变的行为边界。优先消除重复扫描、分配与不必要的锁内工作。不得缓存授权、跳过实时状态校验、增加另一份注册表、削弱排序、可见性、代际、撤权、失效或退出保证。避免无关重构。
 - [ ] 复跑相同规模与参数，交替对比至少 13 组，复核延迟、吞吐和观测版本。无稳定收益的实验撤回。复跑相关 Rust 目录、沙箱、社区、投影和接线审计，提交有效改动，记录未解决的回退并归档证据。
 
+### Task 6b　排查社区发布包间歇失败
+
+**文件**　`qa/sandbox/community_live.py`、`qa/sandbox/test_reference_adapter.py` 及直接相关的测试和夹具。若确认产品问题，先以最小复现定位再单独修复。
+
+- [ ] 核对发布版四组社区验收中的非 JSON 结果和交互管理请求超时。采集可归因的本地模型、受控请求及运行状态，确认触发条件，补回归并复测。不能用放宽断言、盲目重试或跳过失败掩盖问题。
+- [ ] 解决一致性样例使用 select.select 等待子进程管道在 Windows 不兼容的问题，保持超时和输出校验。复查可执行文件名的平台约定。
+- [ ] 运行相关自动化测试和 macOS 双通道发布实包，连续至少五轮、每轮四组，逐条核验管理拒绝、适配器、取消、恢复与清理。记录仍未解释的失败，不把单次通过当作修复。
+
 ### Task 6　原生验收与文档同步
 
 **文件**　更新 `docs/reference/{FEATURE_LOCATOR,SANDBOX,ARCHITECTURE,CAPABILITY_SETTINGS,SUBSYSTEM_ROUTING}.md`。验收资料与代码分开归档。使用任务 1 的 `summarize` 结果和仓库发行流程生成的隔离安装件，`SERVER` 指向已配套安装 Provider 的测试 `aleph-server`，不得改动用户正式安装。
