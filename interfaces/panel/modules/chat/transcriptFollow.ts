@@ -25,6 +25,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
   }
   let lastWrite: number | undefined;
   let pendingAnchor: { end: number; next: number; returnTo?: number } | undefined;
+  const recoveringClamp = () => pendingAnchor?.end === offset && target < offset ? pendingAnchor : undefined;
   let startEnd = 0;
   let closestGap = Infinity;
 
@@ -54,9 +55,10 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     layout(contentHeight: number, viewportHeight: number) {
       if (!following) return false;
       const end = Math.max(0, contentHeight - viewportHeight);
-      // Keep the original clamp through partial recoveries until the native report arrives.
-      const recoveringClamp = pendingAnchor?.end === offset && target < offset;
-      if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end && !recoveringClamp) {
+      // A native clamp can arrive after several remeasurements, before the old height recovers.
+      const clamp = recoveringClamp();
+      if (clamp) clamp.next = Math.min(clamp.next, end);
+      if (lastWrite === undefined && end !== target && end !== pendingAnchor?.end && !clamp) {
         if (end > target) pendingAnchor = { end: target, next: offset + (end - target), returnTo: offset };
         else if (end > offset && pendingAnchor?.end === offset && pendingAnchor.returnTo === offset) {
           // A wrapping row grew, then its estimate shrank before the list reported either offset.
@@ -81,7 +83,8 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       // correction and its offset correction describe the same viewport.
       const stableEnd = Math.abs(end - target) <= POSITION_EPSILON;
       const wentUp = stableEnd && next < offset - POSITION_EPSILON && next < end - POSITION_EPSILON;
-      const correction = stableEnd && pendingAnchor?.end === target && Math.abs(next - pendingAnchor.next) <= POSITION_EPSILON;
+      const anchor = pendingAnchor?.end === target ? pendingAnchor : recoveringClamp();
+      const correction = stableEnd && anchor !== undefined && Math.abs(next - anchor.next) <= POSITION_EPSILON;
       pendingAnchor = correction && pendingAnchor?.returnTo !== undefined
         ? { end: target, next: pendingAnchor.returnTo }
         : undefined;

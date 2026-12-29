@@ -185,6 +185,31 @@ test("a delayed clamp survives a partial recovery and is consumed once", () => {
   expect(follow.following()).toBe(false);
 });
 
+test("workspace collapse keeps following a delayed clamp before the old height fully recovers", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(700);
+  for (const end of [164, 215, 163, 163, 189]) follow.layout(end + 815, 815);
+  follow.observe(scroll(163, 189), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 0; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(189);
+  follow.observe(scroll(189, 189), false);
+  follow.observe(scroll(163, 189), false);
+  expect(follow.following()).toBe(false);
+});
+
+test("partial recovery accepts only the lowest clamp and respects explicit scroll input", () => {
+  for (const [position, interrupted, expected] of [[145, false, true], [164, false, false], [145, true, false]] as const) {
+    const follow = createTranscriptFollow(() => {});
+    follow.resume(700);
+    for (const end of [164, 215, 145, 189]) follow.layout(end + 815, 815);
+    if (interrupted) follow.interrupt();
+    follow.observe(scroll(position, 189), false);
+    expect(follow.following()).toBe(expected);
+  }
+});
+
 test("opposite anchor corrections after an acknowledged step keep moving to the bottom", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
