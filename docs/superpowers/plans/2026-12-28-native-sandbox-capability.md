@@ -162,6 +162,14 @@ cargo test --locked -p alephcore --lib mounted_contention -- --ignored --nocaptu
 - [ ] 解决一致性样例使用 select.select 等待子进程管道在 Windows 不兼容的问题，保持超时和输出校验。复查可执行文件名的平台约定。
 - [ ] 运行相关自动化测试和 macOS 双通道发布实包，连续至少五轮、每轮四组，逐条核验管理拒绝、适配器、取消、恢复与清理。记录仍未解释的失败，不把单次通过当作修复。
 
+### Task 6c　消除社区执行编号与内容保护规则的误碰
+
+**文件**　`src/sandbox/community/dispatch.rs`、社区或工作区回归测试和相应验收夹具。
+
+- [ ] 使用实测执行编号和真实结果保护路径重现误判，确认导致回执丢失的是 Core 生成的执行编号。只调整本机生成的随机关联编号，保留 UUID v4 表示、精确的请求与审计对应和原始第三方内容保护。不得修改隐私规则，不得忽略受保护内容，不得重试执行。
+- [ ] 增加可重复的编号生成及受保护输出反例。修复 6b 余下的共享夹具随机标识、测试命名和管道读取线程退出问题，保留严格断言。
+- [ ] 定向 Rust、Python 回归，验证真实执行与日志一致，独立复审。控制器重新构建并运行发布包。
+
 ### Task 6　原生验收与文档同步
 
 **文件**　更新 `docs/reference/{FEATURE_LOCATOR,SANDBOX,ARCHITECTURE,CAPABILITY_SETTINGS,SUBSYSTEM_ROUTING}.md`。验收资料与代码分开归档。使用任务 1 的 `summarize` 结果和仓库发行流程生成的隔离安装件，`SERVER` 指向已配套安装 Provider 的测试 `aleph-server`，不得改动用户正式安装。
