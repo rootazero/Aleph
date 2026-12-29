@@ -846,6 +846,30 @@ OPEN_TEXT = {'files': ('会话文件', 'Conversationfiles'), 'picker': ('搜索�
              'recent': (SHEET['id'],)}
 
 
+def pending_picker_text(rows):
+    buttons = [r['name'] for r in rows if r['role'] == 'Button']
+    closes = [name for name in buttons if name in CLOSE_WORKSPACE + CLOSE_FILES + CLOSE_CANVAS]
+    if len(closes) > 1:
+        raise RuntimeError('工作区关闭控件不唯一')
+    if not closes or closes[0] not in CLOSE_WORKSPACE:
+        return None
+    lang = CLOSE_WORKSPACE.index(closes[0])
+    if FILES[lang] not in buttons or SHEETS[lang] not in buttons:
+        return None
+
+    # The picker buttons can become visible before the header and search field.
+    title = [(r['role'], r['name']) for r in rows if r['id'] == 'workspace-title']
+    search = [r['name'] for r in rows if r['role'] == 'Edit' and r['name'] in SEARCH]
+    opened = ('打开', 'Open')[lang]
+    panes = [r['name'] for r in rows if r['id'] == 'panel-workspace-pane' and r['name']]
+    if (title not in ([], [('Button', opened)]) or search not in ([], [SEARCH[lang]])
+            or panes not in ([], [opened])
+            or any(r['role'] == 'Edit' and r['name'] == 'A 1' for r in rows)
+            or sum(name in FILES + SHEETS for name in buttons) != 2):
+        raise RuntimeError('工作区选择器与对象冲突或控件不唯一')
+    return None if title and search else OPEN_TEXT['picker'][lang]
+
+
 def workspace_state(rows):
     names = {r['name'] for r in rows if r.get('role') == 'Button'}
     for lang, close in enumerate(CLOSE_WORKSPACE):
@@ -1171,7 +1195,20 @@ class Panel:
                  'run': self.run['run'], 'revision': self.run['revision']})
         self.locate(*CLOSE_FILES, *CLOSE_CANVAS, *CLOSE_WORKSPACE)
         rows = self.tree()
+        pending = pending_picker_text(rows)
+        if pending:
+            deadline = now() + 12000
+            while True:
+                if now() >= deadline:
+                    save(self.folder / 'unmatched.json', rows)
+                    raise RuntimeError('工作区选择器、标题或对象不完整')
+                time.sleep(.03)
+                rows = self.tree()
+                if pending_picker_text(rows) != pending:
+                    break
         first, expected = workspace_state(rows)
+        if pending and (first, expected) != ('picker', pending):
+            raise RuntimeError('展开期间工作区对象发生变化')
         actions = ['open']
         fields = {'picker_available': any(r['name'] in CLOSE_WORKSPACE for r in rows)}
         if scenario == 'cold':

@@ -129,6 +129,76 @@ class AdaptiveTests(unittest.TestCase):
         self.assertEqual(workspace_state([close, title | {'name': 'sample-sheet'},
                                           {'name': 'A 1', 'id': '', 'role': 'Edit'}]), ('recent', 'sample-sheet'))
 
+    def opening_picker(self):
+        from unittest.mock import Mock
+        from adaptive import WebPanel
+
+        panel = WebPanel.__new__(WebPanel)
+        panel.locate = Mock(return_value=[1, 2, 3, 4])
+        panel.activate = Mock(return_value=17)
+        panel.visible = Mock()
+        # Reduced from the Web warm-open snapshots before and after layout.
+        pending = [{'name': 'Open', 'id': 'panel-workspace-pane', 'role': 'Group'},
+                   {'name': 'Close workspace', 'id': 'workspace-close', 'role': 'Button'},
+                   {'name': 'Files', 'id': None, 'role': 'Button'},
+                   {'name': 'Files', 'id': None, 'role': 'Group'},
+                   {'name': 'Sheets', 'id': None, 'role': 'Button'}]
+        title = {'name': 'Open', 'id': 'workspace-title', 'role': 'Button'}
+        search = {'name': 'Search workspace', 'id': None, 'role': 'Edit'}
+        panel.tree = Mock()
+        return panel, pending, title, search
+
+    def test_expand_waits_for_picker_without_restarting_input(self):
+        panel, pending, title, search = self.opening_picker()
+        panel.tree.side_effect = [pending, pending + [title], pending + [title, search]]
+        panel.expand('warm', 1)
+        panel.activate.assert_called_once()
+        panel.visible.assert_called_once_with('warm', 1, 17, [1, 2, 3, 4], 'Searchworkspace',
+                                              input_bounds=[1, 2, 3, 4], first_workspace='picker',
+                                              actions=['open'], picker_available=True)
+
+    def test_expand_preserves_last_incomplete_picker_on_timeout(self):
+        from unittest.mock import patch
+        panel, pending, title, _ = self.opening_picker()
+        panel.tree.side_effect = [pending, pending + [title]]
+        with temporary() as tmp, patch('adaptive.now', side_effect=[0, 1, 12001]):
+            panel.folder = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, '不完整'):
+                panel.expand('warm', 1)
+            self.assertEqual(json.loads((panel.folder / 'unmatched.json').read_text()), pending + [title])
+        panel.activate.assert_called_once()
+        panel.visible.assert_not_called()
+
+    def test_expand_propagates_host_errors_during_picker_layout(self):
+        for reason in ('lost focus', 'window changed', 'access denied'):
+            panel, pending, title, search = self.opening_picker()
+            panel.tree.side_effect = [pending, RuntimeError(reason), pending + [title, search]]
+            with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
+                panel.expand('warm', 1)
+            self.assertEqual(panel.tree.call_count, 2)
+            panel.activate.assert_called_once()
+
+    def test_expand_rejects_picker_replaced_by_files_during_layout(self):
+        panel, pending, title, search = self.opening_picker()
+        files = [pending[1], title | {'name': 'Conversation files'}]
+        panel.tree.side_effect = [pending, files, pending + [title, search]]
+        with self.assertRaises(RuntimeError):
+            panel.expand('warm', 1)
+        self.assertEqual(panel.tree.call_count, 2)
+        panel.visible.assert_not_called()
+
+    def test_expand_rejects_conflicting_picker_without_retry(self):
+        panel, pending, title, search = self.opening_picker()
+        for extra in ([title | {'name': 'Other'}], [title, title], [pending[1]],
+                      [search | {'name': 'A 1'}], [title | {'name': 'Conversation files'}],
+                      [title, search, search]):
+            panel.tree.reset_mock()
+            panel.tree.side_effect = [pending + extra, pending + [title, search]]
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                panel.expand('warm', 1)
+            self.assertEqual(panel.tree.call_count, 1)
+        panel.visible.assert_not_called()
+
     def test_picker_activate_waits_for_moving_button_and_clicks_once(self):
         import os
         from unittest.mock import Mock
