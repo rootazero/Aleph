@@ -110,11 +110,19 @@ def stdio(traffic, hold, *, memory=False):
                 deadline = time.monotonic() + 15
                 while hold.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-            if method == 'tools/call' and marker == CATALOG_MARKER:
-                changed = True
-                print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/resources/list_changed'}), flush=True)
             if (response := answer(request, memory=memory, changed=changed)) is not None:
                 print(json.dumps(response), flush=True)
+            if method == 'tools/call' and marker == CATALOG_MARKER:
+                # Publishing a new catalog can invalidate an echo still awaiting output authorization.
+                ack = traffic.with_name('catalog-ack')
+                deadline = time.monotonic() + 10
+                while not ack.exists():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('catalog echo was not acknowledged')
+                    time.sleep(0.02)
+                ack.unlink()
+                changed = True
+                print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/resources/list_changed'}), flush=True)
 
 
 if __name__ == '__main__':

@@ -227,6 +227,13 @@ mod tests {
         Arc::new(store)
     }
 
+    async fn secondary_writer(path: &Path) -> tokio::sync::OwnedMutexGuard<Connection> {
+        SqliteCoordTaskStore::new(Connection::open(path).unwrap())
+            .connection_handle()
+            .lock_owned()
+            .await
+    }
+
     async fn create_task(store: &SqliteCoordTaskStore, team_id: Option<String>) -> CoordTask {
         let scope = match &team_id {
             Some(team) => TaskScope::Team { team: team.clone() },
@@ -315,8 +322,8 @@ mod tests {
         assert!(!state.task_watch.unwrap().settled);
 
         // Bypass the store method and its notifications, as with a missed producer hint.
-        Connection::open(&task_path)
-            .unwrap()
+        secondary_writer(&task_path)
+            .await
             .execute(
                 "UPDATE coord_tasks SET status = 'completed' WHERE id = ?1",
                 [&task.id],
@@ -473,7 +480,7 @@ mod tests {
                 .is_none()
         );
 
-        let conn = Connection::open(&path).unwrap();
+        let conn = secondary_writer(&path).await;
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         assert!(conn
             .execute(
@@ -489,6 +496,7 @@ mod tests {
             )
             .unwrap();
         }
+        drop(conn);
         update_status(&store, &task.id, CoordTaskStatus::Pending).await;
         update_status(&store, &task.id, CoordTaskStatus::Completed).await;
         assert!(with_scope(alice, source.observe("session", &watch))
