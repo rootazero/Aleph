@@ -1,14 +1,21 @@
 """Run after cargo build --locked -p aleph-slot-api --example sandbox_reference."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-import select
 import subprocess
+import sys
 import unittest
+from unittest.mock import patch
+
+
+def reference_binary(platform):
+    name = 'sandbox_reference.exe' if platform == 'win32' else 'sandbox_reference'
+    return Path(__file__).resolve().parents[2] / 'target/debug/examples' / name
 
 
 FIXTURES = Path(__file__).with_name("reference-adapter")
-BINARY = Path(__file__).resolve().parents[2] / "target/debug/examples/sandbox_reference"
+BINARY = reference_binary(sys.platform)
 HELLO = {"type": "hello", "protocol": "aleph.sandbox.v1", "id": "reference"}
 STARTED = {"type": "started", "execution_id": "case-1"}
 FINISHED = {
@@ -38,12 +45,20 @@ class ReferenceAdapter(unittest.TestCase):
 
     def exchange(self, frame, expected):
         self.child.stdin.write(line(frame))
-        self.assertTrue(select.select([self.child.stdout], [], [], 5)[0])
-        self.assertEqual(json.loads(self.child.stdout.readline()), expected)
+        # Windows select() only supports sockets. Bound the whole frame read.
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            pending = reader.submit(self.child.stdout.readline)
+            try:
+                frame = pending.result(timeout=5)
+            except BaseException:
+                self.child.kill()  # Close the writer before joining the reader.
+                raise
+        self.assertTrue(frame.endswith(b"\n"), frame)
+        self.assertEqual(json.loads(frame), expected)
 
     def ready(self):
         manifest = json.loads((FIXTURES / "manifest.json").read_text())
-        self.assertEqual(manifest.pop("entry"), BINARY.name)
+        self.assertEqual(manifest.pop("entry"), BINARY.stem)
         self.exchange(HELLO, {"type": "ready", **manifest})
 
     def finish(self, data=b"", expected=(), success=False):
@@ -53,6 +68,19 @@ class ReferenceAdapter(unittest.TestCase):
         if stdout:
             self.assertTrue(stdout.endswith(b"\n"))
         self.assertEqual(stderr, b"")
+
+    def test_handshake_with_socket_only_select(self):
+        with patch('select.select', side_effect=OSError('only sockets are supported')):
+            self.ready()
+        self.finish()
+
+    def test_windows_binary_uses_exe_with_portable_manifest(self):
+        windows = reference_binary('win32')
+        self.assertEqual(windows.name, 'sandbox_reference.exe')
+        self.assertEqual(reference_binary('darwin').name, 'sandbox_reference')
+        with patch(f'{__name__}.BINARY', windows):
+            self.ready()
+        self.finish()
 
     def test_success_with_exact_frame_limit(self):
         self.ready()

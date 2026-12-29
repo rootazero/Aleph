@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import pty
 import select
 import shutil
 import subprocess
@@ -26,6 +25,18 @@ from nsh_panel_gateway import shell_policy_config
 
 class ToolModel(GitDialogueModel):
     """Use the fixed local model's tool round trip for both foreground modes."""
+
+    def __init__(self):
+        super().__init__()
+        self.turn_number = 0
+
+    def arm(self, arguments):
+        _, future = super().arm(arguments)
+        # Random hex in the prompt can be masked as PII before it reaches the model.
+        self.turn_number += 1
+        self.message = f'Community sandbox QA turn {self.turn_number}.'
+        self.tool_id = f'toolu_sandbox_{self.turn_number}'
+        return self.message, future
 
     def sse(self, request, text):
         was_sent = getattr(self, 'sent', False)
@@ -87,7 +98,12 @@ async def turn(call, model, *, cancel=None, arguments=None):
         assert (cancel / 'cancelled').read_text() == json.loads((cancel / 'request').read_text())['execution_id']
         future.cancel()
     else:
-        result = await asyncio.wait_for(future, timeout=35)
+        try:
+            result = await asyncio.wait_for(future, timeout=35)
+        except TimeoutError as exc:
+            history = await call('chat.history', {'session_key': run['session_key'], 'limit': 1})
+            raise TimeoutError(f"{run['run_id']} {model.tool_id} sent={model.sent} "
+                               f"active_run={history['active_run']!r}") from exc
         assert result is not None, run
     async with asyncio.timeout(25):
         while (await call('chat.history', {'session_key': run['session_key'], 'limit': 16}))['active_run']:
@@ -96,7 +112,10 @@ async def turn(call, model, *, cancel=None, arguments=None):
         return
     if result.get('is_error'):
         return result
-    return json.loads(result['content'])
+    try:
+        return json.loads(result['content'])
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"{run['run_id']} {model.tool_id} expected JSON, got {result['content'][:120]!r}") from exc
 
 
 async def exercise(server, root, peer, digest, desktop, plugin):
@@ -128,6 +147,7 @@ async def exercise(server, root, peer, digest, desktop, plugin):
 
         def command(*args, reject=False, confirm=False):
             if confirm:
+                import pty
                 master, slave = pty.openpty()
                 try:
                     with subprocess.Popen(args, cwd=root, env=env, stdin=slave, stdout=subprocess.PIPE,
