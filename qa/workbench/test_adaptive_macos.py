@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -66,10 +68,72 @@ class MacNativePixels(unittest.TestCase):
                 panel.screen()
             panel.observer.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Swift probe')
+    def test_native_attach_waits_for_six_consecutive_frame_matches(self):
+        # Run the actual attach loop with recorded dimensions and a synthetic clock.
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        attach = source[source.index('var candidate = try await ownedWindow()'):source.index('window = candidate')]
+        harness = """
+import Foundation
+import CoreGraphics
+struct Sample {
+    let frame: CGRect
+    let windowID: Int
+    let scale: Float
+}
+struct SCContentFilter {
+    let desktopIndependentWindow: Sample
+    var pointPixelScale: Float { desktopIndependentWindow.scale }
+}
+struct NSWorkspace {
+    static let shared = NSWorkspace()
+    var frontmostApplication: NSWorkspace? { self }
+    let processIdentifier = 42
+}
+let focus = (lost: false, pid: 42)
+let pid = focus.pid
+let native = true
+var nativeScale: Int?
+let readyWindowID = 1
+func focused(_ sample: Sample) -> Sample { sample }
+var count = 0
+func pauseMs(_ ms: Int) async { precondition(ms == 50) }
+@MainActor func fail(_ reason: String) -> Never { print(count, reason); exit(0) }
+@MainActor func ownedWindow() async throws -> Sample {
+    count += 1
+    let values = CommandLine.arguments[count].split(separator: ",").map { Int($0)! }
+    return Sample(frame: CGRect(x: values[0], y: 0, width: values[1], height: 800),
+                  windowID: values.last!, scale: Float(values[2]))
+}
+""" + attach + """
+print(count, Int(candidate.frame.width))
+"""
+        with temporary() as folder:
+            script = Path(folder) / 'attach.swift'
+            binary = Path(folder) / 'attach'
+            script.write_text(harness)
+            subprocess.run(['swiftc', script, '-o', binary], check=True)
+            normal, border, moved = '0,1180,2,1', '0,1182,2,1', '1,1180,2,1'
+            for samples, expected in [
+                ([normal] * 7, '7 1180'),
+                ([normal, border] * 9 + [normal] * 7, '25 1180'),
+                ([border] * 7, '7 1182'),
+                ([border] * 6 + [normal] * 7, '13 1180'),
+                ([normal] * 3 + [moved] * 7, '10 1180'),
+                ([normal, '0,1180,1,1'] + [normal] * 7, '2 window pixel scale changed'),
+                ([normal, '0,1180,2,2'] + [normal] * 7, '2 test window changed during attach'),
+                (['0,1180,2,2'] + [normal] * 7, '1 test window changed during attach'),
+                ([border, normal] * 13, '25 unstable frame or unsupported pixel scale'),
+            ]:
+                with self.subTest(expected=expected):
+                    output = subprocess.check_output([binary, *samples], text=True)
+                    self.assertEqual(output.strip(), expected)
+
     def test_native_attach_checks_same_window_and_latched_focus_until_stable(self):
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
         settle = source.split('var candidate = try await ownedWindow()')[1].split('window = candidate')[0]
         for check in ('guard !focus.lost', 'next.windowID == candidate.windowID',
+                      '_ = focused(candidate)', '_ = focused(next)',
                       'candidate.frame == next.frame', 'guard stable'):
             self.assertIn(check, settle)
         self.assertNotIn('focus.lost = false', settle)

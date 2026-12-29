@@ -26,8 +26,8 @@ import Vision
         var down = false
         var nativeScale: Int?
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
-        func focused(at point: CGPoint? = nil) -> SCWindow {
-            guard !focus.lost, let w = window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        func focused(_ candidate: SCWindow? = nil, at point: CGPoint? = nil) -> SCWindow {
+            guard !focus.lost, let w = candidate ?? window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]],
                   let first = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
                   first[kCGWindowNumber as String] as? CGWindowID == w.windowID,
@@ -75,6 +75,7 @@ import Vision
                 let native = cmd["native"] as? Bool == true
                 let minWidth: CGFloat = cmd["minWidth"] as? Int == 390 ? 390 : 640
                 var attempted = false
+                var readyWindowID: CGWindowID?
                 focus.pid = pid; focus.lost = false
                 for _ in 0..<100 {
                     guard !focus.lost else { fail("test process lost focus") }
@@ -86,7 +87,13 @@ import Vision
                               let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
                         return frame.width >= minWidth && frame.height > 0
                     }
+                    if readyWindowID != nil, ready?.count != 1 { fail("test window changed during attach") }
                     if ready?.count == 1 {
+                        if native {
+                            guard let id = ready?.first?[kCGWindowNumber as String] as? CGWindowID,
+                                  readyWindowID == nil || readyWindowID == id else { fail("test window changed during attach") }
+                            readyWindowID = id
+                        }
                         if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
                         if native, !attempted, let fixture = NSRunningApplication(processIdentifier: pid) {
                             attempted = true
@@ -106,18 +113,26 @@ import Vision
                 var candidate = try await ownedWindow()
                 nativeScale = nil
                 if native {
-                    // The initial frame can still include a transient launch border.
+                    guard candidate.windowID == readyWindowID else { fail("test window changed during attach") }
+                    _ = focused(candidate)
+                    let initialScale = SCContentFilter(desktopIndependentWindow: candidate).pointPixelScale
+                    // The launch border can persist across several matching snapshots.
+                    var matching = 0
                     var stable = false
-                    for _ in 0..<10 {
+                    for _ in 0..<24 {
                         await pauseMs(50)
                         let next = try await ownedWindow()
                         guard !focus.lost, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                               next.windowID == candidate.windowID else { fail("test window changed during attach") }
-                        stable = candidate.frame == next.frame
+                        _ = focused(next)
+                        guard SCContentFilter(desktopIndependentWindow: next).pointPixelScale == initialScale
+                        else { fail("window pixel scale changed") }
+                        matching = candidate.frame == next.frame ? matching + 1 : 0
+                        stable = matching >= 6
                         candidate = next
                         if stable { break }
                     }
-                    guard stable, let scale = Int(exactly: SCContentFilter(desktopIndependentWindow: candidate).pointPixelScale),
+                    guard stable, let scale = Int(exactly: initialScale),
                           scale > 0 else { fail("unstable frame or unsupported pixel scale") }
                     nativeScale = scale
                 }
