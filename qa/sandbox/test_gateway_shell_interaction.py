@@ -140,7 +140,10 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
     @patch.object(probe, "time", wraps=probe.time)
     async def test_ignores_tool_free_request_then_recognizes_enveloped_chat_turn(self, clock):
         model = GitDialogueModel()
-        message, receipt = model.arm(START)
+        with patch.object(probe.uuid, "uuid4", side_effect=AssertionError("random turn ID")):
+            message, receipt = model.arm(START)
+        self.assertEqual(message, "Shell interaction QA turn 1.")
+        self.assertEqual(model.tool_id, "toolu_shell_1")
         request = {"model": "qa", "messages": [{"role": "user", "content": f"[Chat context]\n{message}"}]}
         model.sse(request, "router")
         self.assertFalse(receipt.done())
@@ -159,7 +162,8 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         model.sse(request, "agent")
         self.assertEqual(tool_value(await receipt, "test"), {"process_id": 17})
         self.assertEqual(model.roundtrip_ns, 37)
-        model.arm(START)
+        self.assertEqual(model.arm(START)[0], "Shell interaction QA turn 2.")
+        self.assertEqual(model.tool_id, "toolu_shell_2")
         self.assertIsNone(model.roundtrip_ns)
 
     async def test_refusal_requires_policy_reason_and_no_canary(self):

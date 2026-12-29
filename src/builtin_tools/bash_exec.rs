@@ -19,7 +19,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::code_exec::{
-    clamp_foreground_timeout, AutomationShell, CodeExecArgs, CodeExecOutput, CodeExecTool, Language,
+    clamp_foreground_timeout, merge_advisory, AutomationShell, CodeExecArgs, CodeExecOutput,
+    CodeExecTool, Language,
 };
 use super::partial_output::{self, PartialView};
 use super::process_completion;
@@ -474,6 +475,9 @@ impl AlephTool for BashExecTool {
         };
 
         if args.background || yield_window.is_some() {
+            if let Some(output) = self.inner.check_native_mode("background or yield_ms") {
+                return Ok(output);
+            }
             if crate::sandbox::context::current_exec_workspace_binding()
                 .is_some_and(|workspace| workspace.is_owned_worktree())
             {
@@ -703,8 +707,7 @@ impl BashExecTool {
             }
             if let Some(log) = log.as_mut() {
                 if let Err(error) = log.write(&output.stdout, &output.stderr).await {
-                    output.advisory =
-                        Some(format!("Automation log write failed: {}", error.kind()));
+                    note_automation_log_error(&mut output, error.kind());
                 }
             }
             let startup_error = unconfirmed.then(|| output.clone());
@@ -1321,6 +1324,13 @@ fn info_output(payload: serde_json::Value) -> CodeExecOutput {
     }
 }
 
+fn note_automation_log_error(output: &mut CodeExecOutput, kind: std::io::ErrorKind) {
+    output.advisory = merge_advisory(
+        output.advisory.take(),
+        Some(format!("Automation log write failed: {kind}")),
+    );
+}
+
 /// Build a failed `CodeExecOutput` carrying a human-readable error in `stderr`.
 fn error_output(message: impl Into<String>) -> CodeExecOutput {
     CodeExecOutput {
@@ -1884,6 +1894,55 @@ mod tests {
                     note.contains("already ran this exact command"),
                     "advisory text: {note}"
                 );
+            })
+            .await;
+    }
+
+    #[test]
+    fn automation_log_error_preserves_sandbox_advisory() {
+        let mut output = error_output("unchanged stderr");
+        output.advisory = Some("sandbox.backend_unavailable: backend unavailable".into());
+        note_automation_log_error(&mut output, std::io::ErrorKind::PermissionDenied);
+        let note = output.advisory.unwrap();
+        assert!(note.contains("sandbox.backend_unavailable"));
+        assert!(note.contains("Automation log write failed"));
+        assert!(note.starts_with("sandbox.backend_unavailable"));
+        assert_eq!(output.stderr, "unchanged stderr");
+    }
+
+    #[tokio::test]
+    async fn sandbox_advisory_precedes_repeat_in_foreground_bash() {
+        use crate::sandbox::{SandboxCommand, SandboxError, SandboxOutput};
+
+        struct Unavailable;
+        #[async_trait]
+        impl Sandbox for Unavailable {
+            async fn execute(
+                &self,
+                _cmd: SandboxCommand,
+            ) -> std::result::Result<SandboxOutput, SandboxError> {
+                Err(SandboxError::BackendUnavailable {
+                    platform: "macos",
+                    reason: "unavailable".into(),
+                })
+            }
+        }
+
+        let session = crate::routing::session_key::SessionKey::ephemeral("bash-backend-repeat");
+        SESSION_ID
+            .scope(session, async {
+                let tool = BashExecTool::new().with_sandbox(Arc::new(Unavailable));
+                let args = || BashExecArgs {
+                    background: false,
+                    ..args_background("echo hi")
+                };
+                let first = tool.call(args()).await.unwrap().advisory.unwrap();
+                let second = tool.call(args()).await.unwrap().advisory.unwrap();
+                let code = "sandbox.backend_unavailable";
+                assert!(first.starts_with(code));
+                assert!(second.starts_with(&first));
+                assert_eq!(second.matches(code).count(), 1);
+                assert!(second.contains("already ran this exact command"));
             })
             .await;
     }
@@ -2630,7 +2689,8 @@ mod tests {
         let session = crate::routing::session_key::SessionKey::ephemeral("bash-journal-faces");
         // Reconciliation raises the live allocator's floor. Reserve even the later
         // fixtures before the first reboot so concurrent jobs cannot claim them.
-        let [lost_id, foreign_id, running_id, settled_id] = process_registry().reserve_test_ids();
+        let [lost_id, foreign_id, running_id, settled_id, failed_id] =
+            process_registry().reserve_test_ids();
 
         SESSION_ID
             .scope(session, async {
@@ -2756,6 +2816,16 @@ mod tests {
                 let row: serde_json::Value = serde_json::from_str(&settled.stdout).unwrap();
                 assert_eq!(row["status"], "completed", "{row}");
                 assert!(row.get("lost_with_restart").is_none(), "{row}");
+
+                // A legacy record has only untrusted text, even if it names a sandbox error.
+                let text = "sandbox.backend_unavailable sandbox.unsupported_policy";
+                process_journal::record_spawn(failed_id, "echo", Some(&owner));
+                process_journal::record_settled(failed_id, Verdict::Completed, Some(-1), "", text);
+                let failed = handle_process_action("poll", Some(failed_id), None).await;
+                let row: serde_json::Value = serde_json::from_str(&failed.stdout).unwrap();
+                assert!(row["recorded_output"].as_str().unwrap().contains(text));
+                assert!(!row["advisory"].as_str().unwrap().contains("sandbox."));
+                assert!(failed.advisory.is_none());
                 process_journal::disable_for_test();
             })
             .await;

@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+use aleph_sandbox_provider_ipc::linux_preflight::ModeRequirements;
 use aleph_sandbox_provider_ipc::{
     capabilities::TerminalAdapter, config::NativeSandboxConfig, ApprovedRoot, Completion,
     ExecutionFailure, ExecutionMode, ExecutionPlan, NativeExecutionEvidence, NativePreflight,
@@ -48,6 +50,7 @@ type ConnectionResult = Result<Arc<Connection>, String>;
 type CleanupResult = Result<(), String>;
 
 pub struct SandboxProvider {
+    pub(crate) community: super::community::catalog::CommunityRuntime,
     config: NativeSandboxConfig,
     owner: Arc<Owner>,
 }
@@ -63,6 +66,9 @@ struct Owner {
 struct OwnerState {
     selected_revision: Option<String>,
     selected_enabled: bool,
+    // A revision probe retires the token but retains the enabled selection.
+    // A disable removes it entirely, even if native cleanup later fails.
+    community_admission: Option<CancellationToken>,
     prepared: Option<transport::LaunchTarget>,
     launch: Option<Launch>,
     residual: Option<String>,
@@ -201,6 +207,19 @@ impl SandboxProvider {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    fn mode_requirements(&self) -> ModeRequirements {
+        let linux = &self.config.linux;
+        ModeRequirements {
+            no_new_privs: linux.no_new_privs,
+            include_platform_defaults: linux.include_platform_defaults,
+            deny_read_globs_empty: self.config.deny_read_globs.is_empty(),
+            cgroup_enabled: linux.cgroup_enabled,
+            cpu_quota_percent: linux.cpu_quota_percent,
+            max_pids: linux.max_pids,
+        }
+    }
+
     fn with_launcher(config: SandboxConfig, launcher: transport::Launcher) -> Arc<Self> {
         let id = ProviderId::new("sandbox").expect("static provider ID");
         let handle = ProviderHandle::new(ProviderLifecycle::new(id, ProviderTransport::Bridge));
@@ -212,6 +231,7 @@ impl SandboxProvider {
             })
             .expect("initial sandbox provider transition");
         Arc::new(Self {
+            community: Default::default(),
             config: NativeSandboxConfig {
                 linux: config.linux,
                 windows: config.windows,
@@ -229,6 +249,7 @@ impl SandboxProvider {
                     )
                     .map(str::to_owned),
                     selected_enabled: config.enabled,
+                    community_admission: config.enabled.then(CancellationToken::new),
                     prepared: None,
                     launch: None,
                     residual: None,
@@ -324,9 +345,42 @@ impl SandboxProvider {
             || self.handle().state() == ProviderState::Failed
     }
 
+    /// Shares the live enable switch without acquiring a native process lease.
+    pub(crate) fn community_admission(&self) -> Result<CancellationToken, SandboxError> {
+        self.community_gate(&self.owner.state())
+            .map(CancellationToken::child_token)
+    }
+
+    pub(crate) fn community_enabled(&self) -> bool {
+        self.community_gate(&self.owner.state()).is_ok()
+    }
+
+    fn community_gate<'a>(
+        &self,
+        owner: &'a OwnerState,
+    ) -> Result<&'a CancellationToken, SandboxError> {
+        let admission = owner
+            .community_admission
+            .as_ref()
+            .ok_or(SandboxError::Disabled)?;
+        if !owner.selected_enabled
+            || self.owner.shutdown.is_cancelled()
+            || admission.is_cancelled()
+            || owner
+                .pending_apply
+                .as_ref()
+                .is_some_and(|done| !*done.borrow())
+        {
+            return Err(SandboxError::Disabled);
+        }
+        Ok(admission)
+    }
+
     pub fn seal_admission(&self) {
-        let _owner = self.owner.state();
+        let mut owner = self.owner.state();
+        owner.withdraw_community_admission();
         self.owner.shutdown.cancel();
+        self.community.seal();
         let next = match self.handle().state() {
             ProviderState::Cold => ProviderState::Disabled,
             ProviderState::Starting | ProviderState::Ready => ProviderState::Stopping,
@@ -338,7 +392,9 @@ impl SandboxProvider {
     pub async fn close(&self) -> Result<(), SandboxError> {
         self.seal_admission();
         let _apply = self.owner.apply.lock().await;
-        self.stop_generation().await?;
+        let (native, community) = tokio::join!(self.stop_generation(), self.community.drain());
+        native?;
+        community?;
         let mut owner = self.owner.state();
         owner.prepared = None;
         owner.launch = None;
@@ -353,7 +409,14 @@ impl SandboxProvider {
         revision: Option<String>,
     ) -> tokio::task::JoinHandle<Result<(), SandboxError>> {
         let (done, completed) = watch::channel(false);
-        let prior = self.owner.state().pending_apply.replace(completed);
+        let prior = {
+            let mut owner = self.owner.state();
+            owner.invalidate_community_approvals(
+                enabled,
+                explicit_provider_revision(revision.as_deref()),
+            );
+            owner.pending_apply.replace(completed)
+        };
         let provider = self.clone();
         tokio::spawn(async move {
             if let Some(mut prior) = prior {
@@ -372,7 +435,20 @@ impl SandboxProvider {
     ) -> Result<(), SandboxError> {
         let _apply = self.owner.apply.lock().await;
         let revision = explicit_provider_revision(revision);
+        self.owner
+            .state()
+            .invalidate_community_approvals(enabled, revision);
         let result = self.apply_selection_locked(enabled, revision).await;
+        {
+            let mut owner = self.owner.state();
+            let renew = match &owner.community_admission {
+                Some(admission) => admission.is_cancelled(),
+                None => result.is_ok(),
+            };
+            if enabled && renew && !self.owner.shutdown.is_cancelled() {
+                owner.community_admission = Some(CancellationToken::new());
+            }
+        }
         if let Err(error) = &result {
             let mut owner = self.owner.state();
             if owner.residual.is_none() {
@@ -788,6 +864,22 @@ impl SandboxProvider {
 }
 
 impl OwnerState {
+    fn withdraw_community_admission(&mut self) {
+        if let Some(admission) = self.community_admission.take() {
+            admission.cancel();
+        }
+    }
+
+    fn invalidate_community_approvals(&mut self, enabled: bool, revision: Option<&str>) {
+        if !enabled {
+            self.withdraw_community_admission();
+        } else if self.selected_revision.as_deref() != revision {
+            if let Some(admission) = &self.community_admission {
+                admission.cancel();
+            }
+        }
+    }
+
     fn check_residual(&self) -> Result<(), SandboxError> {
         match &self.residual {
             Some(error) => Err(execution_error(error)),
@@ -938,24 +1030,14 @@ impl OsSandboxDriverTrait for SandboxProvider {
             return false;
         }
         #[cfg(target_os = "linux")]
+        if !self.mode_requirements().git_available()
+            || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
+                std::iter::once(_root),
+                &self.config,
+            )
+            .is_err()
         {
-            use aleph_sandbox_provider_ipc::linux_preflight::{
-                check_immutable_system_executable, BWRAP,
-            };
-            if !self.config.linux.no_new_privs
-                || !self.config.linux.include_platform_defaults
-                || !self.config.deny_read_globs.is_empty()
-                || check_immutable_system_executable(BWRAP).is_err()
-                || !aleph_sandbox_provider_ipc::linux_preflight::landlock_available()
-                || check_immutable_system_executable("/usr/bin/git").is_err()
-                || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
-                    std::iter::once(_root),
-                    &self.config,
-                )
-                .is_err()
-            {
-                return false;
-            }
+            return false;
         }
         let revision = {
             let owner = self.owner.state();
@@ -999,9 +1081,6 @@ impl OsSandboxDriverTrait for SandboxProvider {
     #[cfg(target_os = "linux")]
     fn can_run_fixed_jsonl(&self) -> bool {
         use crate::gateway::pty::provider_install::resolve_sandbox_provider;
-        use aleph_sandbox_provider_ipc::linux_preflight::{
-            can_delegate, check_immutable_system_executable, BWRAP, JSONL_PROGRAM,
-        };
         let revision = {
             let owner = self.owner.state();
             if self.admitted(&owner).is_err() {
@@ -1009,16 +1088,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
             }
             owner.selected_revision.clone()
         };
-        let linux = &self.config.linux;
-        linux.no_new_privs
-            && linux.cgroup_enabled
-            && linux.include_platform_defaults
-            && self.config.deny_read_globs.is_empty()
-            && linux.cpu_quota_percent.is_some_and(|quota| quota > 0)
-            && linux.max_pids.is_some_and(|pids| pids > 0)
-            && can_delegate()
-            && check_immutable_system_executable(BWRAP).is_ok()
-            && check_immutable_system_executable(JSONL_PROGRAM).is_ok()
+        self.mode_requirements().jsonl_available()
             && std::env::current_exe()
                 .is_ok_and(|server| resolve_sandbox_provider(&server, revision.as_deref()).is_ok())
     }
@@ -1554,6 +1624,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_stop_timeout_blocks_reenable() {
         let provider = SandboxProvider::new(SandboxConfig::default());
+        let admitted = provider.community_admission().unwrap();
         let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Starting);
         let mut first_disable = std::pin::pin!(provider.apply_selection(false, None));
         assert!(futures::poll!(&mut first_disable).is_pending());
@@ -1577,14 +1648,14 @@ mod tests {
             .unwrap();
         let residual = first_disable.await.unwrap_err().to_string();
         assert!(residual.contains("did not confirm scope cleanup"));
-        for result in [
-            second_disable.await,
-            reenable.await,
-            replacement.await,
-            provider.close().await,
-        ] {
-            assert_eq!(result.unwrap_err().to_string(), residual);
-        }
+        assert!(admitted.is_cancelled());
+        assert!(provider.community_admission().is_err());
+        assert_eq!(second_disable.await.unwrap_err().to_string(), residual);
+        assert_eq!(reenable.await.unwrap_err().to_string(), residual);
+        assert!(provider.community_admission().is_err());
+        assert_eq!(replacement.await.unwrap_err().to_string(), residual);
+        assert!(provider.community_admission().is_err());
+        assert_eq!(provider.close().await.unwrap_err().to_string(), residual);
         assert_eq!(
             provider.handle().snapshot(),
             (ProviderState::Failed, generation)
@@ -1594,6 +1665,7 @@ mod tests {
             Some("sandbox provider did not confirm scope cleanup")
         );
         assert!(provider.ensure_ready().await.is_err());
+        assert!(provider.community_admission().is_err());
     }
 
     #[tokio::test]
@@ -1606,6 +1678,7 @@ mod tests {
             },
         );
         let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let admitted = provider.community_admission().unwrap();
         let error = provider
             .apply_selection(true, Some("revision-2"))
             .await
@@ -1613,6 +1686,8 @@ mod tests {
         assert!(error
             .to_string()
             .contains("identity, protocol, generation or modes mismatch"));
+        assert!(admitted.is_cancelled());
+        assert!(!provider.community_admission().unwrap().is_cancelled());
         assert!(!stop.is_cancelled());
         assert_eq!(
             provider.handle().snapshot(),
@@ -1639,13 +1714,17 @@ mod tests {
             },
         );
         let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let admitted = provider.community_admission().unwrap();
         let error = provider
-            .apply_selection(true, Some("blocked"))
+            .submit_selection(true, Some("blocked".into()))
             .await
+            .unwrap()
             .unwrap_err();
         assert!(error
             .to_string()
             .contains("cannot accept any declared mode"));
+        assert!(admitted.is_cancelled());
+        assert!(!provider.community_admission().unwrap().is_cancelled());
         assert!(!stop.is_cancelled());
         let status = provider.status();
         assert_eq!(status.selected_revision, "bundled");
@@ -1696,6 +1775,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_shutdown_seal_prevents_pending_config_from_reopening_admission() {
         let provider = SandboxProvider::new(SandboxConfig::default());
+        let admitted = provider.community_admission().unwrap();
         let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
         let mut disable = std::pin::pin!(provider.apply_selection(false, None));
         assert!(futures::poll!(&mut disable).is_pending());
@@ -1706,6 +1786,8 @@ mod tests {
         finish.send(Ok(())).unwrap();
         disable.await.unwrap();
         assert!(reenable.await.is_err());
+        assert!(admitted.is_cancelled());
+        assert!(provider.community_admission().is_err());
         provider.close().await.unwrap();
         assert_eq!(
             provider.handle().snapshot(),

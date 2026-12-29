@@ -84,6 +84,46 @@ pub fn can_delegate() -> bool {
 }
 
 pub const BWRAP: &str = "/usr/bin/bwrap";
+pub const GIT_PROGRAM: &str = "/usr/bin/git";
+
+/// Configuration inputs only. Each process checks its own host at preflight time.
+pub struct ModeRequirements {
+    pub no_new_privs: bool,
+    pub include_platform_defaults: bool,
+    pub deny_read_globs_empty: bool,
+    pub cgroup_enabled: bool,
+    pub cpu_quota_percent: Option<u32>,
+    pub max_pids: Option<u32>,
+}
+
+impl ModeRequirements {
+    pub fn git_configured(&self) -> bool {
+        self.no_new_privs && self.include_platform_defaults && self.deny_read_globs_empty
+    }
+
+    pub fn jsonl_configured(&self) -> bool {
+        self.git_configured()
+            && self.cgroup_enabled
+            && self.cpu_quota_percent.is_some_and(|quota| quota > 0)
+            && self.max_pids.is_some_and(|pids| pids > 0)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn git_available(&self) -> bool {
+        self.git_configured()
+            && check_immutable_system_executable(BWRAP).is_ok()
+            && landlock_available()
+            && check_immutable_system_executable(GIT_PROGRAM).is_ok()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn jsonl_available(&self) -> bool {
+        self.jsonl_configured()
+            && can_delegate()
+            && check_immutable_system_executable(BWRAP).is_ok()
+            && check_immutable_system_executable(JSONL_PROGRAM).is_ok()
+    }
+}
 
 /// Query the running kernel without installing a ruleset or modifying the caller.
 #[cfg(target_os = "linux")]
@@ -137,6 +177,70 @@ pub(crate) fn trusted_executable(path: &std::path::Path) -> io::Result<PathBuf> 
         }
     }
     Ok(canonical)
+}
+
+#[test]
+fn mode_requirements_matrix() {
+    let valid = ModeRequirements {
+        no_new_privs: true,
+        include_platform_defaults: true,
+        deny_read_globs_empty: true,
+        cgroup_enabled: true,
+        cpu_quota_percent: Some(50),
+        max_pids: Some(16),
+    };
+    assert!(valid.git_configured());
+    assert!(valid.jsonl_configured());
+
+    let denied_globs = ModeRequirements {
+        deny_read_globs_empty: false,
+        ..valid
+    };
+    assert!(!denied_globs.git_configured());
+    assert!(!denied_globs.jsonl_configured());
+    for missing in [
+        ModeRequirements {
+            no_new_privs: false,
+            ..valid
+        },
+        ModeRequirements {
+            include_platform_defaults: false,
+            ..valid
+        },
+    ] {
+        assert!(!missing.git_configured());
+        assert!(!missing.jsonl_configured());
+    }
+
+    let zero_quota = ModeRequirements {
+        cpu_quota_percent: Some(0),
+        ..valid
+    };
+    let zero_pids = ModeRequirements {
+        max_pids: Some(0),
+        ..valid
+    };
+    assert!(!zero_quota.jsonl_configured());
+    assert!(!zero_pids.jsonl_configured());
+    assert!(zero_quota.git_configured());
+    assert!(zero_pids.git_configured());
+    for missing in [
+        ModeRequirements {
+            cgroup_enabled: false,
+            ..valid
+        },
+        ModeRequirements {
+            cpu_quota_percent: None,
+            ..valid
+        },
+        ModeRequirements {
+            max_pids: None,
+            ..valid
+        },
+    ] {
+        assert!(!missing.jsonl_configured());
+        assert!(missing.git_configured());
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

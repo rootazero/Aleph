@@ -2041,6 +2041,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sandbox_advisory_survives_poll() {
+        use crate::builtin_tools::code_exec::sandbox_result_to_output;
+        use crate::sandbox::SandboxError;
+
+        let reg = ProcessRegistry::new();
+        let id = unwrap_id(reg.register_running("echo hi", Some("s1".into()), live_handle().await));
+        let output = sandbox_result_to_output(
+            Err(SandboxError::UnsupportedPolicy {
+                platform: "macos",
+                feature: "network".into(),
+                reason: "unavailable".into(),
+            }),
+            "shell".into(),
+            60,
+        );
+        let stderr = output.stderr.clone();
+        assert!(reg.complete(id, output));
+        let code = "sandbox.unsupported_policy";
+        for _ in 0..2 {
+            let PollOutcome::Done(out) = reg.poll(id, Some("s1")) else {
+                panic!("expected completed shell output");
+            };
+            assert_eq!(out.exit_code, -1);
+            assert_eq!(out.stderr, stderr);
+            let advisory = out.advisory.unwrap();
+            assert_eq!(advisory.matches(code).count(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn cross_session_poll_and_kill_are_not_found() {
         let reg = ProcessRegistry::new();
         let id =

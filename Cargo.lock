@@ -966,6 +966,7 @@ dependencies = [
  "mime_guess",
  "notify",
  "notify-debouncer-full",
+ "object",
  "once_cell",
  "open",
  "percent-encoding",

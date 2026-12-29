@@ -15,6 +15,7 @@ pub mod prompt_size;
 #[cfg(unix)]
 pub mod recovery;
 pub mod resume;
+pub mod sandbox_admin;
 pub mod sandbox_debug;
 pub mod secret;
 pub mod service;

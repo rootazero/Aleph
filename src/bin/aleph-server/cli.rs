@@ -314,6 +314,12 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Local-only adapter management invoked by `aleph sandbox`.
+    #[command(hide = true)]
+    SandboxAdmin {
+        request: crate::commands::sandbox_admin::Request,
+    },
+
     /// Smoke-test the active sandbox profile by running a command under it.
     /// Useful for diagnosing why a tool call failed under sandbox.
     ///
@@ -662,6 +668,36 @@ mod tests {
     /// actually assert (the command / action shape), not on clap plumbing.
     fn parse(args: &[&str]) -> Args {
         Args::try_parse_from(args).expect("parses")
+    }
+
+    #[test]
+    fn sandbox_local_management_keeps_debug_compatible() {
+        parse(&["aleph-server", "sandbox-debug", "--show-summary"]);
+        parse(&[
+            "aleph-server",
+            "sandbox-debug",
+            "--network",
+            "none",
+            "--",
+            "echo",
+            "ok",
+        ]);
+        parse(&["aleph-server", "sandbox-admin", r#"{"action":"status"}"#]);
+        assert!(Args::try_parse_from(["aleph-server", "sandbox-admin"]).is_err());
+    }
+
+    #[test]
+    fn sandbox_local_management_rejects_forged_authority_and_missing_proofs() {
+        for request in [
+            r#"{"action":"status","root":"/tmp"}"#,
+            r#"{"action":"register","manifest":"m","operator":true}"#,
+            r#"{"action":"select","id":"demo","workspace":"/w","revision":1}"#,
+            r#"{"action":"reset","workspace":"/w"}"#,
+            r#"{"action":"ack-cleanup","id":"demo","revision":-1}"#,
+            r#"{"action":"disable","id":"demo"}"#,
+        ] {
+            assert!(Args::try_parse_from(["aleph-server", "sandbox-admin", request]).is_err());
+        }
     }
 
     #[test]

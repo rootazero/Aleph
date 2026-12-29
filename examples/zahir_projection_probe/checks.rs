@@ -412,7 +412,7 @@ fn execution_attempt_round_trips_replay_attestation() {
 async fn replay_evidence_requires_one_unsettled_attested_root_admission() {
     use alephcore::session::events::{Durability, ParkReason, Retire};
     use alephcore::session::replay::RecoveryCut;
-    use alephcore::session::store::ReplayClaimResult;
+    use alephcore::session::store::{ReplayClaimResult, ToolExecutionAppend};
     use alephcore::session::tool_execution::ReplayAttestation;
     use alephcore::tools::descriptor::{ReplayContractFingerprint, ReplayPolicy, ToolCallIdentity};
 
@@ -446,7 +446,13 @@ async fn replay_evidence_requires_one_unsettled_attested_root_admission() {
         turn_id,
         call_id: "reused".into(),
     });
-    for (key, request_seq, attempt_id) in [(&keys[0], 2, 10), (&keys[1], 5, 20)] {
+    let target = tool_id("probe_0000");
+    let inputs = [
+        json!({"options": {"limit": 1}}),
+        json!({"options": {"limit": 2}}),
+    ];
+    for (index, request_seq, attempt_id) in [(0, 2, 10), (1, 5, 20)] {
+        let key = &keys[index];
         store
             .append_batch(
                 &session,
@@ -456,8 +462,8 @@ async fn replay_evidence_requires_one_unsettled_attested_root_admission() {
                         SessionEvent::ToolCallRequested {
                             turn_id: key.turn_id,
                             call_id: key.call_id.clone(),
-                            name: "memory_runtime_status".into(),
-                            input: json!({"before_guardrails": true}),
+                            name: target.name.clone(),
+                            input: inputs[index].clone(),
                             identity: Some(ToolCallIdentity {
                                 schema_version: 1,
                                 revision: 7,
@@ -483,29 +489,39 @@ async fn replay_evidence_requires_one_unsettled_attested_root_admission() {
             )
             .await
             .unwrap();
-        store
-            .append_tool_execution(
-                &session,
-                &SessionEvent::ToolExecutionAdmitted {
-                    key: key.clone(),
-                    attempt: ToolExecutionAttempt {
-                        attempt_id: Uuid::from_u128(attempt_id),
-                        target: tool_id("memory_runtime_status"),
-                        input: ToolExecutionInputEvidence::PublicJson(json!({})),
-                        owner_generation: Some(9),
-                        replay: Some(ReplayAttestation::V1 {
-                            fingerprint,
-                            owner_user_id: "member".into(),
-                            scope_id: "personal:member".into(),
-                            project_root: None,
-                        }),
-                    },
-                    at: 2,
-                },
-                2,
-            )
-            .await
-            .unwrap();
+        let admission = |input: &Value| SessionEvent::ToolExecutionAdmitted {
+            key: key.clone(),
+            attempt: ToolExecutionAttempt {
+                attempt_id: Uuid::from_u128(attempt_id),
+                target: target.clone(),
+                input: ToolExecutionInputEvidence::PublicJson(input.clone()),
+                owner_generation: Some(9),
+                replay: Some(ReplayAttestation::V1 {
+                    fingerprint,
+                    owner_user_id: "member".into(),
+                    scope_id: "personal:member".into(),
+                    project_root: None,
+                }),
+            },
+            at: 2,
+        };
+        if index == 1 {
+            // A new turn cannot repeat the first unsettled operation.
+            assert_eq!(
+                store
+                    .append_tool_execution(&session, &admission(&inputs[0]), 2)
+                    .await
+                    .unwrap(),
+                ToolExecutionAppend::ReplayBlocked
+            );
+        }
+        assert_eq!(
+            store
+                .append_tool_execution(&session, &admission(&inputs[index]), 2)
+                .await
+                .unwrap(),
+            ToolExecutionAppend::Committed(request_seq + 2)
+        );
     }
     let mut snapshot = store.load_recovery_events(&session).await.unwrap();
     assert_eq!(
@@ -517,14 +533,12 @@ async fn replay_evidence_requires_one_unsettled_attested_root_admission() {
     );
     let reduced = reduce_recovery_run(&snapshot).unwrap();
     assert_eq!(reduced.replay_candidates.len(), 2);
-    for (candidate, request_seq, attempt_id, key) in [
-        (&reduced.replay_candidates[0], 2, 10, &keys[0]),
-        (&reduced.replay_candidates[1], 5, 20, &keys[1]),
-    ] {
+    for (index, request_seq, attempt_id) in [(0, 2, 10), (1, 5, 20)] {
+        let candidate = &reduced.replay_candidates[index];
         assert_eq!(candidate.dispatch.request_seq, request_seq);
-        assert_eq!(&candidate.dispatch.key, key);
+        assert_eq!(candidate.dispatch.key, keys[index]);
         assert_eq!(candidate.attempt_id, Uuid::from_u128(attempt_id));
-        assert_eq!(candidate.input, json!({}));
+        assert_eq!(candidate.input, inputs[index]);
     }
 
     let first_admission = snapshot.events[3].clone();

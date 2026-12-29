@@ -6,6 +6,9 @@ use super::ownership::{LifetimeScope, OwnerRef, RegistrationToken};
 use super::provider::{ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport};
 use super::provider_registry::ProviderRegistration;
 use crate::gateway::channel_registry::{ChannelInstanceGeneration, ChannelInstanceSnapshot};
+use crate::sandbox::community::catalog::{Adapter, AdapterStatus};
+use crate::sandbox::provider::{status_schema, SandboxProvider};
+use crate::sync_primitives::Arc;
 use serde_json::Value;
 
 pub(crate) fn canonical_schema_fingerprint(schema: &Value) -> [u8; 32] {
@@ -24,6 +27,7 @@ pub(crate) enum ResourceAudience {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ResourceOrder {
+    Sandbox,
     Network,
     Authorization,
     SessionPlan,
@@ -36,7 +40,7 @@ pub(crate) enum ResourceOrder {
 
 #[derive(Clone)]
 pub(crate) struct ResourceContract {
-    pub(crate) schema: crate::sync_primitives::Arc<Value>,
+    pub(crate) schema: Arc<Value>,
     fingerprint: [u8; 32],
     pub(crate) order: ResourceOrder,
     pub(crate) audience: ResourceAudience,
@@ -45,7 +49,7 @@ pub(crate) struct ResourceContract {
 impl ResourceContract {
     pub(crate) fn operator(schema: &Value, order: ResourceOrder) -> Self {
         Self {
-            schema: crate::sync_primitives::Arc::new(schema.clone()),
+            schema: Arc::new(schema.clone()),
             fingerprint: canonical_schema_fingerprint(schema),
             order,
             audience: ResourceAudience::Operator,
@@ -56,8 +60,10 @@ impl ResourceContract {
 #[derive(Clone)]
 pub(crate) enum ResourceSource {
     Static,
-    Status(crate::sync_primitives::Arc<Value>),
+    Status(Arc<Value>),
     Channel(ChannelInstanceGeneration),
+    Sandbox(Arc<SandboxProvider>),
+    Community(Arc<Adapter>),
 }
 
 /// Expected live bindings and the prepared changes for one source publication.
@@ -84,6 +90,61 @@ pub(crate) struct OwnedResource {
 }
 
 impl OwnedResource {
+    pub(crate) fn sandbox(owner: Arc<SandboxProvider>) -> Self {
+        let registration = owner.registration();
+        assert!(registration.provider.same_instance(owner.handle()));
+        let contract = ResourceContract {
+            schema: Arc::new(status_schema().clone()),
+            // This provider fingerprints the serialized schema bytes, not canonical JSON.
+            fingerprint: registration.descriptor.schema.fingerprint,
+            order: ResourceOrder::Sandbox,
+            audience: ResourceAudience::Operator,
+        };
+        Self {
+            registration,
+            contract,
+            source: ResourceSource::Sandbox(owner),
+        }
+    }
+
+    pub(crate) fn community(owner: Arc<Adapter>) -> Self {
+        use super::descriptor::{CapabilityFacet, CapabilityFacets};
+        static CONTRACT: std::sync::OnceLock<ResourceContract> = std::sync::OnceLock::new();
+        let contract = CONTRACT
+            .get_or_init(|| {
+                ResourceContract::operator(
+                    &serde_json::json!(schemars::schema_for!(AdapterStatus)),
+                    ResourceOrder::Sandbox,
+                )
+            })
+            .clone();
+        let mut id = crate::sandbox::provider::capability_id();
+        id.name = format!("sandbox.{}", owner.id());
+        let registration = ProviderRegistration::new(
+            CapabilityDescriptor {
+                id,
+                kind: CapabilityKind::Resource,
+                schema: SchemaRef {
+                    version: 1,
+                    fingerprint: contract.fingerprint,
+                },
+                revision: CapabilityRevision(1),
+                lifetime: LifetimeScope::Runtime,
+                owner: OwnerRef::Runtime,
+                visibility: Default::default(),
+                facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
+                services: Vec::new(),
+                metadata: Default::default(),
+            },
+            owner.handle.clone(),
+        );
+        Self {
+            registration,
+            contract,
+            source: ResourceSource::Community(owner),
+        }
+    }
+
     pub(crate) fn with_expiry(
         mut self,
         expiry: super::provider_registry::OwnedResourceExpiry,
@@ -140,6 +201,8 @@ pub(crate) struct ResourceBinding {
 }
 
 pub(crate) struct ResourceDescription {
+    // Only sandbox sources need the exact registration after the catalog read.
+    pub(crate) token: Option<Box<RegistrationToken>>,
     pub(crate) descriptor: CapabilityDescriptor,
     pub(crate) contract: ResourceContract,
     pub(crate) source: ResourceSource,

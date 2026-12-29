@@ -40,7 +40,7 @@ The Capability framework supplies discovery, admission and activation contracts.
 | --- | --- | --- |
 | Terminal | `policies.terminal.enabled` | The Terminal owner applies the policy and reports its observed state. / Terminal owner 应用策略并报告观察状态。 |
 | Memory and Nebula / 记忆与星云图 | `memory.enabled` | The Memory owner and its capability group determine effective admission. / Memory owner 与所属能力组决定实际准入。 |
-| Sandbox | `sandbox.enabled` | The receipt reports whether startup is needed for the selected sandbox. / 回执说明所选 sandbox 是否需要重启。 |
+| Sandbox（`sandbox:native`） | `sandbox.enabled` | Gateway 热应用原生与社区执行总开关。关闭时封闭准入、取消并等待清理。重新启用不授予社区执行权。原生版本由 `sandbox.provider_revision` 单独选择，冷态接受配置后在首次执行时验证制品。用 `capabilities.describe` 核对 `selected_revision`、`active_revision`、`state` 和 `residual`。工作区授权与恢复走[本机管理命令](SANDBOX.md#社区沙箱管理)。 |
 | Browser and Computer Use | `policies.browser.enabled`, `policies.computer_use.enabled` | Core reports the observed policy and provider state. / Core 报告观测到的策略与 provider 状态。 |
 | A2A and ACP | `a2a.enabled`, `acp.enabled` | Startup mounts the routes. A saved change requires a restart. / 路由在启动时挂载，保存变更后需要重启。 |
 | Subagents and voice / 子代理与语音 | `execution.subagents_enabled`, `voice.enabled` | Runtime handling follows the respective Core owner. / 由各自的 Core owner 应用运行时变更。 |

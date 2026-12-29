@@ -12,6 +12,7 @@ use crate::tools::registry::ToolHandlerRegistry;
 
 const BROWSER: &str = "aleph/resources/browser.runtime";
 const VOICE: &str = "voice/conversation";
+const SANDBOX: &str = "aleph/resources/sandbox";
 
 type Fixture = (
     Arc<ProjectionHost>,
@@ -67,7 +68,7 @@ async fn ids(host: &ProjectionHost, scope: Scope) -> Vec<String> {
         .map(|row| {
             let d = &row["descriptor"];
             let id = d["id"].as_str().unwrap();
-            if id == BROWSER || id == VOICE {
+            if matches!(id, BROWSER | VOICE | SANDBOX) {
                 assert!(d["provider_status"].is_object());
                 assert_eq!(d["facets"]["provider_lifecycle"], true);
             }
@@ -123,6 +124,7 @@ async fn browser_scope_and_caller_isolation() {
 async fn expired_voice_preserves_other_sources() {
     let (host, voice, memory, _root) = fixture().await;
     let mut before = ids(&host, Scope::default()).await;
+    assert!(before.windows(2).any(|rows| rows == [BROWSER, SANDBOX]));
     for enabled in [true, false] {
         voice.set_enabled(enabled).unwrap();
         let result = describe_mounted(
@@ -156,7 +158,7 @@ const PROVIDERS: [&str; 4] = [
     VOICE,
     "aleph/resources/memory.graph.recompute",
     BROWSER,
-    "aleph/resources/sandbox",
+    SANDBOX,
 ];
 
 pub(super) fn owned_rows(rows: &[Value]) -> &[Value] {
