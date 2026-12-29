@@ -65,8 +65,6 @@ impl CommunityRegistry {
     /// Registry writes use atomic replacement. This read is also used at the
     /// synchronous native submission fence, where waiting for flock is unsafe.
     pub(super) fn read_passive<T: serde::de::DeserializeOwned>(&self) -> Result<Option<T>> {
-        #[cfg(windows)]
-        self.verify_user_state()?;
         let path = self.root.join("registry.json");
         match fs::symlink_metadata(&self.root) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -76,6 +74,9 @@ impl CommunityRegistry {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             other => ensure!(other?.is_file(), "invalid sandbox state"),
         }
+        ensure!(!self.absence_only, "relative user data root");
+        #[cfg(windows)]
+        self.verify_user_state()?;
         Ok(Some(serde_json::from_reader(std::io::BufReader::new(
             state::open_state_file(&path, File::options().read(true))?,
         ))?))

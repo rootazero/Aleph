@@ -85,7 +85,7 @@ impl WorkspaceSandbox {
         hooks: SandboxHooks,
     ) -> Self {
         Self {
-            registry: super::community::CommunityRegistry::open().ok(),
+            registry: super::community::CommunityRegistry::for_routing(),
             community: None,
             workspace_root,
             sessions: Arc::new(RwLock::new(HashMap::new())),

@@ -684,3 +684,76 @@ async fn outer_approval_requires_unchanged_grant_and_provider_generation() {
 }
 
 mod catalog;
+
+#[tokio::test]
+async fn native_admission_requires_confirmed_absence_even_with_relative_home() {
+    use crate::sandbox::workspace::ApprovalRoute;
+    let f = Fixture::new();
+    for relative in [false, true] {
+        let home = f
+            ._temp
+            .path()
+            .join(if relative { "relative" } else { "absolute" });
+        let configured = if relative {
+            home.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap()
+        } else {
+            home.as_path()
+        };
+        let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(configured);
+        assert_eq!(CommunityRegistry::open().is_err(), relative);
+        if relative {
+            assert!(CommunityRegistry::for_routing().unwrap().lock().is_err());
+        }
+        let native = Arc::new(Native::default());
+        let sandbox = WorkspaceSandbox::new(
+            f._temp.path().join("sessions"),
+            native.clone(),
+            Arc::new(ApprovalGate::new(None)),
+            SandboxHooks::new(),
+        );
+        let root = home.join("data/community-sandbox");
+        with_exec_workspace(Some(f.workspace.clone()), async {
+            let native_command = || {
+                crate::sandbox::ForegroundCommand {
+                    command: request(&f).command,
+                    mode: Mode::Bash,
+                    pass_env: &[],
+                }
+                .into_native()
+            };
+            // An undiscoverable root must never be treated as absent. This was
+            // also the old routing input for a relative ALEPH_HOME.
+            assert!(ApprovalRoute::capture(CancellationToken::new(), None, || None).is_err());
+            let capture = || {
+                ApprovalRoute::capture(
+                    CancellationToken::new(),
+                    CommunityRegistry::for_routing().as_ref(),
+                    || None,
+                )
+            };
+            let route = capture().unwrap();
+            route
+                .scope(async { sandbox.check_native_mode("background").unwrap() })
+                .await;
+            sandbox.execute(native_command()).await.unwrap();
+            assert!(!root.exists());
+            fs::create_dir_all(&root).unwrap();
+            let route = capture().unwrap();
+            fs::write(root.join("registry.json"), "{").unwrap();
+            assert!(capture().is_err());
+            assert!(route
+                .scope(sandbox.execute(native_command()))
+                .await
+                .is_err());
+            assert!(sandbox.check_native_mode("background").is_err());
+            assert!(sandbox.execute(native_command()).await.is_err());
+            if relative {
+                fs::write(root.join("registry.json"), r#"{"bindings":[]}"#).unwrap();
+                assert!(capture().is_err());
+                assert!(sandbox.check_native_mode("background").is_err());
+            }
+        })
+        .await;
+        assert_eq!(native.0.load(Ordering::SeqCst), 1);
+    }
+}

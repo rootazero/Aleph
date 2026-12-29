@@ -32,6 +32,7 @@ pub use state::AuditEvent;
 #[derive(Clone, Debug)]
 pub struct CommunityRegistry {
     root: PathBuf,
+    absence_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,8 +84,23 @@ impl CommunityRegistry {
         ensure!(data.is_absolute(), "relative user data root");
         Ok(Self::at(data))
     }
+
+    /// Relative ALEPH_HOME is valid for Core, but cannot establish community trust.
+    /// Pin its location for both admission and the final native submission fence.
+    pub(crate) fn for_routing() -> Option<Self> {
+        let data = aleph_protocol::paths::data_dir()?;
+        if data.is_absolute() {
+            return Some(Self::at(data));
+        }
+        Some(Self {
+            root: std::path::absolute(data).ok()?.join("community-sandbox"),
+            absence_only: true,
+        })
+    }
+
     fn at(data: PathBuf) -> Self {
         Self {
+            absence_only: false,
             root: data.join("community-sandbox"),
         }
     }

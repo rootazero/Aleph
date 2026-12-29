@@ -142,6 +142,11 @@ mod tests {
             assert!(registry.lock().is_err(), "{entry}");
             if !entry.ends_with(".lock") {
                 assert!(registry.read_passive::<State>().is_err(), "{entry}");
+                if entry.is_empty() {
+                    fs::remove_file(registry.root.join("registry.json")).unwrap();
+                    assert!(registry.read_passive::<State>().unwrap().is_none());
+                    assert!(registry.lock().is_err());
+                }
             }
         }
     }

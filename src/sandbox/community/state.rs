@@ -264,6 +264,7 @@ pub(super) fn open_state_file(path: &Path, options: &mut fs::OpenOptions) -> std
 
 impl CommunityRegistry {
     fn lock_file(&self) -> Result<File> {
+        ensure!(!self.absence_only, "relative user data root");
         #[cfg(windows)]
         self.verify_user_state()?;
         let mut builder = fs::DirBuilder::new();

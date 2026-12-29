@@ -1189,9 +1189,7 @@ impl ScopedToolService {
             Some(
                 crate::sandbox::workspace::ApprovalRoute::capture(
                     cancel.clone(),
-                    crate::sandbox::community::CommunityRegistry::open()
-                        .ok()
-                        .as_ref(),
+                    crate::sandbox::community::CommunityRegistry::for_routing().as_ref(),
                     || self.canonical_facade.as_ref()?.sandbox_owner(),
                 )
                 .map_err(|error| ToolError::PermissionDenied {
