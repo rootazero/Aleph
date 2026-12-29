@@ -72,68 +72,98 @@ class MacNativePixels(unittest.TestCase):
     def test_native_attach_waits_for_six_consecutive_frame_matches(self):
         # Run the actual attach loop with recorded dimensions and a synthetic clock.
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
-        attach = source[source.index('var candidate = try await ownedWindow()'):source.index('window = candidate')]
+        checks = source[source.index('\n', source.index('func fail(')):source.index('// Do not block')]
+        checks = checks.replace('CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)',
+                                'quartzSnapshot()')
+        attach = source[source.index('var candidate = try await ownedWindow()'):source.index('let size = [Int(frame.width)')]
         harness = """
-import Foundation
-import CoreGraphics
-struct Sample {
+import Cocoa
+struct SCWindow {
     let frame: CGRect
-    let windowID: Int
+    let windowID: CGWindowID
     let scale: Float
 }
 struct SCContentFilter {
-    let desktopIndependentWindow: Sample
+    let desktopIndependentWindow: SCWindow
     var pointPixelScale: Float { desktopIndependentWindow.scale }
 }
-struct NSWorkspace {
-    static let shared = NSWorkspace()
-    var frontmostApplication: NSWorkspace? { self }
-    let processIdentifier = 42
+@MainActor func run() async throws {
+    let pid: pid_t = 42
+    let native = CommandLine.arguments[1] == "native"
+    var nativeScale: Int?
+    var window: SCWindow?
+    var down = false
+    let readyWindowID: CGWindowID = 1
+    var count = 0, elapsed = 0
+    var fault = ""
+    var focus: (lost: Bool, pid: pid_t) { (fault == "lost", pid) }
+    var frontPID: pid_t { fault == "background" ? 43 : pid }
+    func pauseMs(_ ms: Int) async { precondition(ms == 50); elapsed += ms }
+    func fail(_ reason: String) -> Never { print(count, elapsed, reason); exit(0) }
+    func ownedWindow() async throws -> SCWindow {
+        count += 1
+        let fields = CommandLine.arguments[count + 1].split(separator: ",")
+        fault = fields.count == 5 ? String(fields[4]) : ""
+        return SCWindow(frame: CGRect(x: Int(fields[0])!, y: 0, width: Int(fields[1])!, height: 800),
+                        windowID: CGWindowID(fields[3])!, scale: Float(fields[2])!)
+    }
+    func quartzSnapshot() -> Any? {
+        let fields = CommandLine.arguments[count + 1].split(separator: ",")
+        let width = fault == "skew" || (fault == "after" && window != nil) ? 1180 : Int(fields[1])!
+        let rect = CGRect(x: Int(fields[0])!, y: 0, width: width, height: 800)
+        return [[kCGWindowLayer as String: 0, kCGWindowNumber as String: CGWindowID(fault == "replaced" ? 2 : 1),
+                 kCGWindowOwnerPID as String: fault == "pid" ? 43 : pid,
+                 kCGWindowBounds as String: fault == "unreadable" ? [:] as NSDictionary : rect.dictionaryRepresentation as NSDictionary] as [String: Any]]
+    }
+""" + checks + attach + """
+    precondition(!down && (nativeScale != nil) == native)
+    print(count, elapsed, Int(frame.width))
 }
-let focus = (lost: false, pid: 42)
-let pid = focus.pid
-let native = true
-var nativeScale: Int?
-let readyWindowID = 1
-func focused(_ sample: Sample) -> Sample { sample }
-var count = 0
-func pauseMs(_ ms: Int) async { precondition(ms == 50) }
-@MainActor func fail(_ reason: String) -> Never { print(count, reason); exit(0) }
-@MainActor func ownedWindow() async throws -> Sample {
-    count += 1
-    let values = CommandLine.arguments[count].split(separator: ",").map { Int($0)! }
-    return Sample(frame: CGRect(x: values[0], y: 0, width: values[1], height: 800),
-                  windowID: values.last!, scale: Float(values[2]))
-}
-""" + attach + """
-print(count, Int(candidate.frame.width))
+try await run()
 """
+        self.assertNotIn('CGWindowListCopyWindowInfo', harness)
+        harness = harness.replace('NSWorkspace.shared.frontmostApplication?.processIdentifier', 'frontPID')
         with temporary() as folder:
             script = Path(folder) / 'attach.swift'
             binary = Path(folder) / 'attach'
             script.write_text(harness)
             subprocess.run(['swiftc', script, '-o', binary], check=True)
             normal, border, moved = '0,1180,2,1', '0,1182,2,1', '1,1180,2,1'
+            skew = border + ',skew'
             for samples, expected in [
-                ([normal] * 7, '7 1180'),
-                ([normal, border] * 9 + [normal] * 7, '25 1180'),
-                ([border] * 7, '7 1182'),
-                ([border] * 6 + [normal] * 7, '13 1180'),
-                ([normal] * 3 + [moved] * 7, '10 1180'),
-                ([normal, '0,1180,1,1'] + [normal] * 7, '2 window pixel scale changed'),
-                ([normal, '0,1180,2,2'] + [normal] * 7, '2 test window changed during attach'),
-                (['0,1180,2,2'] + [normal] * 7, '1 test window changed during attach'),
-                ([border, normal] * 13, '25 unstable frame or unsupported pixel scale'),
+                ([normal] * 7, '7 300 1180'),
+                ([normal, border] * 9 + [normal] * 7, '25 1200 1180'),
+                ([border] * 7, '7 300 1182'),
+                ([border] * 6 + [normal] * 7, '13 600 1180'),
+                ([normal] * 3 + [moved] * 7, '10 450 1180'),
+                ([skew] + [normal] * 7, '8 350 1180'),
+                ([skew] + [border] * 7, '8 350 1182'),
+                ([border] * 6 + [skew] + [border] * 7, '14 650 1182'),
+                ([skew] * 25, '25 1200 unstable frame or unsupported pixel scale'),
+                ([skew, '0,1182,1,1,skew'], '2 50 window pixel scale changed'),
+                ([normal, '0,1180,1,1'] + [normal] * 7, '2 50 window pixel scale changed'),
+                ([normal, '0,1180,2,2'] + [normal] * 7, '2 50 test window changed during attach'),
+                (['0,1180,2,2'] + [normal] * 7, '1 0 test window changed during attach'),
+                ([border, normal] * 13, '25 1200 unstable frame or unsupported pixel scale'),
+                ([border] * 6 + [border + ',after'], '7 300 test window lost focus or moved'),
             ]:
-                with self.subTest(expected=expected):
-                    output = subprocess.check_output([binary, *samples], text=True)
+                with self.subTest(expected=expected, first=samples[0]):
+                    output = subprocess.check_output([binary, 'native', *samples], text=True)
                     self.assertEqual(output.strip(), expected)
+            for fault in ('lost', 'background', 'replaced', 'pid', 'unreadable'):
+                for prefix in ([], [normal]):
+                    with self.subTest(fault=fault, prefix=prefix):
+                        output = subprocess.check_output([binary, 'native', *prefix, normal + ',' + fault,
+                                                          *([normal] * 7)], text=True)
+                        self.assertEqual(output.strip(), f'{len(prefix) + 1} {50 * len(prefix)} test window lost focus or moved')
+            output = subprocess.check_output([binary, 'web', skew], text=True)
+            self.assertEqual(output.strip(), '1 0 test window lost focus or moved')
 
     def test_native_attach_checks_same_window_and_latched_focus_until_stable(self):
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
         settle = source.split('var candidate = try await ownedWindow()')[1].split('window = candidate')[0]
-        for check in ('guard !focus.lost', 'next.windowID == candidate.windowID',
-                      '_ = focused(candidate)', '_ = focused(next)',
+        for check in ('candidate.windowID == readyWindowID', 'next.windowID == candidate.windowID',
+                      'focusedFrame(candidate)', 'focusedFrame(next)',
                       'candidate.frame == next.frame', 'guard stable'):
             self.assertIn(check, settle)
         self.assertNotIn('focus.lost = false', settle)
@@ -185,7 +215,7 @@ class MacNativeInput(unittest.TestCase):
 
     def test_mouse_hit_uses_primary_screen_and_exact_window_instead_of_overlay_bounds(self):
         source = Path(__file__).with_name('adaptive_macos.swift').read_text()
-        focused = source.split('func focused(')[1].split('return w')[0]
+        focused = source.split('func focusedFrame(')[1].split('return w')[0]
         hit = ' '.join(focused.split('if let point {')[1].split())
         self.assertNotIn('list.first', hit)
         self.assertIn('guard let primary = NSScreen.screens.first', hit)
@@ -195,7 +225,7 @@ class MacNativeInput(unittest.TestCase):
         for check in ('!focus.lost', 'frontmostApplication?.processIdentifier == pid',
                       'first[kCGWindowNumber as String] as? CGWindowID == w.windowID',
                       'first[kCGWindowOwnerPID as String] as? pid_t == pid',
-                      'CGRect(dictionaryRepresentation: bounds) == w.frame'):
+                      'let frame = CGRect(dictionaryRepresentation: bounds)', 'focusedFrame(w) == w.frame'):
             self.assertIn(check, focused)
 
     def test_mouse_checks_window_and_ax_before_hid_keys_remain_pid_directed(self):

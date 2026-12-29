@@ -26,14 +26,18 @@ import Vision
         var down = false
         var nativeScale: Int?
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
-        func focused(_ candidate: SCWindow? = nil, at point: CGPoint? = nil) -> SCWindow {
-            guard !focus.lost, let w = candidate ?? window, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        func focusedFrame(_ w: SCWindow) -> CGRect {
+            guard !focus.lost, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String:Any]],
                   let first = list.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
                   first[kCGWindowNumber as String] as? CGWindowID == w.windowID,
                   first[kCGWindowOwnerPID as String] as? pid_t == pid,
                   let bounds = first[kCGWindowBounds as String] as? NSDictionary,
-                  CGRect(dictionaryRepresentation: bounds) == w.frame else { fail("test window lost focus or moved") }
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { fail("test window lost focus or moved") }
+            return frame
+        }
+        func focused(at point: CGPoint? = nil) -> SCWindow {
+            guard let w = window, focusedFrame(w) == w.frame else { fail("test window lost focus or moved") }
             if let point {
                 // Quartz and AppKit use opposite Y axes relative to the primary screen.
                 guard let primary = NSScreen.screens.first else { fail("missing primary screen") }
@@ -114,7 +118,8 @@ import Vision
                 nativeScale = nil
                 if native {
                     guard candidate.windowID == readyWindowID else { fail("test window changed during attach") }
-                    _ = focused(candidate)
+                    // A skewed snapshot cannot be either endpoint of a matching pair.
+                    var aligned = focusedFrame(candidate) == candidate.frame
                     let initialScale = SCContentFilter(desktopIndependentWindow: candidate).pointPixelScale
                     // The launch border can persist across several matching snapshots.
                     var matching = 0
@@ -122,12 +127,12 @@ import Vision
                     for _ in 0..<24 {
                         await pauseMs(50)
                         let next = try await ownedWindow()
-                        guard !focus.lost, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                              next.windowID == candidate.windowID else { fail("test window changed during attach") }
-                        _ = focused(next)
+                        guard next.windowID == candidate.windowID else { fail("test window changed during attach") }
+                        let nextAligned = focusedFrame(next) == next.frame
                         guard SCContentFilter(desktopIndependentWindow: next).pointPixelScale == initialScale
                         else { fail("window pixel scale changed") }
-                        matching = candidate.frame == next.frame ? matching + 1 : 0
+                        matching = aligned && nextAligned && candidate.frame == next.frame ? matching + 1 : 0
+                        aligned = nextAligned
                         stable = matching >= 6
                         candidate = next
                         if stable { break }
