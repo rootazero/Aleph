@@ -56,6 +56,18 @@ On Linux, each stdio process tree has a separate guardian that can reap its desc
 - [原有回归](../../qa/mcp_provider/run.sh)由 [drive.py](../../qa/mcp_provider/drive.py) 验证按需启动、目录与调用、停用回收和项目隔离。
 - [PR 只读基线](../../qa/mcp_provider/baseline.py)在目录预热后比较[折叠与延迟发现](TOOL_SYSTEM.md#折叠与延迟发现)。搜索后停用 Provider，模型仍可见旧定义，实际派发返回 `tool not found`，服务未收到读取。见[构建、运行与重放](../../qa/mcp_provider/README.md#pr-检查只读基线)及[一期实测](../superpowers/runs/2026-12-22-agent-tool-phase-01.md)。
 
+### 单个 PR 委托的只读边界
+
+[QA 清单](CAPABILITY_SETTINGS.md#单个-pr-委托的隔离开关)单独登记本地 stdio 来源和假接收端。[登记逻辑](../../src/tasks/pr_delegation/registration.rs)绑定实例、版本、程序摘要与配置。同名替换不能继承原授权，已退役的实例不能复用。确认、读取和发送时，[Core](../../src/tasks/pr_delegation/identity.rs)复核本人、个人会话、智能体交接版本、来源账户、收件人及允许的位置。来源或目的地换代后须重新委托。原委托的详情可能隐藏，本人仍可查看状态及撤销未结束的委托。
+
+[自动读取](../../src/tasks/pr_delegation/observe.rs)核对 Provider 修订、连接和目录。以[验收夹具](../../qa/mcp_provider/delegation.py)为例，工具策略授权 `checks__pr_checks`，目录条目为 `checks:pr_checks`，远端实际调用 `pr_checks`。参数限定为 `repository` 和 `pr`，契约不符或仍需交互确认时拒绝自动读取。
+
+后台读取还要检查[扩展工具钩子](../../src/tools/scoped/dispatch.rs)。如果有调用前、调用后、调用失败、结果持久化或拒绝授权的钩子，Core 暂停委托，不在后台代跑这些钩子。钩子发布期间取不到读锁时也可能暂停，可在发布结束后重新预览并确认。启动时若未能取得钩子注册表，需要先恢复扩展服务并重启 Gateway。
+
+返回值须为单个文本块里的 JSON。Core 校验账户、仓库、PR、提交及运行标识。`rate_limited` 携带 `retry_at`，无效结果不能触发提醒。命中后由[独立接收进程](../../src/tasks/pr_delegation/delivery.rs)接收固定字段，`accepted` 或 `rejected` 回执须匹配管道、委托、尝试、实例和位置。夹具不连接真实 GitHub，不订阅外部通知，也不向业务渠道投递。
+
+[跨进程验收与重放](../../qa/mcp_provider/README.md#单个-pr-委托的跨进程验收)分别核对自动读取、用户主动直读、接收记录和模型请求。暂停或回退仍可按原权限主动查询。
+
 ## Panel settings / Panel 设置
 
 共享 NSH Panel 的「设置 → MCP」按稳定服务 ID 展示持久定义、调用用量和 Capability 可用性。定义读写使用 `mcp_config.list`、`get`、`create`、`update` 和 `delete`，由 Core 执行管理员权限检查。`mcp:<id>` 的可用性使用 `capabilities.settings.list` 和 `capabilities.settings.set`。服务定义中的 `enabled` 字段沿用自动发现的含义。读取列表、详情和可用性保持冷态。

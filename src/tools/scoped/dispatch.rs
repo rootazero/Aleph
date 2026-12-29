@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::capability::backend::TOOL_NAMESPACE;
 use crate::capability::descriptor::CapabilityId;
-use crate::capability::facade::{BackendLease, Reference, Zahir};
+use crate::capability::facade::{BackendLease, Reference, ResolveError, Zahir};
 use crate::capability::ownership::VisibilityScope;
 use crate::capability::policy_runtime::{
     CapabilityCallContext, PolicyAttachment, ResourceUse, RunningCapabilityCall,
@@ -29,6 +29,175 @@ use crate::tools::service::{RefusedBy, ToolError};
 use super::gate_chain::GateRule;
 use super::ledger::ApprovalRecord;
 use super::ScopedToolService;
+
+#[derive(Clone)]
+pub(crate) struct McpReadScope {
+    pub(crate) hooks: Option<Arc<crate::extension::hooks::HookRegistry>>,
+    pub(crate) registry: Arc<ToolHandlerRegistry>,
+    pub(crate) facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
+    pub(crate) config: Arc<tokio::sync::RwLock<crate::Config>>,
+}
+
+pub(crate) struct McpReadEntry {
+    scope: McpReadScope,
+    capture: CanonicalEntryLease,
+}
+
+impl McpReadScope {
+    pub(crate) fn capture(
+        &self,
+        binding: &crate::mcp::manager::McpBinding,
+        revision: u64,
+        remote_name: &str,
+        name: &str,
+    ) -> Result<McpReadEntry, ToolError> {
+        let capture = self
+            .registry
+            .capture_entry(name)
+            .ok_or_else(|| refreshing(name))?;
+        let entry = capture.entry();
+        let denied = || ToolError::PermissionDenied {
+            name: name.into(),
+            reason: "MCP read source changed".into(),
+        };
+        let handler = entry.mcp.as_ref().ok_or_else(denied)?;
+        if !matches!(&entry.descriptor.source, crate::tools::service::ToolSource::Mcp {server_id} if server_id == &binding.key().server_id)
+            || !handler.matches_source(binding, remote_name)
+        {
+            return Err(denied());
+        }
+        if handler.catalog_revision() != Some(revision) {
+            return Err(refreshing(name));
+        }
+        Ok(McpReadEntry {
+            scope: self.clone(),
+            capture,
+        })
+    }
+}
+
+fn refreshing(name: &str) -> ToolError {
+    ToolError::Execution {
+        name: name.into(),
+        cause: "MCP mount is refreshing".into(),
+    }
+}
+
+impl McpReadEntry {
+    pub(crate) fn commit<T>(
+        &self,
+        agent: &crate::config::types::policies::ToolPermissionsConfig,
+        input: &Value,
+        enqueue: impl FnOnce() -> T,
+    ) -> Result<T, ToolError> {
+        use crate::config::types::policies::{ExecTier, ToolPermissionsConfig};
+        use crate::tools::runtime::LoopToolRegistry;
+        let capture = &self.capture;
+        let descriptor = &capture.entry().descriptor;
+        let name = &descriptor.name;
+        let denied = || ToolError::PermissionDenied {
+            name: name.clone(),
+            reason: "unattended MCP read is not authorized".into(),
+        };
+        // Pin publication through enqueue. Unattended reads cannot run extension hooks.
+        let hooks = self
+            .scope
+            .hooks
+            .as_ref()
+            .ok_or_else(denied)?
+            .try_read()
+            .map_err(|_| denied())?;
+        if hooks.governs_tool_execution() || hooks.has_hooks_for(HookEvent::PermissionDenied) {
+            return Err(denied());
+        }
+        let crate::tools::service::ToolSource::Mcp { server_id } = &descriptor.source else {
+            return Err(denied());
+        };
+        let source = server_id.clone();
+        let mut inner = LoopToolRegistry::new();
+        inner.bind_canonical_registry(
+            self.scope.registry.clone(),
+            Arc::new(move |id| id == source),
+        );
+        if !inner.bind_canonical_facade(self.scope.facade.clone()) {
+            return Err(denied());
+        }
+        let config = self
+            .scope
+            .config
+            .try_read()
+            .map_err(|_| ToolError::Execution {
+                name: name.clone(),
+                cause: "tool policy update in progress".into(),
+            })?;
+        let permissions = ToolPermissionsConfig::merge(&config.policies.tool_permissions, agent);
+        let service = ScopedToolService::new(Arc::new(inner), [name.clone()].into())
+            .with_tool_permissions(permissions)
+            .with_exec_tier(ExecTier::most_restrictive(
+                ExecTier::Ask,
+                config.policies.exec_tier,
+            ))
+            .with_unattended(true);
+        if !service.is_allowed(name)
+            || crate::gateway::method_authz::tool_requires_operator(name)
+            || service
+                .deny_rule_for_descriptor(name, Some(descriptor))
+                .is_some()
+            || service
+                .confirmation_rule_for_descriptor(name, input, Some(descriptor))
+                .is_some()
+        {
+            return Err(denied());
+        }
+        // A bridge refresh disposes the old mount before publishing its successor.
+        // Inspect the live entry only to classify failure, never to dispatch on it.
+        let lease_failure = |error: ResolveError| {
+            let Some(live) = self.scope.registry.capture_entry(name) else {
+                return refreshing(name);
+            };
+            let current = live.entry();
+            if current.descriptor.source != descriptor.source
+                || !capture
+                    .entry()
+                    .mcp
+                    .as_ref()
+                    .zip(current.mcp.as_ref())
+                    .is_some_and(|(old, new)| old.same_source(new))
+            {
+                return denied();
+            }
+            if current.descriptor.revision != descriptor.revision
+                || matches!(
+                    error,
+                    ResolveError::StaleProvider | ResolveError::DependencyUnavailable { .. }
+                )
+            {
+                return refreshing(name);
+            }
+            denied()
+        };
+        let backend = service
+            .resolve_captured(&self.scope.facade, name, capture.clone())
+            .map_err(lease_failure)?;
+        // The background path cannot satisfy an interactive or custom policy.
+        if self
+            .scope
+            .facade
+            .policy()
+            .is_configured(&backend.descriptor.id)
+        {
+            return Err(denied());
+        }
+        self.scope
+            .facade
+            .validate_lease(&backend)
+            .map_err(lease_failure)?;
+        self.scope
+            .registry
+            .with_current_capture(capture, enqueue)
+            .map_err(lease_failure)
+    }
+}
 
 /// Result size (per [`crate::tool_output::ingress::size_hint`]) at which the
 /// ingress clean moves off the async executor onto a blocking worker. Below it
@@ -452,18 +621,7 @@ impl ScopedToolService {
                 name: name.into(),
                 reason: "canonical capability facade is not mounted".into(),
             })?;
-        facade
-            .resolve_with_capture_for_call(
-                Reference {
-                    id: CapabilityId {
-                        namespace: TOOL_NAMESPACE.into(),
-                        name: captured.entry().descriptor.name.clone(),
-                    },
-                    visibility: VisibilityScope::default(),
-                },
-                captured,
-                &self.capability_call_context(&format!("{name}/resolve")),
-            )
+        self.resolve_captured(facade, name, captured)
             .map_err(|error| match error {
                 crate::capability::facade::ResolveError::DependencyUnavailable {
                     target,
@@ -480,6 +638,25 @@ impl ScopedToolService {
                     reason: format!("canonical capability lease cannot be resolved: {error:?}"),
                 },
             })
+    }
+
+    fn resolve_captured(
+        &self,
+        facade: &crate::capability::zahir_facade::ZahirFacade,
+        name: &str,
+        captured: CanonicalEntryLease,
+    ) -> Result<BackendLease, ResolveError> {
+        facade.resolve_with_capture_for_call(
+            Reference {
+                id: CapabilityId {
+                    namespace: TOOL_NAMESPACE.into(),
+                    name: captured.entry().descriptor.name.clone(),
+                },
+                visibility: VisibilityScope::default(),
+            },
+            captured,
+            &self.capability_call_context(&format!("{name}/resolve")),
+        )
     }
 
     /// Admit the limited private shell path without feeding record bytes into

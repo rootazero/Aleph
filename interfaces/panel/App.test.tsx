@@ -1242,6 +1242,52 @@ test("i18n_tasks_switch Scheduled job editor preserves a single-time schedule wh
   await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
+test("pr_delegation hidden_when_unavailable", async () => {
+  for (const flag of [undefined, false, "true", true]) {
+    const app = await openPanel({ host: { handlers: gateway({
+      "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [], pr_delegation_available: flag,
+        project_context: { project_id: null, generation: 0 } }),
+      "pr.delegation.manage": () => ({ version: 1, result: "list", views: [], as_of: 0, presets: [] }),
+    }) } });
+    await app.waitFor("Gateway: healthy");
+    await app.press("label:Open scheduled jobs");
+    await app.waitFor("label:Heartbeat tab");
+    expect(app.shows("label:Session wakeups tab")).toBe(true);
+    expect(app.shows("label:PR delegations tab")).toBe(flag === true);
+    expect(rpcCalls(app, "pr.delegation.manage")).toBe(0);
+    if (flag === true) {
+      await app.press("label:PR delegations tab");
+      await app.waitFor("No PR delegations.");
+      expect(rpcCalls(app, "pr.delegation.manage")).toBe(1);
+      await app.press("label:Heartbeat tab");
+      expect(app.accessibility("label:Heartbeat tab")?.selected).toBe(true);
+    }
+  }
+});
+
+test("pr_delegation suggests the recent chat only among owned sessions", async () => {
+  let owned = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [], pr_delegation_available: true,
+      project_context: { project_id: null, generation: 0 } }),
+    "pr.delegation.manage": () => ({ version: 1, result: "list", views: [], as_of: 0, presets: [] }),
+    "sessions.list": () => ({ sessions: [...(owned ? [{ key: "s-1", label: "Release notes" }] : []), { key: "s-2", label: "Other" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [] }),
+  }) } });
+  await openModuleTab(app, "Sessions");
+  await app.press("label:Open chat Release notes");
+  await openModuleTab(app, "Dashboard");
+  await app.press("label:Open scheduled jobs");
+  await app.press("label:PR delegations tab");
+  await app.press("New PR delegation");
+  expect(app.accessibility("label:Delegation session Release notes")?.checked).toBe("true");
+  await app.press("Cancel creation");
+  owned = false;
+  await app.press("New PR delegation");
+  expect(app.shows("label:Delegation session Release notes")).toBe(false);
+  expect(app.accessibility("label:Delegation session Other")?.checked).toBe("false");
+});
+
 test("i18n_wakeups_switch session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];
@@ -2165,8 +2211,10 @@ test("a settings bookmark uses the connected Gateway language", async () => {
   const app = await openPanel({ platform: "web", host: { handlers: {
     ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
     "aleph.initialRoute": () => ({ settings: "menu" }),
+    "aleph.panelLanguage": () => null,
   } } });
   await app.waitFor("调整切换器中的页签显隐和顺序。");
+  expect(app.host.calls().filter((call) => call.name === "aleph.panelLanguage").pop()?.data).toBe("zh-Hans");
   expect(rpcCalls(app, "general_config.get")).toBe(1);
 });
 
@@ -3280,8 +3328,8 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`selector gl
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }] }),
   });
   const app = await openPanel({ storage: {}, host: { handlers }, platform, width: 1200, height: 815, reducedMotion: true });
-  await app.waitFor("Where shall we start?");
-  const trigger = "id:chat-glass-galaxy";
+  await app.waitFor("Chat with Aleph");
+  const trigger = "id:chat-glass-mode";
   const option = "label:Mode Work";
   await app.press(trigger);
   await app.waitFor(option);
@@ -3326,7 +3374,7 @@ for (const platform of ["macos", "linux", "windows"] as const) test(`floating ch
   expect(app.count("id:chat-glass-left >> label:Hide sidebar")).toBe(1);
   expect(app.count("id:chat-glass-right >> id:panel-workspace-toggle")).toBe(1);
   expect(app.count("id:chat-glass-right >> label:Alerts")).toBe(1);
-  for (const name of ["attach", "projects", "capabilities", "galaxy", "check", "more"]) {
+  for (const name of ["attach", "projects", "capabilities", "mode", "check", "more"]) {
     expect(app.count(`id:chat-composer-tools >> id:chat-glass-${name}`)).toBe(1);
   }
   expect(app.count("label:Attach files")).toBe(1);
@@ -3417,13 +3465,13 @@ test("desktop light floating composer aligns with the transcript and reflows sel
   expect(Math.abs(capsule().width - 758.4)).toBeLessThan(2);
   expect(Math.abs(capsule().x - app.layout("text:Earlier answer")!.x)).toBeLessThan(1);
   expect(capsule().y + capsule().height).toBe(791);
-  expect(capsule().y - tools.y - tools.height).toBe(9);
+  expect(capsule().y - tools.y - tools.height).toBe(8);
   const attach = app.layout("label:Attach files")!;
   expect([attach.width, attach.height]).toEqual([32, 32]);
   expect(attach.y).toBeLessThan(capsule().y);
   expect(app.count("id:chat-pixel-companion")).toBe(0);
   const directory = app.layout("label:Choose working directory")!;
-  expect(directory.x - attach.x - attach.width).toBe(5);
+  expect(directory.x - attach.x - attach.width).toBe(4);
   expect(app.layout("label:Voice conversation")!.x).toBeLessThan(app.layout("label:Send")!.x);
   expectComposerActions(app, false, true);
   const text = "这里验证中文软换行".repeat(12);
@@ -4458,6 +4506,27 @@ test("desktop Hub filters the Core catalog from the workbench sidebar", async ()
   await app.waitFor("label:Aleph Hub");
 });
 
+test("desktop empty project opens one creation form and returns on cancel", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [] }),
+  }) } });
+  await openModuleTab(app, "Projects");
+  await app.waitFor("No visible projects");
+  const start = "id:projects-empty-create";
+  expect(app.count("id:panel-main-pane >> id:projects-empty-create")).toBe(1);
+  await app.press(start);
+  expect(app.count("label:New project name")).toBe(1);
+  expect(app.shows(start)).toBe(false);
+  await app.type("label:New project name", "城市调研");
+  await app.press("Cancel creation");
+  expect(app.shows(start)).toBe(true);
+  expect(app.shows("label:New project name")).toBe(false);
+  expect(rpcCalls(app, "projects.create")).toBe(0);
+});
+
 test("desktop project directory stays in the workbench when switching projects", async () => {
   const first = { id: "first", name: "First project", status: "active", workspace_path: null, member_ids: [], owner_user_id: null, manageable: false };
   const second = { ...first, id: "second", name: "Second project" };
@@ -4473,6 +4542,7 @@ test("desktop project directory stays in the workbench when switching projects",
   await app.press(switcher);
   await app.press("label:More: Projects");
   await app.waitFor("id:project-directory-sidebar");
+  expect(app.shows("id:projects-empty-create")).toBe(false);
   const directory = app.layout("id:project-directory-sidebar")!;
   const main = app.layout("id:panel-main-pane")!;
   expect(directory.x + directory.width).toBeLessThanOrEqual(main.x);
@@ -9243,7 +9313,7 @@ test("Phone More opens secondary modules and closes after navigation", async () 
   expect(app.shows("text:More modules")).toBe(false);
   await app.press("label:More");
   await app.press("label:More: Projects");
-  await app.waitFor("No visible projects.");
+  await app.waitFor("No visible projects");
   expect(app.shows("text:More modules")).toBe(false);
 });
 
@@ -9842,7 +9912,7 @@ test("Projects clears workspace and overview content when Core revokes access", 
   await app.waitFor("This project is unavailable.");
   expect(app.shows(project.workspace_path)).toBe(false);
   await app.press("All projects");
-  await app.waitFor("No visible projects.");
+  await app.waitFor("No visible projects");
 });
 
 test("Project board reads scoped goals, loops and team tasks and clears them on denial", async () => {
@@ -10312,7 +10382,7 @@ test("Creating a project waits for Core and refreshes the returned project", asy
     },
   }) } });
   await openModuleTab(app, "Projects");
-  await app.waitFor("No visible projects.");
+  await app.waitFor("No visible projects");
   await app.press("New project");
   await app.press("Cancel creation");
   expect(rpcCalls(app, "projects.create")).toBe(0);
@@ -11990,11 +12060,9 @@ test("Teams plan discards late team reads and clears denied content before retry
   try {
     await oldTasks.started;
     await app.waitFor("Loading plan…");
-    const other = openTeamsPage(app, "Select team Other");
+    await openTeamsPage(app, "Select team Other");
+    await app.waitFor("Plan · Other");
     await app.waitFor("No tasks");
-    held = false;
-    oldTasks.resolve({ tasks });
-    await other;
   } finally {
     held = false;
     oldTasks.resolve({ tasks });
@@ -13950,7 +14018,7 @@ for (const choice of ["mode", "tier"]) test(`desktop light repair fresh chat dro
       exec_tier: "auto", session_tiers: [{ id: "ask" }, { id: "auto" }] }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.press(choice === "mode" ? "Mode · Default" : "Execution permissions · Default");
   await app.press(choice === "mode" ? "label:Mode Work" : "label:Execution permissions Ask");
   await app.waitFor(choice === "mode" ? "Mode · Work" : "Execution permissions · Ask");
@@ -13973,7 +14041,7 @@ function newSessionWrites(app: Parameters<typeof rpcParams>[0]) {
 
 test("desktop light repair repeated /new consumes the command without making saved drafts", async () => {
   const app = await openPanel({ storage: {}, host: { handlers: chatGateway().handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await submitLocal(app, "/new");
   await submitLocal(app, "/new");
   expect(app.texts().filter(text => text.includes("Return to saved draft"))).toEqual([]);
@@ -14014,7 +14082,7 @@ test("desktop light repair history keeps other agents accessible across session 
     },
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.press("label:Open chat Work history");
   await app.waitFor("Answer by work");
   await app.press("label:Open chat Review history");
@@ -14034,7 +14102,7 @@ test("desktop light repair team creation and previews use the available default 
     "teams.create_from_roster": () => new FixtureRefusal("Group request received"),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.press("label:Team chats");
   await app.press("label:Review Agent");
   await app.press("Create group chat");
@@ -14057,7 +14125,7 @@ for (const mainAllowed of [true, false]) test(`desktop light repair roster with 
     "teams.create_from_roster": () => new FixtureRefusal("Group request received"),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.press("label:Team chats");
   await app.press("label:Review Agent");
   expect(app.enabled("Create group chat")).toBe(mainAllowed);
@@ -14128,7 +14196,7 @@ test("desktop light repair roster history waits for the session leader before cr
     "teams.create_from_roster": () => new FixtureRefusal("Group request received"),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   const opening = app.press("label:Open chat Release notes");
   try {
     await history.started;
@@ -14208,7 +14276,7 @@ test("desktop light repair roster history enables creation only after a successf
     },
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Retry history");
   expect(app.enabled("label:Team chats")).toBe(false);
@@ -14280,7 +14348,7 @@ for (const phase of ["editing", "creating"]) test(`desktop light repair roster h
     "teams.list_tasks": () => ({ tasks: [] }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   const opening = app.press("label:Open chat Old chat");
   let creating: Promise<unknown> | undefined;
   try {
@@ -14341,7 +14409,7 @@ for (const change of ["account", "session"]) test(`desktop light repair roster i
     expect(rpcParams(app, "teams.create_from_roster")[0]).toMatchObject({ leader_id: "reviewer", member_ids: ["work"] });
     if (change === "account") await app.host.send("aleph.connection", { ...CONNECTED, subject: "other" });
     else await app.press("label:Start new conversation");
-    await app.waitFor("Where shall we start?");
+    await app.waitFor("Chat with Aleph");
   } finally { creation.resolve({ team_id: "stale-team" }); await creating; }
   await app.type("label:Message", "New draft");
   expect(app.value("label:Message")).toBe("New draft");
@@ -14351,7 +14419,7 @@ for (const change of ["account", "session"]) test(`desktop light repair roster i
 
 test("desktop light repair saved drafts show distinct summaries and leave space for history", async () => {
   const app = await openPanel({ storage: {}, host: { handlers: chatGateway().handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
   const height = app.layout("id:chat-transcript")!.height;
@@ -14373,6 +14441,83 @@ const directHistory = (agent_id = "main", revision = 3) => ({
   messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: "old", author_agent_id: "main" }],
 });
 
+test("desktop composer stays at the bottom from launch through a draft, workspace changes and first send", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ width: 1180, height: 800, storage: {}, host: { handlers } });
+  await app.waitFor("Chat with Aleph");
+  const checkDock = () => {
+    const dock = app.layout("id:chat-dock")!;
+    expect(dock.y + dock.height).toBe(776);
+    expect(app.layout("label:Message")!.clipped).toBe(false);
+    if (app.shows("id:desktop-chat-hero")) {
+      const last = app.layout("text:Recall context")!;
+      expect(dock.y - last.y - last.height).toBeGreaterThanOrEqual(16);
+    }
+  };
+  checkDock();
+  await app.press("Search the web");
+  const draft = app.value("label:Message");
+  expect(draft).toContain("Search today's tech headlines");
+  checkDock();
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Collapse workspace");
+  checkDock();
+  expect(app.shows("text:Permissions · Default")).toBe(true);
+  expect(app.value("label:Message")).toBe(draft);
+  await app.press("label:Collapse workspace");
+  checkDock();
+  expect(app.value("label:Message")).toBe(draft);
+  await app.submit("label:Message");
+  await app.waitFor("id:chat-transcript");
+  expect(rpcParams(app, "chat.send")[0].message).toBe(draft);
+  expect(app.shows("id:desktop-chat-hero")).toBe(false);
+  checkDock();
+});
+
+test("desktop composer leaves editing space for long drafts in a short window", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ width: 980, height: 480, storage: {}, host: { handlers } });
+  await app.waitFor("Chat with Aleph");
+  const draft = "逐行核对中文输入与草稿\n".repeat(8);
+  await app.type("label:Message", draft);
+  const dock = app.layout("id:chat-dock")!;
+  expect(dock.y).toBeGreaterThan(32);
+  expect(dock.y + dock.height).toBeLessThanOrEqual(464);
+  expect(app.layout("label:Message")!.clipped).toBe(false);
+  expect(app.value("label:Message")).toBe(draft);
+});
+
+test("desktop composer keeps ten attachments reachable above a long draft in a short window", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ width: 980, height: 480, storage: {}, host: { handlers } });
+  await app.waitFor("Chat with Aleph");
+  const draft = "逐行核对中文输入与草稿\n".repeat(8);
+  await app.type("label:Message", draft);
+  app.onPick(() => Array.from({ length: 10 }, (_, index) => ({
+    name: `note-${index + 1}.txt`, type: "text/plain", data: new Uint8Array([65]),
+  })));
+  await app.press("label:Attach files");
+  await app.waitFor("note-1.txt");
+  for (const control of ["label:Message", "label:Send"]) {
+    const box = app.layout(control)!;
+    expect(box.y + box.height).toBeLessThanOrEqual(464);
+    expect(box.clipped).toBe(false);
+  }
+  await app.scroll("label:Remove note-1.txt", 800);
+  await app.press("label:Remove note-10.txt");
+  await app.scroll("label:Remove note-9.txt", -800);
+  app.onPick(() => [{ name: "large.txt", type: "text/plain", data: new Uint8Array(512 * 1024 + 1) }]);
+  await app.press("label:Attach files");
+  const warning = "Some files exceed the limit of 10 attachments and 512 KiB per message.";
+  await app.waitFor(warning);
+  expect(app.layout(`text:${warning}`)!.clipped).toBe(false);
+  expect(app.layout("label:Send")!.clipped).toBe(false);
+  expect(app.value("label:Message")).toBe(draft);
+  await app.press("label:Send");
+  await app.waitFor("id:chat-transcript");
+  expect(rpcParams(app, "chat.send")[0].attachments).toHaveLength(9);
+});
+
 test("desktop brand keeps the sidebar and empty chat marks in their original frames", async () => {
   const app = await openPanel({ storage: {}, host: { handlers: gateway() } });
   await app.waitFor("label:Message");
@@ -14381,7 +14526,7 @@ test("desktop brand keeps the sidebar and empty chat marks in their original fra
     expect(app.layout(mark)).toMatchObject({ width: size, height: size, clipped: false });
   }
   expect(app.shows("א")).toBe(false);
-  expect(app.shows("Type a message, or use / to invoke commands and skills.")).toBe(true);
+  expect(app.shows("Type / for commands and skills")).toBe(true);
   expect(app.shows("text:Message Aleph")).toBe(true);
 });
 
@@ -14428,7 +14573,7 @@ for (const multiple of [false, true]) test(`desktop brand shows the available Ag
   const lists = () => rpcParams(app, "agents.list").filter(params => params?.runnable_only);
   const hint = multiple ? "text:Message · @ to switch agents" : "text:Message Aleph";
   const option = multiple ? "label:Switch to Work Agent (@work)" : "label:Switch to Main Agent (@main)";
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(app.shows(hint)).toBe(true);
   expect(lists()).toHaveLength(1);
   await app.type("label:Message", "@");
@@ -14457,7 +14602,7 @@ test("desktop brand ignores a late roster after leaving a new chat", async () =>
     "chat.history": () => directHistory(),
   });
   const app = await openPanel({ storage: {}, width: 1200, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   delay = true;
   const query = app.type("label:Message", "@");
   try {
@@ -14485,7 +14630,7 @@ test("desktop brand keeps the new chat hint when the previous switch finishes la
     await held.started;
     leaving = true;
     await app.press("label:Start new conversation");
-    await app.waitFor("Where shall we start?");
+    await app.waitFor("Chat with Aleph");
   } finally { held.resolve(); await switching; }
   expect(app.value("label:Message")).toBe("");
   expect(app.shows("text:Message Aleph")).toBe(true);
@@ -15568,7 +15713,7 @@ test("desktop light switch discards a late roster after a new query", async () =
   } });
   const app = await openPanel({ storage: {}, host: { handlers } });
   const input = "label:Message";
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   delay = true;
   const query = app.type(input, "@");
   try {
@@ -15600,7 +15745,7 @@ test("desktop light switch refreshes a send conflict without replaying the draft
 test("desktop light initial draft sends with main despite a different default", async () => {
   const { handlers } = chatGateway({ "agents.list": workDefault });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.type("label:Message", "First send");
   await app.submit("label:Message");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: "First send", agent_id: "main", independent_chat: true });
@@ -15609,7 +15754,7 @@ test("desktop light initial draft sends with main despite a different default", 
 for (const history of [true, false]) test(`desktop light fresh desktop workbench restores its draft from ${history ? "history" : "another draft"}`, async () => {
   const { handlers } = chatGateway({ "agents.list": workDefault });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.waitUntil(() => rpcCalls(app, "agents.list") > 0);
   await app.type("label:Message", "/cwd /work/project");
   await app.submit("label:Message");
@@ -15705,7 +15850,7 @@ test("Chat activity isolates sends from a new draft with a late acknowledgement"
     await submitted;
   }
   expect(app.value("label:Message")).toBe("Brand new");
-  expect(app.shows("Where shall we start?")).toBe(true);
+  expect(app.shows("Chat with Aleph")).toBe(true);
 });
 
 test("Chat activity isolates sends with an unknown response until dismissal", async () => {
@@ -15811,6 +15956,13 @@ test("inline filter searches Chat across agents and preserves the selected conve
   await app.compose(filter, "中文");
   await app.keyboard.press("enter");
   expect(rpcCalls(app, "chat.history")).toBe(0);
+  expect(app.value(filter)).toBe("校准中文");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  await app.clear(filter);
+  await app.type(filter, "校准");
+  await app.compose(filter, "zhongwen");
+  await app.compose(filter, "");
+  await app.type(filter, "中文");
   expect(app.value(filter)).toBe("校准中文");
   expect(app.shows("label:Open chat 校准中文")).toBe(true);
   await app.clear(filter);
@@ -16119,7 +16271,7 @@ test("desktop team previews skip an empty directory and retry when a team appear
       { teams: [{ id: "release", last_message: "Ready for review" }] },
   }, { agent_id: "reviewer", revision: 1 });
   const app = await openPanel({ storage: {}, host: { handlers } });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "agents.list")).toEqual([{ runnable_only: true }]);
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
@@ -16133,7 +16285,7 @@ test("desktop team previews skip an empty directory and retry when a team appear
   await changed();
   await app.waitFor("Ready for review");
   await app.press("label:Start new conversation");
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "agents.teams").at(-1)).toEqual({ agent_id: "main" });
 });
 
@@ -18619,7 +18771,7 @@ test("resumes the acknowledged session after Settings and same-subject reconnect
   expect(rpcParams(app, "chat.send").length).toBe(1);
   expect(rpcParams(app, "chat.abort").length).toBe(0);
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "chat.history").length).toBe(2);
 });
 
@@ -18627,15 +18779,15 @@ test("endpoint and anonymous handshakes do not reuse a previous selection", asyn
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.host.send("aleph.connection", { ...CONNECTED, endpoint: "https://other.aleph.test" });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   await app.host.send("aleph.connection", { ...CONNECTED, subject: null });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "chat.history").length).toBe(1);
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   await app.host.send("aleph.connection", { ...CONNECTED, subject: null });
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "chat.history").length).toBe(2);
 });
 
@@ -18655,7 +18807,7 @@ test("hidden Chat does not accept or save a Sessions target", async () => {
   await app.press("label:Show Chat");
   await app.press("label:Settings");
   await openModuleTab(app, "Chat");
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "chat.history").length).toBe(0);
 });
 
@@ -18804,7 +18956,7 @@ test("Chat follows a rename but leaves a conversation deleted in another window"
   // The shell must forget the deleted key too, not just clear this mount.
   await app.press("label:Settings");
   await app.press("label:Settings");
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
 });
 
@@ -18906,7 +19058,7 @@ test("Chat leaves a deleted conversation while its send is in flight and ignores
   const historyReads = rpcParams(app, "chat.history").length;
   await app.press("label:Settings");
   await app.press("label:Settings");
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
 });
 
@@ -19127,7 +19279,7 @@ test("an acknowledged send after unmount does not adopt its late key", async () 
     await submitted;
   }
   await app.press("label:Settings");
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(app.texts()).not.toContain("A send may have reached Aleph. Check Sessions before sending again.");
   expect(rpcParams(app, "chat.history").length).toBe(0);
   expect(rpcParams(app, "chat.send").length).toBe(1);
@@ -19151,7 +19303,7 @@ test("late send results and notices cannot cross the subject boundary", async ()
     held.resolve();
     await submitted;
   }
-  await app.waitFor("Where shall we start?");
+  await app.waitFor("Chat with Aleph");
   expect(app.texts()).not.toContain("A send may have reached Aleph. Check Sessions before sending again.");
   expect(rpcParams(app, "chat.history").length).toBe(0);
   expect(rpcParams(app, "chat.send").length).toBe(1);

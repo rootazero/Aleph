@@ -382,6 +382,7 @@ pub(crate) fn current_panel_shell_origin() -> Option<PanelShellOrigin> {
 
 #[derive(Clone)]
 pub(super) struct DispatchPeer {
+    management: Option<tokio::sync::watch::Receiver<()>>,
     room_request_scope: uuid::Uuid,
     pub(super) connections: Arc<ConnectionTable>,
     pub(super) conn_id: String,
@@ -797,8 +798,15 @@ impl DispatchPeer {
             legacy_loopback,
             bound: None,
             paired_panel_store: None,
+            management: None,
             room_request_scope: uuid::Uuid::new_v4(),
         }
+    }
+
+    pub(super) fn bind_management(&mut self) -> tokio::sync::watch::Sender<()> {
+        let (lifetime, receiver) = tokio::sync::watch::channel(());
+        self.management = Some(receiver);
+        lifetime
     }
 
     pub(super) fn panel(
@@ -1368,6 +1376,13 @@ pub(super) async fn dispatch_for_peer(
         return FIRST_AI_PEER
             .scope((peer.clone(), start.clone()), dispatch)
             .await;
+    }
+    if req.method == "pr.delegation.manage" {
+        if let Some(lifetime) = peer.management.clone() {
+            return crate::tasks::pr_delegation::control::MANAGEMENT_CONNECTION
+                .scope(lifetime, dispatch)
+                .await;
+        }
     }
     if req.method == "teams.chat.send" {
         return crate::gateway::caller_identity::ROOM_REQUEST_SCOPE

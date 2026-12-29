@@ -148,9 +148,9 @@ export function WorkspacePane(props: {
                   overlayInsets={compact() ? overlayInsets() : undefined} />
               </If>
               <View class={touchLayout() ? "shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2"
-                : "shrink-0 flex-row flex-wrap items-center gap-2 px-3 pb-1"}>
+                : "shrink-0 flex-row flex-wrap items-center justify-end gap-1 px-3 pb-1"}>
                 <If when={touchLayout()}>
-                  <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+                  <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{props.title}</Text>
                 </If>
                 <If when={!compact()}>
                   <View onFocusIn={() => adjusting.set(true)} onFocusOut={() => adjusting.set(false)}>
@@ -158,13 +158,13 @@ export function WorkspacePane(props: {
                       accessibilityLabel={props.t("workbench.panel.reset_workspace_width")}
                       accessibilityHint={props.t("workbench.panel.use_the_left_and_right_arrow_keys_to_resize")}
                       onPress={() => { resizer?.focus(); props.onCommitWidth(null); }}>
-                      <Text class="text-muted-foreground">{props.t("workbench.panel.reset_width")}</Text>
+                      <Text class="text-sm text-muted-foreground">{props.t("workbench.panel.reset_width")}</Text>
                     </PanelAction>
                   </View>
                 </If>
-                <PanelAction ref={(node) => { closeButton = node; }}
+                <PanelAction tone="quiet" ref={(node) => { closeButton = node; }}
                   accessibilityLabel={props.closeLabel} onPress={props.close}>
-                  <Text class="text-foreground">{compact() ? (props.t("workbench.panel.back")) : props.closeText ?? (props.t("workbench.panel.close"))}</Text>
+                  <Text class="text-sm text-foreground">{compact() ? (props.t("workbench.panel.back")) : props.closeText ?? (props.t("workbench.panel.close"))}</Text>
                 </PanelAction>
               </View>
             </If>

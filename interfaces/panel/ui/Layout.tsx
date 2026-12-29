@@ -10,15 +10,15 @@ import { PanelScrollEdge } from "./TitleBand";
 // The structures every page is made of: a header, sections of rows,
 // list/detail, tabs, floating surfaces and the one confirm dialog.
 
-export const PANEL_HEADING = "text-2xl font-semibold tracking-tight text-foreground";
-export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
+export const PANEL_HEADING = "text-2xl font-medium text-foreground";
+export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-4 p-4";
 export const PANEL_DIALOG_FRAME = "h-full w-full items-center justify-center p-4";
 export const PANEL_DIALOG_BODY = `${PANEL_POPOVER} max-h-full w-full max-w-lg gap-3 p-4`;
 
 export function PanelHeader(props: { title: string; children?: JSX.Element }) {
   return <View role="header" accessible={!props.children} accessibilityLevel={1} accessibilityLabel={props.title}
     class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
-    <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+    <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{props.title}</Text>
     {props.children}
   </View>;
 }
@@ -32,7 +32,7 @@ export function PanelStatus(props: { message: string; error?: boolean }) {
 /** A card of related settings or facts, with an optional title. */
 export function PanelSection(props: { children: JSX.Element; title?: string; gap?: string }) {
   return (
-    <View class={`${PANEL_CARD} p-3 ${props.gap ?? "gap-2"}`}>
+    <View class={`${PANEL_CARD} p-4 ${props.gap ?? "gap-2"}`}>
       <If when={props.title}>
         <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
       </If>

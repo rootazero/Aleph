@@ -311,7 +311,7 @@ def verify_cold_delete(helper, a, b, key, out):
              lambda labels: 'No sessions yet' in labels)
     wait_for(helper, b, out / 'b-chat-deleted.json', lambda labels: (
         {NOTICE, 'No sessions yet'} <= labels and key not in labels
-        and bool({'Where shall we start?', '我们从哪里开始？'} & labels)
+        and bool({'Chat with Aleph', '与 Aleph 对话'} & labels)
         and all(MESSAGE not in label and TITLE not in label for label in labels)
     ))
     return round((time.monotonic() - started) * 1000)

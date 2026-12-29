@@ -15,7 +15,7 @@
     "cancel_creation": "Cancel creation",
     "new_project": "New project",
     "loading_projects": "Loading projects…",
-    "no_visible_projects": "No visible projects.",
+    "no_visible_projects": "No visible projects",
     "open_project_name": "Open project {name}",
     "refresh_projects": "Refresh projects",
     "project_directory": "Project directory",

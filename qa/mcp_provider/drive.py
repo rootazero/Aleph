@@ -273,20 +273,25 @@ def gateway_sandbox(root, home, install):
 
 
 @asynccontextmanager
-async def gateway(root, server, port, log_name):
-    home = root / 'home'
+async def gateway(root, server, port, log_name, *, sandbox_home=None, desktop=None, manifest=None):
+    home = sandbox_home or root / 'home'
     env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(home),
            'USERPROFILE': str(home), 'ALEPH_HOME': str(home / '.aleph'),
            'XDG_CONFIG_HOME': str(home / '.config'), 'XDG_DATA_HOME': str(home / '.local/share'),
            'XDG_CACHE_HOME': str(home / '.cache'), 'XDG_STATE_HOME': str(home / '.local/state'),
            'XDG_RUNTIME_DIR': str(home / 'run'), 'TMPDIR': str(home / 'tmp'),
            'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'RUST_MIN_STACK': '268435456'}
-    for key in ('XDG_RUNTIME_DIR', 'TMPDIR'):
-        Path(env[key]).mkdir(mode=0o700, exist_ok=True)
+    if manifest:
+        env['ALEPH_PR_DELEGATION_QA'] = str(manifest)
+    for name in ('run', 'tmp'):
+        (root / 'home' / name).mkdir(mode=0o700, exist_ok=True)
     with (root / log_name).open('wb') as log:
         command = gateway_sandbox(root, home, server.parent)
+        if sandbox_home:
+            command[-1:-1] = ['--bind', str(root / 'home'), str(home)]
         sandbox_server = str(sandbox_install(server.parent) / server.name)
-        process = await asyncio.create_subprocess_exec(*command, sandbox_server, '--port', str(port), 'start',
+        options = ['--desktop-ipc', str(desktop)] if desktop else []
+        process = await asyncio.create_subprocess_exec(*command, sandbox_server, '--port', str(port), *options, 'start',
                                                        cwd=root, env=env, stdout=log, stderr=log)
 
         def gateway_child():

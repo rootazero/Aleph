@@ -107,6 +107,7 @@ mod observation;
 pub mod pairing;
 pub mod panel_capabilities;
 pub mod plugins;
+pub(crate) mod pr_delegation;
 pub mod projects;
 pub mod projects_channel;
 pub mod providers;
@@ -1400,6 +1401,26 @@ impl HandlerRegistry {
         }
     }
 
+    pub fn register_pr_delegation(
+        &mut self,
+        _running: &crate::tasks::pr_delegation::bootstrap::Running,
+    ) {
+        self.register("pr.delegation.manage", |request| async move {
+            use crate::tasks::pr_delegation::control;
+            let Ok(op) = serde_json::from_value(request.params.unwrap_or_default()) else {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Invalid PR delegation version, action or parameters",
+                );
+            };
+            let result = control::invoke_rpc(op)
+                .await
+                .unwrap_or_else(control::failure);
+            JsonRpcResponse::success(request.id, serde_json::json!(result))
+        });
+    }
+
     /// Register a handler for a method
     ///
     /// # Arguments
@@ -1673,6 +1694,9 @@ impl HandlerRegistry {
                 .into_iter()
                 .all(|method| self.has_method(method));
             if let Some(fields) = result.as_object_mut() {
+                if self.has_method("pr.delegation.manage") {
+                    fields.insert("pr_delegation_available".into(), serde_json::json!(true));
+                }
                 fields.insert("voice_available".into(), serde_json::json!(voice_available));
             }
         }
@@ -1783,6 +1807,36 @@ mod tests {
             .unwrap();
         assert_eq!(status, json!({"enabled": false, "state": "Disabled"}));
         assert!(registry.handle(&request("health")).await.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn pr_delegation_panel_snapshot_requires_the_mounted_management_method() {
+        use aleph_protocol::panel::{
+            PanelUiCapabilitySnapshot, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
+        };
+        let mut registry = HandlerRegistry::new();
+        registry.register(PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, |req| async move {
+            panel_capabilities::snapshot_response(
+                req,
+                PanelUiCapabilitySnapshot::new(1, Vec::new()),
+            )
+        });
+        let request = JsonRpcRequest::with_id(PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, None, json!(1));
+        assert!(!registry.has_method("pr.delegation.manage"));
+        assert_ne!(
+            registry.handle(&request).await.result.unwrap()["pr_delegation_available"],
+            true
+        );
+        registry.register("pr.delegation.manage", pr_delegation::handle_manage);
+        assert_eq!(
+            registry.handle(&request).await.result.unwrap()["pr_delegation_available"],
+            true
+        );
+        registry.unregister("pr.delegation.manage");
+        assert_ne!(
+            registry.handle(&request).await.result.unwrap()["pr_delegation_available"],
+            true
+        );
     }
 
     #[tokio::test]

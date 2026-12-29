@@ -22,11 +22,20 @@ pub(crate) struct ManagerFixture {
     pub(crate) handle: McpManagerHandle,
     ownership: Arc<OwnershipTree>,
     worker: tokio::task::JoinHandle<()>,
+    status: tokio::sync::watch::Sender<crate::gateway::mcp_provider::ProviderSnapshot>,
     _dir: tempfile::TempDir,
 }
 
 impl ManagerFixture {
     pub(crate) fn new(configs: impl IntoIterator<Item = McpManagerConfig>) -> Self {
+        let mut persisted = McpPersistentConfig::default();
+        for config in configs {
+            persisted.upsert_server(config);
+        }
+        Self::from_config(persisted)
+    }
+
+    pub(crate) fn from_config(persisted: McpPersistentConfig) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = McpProviderRuntime::new(
             dir.path().join("unused-provider"),
@@ -34,23 +43,26 @@ impl ManagerFixture {
             McpProviderPolicy::default(),
         );
         let ownership = Arc::new(OwnershipTree::new());
-        let mut persisted = McpPersistentConfig::default();
-        persisted.servers = configs
-            .into_iter()
-            .map(|config| (config.id.clone(), config))
-            .collect();
-        let (provider, inbox) = ProviderManager::new(
+        let (mut provider, inbox) = ProviderManager::new(
             runtime,
             persisted,
             dir.path().join("mcp.json"),
             ownership.clone(),
         )
         .unwrap();
+        let mut status = provider.runtime.snapshot();
+        status.state = crate::capability::provider::ProviderState::Ready;
+        status.generation = 1;
+        status.accepting = true;
+        status.active_revision = Some("fixture".into());
+        let (status, subscriber) = tokio::sync::watch::channel(status);
+        Arc::get_mut(&mut provider).unwrap().provider_status = subscriber;
         let worker = tokio::spawn(provider.clone().run(inbox));
         Self {
             handle: McpManagerHandle { provider },
             ownership,
             worker,
+            status,
             _dir: dir,
         }
     }
@@ -83,7 +95,7 @@ impl ManagerFixture {
             (attempt, new, scope)
         };
         assert!(new, "fixture definition already connected");
-        let (session, outgoing) = ProviderSession::for_test();
+        let (session, outgoing) = ProviderSession::for_test_with_status(self.status.clone());
         let binding = McpBinding {
             catalog: Arc::new(BindingCatalog::new(
                 attempt.key(session.generation(), id),
@@ -101,11 +113,40 @@ impl ManagerFixture {
             .set(LiveBinding {
                 binding: binding.clone(),
                 oauth: None,
-                sampling: false,
+                sampling: self.handle.provider.sampling_enabled(&attempt),
             })
             .is_ok());
         attempt.complete(Ok(()));
         BindingFixture { binding, outgoing }
+    }
+
+    pub(crate) async fn callback(
+        &self,
+        live: &mut BindingFixture,
+        request: aleph_mcp_provider_ipc::CallbackRequest,
+    ) {
+        let callback = live
+            .session()
+            .callback_for_test(live.binding.key().clone(), request);
+        self.handle.provider.handle_callback(callback).await;
+        assert!(matches!(
+            live.outgoing.try_recv(),
+            Ok(CoreFrame::CallbackResponse { result: Err(_), .. })
+        ));
+    }
+
+    pub(crate) fn sampling_enabled(&self, id: &str) -> bool {
+        self.handle
+            .provider
+            .definitions()
+            .get(id)
+            .unwrap()
+            .attempt()
+            .unwrap()
+            .live
+            .get()
+            .unwrap()
+            .sampling
     }
 
     pub(crate) fn capable(ids: &[&str]) -> Self {
@@ -178,6 +219,14 @@ pub(crate) struct BindingFixture {
 }
 
 impl BindingFixture {
+    pub(crate) async fn hold_dispatch(&self) -> tokio::sync::RwLockWriteGuard<'_, bool> {
+        self.binding.catalog.dispatch_allowed.write().await
+    }
+
+    pub(crate) fn announce(&self, revision: u64) {
+        assert!(self.binding.catalog.announce(self.binding.key(), revision));
+    }
+
     pub(crate) fn empty_snapshot(&self, revision: u64) -> CatalogSnapshot {
         CatalogSnapshot {
             key: self.binding.key().clone(),

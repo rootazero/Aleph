@@ -18,7 +18,7 @@ import { readAgentBinding, type AgentBinding, HOST_UNAVAILABLE, RESOURCE_NOT_FOU
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
-import { chatColumnWidth } from "../ui/chatColumn";
+import { chatColumnWidth, chatToolDisplay } from "../ui/chatColumn";
 import { TranscriptList } from "./chat/TranscriptList";
 import { openPublishedBrowser } from "./chat/publishedBrowser";
 import { defaultKey, deviceActions } from "../shell/commands";
@@ -485,6 +485,10 @@ export function Chat(props: {
         ? draftTarget() ?? binding() : null,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
+  };
+  const clearDraftTextAndSyncComposer = (key: string | null) => {
+    draft.set("");
+    rememberComposer(key);
   };
   if (observedComposer) {
     draft.set(observedComposer.text);
@@ -2126,8 +2130,7 @@ export function Chat(props: {
       case "help": notice.set(entries.map(e => `/${e.name} ${e.param_hint ?? ""}`).join(" · ")); break;
       case "new":
         selectedCommand = null;
-        draft.set("");
-        rememberComposer(null);
+        clearDraftTextAndSyncComposer(null);
         startConversation();
         break;
       case "clear": cleared.set(new Set(visibleKeys())); break;
@@ -2338,9 +2341,7 @@ export function Chat(props: {
           stop: async () => { if (!activeRun()) throw new MessageError(props.t, { key: "chat.panel.no_run", args: undefined }); await stop(true); },
           quit: async () => {
             if (!sdk.quitClient) throw new MessageError(props.t, { key: "chat.panel.disconnect_unavailable", args: undefined });
-            // The shell checks saved drafts synchronously, before the composer effect runs.
-            draft.set("");
-            rememberComposer(session);
+            clearDraftTextAndSyncComposer(session);
             try { await sdk.quitClient(); } catch (failure) {
               if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
               throw failure;
@@ -2469,6 +2470,7 @@ export function Chat(props: {
   const titleInsets = signal({ left: 0, right: 0 });
   const onMainInsets = (left: number, right: number) => titleInsets.set({ left, right });
   const showHero = () => desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen();
+  const dockInset = () => fullTranscript() ? dockHeight() + 24 : 0;
   const bottomFade = () => fullTranscript() && !glass() && historyReady() && !loading() && !showHero() ? dockHeight() + 64 : 0;
   const edgeColor = () => paneBackdrop() ? token("pane") : token("pane").slice(0, 7);
   const narrowTask = () => !!taskId && paneWidth() < 500 * props.fontFactor();
@@ -2703,11 +2705,11 @@ export function Chat(props: {
     const snapshot = directory.snapshot();
     return fullTranscript() && sessionKey() && snapshot?.state === "default" ? snapshot.cwd : undefined;
   };
-  const toolDisplay = () => !fullTranscript() ? undefined
-    : chatColumnWidth(paneWidth()) < 560 * props.fontFactor() ? "icon" : "label";
+  const toolDisplay = (tool: Parameters<typeof chatToolDisplay>[0]) => fullTranscript()
+    ? chatToolDisplay(tool, chatColumnWidth(paneWidth()), props.fontFactor()) : undefined;
   const pickWorkingDirectory = () => <If when={!projectConversation()}>
     <Each of={[sessionKey() ?? ""]}>
-      {(key) => <ComposerProjects toolDisplay={toolDisplay()} sdk={sdk} t={props.t} workingDirectory={{
+      {(key) => <ComposerProjects toolDisplay={toolDisplay("directory")} sdk={sdk} t={props.t} workingDirectory={{
         selected: selectedDirectory(), defaultPath: defaultDirectoryPath(),
         draft: sessionKey() === null, disabled: workingDirectoryDisabled(),
         select: (choice) => {
@@ -2941,14 +2943,14 @@ export function Chat(props: {
       </View>
     </ComposerPopover>
   </If>;
-  const pickModel = () => <ModelPicker toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+  const pickModel = () => <ModelPicker toolDisplay={taskId ? "label" : toolDisplay("model")} sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} t={props.t} />;
-  const pickReasoning = () => <ReasoningPicker toolDisplay={toolDisplay()} state={thinking} compact={wideComposer()} t={props.t}
+  const pickReasoning = () => <ReasoningPicker toolDisplay={toolDisplay("reasoning")} state={thinking} compact={wideComposer()} t={props.t}
     disabled={composersBlocked() || savingSessionOption()} />;
-  const pickMode = () => <ChatSessionOptions toolDisplay={toolDisplay()} sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
+  const pickMode = () => <ChatSessionOptions toolDisplay={toolDisplay("mode")} sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} t={props.t} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
-  const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay()} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
+  const pickTier = () => <ChatSessionOptions toolDisplay={taskId ? "label" : toolDisplay("tier")} sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} t={props.t} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon glass={glass} testID={glass() ? "chat-glass-attach" : undefined}
     class={fullTranscript() ? floatingToolClass("attachment", glass()) : composerToolbarIconClass()}
@@ -3288,7 +3290,7 @@ export function Chat(props: {
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
             bottomFade={panelGround() === "altitude" ? 0 : bottomFade()}
-            dockHeight={fullTranscript() ? dockHeight() + 24 : 0} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
+            dockHeight={dockInset()} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest} recovering={recovering}
@@ -3305,7 +3307,7 @@ export function Chat(props: {
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
             diff={diff} />}>
-            <If when={props.welcome?.() && !draft()} else={<ChatHero t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
+            <If when={props.welcome?.() && !draft()} else={<ChatHero topInset={topInset()} dockHeight={dockInset()} t={props.t} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />}>
               <View class="flex-1 items-center justify-center gap-3 px-4">
                 <Text role="header" class="text-xl font-semibold text-foreground">{props.t("chat.panel.ai_connected")}</Text>
                 <Text class="text-muted-foreground">{props.t("chat.panel.welcome_choice")}</Text>
@@ -3501,31 +3503,31 @@ export function Chat(props: {
               </If>
             </View>
           </Scroll>
-          <View class="gap-1">
-            <If when={attachments.files().length > 0}>
+          <If when={attachments.files().length > 0}>
+            <Scroll class={paneHeight() < 640 ? "max-h-24 shrink-0" : "max-h-36 shrink-0"} contentClass="gap-1" scrollbar>
               <Text class="text-xs text-muted-foreground">{props.t("chat.panel.attachment_limit")}</Text>
-            </If>
-            <Each of={attachments.files()} key={(entry) => entry.id}>
-              {(entry) => (
-                <View class="flex-row items-center gap-2">
-                  <If when={draftAttachmentImage(entry())}>{(src) => (
-                    <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
-                      accessibilityLabel={props.t("chat.panel.element_screenshot")} />
-                  )}</If>
-                  <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
-                  <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
-                    <PanelAction disabled={pinningDraft()}
-                      accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
-                      label={props.t("chat.panel.pin")} />
-                  </If>
-                  <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
-                    onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
-                </View>
-              )}
-            </Each>
-            <If when={attachments.error()}>{(error) => <PanelStatus error
-              message={error() === ATTACHMENT_LIMIT_ERROR ? props.t(attachmentLimit) : error()} />}</If>
-          </View>
+              <Each of={attachments.files()} key={(entry) => entry.id}>
+                {(entry) => (
+                  <View class="flex-row items-center gap-2">
+                    <If when={draftAttachmentImage(entry())}>{(src) => (
+                      <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
+                        accessibilityLabel={props.t("chat.panel.element_screenshot")} />
+                    )}</If>
+                    <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
+                    <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                      <PanelAction disabled={pinningDraft()}
+                        accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
+                        label={props.t("chat.panel.pin")} />
+                    </If>
+                    <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
+                      onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          </If>
+          <If when={attachments.error()}>{(error) => <PanelStatus error
+            message={error() === ATTACHMENT_LIMIT_ERROR ? props.t(attachmentLimit) : error()} />}</If>
         </If>
         <If when={!fullscreen() && !team() && !thoughtTarget() && historyReady() && !reservedTask() ? sessionKey() : null}>
           {(key) => <RunActivity sdk={sdk} session={key()} t={props.t} recovery={recovery.view()} revision={workflowRevision()} projectId={roomProjectId()}

@@ -788,6 +788,10 @@ impl AgentRunManager {
         self
     }
 
+    pub(crate) fn event_bus(&self) -> &Arc<GatewayEventBus> {
+        &self.event_bus
+    }
+
     pub(crate) fn handoff(self: &Arc<Self>) -> Option<&HandoffService> {
         let sessions = self.sessions.as_ref()?;
         Some(self.handoff.get_or_init(|| {

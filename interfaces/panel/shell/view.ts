@@ -54,6 +54,7 @@ export type PanelView = {
   revision: number;
   projectGeneration: number;
   voiceAvailable: boolean;
+  prDelegationAvailable: boolean;
   workspace: readonly WorkspaceViewSpec[];
   tabs: PanelTab[];
   slots: Slot[];
