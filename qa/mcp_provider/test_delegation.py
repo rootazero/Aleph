@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -12,7 +13,7 @@ from delegation import Runtime
 from delegation_evidence import load_logs, verify_delegation, verify_effects
 from delegation_scenarios import START, matrix, replay, verify_processes, verify_recovery, verify_steps
 from delegation_fixture import Ledger, capture
-from drive import digest
+from drive import digest, free_port
 
 
 def message(prefix='', system=None):
@@ -334,8 +335,30 @@ class TestDelegation(unittest.IsolatedAsyncioTestCase):
                 broken = [dict(e, **fields) if e['ns'] == ns else e for e in events]
                 verify_recovery('candidate', broken, sent, logs)
 
+    async def test_model_listener_cannot_reuse_the_gateway_port(self):
+        case = next(c for c in matrix() if c.name == 'ipc')
+        listen = asyncio.start_server
+        assigned = []
+
+        def allocate():
+            assigned.append(free_port())
+            return assigned[-1]
+
+        async def reuse_released_port(handler, host, port):
+            return await listen(handler, host, assigned[-1] if assigned else port)
+
+        with (patch('drive.free_port', allocate), patch('asyncio.start_server', reuse_released_port),
+              patch.object(Runtime, 'start'), patch.object(Runtime, 'stop'), patch.object(Runtime, 'reap')):
+            runtime = Runtime(self.root / 'server', self.root / 'default', self.root / 'provider')
+            async with runtime.setup(case, self.root) as store:
+                config = tomllib.loads((store / 'config.toml').read_text())
+                gateway = config['gateway']
+                self.assertNotEqual(config['providers']['qa-local']['base_url'],
+                                    f"http://{gateway['host']}:{gateway['port']}")
+
     async def test_live_start_failure_has_no_retry(self):
         runtime = Runtime(None, None, None)
+        runtime.port = free_port()
         runtime.case = next(c for c in matrix() if c.name == 'ipc')
         runtime.root = runtime.store = self.root
         runtime.instance = INSTANCE

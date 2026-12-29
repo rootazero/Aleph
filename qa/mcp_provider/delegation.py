@@ -145,7 +145,6 @@ async def web(owner, port, context, user='u-owner', *, notifications=None):
 class Runtime:
     def __init__(self, gateway, default, provider):
         self.gateway, self.default, self.provider = gateway, default, provider
-        self.port = drive.free_port()
         self.terminals = {}
         self.boots = 0
         self.stack = None
@@ -170,6 +169,7 @@ class Runtime:
                 tasks.create_task(capture(reader, writer, self.ledger))
 
             server = await stack.enter_async_context(await asyncio.start_server(handle, drive.HOST, 0))
+            self.port = drive.free_port()
             self.store = prepare(root, self.provider, self.port, server.sockets[0].getsockname()[1], self.instance,
                                  panel=panel, language=language)
             if case.name in ('ipc', 'web'):
