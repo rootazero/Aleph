@@ -2,7 +2,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -42,6 +44,17 @@ def snapshot():
 
 
 class LinuxCaptureTests(unittest.TestCase):
+    def test_connected_accessible_label(self):
+        with patch.dict(sys.modules, {'gi': Mock(), 'gi.repository': Mock(), 'pyatspi': Mock()}), \
+                patch.object(sys, 'path', sys.path.copy()):
+            from run_linux import is_connected
+        for label in ('Connected', 'Connection: Connected', 'Connected · 0 active sessions',
+                      'Connected · 1 active session', 'Connected · 1024 active sessions'):
+            self.assertTrue(is_connected(SimpleNamespace(name=label)), label)
+        for label in (None, '', 'Disconnected · 2 active sessions', 'Connected · -1 active sessions',
+                      'Connected · 1 active session (stale)'):
+            self.assertFalse(is_connected(SimpleNamespace(name=label)), label)
+
     def test_pinned_copy_does_not_make_the_transcript_ambiguous(self):
         data = snapshot()
         rows = data['rows']

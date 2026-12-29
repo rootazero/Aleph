@@ -285,6 +285,7 @@ The dictionary below preserves round-specific implementation evidence and earlie
 | TUI | 回答显示了两遍 / 工具行一直转圈停不下来 | TUI Dual-Projection Fix | `interfaces/tui/src/tui/app/{events,trace}.rs`（`turn_streamed_len` + `reconcile_tools_from_summary`）| ✅ (§5.13, 2026-08-07) |
 | Loop | 重启后会话在跑但停不掉 / 侧栏红点亮着没内容 | Resumed-Run Visibility | `src/gateway/resume_coordinator.rs`（`event_bus` 必填参）| ✅ (§4.8, 2026-08-07) |
 | Loop | 重启后子代理结果没了 / subagent 查不到 / No background sub-agent found / 已经跑完的白跑 | Subagent Durable Recovery | `src/agents/subagent_tool/recovery.rs` + `subagent_spawner::ephemeral_for`（`sub-bg-<request_id>` 契约）| ✅ (§4.11 round-11, 2026-08-08) |
+| 清空会话 | `chat.clear`、旧请求、排队消息、重复清空 | [清空回执](GATEWAY.md#chat-clear) | `src/gateway/handlers/chat.rs` 的 `handle_clear`、`src/session/store.rs` 的 `retire_from`、`src/session/continuity/revocation.rs` 的 `has_recovery_bindings` | [副本保护](WORK_CONTINUITY.md#clear-replica)、[真实服务回归](../../qa/nsh_s3_chat/README.md#clear-live) |
 | 恢复 | `/resume`、中断模型、子任务状态、离线副本 | [工作连续性](WORK_CONTINUITY.md) | `src/gateway/resume_coordinator/view.rs`、`src/session/continuity/` | [显式继续与搜救](GATEWAY.md#on-demand-resume) |
 | 恢复验收 | 进程故障矩阵、跨端交互、性能与断电日志 | [发布证据](WORK_CONTINUITY.md#发布证据) | `qa/work_continuity/{probe,live,bench,observer,acceptance}.py` | 按提交回放外部日志，人工验源 |
 | Loop | 手动继续、原工作区和模型缺失、工具效果待核实 | [当前恢复契约](WORK_CONTINUITY.md) | `src/gateway/handlers/resume.rs`、`src/gateway/resume_coordinator/view.rs`、`src/session/continuity/policy.rs` | 显式继续须重新核验 |
@@ -4629,6 +4630,10 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 ## 6. UI / Panel
 
 ### 桌面聊天验证
+
+模型选择器打开后看不清、早点击关窗或选中未保持时，先核对 [ModelPicker](../../interfaces/panel/modules/chat/ModelPicker.tsx) 的目录请求和会话，再用[画面区间](../../qa/nsh_s3_chat/glass_picker.py)与[单击轨迹](../../qa/nsh_s3_chat/glass_picker_trace.py)分别检查可辨时间、按下目标和重开结果。见[Linux 实测](../superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7-linux-picker.md)。
+
+Linux 自动化等待连接超时时，用 [GTK 连接标签判断](../../qa/nsh_s3_chat/run_linux.py)核对当前会话数和旧版标签。排查富文本跨段复制、桌面历史在浏览器重开或重连时，查 [Web 交互断言](../../qa/nsh_s3_chat/web-chat.cjs)和[双通道实测及平台限制](../superpowers/runs/2026-12-29-nsh-liquid-glass-phase-7.md)。
 
 [桌面宿主验证入口](DESKTOP_SHELL.md#桌面聊天验证)区分样例测试、实窗采集和控制器回放。三端共用[聊天场景](../../qa/nsh_s3_chat/desktop_light_scene.json)和[本地会话写入逻辑](../../qa/nsh_s3_chat/desktop_light_fixture.py)。排查截图与布局差异时，从[验收脚本](../../qa/nsh_s3_chat/desktop_light.py)进入对应平台的采集器。
 

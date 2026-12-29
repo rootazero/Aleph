@@ -17674,15 +17674,15 @@ export function createTranslator(current: () => Locale): Translator {
       case "chat.panel.welcome_hint":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Type a message, or use / to invoke commands and skills.";
-          case "zh-Hans": return "直接输入消息，或输入 / 调用命令与技能。";
+          case "en": return "Type / for commands and skills";
+          case "zh-Hans": return "输入 / 选择命令或技能";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.welcome_title":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "Where shall we start?";
-          case "zh-Hans": return "我们从哪里开始？";
+          case "en": return "Chat with Aleph";
+          case "zh-Hans": return "与 Aleph 对话";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.withdraw_unconfirmed":
@@ -28069,8 +28069,8 @@ export function createTranslator(current: () => Locale): Translator {
       case "projects.panel.no_visible_projects":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
-          case "en": return "No visible projects.";
-          case "zh-Hans": return "没有可见项目。";
+          case "en": return "No visible projects";
+          case "zh-Hans": return "暂无可见项目";
         }
         throw new RangeError("Unknown locale");
       case "projects.panel.no_workspace_bound":

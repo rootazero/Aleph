@@ -271,28 +271,33 @@ export function Projects(props: {
     }
   });
 
-  const directory = () => <View class="gap-2">
-    <If when={createDraft() === null} else={
-      <PanelSection>
-        <PanelInput accessibilityLabel={props.t("projects.panel.new_project_name")} value={createDraft() ?? ""} readonly={writing()}
-          onChange={({ value }) => createDraft.set(value)} />
-        <PanelRow>
-          <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}
-            label={props.t("projects.panel.create_project")} />
-          <PanelAction disabled={writing()} onPress={() => createDraft.set(null)} label={props.t("projects.panel.cancel_creation")} />
-        </PanelRow>
-      </PanelSection>
-    }>
-      <PanelAction class="self-start" disabled={loading() || writing() || projects() === null} onPress={() => {
+  const sidebar = () => horizontalSizeClass() !== "compact" && props.setSidebarContent;
+  const emptyDesktop = () => !!sidebar() && !projectId() && projects()?.length === 0 && !directoryError();
+  const creation = (main: boolean) => <If when={createDraft() === null} else={
+    <PanelSection>
+      <PanelInput autoFocus accessibilityLabel={props.t("projects.panel.new_project_name")} value={createDraft() ?? ""} readonly={writing()}
+        onChange={({ value }) => createDraft.set(value)} />
+      <PanelRow>
+        <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}
+          label={props.t("projects.panel.create_project")} />
+        <PanelAction disabled={writing()} onPress={() => createDraft.set(null)} label={props.t("projects.panel.cancel_creation")} />
+      </PanelRow>
+    </PanelSection>
+  }>
+    <PanelAction class={main ? "self-center" : "self-start"} tone={main ? "primary" : "neutral"}
+      testID={main ? "projects-empty-create" : undefined} disabled={loading() || writing() || projects() === null}
+      onPress={() => {
         if (projectId()) void show(null);
         error.set("");
         notice.set("");
         createDraft.set("");
       }} label={props.t("projects.panel.new_project")} />
-    </If>
+  </If>;
+  const directory = () => <View class="gap-2">
+    <If when={!emptyDesktop()}>{creation(false)}</If>
     <If when={directoryError()}><PanelStatus error message={props.t("projects.panel.projects_could_not_be_loaded")} /></If>
     <If when={loading() && projects() === null && !projectId()}><PanelStatus message={props.t("projects.panel.loading_projects")} /></If>
-    <If when={projects()?.length === 0}><PanelEmpty text={props.t("projects.panel.no_visible_projects")} /></If>
+    <If when={!emptyDesktop() && projects()?.length === 0}><PanelEmpty text={props.t("projects.panel.no_visible_projects")} /></If>
     <View>
       <Each of={projects() ?? []} key={(project) => project.id}>
         {(project) => <NavigationRow density={props.density?.()} label={props.t("projects.panel.open_project_name", { name: String(project().name) })}
@@ -307,13 +312,15 @@ export function Projects(props: {
     void show(projectId(), undefined, true);
   }} disabled={loading() || writing() || openingRoom()} label={props.t("projects.panel.refresh_projects")} />;
 
-  const sidebar = () => horizontalSizeClass() !== "compact" && props.setSidebarContent;
   effect(() => {
     const publish = sidebar();
     if (!publish) return;
     publish(() => <View role="navigation" testID="project-directory-sidebar" accessibilityLabel={props.t("projects.panel.project_directory")}
       class="min-h-0 flex-1 gap-2 px-2 pb-2">
-      <View class="items-start">{refresh()}</View>
+      <View class="flex-row flex-wrap items-center justify-between gap-1 pl-2">
+        <Text class="text-sm font-medium text-sidebar-foreground">{props.t("projects.panel.project_directory")}</Text>
+        {refresh()}
+      </View>
       <Scroll class="min-h-0 flex-1" scrollbar>{directory()}</Scroll>
     </View>);
     return () => publish(null);
@@ -329,12 +336,18 @@ export function Projects(props: {
       <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
       <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={section() ? overview() : null} else={
-        <Scroll class="flex-1" scrollbar>
-          <View class="gap-2">
+        <Scroll class="flex-1" contentClass={emptyDesktop() ? "grow items-center justify-center px-4 pb-8" : undefined} scrollbar>
+          <View class={emptyDesktop() ? "w-full max-w-sm gap-4" : "gap-2"}>
+            <If when={emptyDesktop()}>
+              <View class="items-center">
+                <PanelHeading level={1}>{createDraft() === null ? props.t("projects.panel.no_visible_projects") : props.t("projects.panel.new_project")}</PanelHeading>
+              </View>
+              {creation(true)}
+            </If>
             <If when={!sidebar() && !projectId()}>{directory()}</If>
             <If when={overview()}>
               {(project) => <PanelSection>
-                <Text class="text-sm font-semibold text-foreground">{project().name}</Text>
+                <PanelHeading level={2}>{project().name}</PanelHeading>
                 <Text class="text-sm text-muted-foreground">{props.t("projects.panel.status")} · {project().status === "active" ? props.t("projects.panel.active")
                   : project().status === "archived" ? props.t("projects.panel.archived") : project().status}</Text>
                 <Text class="text-sm tabular-nums text-muted-foreground">{props.t("projects.panel.members")} · {project().member_ids.length}</Text>

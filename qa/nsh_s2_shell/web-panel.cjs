@@ -3470,7 +3470,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     await page.getByText('Archive project', { exact: true }).click();
     await page.getByText('Confirm archive', { exact: true }).click();
     await page.getByText('Project archived.', { exact: true }).waitFor();
-    await page.getByText('No visible projects.', { exact: true }).waitFor();
+    await page.getByText('No visible projects', { exact: true }).waitFor();
     const writes = frames.filter(({ request }) => request.method === 'projects.archive');
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].request.params, { id: 'p-s5-visible' });

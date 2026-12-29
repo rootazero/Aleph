@@ -4495,6 +4495,76 @@ async fn recovery_full_reset_retries_failed_cleanup_after_closing_the_incarnatio
 
 #[cfg(unix)]
 #[tokio::test]
+async fn retirement_observes_registration_on_another_connection() {
+    use alephcore::gateway::security::store::OWNER_USER_ID;
+    use alephcore::session::continuity::{
+        replica::*, revocation::register_local, Position, RecoverySource, Source,
+    };
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, root, key) = revocation_fixture::setup(&dir.path().canonicalize().unwrap());
+    let id = owned_session(&path, "first-registration", OWNER_USER_ID).await;
+    let writer = event_store(&path);
+    writer
+        .append_batch(&id, 1, &[message()], None, Durability::Barrier)
+        .await
+        .unwrap();
+    let (_, scope, _) = writer
+        .continuity_page(None, 1)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let records = writer
+        .read_page(
+            &scope,
+            Position {
+                source: Source::Session,
+                commit: 0,
+                visibility: 0,
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    let conn = open_sqlite_safe(&path).unwrap();
+    let mut registration = Some((open_sqlite_safe(&path).unwrap(), root.clone(), key.clone()));
+    // Publish after the durability query but before BEGIN takes the writer lock.
+    let (send, done) = std::sync::mpsc::channel();
+    conn.authorizer(Some(move |context: AuthContext<'_>| {
+        if matches!(
+            context.action,
+            AuthAction::Transaction {
+                operation: TransactionOperation::Begin
+            }
+        ) {
+            if let Some((mut other, root, key)) = registration.take() {
+                let result = register_local(&mut other, &records[0].scope).and_then(|_| {
+                    publish_with_protection(&root, None, &records, Protection::Encrypted(&key))
+                        .map(|_| ())
+                });
+                let _ = send.send(result);
+            }
+        }
+        Authorization::Allow
+    }))
+    .unwrap();
+    let store = SqliteEventStore::new(conn);
+    let retired = store.retire_from(&scope.session, 1).await;
+    done.try_recv().unwrap().unwrap();
+    let protection = Protection::Encrypted(&key);
+    assert_eq!(retired.unwrap(), 1);
+    assert_eq!(store.retire_from(&scope.session, 1).await.unwrap(), 0);
+    assert!(event_store(&path)
+        .load_all_events(&scope.session)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(reopen(&root, &scope, protection).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn missing_replica_registration_cannot_skip_invalidation() {
     use alephcore::session::continuity::replica::*;
     use revocation_fixture::*;

@@ -46,15 +46,15 @@ export function GrowingComposer(props: {
       {props.children}
       <If when={props.floating}>
         <View testID="chat-composer-tools" class="flex-row flex-wrap items-center"
-          style={{ pointerEvents: "box-none", gap: 5, marginBottom: 9 }}>
+          style={{ pointerEvents: "box-none", gap: 4, marginBottom: 8 }}>
           {props.tools}
         </View>
       </If>
-      <GlassSurface {...glassOptions} glassRadius={28} enabled={glass()} fallbackColor={null}
+      <GlassSurface {...glassOptions} glassRadius={20} enabled={glass()} fallbackColor={null}
         testID={glass() ? "chat-glass-input" : props.floating ? "chat-capsule" : undefined}
-        class={props.floating ? `border border-border ${glass() ? "" : "bg-(--float) shadow-md"} ${stacked() ? "items-end" : "flex-row items-center"}` : props.inlineClass}
-        style={props.floating ? { borderRadius: 28, minHeight: 56, paddingLeft: 20, paddingRight: 10,
-          paddingVertical: 9, gap: 8 } : undefined}>
+        class={props.floating ? `border border-border ${glass() ? "" : "bg-(--float) shadow-sm"} ${stacked() ? "items-end" : "flex-row items-center"}` : props.inlineClass}
+        style={props.floating ? { borderRadius: 20, minHeight: 56, paddingLeft: 20, paddingRight: 8,
+          paddingVertical: 8, gap: 8 } : undefined}>
         {props.leading}
         {props.input(inputStyle, textHeight.set)}
         <If when={props.floating} else={props.actions}>

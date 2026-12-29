@@ -472,14 +472,26 @@ pub(super) fn head(conn: &Connection, scope: &ScopeKey) -> Result<(Position, boo
     ))
 }
 
+// Metadata APIs can still see the old schema after another connection
+// registers the first replica. Read the schema visible to this transaction.
+fn has_recovery_bindings(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT MAX(type = 'table') FROM main.sqlite_schema
+         WHERE name = 'session_recovery_bindings' COLLATE NOCASE",
+        [],
+        |row| match row.get::<_, Option<bool>>(0)? {
+            None => Ok(false),
+            Some(true) => Ok(true),
+            Some(false) => Err(rusqlite::Error::InvalidQuery),
+        },
+    )
+}
+
 pub fn register_local(conn: &mut Connection, scope: &ScopeKey) -> Result<()> {
     let root = root_for(conn)?;
     // The retirement path treats a missing registration schema alongside
     // an authority directory as damage. Persist the schema before mkdir.
-    if !conn
-        .table_exists(None, "session_recovery_bindings")
-        .map_err(|_| locked())?
-    {
+    if !has_recovery_bindings(conn).map_err(|_| locked())? {
         if root
             .with_file_name(AUTHORITY)
             .try_exists()
@@ -781,10 +793,7 @@ pub(crate) fn before(
     sources: Option<(u64, u64)>,
 ) -> Result<Vec<Invalidation>> {
     let mut guards = Vec::new();
-    if !conn
-        .table_exists(None, "session_recovery_bindings")
-        .map_err(|_| locked())?
-    {
+    if !has_recovery_bindings(conn).map_err(|_| locked())? {
         // An existing authority directory with no registration schema is a
         // damaged installation. Never acknowledge a deletion through that gap.
         if let Ok(root) = root_for(conn) {
@@ -975,7 +984,7 @@ pub(super) fn prepare(conn: &mut Connection, root: &Path, scope: &ScopeKey) -> R
     if root_for(conn)? != root {
         return Err(locked());
     }
-    let registered = conn.table_exists(None, "session_recovery_bindings").map_err(super::export::storage)? &&
+    let registered = has_recovery_bindings(conn).map_err(super::export::storage)? &&
         conn.query_row("SELECT EXISTS(SELECT 1 FROM session_recovery_bindings WHERE incarnation=?1 AND generation=?2 AND session_hash=?3)",
             [scope.incarnation.to_string(), id(scope)?, digest(&serde_json::to_vec(&scope.session)?)], |r| r.get::<_,bool>(0)).map_err(super::export::storage)?;
     if !registered {
@@ -1091,4 +1100,42 @@ pub(super) fn rebind_selected(root: &Path) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_recovery_bindings;
+    use rusqlite::Connection;
+
+    #[test]
+    fn recovery_bindings_use_only_main_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(!has_recovery_bindings(&conn).unwrap());
+        conn.execute_batch(
+            "ATTACH ':memory:' AS extra;
+             CREATE TABLE extra.session_recovery_bindings(id);",
+        )
+        .unwrap();
+        assert!(!has_recovery_bindings(&conn).unwrap());
+        conn.execute_batch("CREATE TEMP TABLE session_recovery_bindings(id);")
+            .unwrap();
+        assert!(!has_recovery_bindings(&conn).unwrap());
+        conn.execute_batch("CREATE TABLE main.Session_Recovery_Bindings(id);")
+            .unwrap();
+        assert!(has_recovery_bindings(&conn).unwrap());
+    }
+
+    #[test]
+    fn recovery_bindings_reject_other_object_types() {
+        for ddl in [
+            "CREATE VIEW session_recovery_bindings AS SELECT 1",
+            "CREATE INDEX session_recovery_bindings ON events(id)",
+            "CREATE TRIGGER session_recovery_bindings AFTER INSERT ON events BEGIN SELECT 1; END",
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("CREATE TABLE events(id)").unwrap();
+            conn.execute_batch(ddl).unwrap();
+            assert!(has_recovery_bindings(&conn).is_err(), "{ddl}");
+        }
+    }
 }

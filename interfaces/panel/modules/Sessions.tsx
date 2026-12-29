@@ -9,7 +9,7 @@ import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import type { Density } from "../shell/prefs";
 import type { Intent, PanelSdk, SessionRefresh } from "../shell/sdk";
 import {
-  EdgeFade, NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
+  NavigationRow, navigationRowHeight, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowActionClass, rowSurface, springNextLayout,
 } from "../ui";
 import { desktopGlass } from "../ui/Glass";
 import { NavigationColumn, navigationHighlight, panelGround } from "../ui/Surface";
@@ -712,6 +712,7 @@ export function Sessions(props: {
           <View class="relative flex-1 min-h-0">
             <List
               footer={desktop ? <View class="h-6" /> : undefined}
+              style={desktop && panelGround() === "altitude" ? { maskImage: "linear-gradient(0deg, transparent, black 24px)" } : undefined}
               ref={(node) => { list = node; }}
               each={rows()}
               keyExtractor={(row) => row.key}
@@ -764,7 +765,6 @@ export function Sessions(props: {
                 </View>;
               }}
             </List>
-            <If when={desktop && panelGround() === "altitude"}><EdgeFade edge="bottom" height={24} color={token("ground-4")} /></If>
           </View>
         )}
       </If>

@@ -16,7 +16,7 @@ import pyatspi
 import websockets
 
 from fixture_provider import MOTION_PROMPT
-from run_linux import desktop_rpc, exercise_ime, observe, walk, xdotool
+from run_linux import is_connected, desktop_rpc, exercise_ime, observe, walk, xdotool
 
 COORDS = pyatspi.WINDOW_COORDS
 ROW = re.compile(r'Motion row (\d\d)')
@@ -201,7 +201,7 @@ def main():
     assert health['status'] == 'healthy' and health['timestamp'], health
     (out / 'desktop-ipc-health.json').write_text(json.dumps(health), encoding='utf-8')
     print(f'PASS Desktop IPC health from Core PID {core_pid}, UID {os.getuid()}', flush=True)
-    observe(pid, lambda item: item.name == 'Connection: Connected', 'connected native GTK', 30)
+    observe(pid, is_connected, 'connected native GTK', 30)
     click_control(pid, window_id, 'Open Chat')
     click_control(pid, window_id, 'Message')
     app = native_application(pid)
