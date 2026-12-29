@@ -1347,7 +1347,9 @@ class Panel:
         offset = min(source, target) - source
         x = left + offset
         width = 220 + abs(target - source)
-        template = self.screen().crop((left, top, left + 220, top + h))
+        # macOS wraps file labels below the title. Keep the full strip for review.
+        title_height = min(h, 58) if isinstance(self, MacPanel) else h
+        template = self.screen().crop((left, top, left + 220, top + title_height))
         if template.convert('L').getextrema()[1] - template.convert('L').getextrema()[0] < 50:
             raise RuntimeError('标题没有可追踪标记')
         hit = []
@@ -1358,7 +1360,7 @@ class Panel:
             image = last = self.strip(x, top, width, h)
             for pos in (source, target):
                 delta = pos - source
-                region = image.crop((delta - offset, 0, 220 + delta - offset, h))
+                region = image.crop((delta - offset, 0, 220 + delta - offset, title_height))
                 if not ImageChops.difference(template, region).getbbox():
                     if pos == target and not hit:
                         hit.append(image)
@@ -1421,7 +1423,7 @@ class Panel:
                 last.save(self.folder / f'drag-failed-{seq}.png')
             return position
         self.record('drag', seq, event.pop('start') / 1e6, stamp / 1e6,
-                    [target - source - offset, 0, 220, h], hit[0], position=target,
+                    [target - source - offset, 0, 220, title_height], hit[0], position=target,
                     workspace='files', capture_bounds=[x, top, width, h], **event)
         return position
 

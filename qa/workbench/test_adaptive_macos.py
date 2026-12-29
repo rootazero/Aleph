@@ -254,6 +254,43 @@ class MacNativeInput(unittest.TestCase):
             panel.mouse(kind, x, 400, held)
             panel.observer.assert_called_with('mouse', kind=kind, x=x, y=400)
 
+    def test_native_drag_matches_only_macos_title_and_keeps_full_strip(self):
+        from PIL import Image
+
+        def capture(screen, press, release, source, target):
+            return dict(start=1, frames=[[2, screen()]])
+
+        for host, changed_y, accepted in ((adaptive.MacPanel, 113, True), (adaptive.MacPanel, 58, True),
+                                          (adaptive.MacPanel, 57, False), (adaptive.Panel, 113, False)):
+            with self.subTest(host=host, changed_y=changed_y), temporary() as tmp, \
+                    patch('screen_probe.capture_drag', capture), patch.object(adaptive.time, 'sleep'), \
+                    patch.object(adaptive, 'workspace_state', return_value=('files', '会话文件')):
+                panel = object.__new__(host)
+                panel.folder = Path(tmp)
+                panel.run = dict(run='test', revision='old', conditions=dict(device='desktop'), rows=[], errors=[])
+                panel.pid = panel.created_filetime = 1
+                panel.title = [40, 0, 220, 145]
+                original = Image.new('RGB', (268, 145))
+                original.putpixel((61, 20), (255, 255, 255))
+                moved = Image.new('RGB', original.size)
+                moved.paste(original, (-48, 0))
+                moved.putpixel((219, changed_y), (1, 0, 0))
+                panel.screen = Mock(return_value=original)
+                panel.strip = Mock(return_value=moved)
+                panel.mouse, panel.hit = Mock(), Mock()
+                panel.locate = Mock(return_value=[98, 0, 4, 200])
+                panel.tree = Mock(return_value=[dict(name='Resize workspace', bounds=[50, 0, 4, 200])])
+                panel.drag(1, 100, 52, 100, 100)
+                panel.strip.assert_called_once_with(0, 0, 268, 145)
+                if accepted:
+                    row, = panel.run['rows']
+                    self.assertEqual(row['capture_bounds'], [0, 0, 268, 145])
+                    self.assertEqual(row['bounds'], [0, 0, 220, 58])
+                    with Image.open(panel.folder / 'drag-1.png') as shot:
+                        self.assertEqual(shot.tobytes(), moved.tobytes())
+                else:
+                    self.assertEqual(panel.run['errors'], ['drag 1: missing_frame'])
+
     def collapse_panel(self, sample):
         panel = object.__new__(adaptive.MacPanel)
         panel.size = [1180, 800]
@@ -288,12 +325,22 @@ class MacNativeInput(unittest.TestCase):
         self.assertEqual(events[1]['button']['bounds'], frames[1])
 
     def test_collapse_continuous_motion_exhausts_one_budget(self):
-        panel, events, _ = self.collapse_panel(
+        panel, events, reads = self.collapse_panel(
             lambda button, n, moved: [dict(button, bounds=[878 + n % 2, 40, 50, 28])])
         with patch.object(adaptive, 'now', side_effect=range(0, 5000, 50)), \
                 patch.object(adaptive.time, 'sleep'), self.assertRaisesRegex(RuntimeError, '稳定'):
             panel.collapse()
         self.assertEqual(events, [])
+        self.assertEqual(len(reads), 10)
+
+    def test_collapse_rejects_third_stable_read_finishing_at_or_after_deadline(self):
+        for finish in (1000, 1001):
+            panel, events, reads = self.collapse_panel(lambda button, n, moved: [button])
+            with self.subTest(finish=finish), patch.object(adaptive, 'now', side_effect=[0, 0, 10, 60, 70, 120, finish]), \
+                    patch.object(adaptive.time, 'sleep'), self.assertRaisesRegex(RuntimeError, '稳定'):
+                panel.collapse()
+            self.assertEqual(len(reads), 3)
+            self.assertEqual(events, [])
 
     def test_collapse_aborts_on_focus_loss_or_replacement_before_move(self):
         for change in (None, 'missing', 'duplicate', {'name': '关闭工作区'}, {'role': 'Edit'},
