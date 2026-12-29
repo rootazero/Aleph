@@ -172,6 +172,17 @@ composition_matrix --native-ime
 
 按终端打印的 `target/qa/workspace-composition/` 下唯一目录逐次核对 `composition.json` 和分支截图。选字期间点击工作区，提示应可读且不遮模型按钮和输入框，焦点不移、工作区不开。确认后草稿为“草你好容”，取消后为“草容”。提示消失后重新打开文件并返回，草稿保持，`chat_send` 为零且帧有效。失败时核对 `failure`、`results`、重叠区域和最后一张截图，分别报告输入源、权限、焦点、布局、草稿和发送问题。CDP 结果不能替代原生输入法验证。
 
+## 默认样本入口复验
+
+正式采集结束后，在同一专用测试桌面沿用上述环境和权限，串行复核同一生产归档。每条命令只启动一个宿主，保持窗口前台并等待退出。原生中文窗口为 1180 × 800，配对 Chrome 英文视口为 1320 × 844。
+
+```bash
+python3 qa/workbench/macos_routes.py target/qa/m0/candidate macos
+python3 qa/workbench/macos_routes.py target/qa/m0/candidate web
+```
+
+每次在 `target/qa/routes-<宿主>-*/` 保存截图、入口与标题记录和 `routes.json`，不生成正式性能 `run.json`。`completed` 仅表示入口、标题和返回检查完成。原生检查 14 项和 Gateway 退出，Web 检查 12 项、草稿保留与零发送。需另看截图确认内容错误和空状态。
+
 ## 可选的拖拽观测开销诊断
 
 仅在正式采集结束后单独运行。沿用上面的环境、权限和专用测试桌面，在仓库根目录指定已完成生产构建的归档目录。脚本校验归档提交、源文件、构建收据和产物，复用原有 Swift 观测助手的编译与权限预检，不重建产品。
