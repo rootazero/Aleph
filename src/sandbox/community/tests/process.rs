@@ -508,7 +508,10 @@ mod contention {
                 !f._temp.path().join("request").exists(),
                 "execution after directory replacement"
             );
-            assert!(matches!(result, Err(CommunityError::Unavailable)));
+            assert!(
+                matches!(result, Err(CommunityError::Unavailable)),
+                "replace_policy_root={replace_policy_root}, result={result:?}"
+            );
             reaped(&f, false);
             assert!(f.store.resolve(&f.workspace).unwrap().is_some());
         }

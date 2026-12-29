@@ -109,7 +109,7 @@ aleph sandbox status
 2. Core 发送一个 `type=execute` 对象，字段直接位于顶层，见[完整向量](../../qa/sandbox/reference-adapter/execute.json)。`execution_id` 是不透明标识，必须原样回传。取消时 Core 发送 `type=cancel` 和相同 `execution_id`，适配器应停止作业、回收并反馈终态。
 3. 未启动时可以只回 `rejected`，含 `execution_id`、`cleanup=not_started` 和 `reason`（`unsupported_policy`、`backend_unavailable` 或 `launch_failed`）。已启动时按顺序回一次 `started`、零到多次 `output` 和一次 `finished`，都含 `execution_id`。`output` 的 `stream` 为 `stdout` 或 `stderr`，`bytes_base64` 使用标准 Base64，解码每块至多 64 KiB。
 4. `finished.status` 是以 `type` 区分的对象，可取 `exited`（含 `exit_code`）、`signalled`（含 `signal`）、`timed_out`、`cancelled` 或 `failed`（`reason` 为 `execution_failed` 或 `backend_lost`）。`finished` 同时包含 `cleanup`（`confirmed` 或 `unconfirmed`）、`stdout_truncated_bytes`、`stderr_truncated_bytes`、`drain_incomplete`。进程退出码不能替代作业终态。乱序、错 ID、断链或缺少终态会失败，已可能派发而无法确认回收时阻止后续执行。
-5. 终态之后的退出契约：适配器发出唯一的 `finished` 或 `rejected` 后必须立即关闭 stdout，不得再追加任何字节或帧，并以退出码 0 干净退出适配器进程。Core 用同一份 3 秒清理预算检查 stdout 读到 EOF 且适配器进程退出成功；任一条件不满足（例如终态后还有尾随数据，或进程挂起不退）都判为协议失败，作业按未确认回收处理，后续执行被阻塞直到人工 `ack-cleanup`。只有这两项检查都通过，Core 才接受 `finished.cleanup` 的上报值。工作负载自身的退出码只写入 `finished.status.exit_code`，不得直接当作适配器进程的退出码；`rejected` 同样需要关闭 stdout 并干净退出。
+5. 终态之后的退出契约：适配器发出唯一的 `finished` 或 `rejected` 后必须立即关闭 stdout，不得再追加任何字节或帧，并以退出码 0 干净退出适配器进程。Core 在同一份 3 秒清理预算内等待 stdout 到达 EOF 和适配器进程正常退出。等待超时返回 `CleanupUnconfirmed`，读到尾随字节或适配器非零退出返回 `Protocol`。两类失败均按未确认回收处理，阻塞该来源的后续执行，直到操作员核实后执行 `ack-cleanup`。只有这两项检查都通过，Core 才接受 `finished.cleanup` 的上报值。工作负载自身的退出码只写入 `finished.status.exit_code`，不得直接当作适配器进程的退出码；`rejected` 同样需要关闭 stdout 并干净退出。
 
 | `execute` 字段 | 传输与限制 |
 | --- | --- |
@@ -118,21 +118,23 @@ aleph sandbox status
 | `env`、`stdin_base64` | `env` 是完整的 `name`、`value` 对象数组，不能继承宿主环境。当前 Core 仅可传与工具名匹配的 `ALEPH_TOOL_NAME`。有限输入用标准 Base64，`null` 表示无输入，空串表示空管道。 |
 | `network`、`allow_local_binding`、`spawn_subprocess` | 网络 `type` 为 `none`、`allow_all`、`allow_hosts`（非空 `hosts`）或 `loopback_ports`（非零 TCP `ports`，仅 IPv4 和 IPv6 回环）。监听回环与创建子进程各用布尔值控制。 |
 | `max_memory_mb`、`cpu_quota_percent`、`max_pids`、`max_active_processes` | 分别为每进程 MiB、CPU 配额（100 为一核）、含线程的 PID 上限和活跃进程数。`null` 表示无对应限额。 |
-| `remaining_ms`、`max_output_bytes` | 正的剩余毫秒数，握手和启动计入时限。总输出保留预算由两路均分，超限继续排空并报告截断，Core 负责脱敏。 |
+| `remaining_ms`、`max_output_bytes` | 正的剩余毫秒数。登记检查、准备、启动和握手共用执行时限。命令确认与提权等待人工答复的时间从时限和实耗中扣除。总输出保留预算由两路均分，超限继续排空并报告截断，Core 负责脱敏。 |
 
 [策略映射](../../src/sandbox/community/request.rs)要求清单至少支持 `filesystem`、`protected_paths`、`subprocess`、`resource_limits`，还需匹配请求的网络模式、输入、环境和本机监听。额外宿主路径、无法映射的链接、凭据、代理、Unix socket 授权或不可表达的原生专属要求都会导致拒绝。适配器无法执行策略时也须拒绝。
 
 `capabilities.describe` 中社区来源的 `provider_status` 包括 `declared`、`plugin`、`enabled`、`authorized`、`selected`、`starting`、`available`、`failed`、`cleanup_unconfirmed` 和 `generation`。这是按 ID 汇总的进程状态。已选择但空闲时 `available=false` 正常，查看具体工作区用 `aleph sandbox status`。
 
+原生和社区沙箱的资源描述符都显式使用 `revision=1`，目录批次有独立的修订号。来源换代时，Core 通过注册令牌与登记代次使旧句柄失效。社区来源的 `provider_status.generation` 是当前 Provider 句柄的运行代次，代表进程切换时会更新。它和注册表中标识安装来源的 `source.generation` 用途不同。操作员执行 `select` 或 `ack-cleanup` 应使用刚刚检查的社区注册表修订号。
+
 ### 一致性和运行验证
 
-先跑[固定向量与取消样例](../../qa/sandbox/reference-adapter/README.md)。`sandbox_reference` 只响应固定输入，不执行工作负载。macOS 可用下列命令复核发布包。`SERVER` 指向配套安装原生 Provider 的隔离 `aleph-server`，`CLI`、`PROVIDER` 指向配套二进制，`BASE_SERVER` 指向隔离基线。使用全新的 `target/qa/` 子目录，启用 Python 断言。社区夹具覆盖直接登记和插件两种来源，通过 Desktop IPC 和 Gateway 发起真实工具调用，使用静态应答进程，不能证明第三方隔离。
+先跑[固定向量与取消样例](../../qa/sandbox/reference-adapter/README.md)。`sandbox_reference` 只响应固定输入，不执行工作负载。macOS 可用下列命令复核发布包。`SERVER` 指向配套安装原生 Provider 的隔离 `aleph-server`，`CLI`、`PROVIDER` 指向配套二进制，`BASE_SERVER` 指向隔离基线。启用 Python 断言。为 `gateway_execution.py` 指定全新、私有且可信的安装工作根，脚本会在其中复制并启动服务端与 Provider。`--observations both` 检查随包和替换版本均协商成功。Core 启动 Provider 时设置 `ALEPH_SANDBOX_OBSERVATIONS=1`，发布构建也支持观测。`debug_assertions` 仅限制终端能力的提供。`community_live.py` 要求 `--work-root` 位于本工作树的 `target/qa/` 内，`--receipt` 位于该工作根内。社区夹具覆盖直接登记和插件两种来源，通过 Desktop IPC 和 Gateway 发起真实工具调用，使用静态应答进程，不能证明第三方隔离。
 
 ```sh
-QA=target/qa/sandbox-check
-mkdir -p "$QA"
+mkdir -p target/qa
+QA=$(mktemp -d target/qa/sandbox-check.XXXXXXXX) || exit 1
 python3 -B qa/sandbox/release_lifecycle.py --server "$SERVER" --native --receipt "$QA/native.json"
-python3 -B qa/sandbox/gateway_execution.py --server "$SERVER" --work-root "$QA/exec" --receipt "$QA/gateway.json"
+python3 -B qa/sandbox/gateway_execution.py --server "$SERVER" --work-root "$QA/exec" --observations both --receipt "$QA/gateway.json"
 python3 -B qa/sandbox/shell_interaction.py policy --binary "$SERVER" --out "$QA/policy"
 python3 -B qa/sandbox/gateway_startup.py --baseline "$BASE_SERVER" --candidate "$SERVER" --work-root "$QA/startup" --receipt "$QA/startup.json" --samples 5
 rustc --edition=2021 qa/sandbox/community_process.rs -o "$QA/peer"
