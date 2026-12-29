@@ -95,6 +95,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Resolve local operator state before any project configuration, plugins,
+    // network listener or asynchronous runtime can be initialized.
+    if let Some(Command::SandboxAdmin { request }) = args.command {
+        if args.config.is_some()
+            || args.daemon
+            || args.bind.is_some()
+            || args.port.is_some()
+            || args.desktop_local
+            || args.desktop_enrollment.is_some()
+        {
+            return Err("sandbox management takes no server or configuration target".into());
+        }
+        return commands::sandbox_admin::run(request)
+            .map_err(|error| error.to_string().escape_debug().to_string().into());
+    }
+
     #[cfg(unix)]
     if let Some(Command::Recovery { action }) = args.command {
         return commands::recovery::run(action);
@@ -465,6 +481,7 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             // Continue with start logic
         }
         // Sync commands already handled in main()
+        Some(Command::SandboxAdmin { .. }) => unreachable!(),
         #[cfg(unix)]
         Some(Command::Recovery { .. }) => unreachable!(),
         Some(

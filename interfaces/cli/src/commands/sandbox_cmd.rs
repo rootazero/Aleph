@@ -1,27 +1,28 @@
-//! `aleph sandbox` — thin client-side wrapper around
-//! `aleph-server sandbox-debug`.
-//!
-//! Aleph already has a rich sandbox subsystem (`src/sandbox/`) wired into the
-//! server-side `aleph-server sandbox-debug` subcommand, but that surface is
-//! awkward for users: it lives on a daemon binary that they normally don't
-//! invoke directly. This module exposes a codex-parity `aleph sandbox`
-//! surface that simply forwards to the existing server-side implementation,
-//! so we get a single canonical command name without re-implementing the
-//! sandbox runtime in the CLI binary.
-//!
-//! Two subcommands:
-//! - `aleph sandbox info` — print the active sandbox summary
-//! - `aleph sandbox run [flags] -- <command>` — run a command under the
-//!   active sandbox profile
-//!
-//! Forwarded flags mirror `aleph-server sandbox-debug`:
-//!   `--network`, `--fs-write`, `--fs-read`, `--log-denials`.
+//! Local wrappers for the Server's operator and native debug commands.
+//! Management never uses the Gateway or opens the user registry in this process.
 
 use std::process::Command;
 
 use aleph_client::{CliError, CliResult};
 
-use super::daemon::find_server_binary;
+use super::{cli_args::SandboxAdmin, daemon::find_server_binary};
+
+pub fn admin(request: &SandboxAdmin) -> CliResult<()> {
+    // Never let an executable in the project or on PATH receive this approval.
+    let binary = std::env::current_exe()
+        .map_err(|e| CliError::Other(format!("cannot locate the local CLI: {e}")))?
+        .with_file_name(format!("aleph-server{}", std::env::consts::EXE_SUFFIX));
+    let message = serde_json::to_string(request).map_err(|e| CliError::Other(e.to_string()))?;
+    let status = Command::new(binary)
+        .arg("sandbox-admin")
+        .arg(message)
+        .status()
+        .map_err(|e| CliError::Other(format!("cannot start the sibling aleph-server: {e}")))?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
 
 /// Forward to `aleph-server sandbox-debug --show-summary`.
 pub fn info() -> CliResult<()> {
