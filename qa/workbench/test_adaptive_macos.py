@@ -654,6 +654,22 @@ class MacCapture(unittest.TestCase):
             self.assertIs(panel.page.evaluate_handle.call_args.args[1][-1], allowed)
             self.assertEqual(panel.run['sheet_actions'], ['sheets', key['id']])
 
+    def test_old_sheet_rejects_generic_a1_after_showing_picker(self):
+        panel = self.web_panel()
+        panel.run = {'revision': adaptive.resolve(adaptive.OLD)}
+        panel.tree = Mock(return_value=[
+            {'role': 'Button', 'id': '', 'name': adaptive.CLOSE_WORKSPACE[0]},
+            {'role': 'Button', 'id': 'workspace-title', 'name': '会话文件'},
+        ])
+        panel.show_picker = Mock()
+        panel.choose = Mock()
+        panel.locate = Mock(return_value=[0, 0, 10, 10])
+        panel.activate = Mock()
+        panel.click_cell(panel.open_sheet(adaptive.SHEET))
+        panel.show_picker.assert_called_once_with()
+        self.assertEqual(panel.run['sheet_actions'], ['picker', 'sheets', 'sample-sheet'])
+        self.assertIs(panel.page.evaluate_handle.call_args.args[1][-1], False)
+
     def test_native_separate_preserves_old_revision_without_inheriting_selection(self):
         run = {'revision': adaptive.resolve(adaptive.OLD), 'run': 'old', 'conditions': {},
                'sheet_actions': ['sheets', 'sample-sheet']}
