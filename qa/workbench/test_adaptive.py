@@ -69,12 +69,15 @@ def complete_evidence(folder, run):
             else:
                 batch = 1 if name == 'update' else 100
                 writes = [str(n) for n in range(revision-batch+1, revision+1)]
-                row.update(notification_source='driver-only', batch=batch, events=batch, revision_bounds=bounds, writes=writes,
+                row.update(notification_source='driver-only', batch=batch, events=batch, bounds=[0, 0, 80, 20],
+                           revision_bounds=[80, 0, 100, 20], writes=writes,
                            notifications=[[start, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
                                                    'revision': n}] for n in writes])
         image = Image.new('RGB', (180, 50), 'white')
         row['observed'] = row.get('expected', 'drag')
         ImageDraw.Draw(image).text((2, 2), row['observed'], fill='black')
+        if 'revision_bounds' in row:
+            ImageDraw.Draw(image).text((82, 2), f'Saved v{revision}', fill='black')
         image.save(path)
         row.update(sha256=digest(path), shot=path.relative_to(folder).as_posix())
     save(folder / 'run.json', run)
@@ -974,7 +977,7 @@ class AdaptiveTests(unittest.TestCase):
                                      (115, 180, 'failed'), (12, 79, 'passed')]:
             rows = [{'scenario': 'drag', 'start_ms': 0, 'visible_ms': upper, 'source': 10,
                      'frames': [[lower*1000000, 10], [upper*1000000, 90]]}]
-            self.assertEqual(drag_resolution(rows)['product_threshold'], verdict)
+            self.assertEqual(drag_resolution(rows, 'windows')['product_threshold'], verdict)
 
     def test_screencast_summary_cannot_accept_unbound_or_altered_timestamp(self):
         row = {'seq': 1, 'scenario': 'drag', 'correct': True, 'source': 10, 'target': 20,

@@ -24,6 +24,7 @@ import Vision
         var window: SCWindow?
         var pid: pid_t = 0
         var down = false
+        var cell: (editor: AXUIElement, window: AXUIElement)?
         var nativeScale: Int?
         func fail(_ reason: String) -> Never { write(["error": reason]); exit(2) }
         func focusedFrame(_ w: SCWindow) -> CGRect {
@@ -73,6 +74,7 @@ import Vision
                 write(["metal": gpu.name]); continue
             }
             if action == "attach" {
+                cell = nil
                 let target = cmd["pid"] as! pid_t
                 guard target != pid else { fail("test process already attached") }
                 pid = target
@@ -183,6 +185,38 @@ import Vision
                 }
                 return false
             }
+            func cellWindow(_ node: AXUIElement) -> AXUIElement {
+                guard attribute(node, "AXRole") as? String == "AXTextField",
+                      attribute(node, "AXDescription") as? String == "A 1" else { fail("wrong cell editor") }
+                var current = node
+                var inSheet = false
+                for _ in 0...40 {
+                    var owner: pid_t = 0
+                    guard AXUIElementGetPid(current, &owner) == .success, owner == pid else { fail("cell process changed") }
+                    if attribute(current, "AXIdentifier") as? String == "panel-workspace-pane" {
+                        guard attribute(current, "AXDescription") as? String == "sample-sheet" else { fail("wrong sheet") }
+                        inSheet = true
+                    }
+                    if attribute(current, "AXRole") as? String == "AXWindow" {
+                        guard inSheet, let active = attribute(app, "AXFocusedWindow"), CFEqual(active, current)
+                        else { fail("cell window changed") }
+                        return current
+                    }
+                    guard let parent = attribute(current, "AXParent") else { break }
+                    current = parent as! AXUIElement
+                }
+                fail("missing cell window")
+            }
+            func bindCell(_ node: AXUIElement) {
+                cell = (node, cellWindow(node))
+            }
+            func checkCell() {
+                guard let (editor, window) = cell, let element = attribute(app, "AXFocusedUIElement")
+                else { fail("cell editor lost focus") }
+                let node = element as! AXUIElement
+                let current = cellWindow(node)
+                guard CFEqual(editor, node), CFEqual(window, current) else { fail("cell editor replaced") }
+            }
             switch action {
             case "check": break
             case "screen":
@@ -224,6 +258,10 @@ import Vision
                 guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &node) == .success,
                       let node, AXUIElementGetPid(node, &owner) == .success, owner == pid else { fail("input target changed") }
                 let kind = cmd["kind"] as! Int
+                if kind == 513 {
+                    cell = nil
+                    if cmd["cell"] as? Bool == true { bindCell(node) }
+                }
                 if let button = cmd["button"] {
                     guard kind == 513, let expected = button as? [String:Any],
                           matchesButton(node, expected) else { fail("AX button changed") }
@@ -234,11 +272,11 @@ import Vision
                 _ = focused(at: point); event.post(tap: .cghidEventTap)
                 down = type == .leftMouseDown || type == .leftMouseDragged
             case "key":
-                guard let element = attribute(app, "AXFocusedUIElement"),
-                      ["AXTextField", "AXTextArea"].contains(attribute(element as! AXUIElement, "AXRole") as? String ?? "") else { fail("cell editor lost focus") }
                 for press in [true, false] {
                     let event = CGEvent(keyboardEventSource: nil, virtualKey: cmd["code"] as! CGKeyCode, keyDown: press)!
-                    event.flags = []; _ = focused(); event.postToPid(pid)
+                    event.flags = []
+                    if press { checkCell() }
+                    _ = focused(); event.postToPid(pid)
                 }
             default: fail("unknown command")
             }

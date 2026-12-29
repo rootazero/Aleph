@@ -639,8 +639,155 @@ class MacCapture(unittest.TestCase):
                                           narrow_composition=narrow)
                 attach.assert_called_once_with(panel, 'own', min_width=minimum)
 
+    def test_web_cell_guard_rejects_focus_transfer_replacement_and_hidden_input(self):
+        script = '''
+            const bind = ''' + adaptive.BIND_CELL + ''';
+            const pane = {getAttribute: () => 'sample-sheet'};
+            const cell = Object.assign(new EventTarget(), {
+              tagName:'INPUT', isConnected:true, getAttribute: () => 'A 1',
+              closest: sel => sel === '[data-testid="panel-workspace-pane"]' ? pane : null,
+              checkVisibility: () => true, getClientRects: () => [{}]
+            });
+            const document = {elementFromPoint: () => cell, activeElement:cell};
+            const check = bind([0,0,10,10]);
+            if (!check()) throw Error('original');
+            for (const other of [{tagName:'TEXTAREA'}, {tagName:'INPUT'}, {...cell}]) {
+              document.activeElement = other;
+              if (check()) throw Error('focus transfer');
+            }
+            document.activeElement = cell;
+            for (const change of [{isConnected:false}, {getAttribute:()=> 'B 1'},
+                 {closest:()=>({...pane})}, {checkVisibility:()=>false}, {getClientRects:()=>[]}]) {
+              const saved = {...cell}; Object.assign(cell,change);
+              if (check()) throw Error('changed cell');
+              Object.assign(cell,saved);
+            }
+            cell.dispatchEvent(new Event('blur'));
+            if (check()) throw Error('refocus');
+        '''
+        subprocess.run(['node','-e',script], check=True)
+
+    def test_web_cell_loss_stops_before_every_digit_and_enter(self):
+        for sent in range(5):
+            panel = self.web_panel()
+            panel.click_cell([0, 0, 10, 10])
+            panel.page.evaluate_handle.return_value.evaluate.side_effect = [True]*sent + [False]
+            with self.assertRaises(RuntimeError):
+                panel.enter_value()
+            self.assertEqual(panel.page.keyboard.type.call_count, sent)
+            panel.page.keyboard.press.assert_not_called()
+
+    def test_native_cell_bound_at_mouse_down_and_checked_before_key_down(self):
+        panel = object.__new__(adaptive.MacPanel)
+        panel.observer, panel.hit = Mock(), Mock()
+        panel.click_cell([10, 20, 10, 10])
+        self.assertTrue(panel.observer.call_args_list[1].kwargs['cell'])
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        mouse, key = source.split('case "mouse":')[1].split('case "key":')
+        self.assertLess(mouse.index('bindCell(node)'), mouse.index('event.post('))
+        self.assertLess(key.index('checkCell()'), key.index('event.postToPid'))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Swift AX guard')
+    def test_native_cell_rejects_wrong_target_and_replacement(self):
+        source = Path(__file__).with_name('adaptive_macos.swift').read_text()
+        guard = source[source.index('func cellWindow'):source.index('switch action {')]
+        script = '''
+            import Foundation
+            final class AXUIElement: NSObject {
+                var values: [String:Any] = [:]
+                var owner: pid_t = 42
+            }
+            enum Result { case success }
+            func AXUIElementGetPid(_ node: AXUIElement, _ owner: inout pid_t) -> Result {
+                owner = node.owner; return .success
+            }
+            func attribute(_ node: AXUIElement, _ key: String) -> AnyObject? { node.values[key] as AnyObject? }
+            func fail(_ reason: String) -> Never { exit(2) }
+            let pid: pid_t = 42
+            var cell: (editor: AXUIElement, window: AXUIElement)?
+            let app = AXUIElement(), win = AXUIElement(), pane = AXUIElement(), field = AXUIElement()
+            let scenario = CommandLine.arguments[1]
+            win.values = ["AXRole":"AXWindow"]
+            pane.values = ["AXIdentifier":"panel-workspace-pane", "AXDescription":"sample-sheet", "AXParent":win]
+            field.values = ["AXRole":"AXTextField", "AXDescription":"A 1", "AXParent":pane]
+            app.values = ["AXFocusedWindow":win, "AXFocusedUIElement":field]
+        ''' + guard + '''
+            if scenario == "wrongClick" { field.values["AXDescription"] = "B 1" }
+            bindCell(field)
+            checkCell()
+            let other = AXUIElement()
+            switch scenario {
+            case "chat": field.values["AXRole"] = "AXTextArea"
+            case "search": field.values["AXDescription"] = "Search"
+            case "replaced": other.values = field.values; app.values["AXFocusedUIElement"] = other
+            case "pane": pane.values["AXDescription"] = "other"
+            case "window": other.values = win.values; pane.values["AXParent"] = other; app.values["AXFocusedWindow"] = other
+            case "process": field.owner += 1
+            case "blur": app.values.removeValue(forKey:"AXFocusedUIElement")
+            default: break
+            }
+            checkCell()
+        '''
+        with temporary() as folder:
+            path = Path(folder) / 'cell.swift'
+            path.write_text(script)
+            binary = path.with_suffix('')
+            subprocess.run(['swiftc', path, '-o', binary], check=True)
+            subprocess.run([binary, 'same'], check=True)
+            for case in ('wrongClick', 'chat', 'search', 'replaced', 'pane', 'window', 'process', 'blur'):
+                self.assertEqual(subprocess.run([binary, case]).returncode, 2, case)
+
+    def test_native_cell_loss_aborts_remaining_keys(self):
+        codes = [20, 19, 29, 18, 36]
+        for sent in range(len(codes)):
+            panel = object.__new__(adaptive.MacPanel)
+            panel.check = Mock()
+            panel.observer = Mock(side_effect=[{}] * sent + [RuntimeError('cell editor lost focus')])
+            with patch.object(adaptive.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'lost focus'):
+                panel.enter_value()
+            self.assertEqual([call.kwargs['code'] for call in panel.observer.call_args_list], codes[:sent+1])
+
+    def test_native_drag_completion_cannot_prove_product_lower_bound(self):
+        row = dict(scenario='drag', start_ms=0, visible_ms=135, source=10,
+                   frames=[[105000000,10],[135000000,90]])
+        result = adaptive.drag_resolution([row], 'macos')
+        self.assertEqual(result, dict(lower_p95_ms=None, upper_p95_ms=135, product_threshold='indeterminate'))
+        self.assertEqual(adaptive.drag_resolution([row], 'windows')['product_threshold'], 'failed')
+        self.assertEqual(adaptive.drag_resolution([{**row, 'clock_pairs':[]}], 'web')['lower_p95_ms'], 103)
+        for upper, verdict in [(100, 'indeterminate'), (99, 'passed')]:
+            row.update(visible_ms=upper, frames=[[upper*1000000,90]])
+            self.assertEqual(adaptive.drag_resolution([row], 'macos')['product_threshold'], verdict)
+
+    def test_sheet_pixels_require_both_value_and_exact_revision(self):
+        from PIL import Image
+        image = Image.new('RGB', (30,20), 'white')
+        image.putpixel((16,4), (0,0,0))
+        row = dict(bounds=[0,0,15,20], revision_bounds=[15,0,15,20], expected='3203',
+                   resource_revision=202, observed='3203')
+        for value, version in [('3203','Savedv199'), ('3203',''), ('3203','Savedv2020'), ('3202','Savedv202')]:
+            with patch.object(adaptive, 'recognize_crop', side_effect=[value,version,version]), self.assertRaises(ValueError):
+                adaptive.validate_sheet_frame(row, image, {})
+        for reads in [['3203','已保存V202'], ['3203','noise','Savedv202']]:
+            with patch.object(adaptive, 'recognize_crop', side_effect=reads):
+                adaptive.validate_sheet_frame(row, image, {})
+        with patch.object(adaptive, 'recognize_crop', return_value='3203'), self.assertRaises(ValueError):
+            adaptive.validate_sheet_frame(row, Image.new('RGB', image.size, 'white'), {})
+
+    def test_visible_retries_same_value_until_revision_is_visible(self):
+        from PIL import Image
+        for panel in (object.__new__(adaptive.MacPanel), self.web_panel()):
+            images = [Image.new('RGB', (30,20), 'white') for _ in range(2)]
+            for image in images:
+                image.putpixel((16,4), (0,0,0))
+            panel.screen, panel.record = Mock(side_effect=images), Mock()
+            panel.analysis_frame = lambda image: image
+            with patch.object(adaptive, 'recognize_crop', side_effect=['3203','Savedv199','3203','Savedv202']):
+                panel.visible('burst', 1, 1, [0,0,15,20], '3203', revision_bounds=[15,0,15,20], resource_revision=202)
+            self.assertIs(panel.record.call_args.args[5], images[1])
+
     def test_focus_loss_between_digits_stops_typing(self):
         panel = self.web_panel()
+        panel.click_cell([0, 0, 10, 10])
         def lose_focus(text):
             panel.page.evaluate.return_value = False
         panel.page.keyboard.type.side_effect = lose_focus
@@ -877,7 +1024,7 @@ class MacCapture(unittest.TestCase):
         from test_adaptive import complete_evidence
         with temporary() as tmp, patch.dict(adaptive.LOAD, cold=2, warm=1, drag=1, update=1), \
                 patch.object(adaptive.sys, 'platform', 'darwin'), patch.object(adaptive, 'count_scope', return_value={}), \
-                patch.object(adaptive, 'recognize_crop', return_value='Conversationfiles'):
+                patch.object(adaptive, 'recognize_crop', side_effect=['Conversationfiles', '3202', 'Savedv3', '3203', 'Savedv103']):
             folder = Path(tmp).resolve()
             revision = adaptive.resolve('HEAD')
             source = folder / 'source'

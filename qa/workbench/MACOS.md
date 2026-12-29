@@ -8,6 +8,8 @@
 
 使用无个人数据和生产凭据的测试账号。脚本创建独立配置、临时 Gateway 和浏览器资料。只允许测试进程及其前台窗口。**一旦失焦、窗口归属不符或输入源变化，立即停下**，保存现场，不抢回焦点继续。全程同机、同屏幕缩放、同版本工具链与观测器，测量时停止安排构建和其他负载。
 
+表格测试在点击时绑定 `sample-sheet` 工作区的 `A 1` 输入框。每个数字和回车前核对同一原生 AX 对象、进程和窗口，或同一可见、已连接且聚焦的 Web 输入节点和所属工作区。发生替换、失焦或识别失败时停止本批，禁止手动续输。
+
 首次准备需要下载依赖。使用独立发行目录中的 NSH，先解析符号链接，再复制到本批目录。只给副本补装 Web 组件。Python 包安装到本批的 `python` 目录，Playwright 复用系统 Chrome。预先备好 Rust 的 `wasm32-unknown-unknown` 目标和 `llvm-ar`，可来自匹配工具链的 `llvm-tools-preview`、PATH 或 Homebrew 的 `llvm@22`。
 
 ```bash
@@ -126,6 +128,10 @@ done
 ```
 
 `capture` 返回 0 对应 `run.json` 的 `passed`。`complete` 只说明记录完整，仍需查 `timing_passed`、`workbench_get`、`drag_resolution` 和 `notification_load_verified`。本机驱动侧可见不证明客户端收到通知，因此原生端可完整却退出 1。Web 也需单独检查实际接收证据。分开记录冷启动 10 次、暖展开、连续更新及拖拽各 100 次的结果，检查首个正确画面、错帧、丢帧、读取次数、隐藏开销与资源释放。正确拖拽上屏 p95 应小于 100 ms。
+
+原生拖拽的 `lower_p95_ms` 为 `null`。截图可能取自缓存，只用正确帧完成时间作上界。上界小于 100 ms 可确认达标，否则产品判定为 `indeterminate`，仍保留原始计时超限结果。Web 使用原合成帧校时。
+
+更新与突发以同帧的 A 1 数字和完整保存修订为准，复核从归档 PNG 重新识别。只查历史像素时，先核对 `shot` 的 `sha256`，用 `validate_operation` 核对预期值和目标修订，Web 按 `conditions.window` 经 `css_frame` 还原，再调用 `adaptive.validate_sheet_frame(row, image, {})`。无法识别或不匹配的样本记为缺证。保留旧归档，历史像素检查不代替新版 `validated` 和同版重采。
 
 ## 同端比较并人工复核
 

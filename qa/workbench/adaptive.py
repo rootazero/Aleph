@@ -65,17 +65,20 @@ def compositor_order(before, after, metadata):
     return ordered
 
 
-def drag_resolution(rows):
+def drag_resolution(rows, host):
     lower, upper = [], []
     for row in rows:
         if row['scenario'] != 'drag':
             continue
         margin = 2 if 'clock_pairs' in row else 0
         elapsed = row['visible_ms'] - row['start_ms']
+        upper.append(elapsed + margin)
+        # A returned native screenshot can contain an older cached frame.
+        if host == 'macos':
+            continue
         bounds = [stamp / 1e6 - row['start_ms'] for stamp, pos in row['frames']
                   if pos == row['source'] and stamp / 1e6 <= row['visible_ms']]
         lower.append(max(0, max(bounds, default=0) - margin))
-        upper.append(elapsed + margin)
     lo, hi = metrics.p95(lower), metrics.p95(upper)
     verdict = 'indeterminate'
     if hi is not None and hi < 100:
@@ -317,7 +320,7 @@ def compare(before: Path, after: Path, out: Path) -> int:
         delta = {key: b['scope'][key] - a['scope'][key] for key in ('legacy', 'new', 'total')}
         delta['gap_half_lines'] = b['scope']['legacy'] - a['scope']['legacy'] / 2
         drag_passed = [r['summary']['drag']['passed'] for r in (a, b)]
-        resolution = [drag_resolution(r['rows']) for r in (a, b)]
+        resolution = [drag_resolution(r['rows'], r['conditions']['host']) for r in (a, b)]
         report = {'host': a['conditions']['host'], 'before': a['revision'], 'after': b['revision'],
                       'latency': results, 'lines': delta, 'drag_passed': drag_passed,
                       'passed': not excluded and all(drag_passed) and all(r['product_threshold'] == 'passed' for r in resolution),
@@ -609,25 +612,47 @@ def grid_headers(crop):
     return pair
 
 
+def cached_ocr(crop, scale, cache):
+    key = (crop.size, scale, sha256(crop.tobytes()).digest())
+    if key not in cache:
+        cache[key] = recognize_crop(crop, scale)
+    return cache[key]
+
+
+def sheet_revision(image, bounds, cache):
+    from PIL import ImageOps
+    x, y, w, h = bounds
+    crop = image.crop((x, y, x+w, y+h)).convert('RGB')
+    if crop.getcolors(1) is not None:
+        return None
+    pattern = r'(?:Saved|已保存)[vV]([0-9]+)'
+    match = re.fullmatch(pattern, cached_ocr(crop, 4, cache))
+    if not match:
+        match = re.fullmatch(pattern, cached_ocr(ImageOps.expand(crop, 6, 'white'), 3, cache))
+    return match[1] if match else None
+
+
+def validate_sheet_frame(row, image, cache):
+    x, y, w, h = row['bounds']
+    cell = image.crop((x, y, x+w, y+h)).convert('RGB')
+    if (cached_ocr(cell, 4, cache) != row['expected'] or
+            sheet_revision(image, row['revision_bounds'], cache) != str(row['resource_revision'])):
+        raise ValueError('归档截图中的单元格值或修订不符')
+
+
 def validate_open_frame(row, image, title, host, cache):
     from PIL import ImageOps
 
-    def read_crop(crop, scale):
-        key = (crop.size, scale, sha256(crop.tobytes()).digest())
-        if key not in cache:
-            cache[key] = recognize_crop(crop, scale)
-        return cache[key]
-
     expected = row['expected']
-    observed = read_crop(title, 2 if host == 'web' else 1)
+    observed = cached_ocr(title, 2 if host == 'web' else 1, cache)
     if host in ('windows', 'macos') and not matches_text(expected, observed) and row['scenario'] == 'prepare':
-        observed = read_crop(ImageOps.expand(title, 10, 'white'), 1)
+        observed = cached_ocr(ImageOps.expand(title, 10, 'white'), 1, cache)
     if not matches_text(expected, observed):
         raise ValueError('展开目标与归档截图不符')
     if expected == SHEET['id']:
         x, y, w, h = row['content_bounds']
         headers = grid_headers(image.crop((x, y, x+w, y+h)))
-        if row['content_observed'] != 'A1A1' or read_crop(headers, 1) != 'A1A1':
+        if row['content_observed'] != 'A1A1' or cached_ocr(headers, 1, cache) != 'A1A1':
             raise ValueError('最近表格正文与归档截图不符')
 
 
@@ -699,6 +724,8 @@ def validated(folder, *, reviewing=False):
                 raise ValueError('目标区域为空白')
             if row['scenario'] in ('cold', 'warm', 'prepare'):
                 validate_open_frame(row, im, title, conditions['host'], ocr_cache)
+            elif row['scenario'] in ('update', 'burst') and (conditions['host'] == 'macos' or viewport):
+                validate_sheet_frame(row, im, ocr_cache)
     run['summary'] = summaries(run)
     if any(s['wrong'] or s['missing'] or s['p95_ms'] is None for s in run['summary'].values()):
         raise ValueError('样本错误或缺失')
@@ -765,7 +792,7 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
                                     'first_correct_frame' if name in ('cold', 'warm') else
                                     'event_to_data' if name in ('update', 'burst') else 'direct_feedback')
         if host != 'mobile':
-            run['drag_resolution'] = drag_resolution(run['rows'])
+            run['drag_resolution'] = drag_resolution(run['rows'], host)
         run['complete'] = (not run['errors'] and bool(run['summary']) and
                            all(not stat['wrong'] and not stat['missing'] for stat in run['summary'].values()) and
                            run.get('workbench_get', {}).get('passed', False))
@@ -1108,6 +1135,8 @@ class Panel:
             scale = 4 if expected.isdigit() else 2 if isinstance(self, WebPanel) else 1
             text = recognize_crop(crop, scale)
             correct = matches_text(expected, text)
+            if scenario in ('update', 'burst') and (isinstance(self, MacPanel) or hasattr(self, 'observer')):
+                correct = correct and sheet_revision(image, fields['revision_bounds'], {}) == str(fields['resource_revision'])
             if expected == SHEET['id']:
                 cx, cy, cw, ch = fields['content_bounds']
                 headers = grid_headers(image.crop((cx, cy, cx+cw, cy+ch)))
@@ -1507,11 +1536,14 @@ class Panel:
                 time.sleep(.055)
         return typing, commit
 
+    def click_cell(self, rect):
+        return self.click(rect)
+
     def sheet(self, rpc, key, instance):
         from workbench_dual import sheet_edit
         cell = self.open_sheet(key)
         input_bounds = cell
-        cell_click = self.click(cell)
+        cell_click = self.click_cell(cell)
         typing, start = self.enter_value()
         cell = self.locate("A 1")
         self.visible('edit', 1, start, cell, '3201', input_bounds=input_bounds, input_ms=typing,
@@ -1756,6 +1788,21 @@ def position_chrome(cdp):
     cdp.send('Browser.setWindowBounds', {'windowId': own['windowId'], 'bounds': {'left': 40, 'top': 38}})
 
 
+BIND_CELL = """([x,y,w,h]) => {
+    const cell = document.elementFromPoint(x+w/2, y+h/2);
+    const selector = '[data-testid="panel-workspace-pane"]';
+    const pane = cell?.closest(selector);
+    let blurred = false;
+    const valid = () => !blurred && cell?.tagName === 'INPUT' && cell.isConnected &&
+        cell.getAttribute('aria-label') === 'A 1' && pane?.getAttribute('aria-label') === 'sample-sheet' &&
+        cell.closest(selector) === pane && cell.getClientRects().length > 0 &&
+        cell.checkVisibility({opacityProperty:true, visibilityProperty:true});
+    if (!valid()) throw Error('A 1 editor missing');
+    cell.addEventListener('blur', () => { blurred = true; }, {once:true});
+    return () => valid() && document.activeElement === cell;
+}"""
+
+
 class WebPanel(Panel):
 
     def __init__(self, gateway, browser, page, folder, run, *, narrow_composition=False):
@@ -1976,16 +2023,27 @@ class WebPanel(Panel):
         self.check_input()
         return start
 
+    def click_cell(self, rect):
+        self.check_input()
+        if hasattr(self, 'observer'):
+            self.cell_guard = self.page.evaluate_handle(BIND_CELL, rect)
+        return self.click(rect)
+
+    def check_cell(self):
+        self.check_input()
+        if hasattr(self, 'observer') and not self.cell_guard.evaluate('check => check()'):
+            raise RuntimeError('A 1 编辑框已失焦或已替换')
+
     def enter_value(self):
         self.check_input()
         typing = now()
         if hasattr(self, 'observer'):
             for digit in '3201':
-                self.check()
+                self.check_cell()
                 self.page.keyboard.type(digit)
         else:
             self.page.keyboard.type('3201')
-        self.check_input()
+        self.check_cell()
         commit = now()
         self.page.keyboard.press('Enter')
         self.check_input()
@@ -2305,19 +2363,24 @@ class MacPanel(Panel):
         if not 0 <= x < self.size[0] or not 0 <= y < self.size[1]:
             raise RuntimeError('点击位置超出窗口')
 
-    def mouse(self, kind, x, y, held=False, *, button=None):
+    def mouse(self, kind, x, y, held=False, *, button=None, cell=False):
         self.hit(x, y)
         target = {} if button is None else {'button': button}
+        if cell:
+            target['cell'] = True
         self.observer('mouse', kind=kind, x=x, y=y, **target)
 
-    def click(self, rect, *, button=None, resolve=None):
+    def click_cell(self, rect):
+        return self.click(rect, cell=True)
+
+    def click(self, rect, *, button=None, resolve=None, cell=False):
         x, y, w, h = rect
         point = x + w // 2, y + h // 2
         self.mouse(0x200, *point)
         if button is not None and resolve() != button:
             raise RuntimeError('AX 按钮已变化')
         start = now()
-        self.mouse(0x201, *point, button=button)
+        self.mouse(0x201, *point, button=button, cell=cell)
         self.mouse(0x202, *point)
         return start
 
