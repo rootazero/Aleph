@@ -254,6 +254,75 @@ class MacNativeInput(unittest.TestCase):
             panel.mouse(kind, x, 400, held)
             panel.observer.assert_called_with('mouse', kind=kind, x=x, y=400)
 
+    def collapse_panel(self, sample):
+        panel = object.__new__(adaptive.MacPanel)
+        panel.size = [1180, 800]
+        panel.check = Mock()
+        events = []
+        reads = []
+        button = dict(name='关闭会话文件', role='Button', bounds=[879, 40, 50, 28], id='close')
+
+        def observe(operation, **args):
+            if operation == 'mouse':
+                events.append(args)
+                return
+            if events and events[-1]['kind'] == 0x202:
+                return {'rows': [dict(button, name='打开会话文件')]}
+            reads.append(len(events))
+            return {'rows': sample(button, len(reads), bool(events))}
+
+        panel.observer = observe
+        return panel, events, reads
+
+    def test_collapse_waits_for_exact_stable_bounds_before_move(self):
+        frames = [[879, 40, 50, 28], [878, 40, 50, 28], [878, 40, 51, 28]]
+        panel, events, reads = self.collapse_panel(
+            lambda button, n, moved: [dict(button, bounds=frames[n - 1])] if n <= 3
+            else [dict(button, bounds=frames[1])])
+        with patch.object(adaptive.time, 'sleep'):
+            panel.collapse()
+        self.assertEqual(reads.count(0), 6)
+        self.assertEqual(reads[-1], 1)
+        self.assertEqual([e['kind'] for e in events], [0x200, 0x201, 0x202])
+        self.assertEqual(events[0], dict(kind=0x200, x=903, y=54))
+        self.assertEqual(events[1]['button']['bounds'], frames[1])
+
+    def test_collapse_continuous_motion_exhausts_one_budget(self):
+        panel, events, _ = self.collapse_panel(
+            lambda button, n, moved: [dict(button, bounds=[878 + n % 2, 40, 50, 28])])
+        with patch.object(adaptive, 'now', side_effect=range(0, 5000, 50)), \
+                patch.object(adaptive.time, 'sleep'), self.assertRaisesRegex(RuntimeError, '稳定'):
+            panel.collapse()
+        self.assertEqual(events, [])
+
+    def test_collapse_aborts_on_focus_loss_or_replacement_before_move(self):
+        for change in (None, 'missing', 'duplicate', {'name': '关闭工作区'}, {'role': 'Edit'},
+                       {'id': 'other'}, {'bounds': [-1, 40, 50, 28]}):
+            def sample(button, n, moved):
+                if n == 1 or change is None:
+                    return [button]
+                if change == 'missing':
+                    return []
+                if change == 'duplicate':
+                    return [button, dict(button, bounds=[878, 40, 50, 28])]
+                return [dict(button, **change)]
+
+            panel, events, reads = self.collapse_panel(sample)
+            if change is None:
+                panel.check.side_effect = [None, RuntimeError('lost focus or moved')]
+            with self.subTest(change=change), patch.object(adaptive.time, 'sleep'):
+                with self.assertRaises(RuntimeError):
+                    panel.collapse()
+                self.assertEqual(events, [])
+                self.assertLessEqual(len(reads), 2)
+
+    def test_collapse_motion_after_move_blocks_press(self):
+        panel, events, _ = self.collapse_panel(
+            lambda button, n, moved: [dict(button, bounds=[878, 40, 50, 28]) if moved else button])
+        with patch.object(adaptive.time, 'sleep'), self.assertRaises(RuntimeError):
+            panel.collapse()
+        self.assertEqual(events, [dict(kind=0x200, x=904, y=54)])
+
     def test_picker_relocates_once_and_aborts_on_missing_or_changed_target(self):
         panel = adaptive.MacPanel.__new__(adaptive.MacPanel)
         panel.size = [1180, 800]

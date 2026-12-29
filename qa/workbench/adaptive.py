@@ -1308,9 +1308,12 @@ class Panel:
         self.run['sheet_actions'] = actions + ['sheets', key['id']]
         return cell
 
-    def collapse(self):
+    def activate_collapse(self):
         names = CLOSE_FILES + CLOSE_WORKSPACE
         self.activate(self.locate(*names), names)
+
+    def collapse(self):
+        self.activate_collapse()
         self.locate('打开会话文件', '展开工作区', 'Open conversation files', 'Open workspace')
         deadline = now() + 3000
         while True:
@@ -2315,6 +2318,40 @@ class MacPanel(Panel):
         self.mouse(0x201, *point, button=button)
         self.mouse(0x202, *point)
         return start
+
+    def activate_collapse(self):
+        names = CLOSE_FILES + CLOSE_WORKSPACE
+        deadline = now() + 1000
+        identity = None
+
+        def resolve():
+            nonlocal identity
+            targets = [row for row in self.tree() if row['role'] == 'Button' and row['name'] in names]
+            if len(targets) != 1:
+                raise RuntimeError('AX 收起按钮缺失或不唯一')
+            target = targets[0]
+            current = target['name'], target['id']
+            if identity is not None and current != identity:
+                raise RuntimeError('AX 收起按钮已替换')
+            identity = current
+            x, y, w, h = target['bounds']
+            if not (0 <= x < x + w <= self.size[0] and 0 <= y < y + h <= self.size[1]):
+                raise RuntimeError('AX 收起按钮超出窗口')
+            return {key: target[key] for key in ('name', 'role', 'bounds')}
+
+        previous = None
+        stable = 0
+        while now() < deadline:
+            button = resolve()
+            remaining = deadline - now()
+            if remaining <= 0:
+                break
+            stable = stable + 1 if button == previous else 1
+            if stable == 3:
+                return self.click(button['bounds'], button=button, resolve=resolve)
+            previous = button
+            time.sleep(min(.05, remaining / 1000))
+        raise RuntimeError('AX 收起按钮未稳定')
 
     def activate(self, rect, names):
         picker = names in (FILES, SHEETS)
