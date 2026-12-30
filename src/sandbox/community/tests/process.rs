@@ -845,6 +845,7 @@ type CheckGate = (
 #[cfg(any(unix, windows))]
 thread_local! {
     static AFTER_CHECK: std::cell::Cell<Option<CheckGate>> = const { std::cell::Cell::new(None) };
+    pub(in crate::sandbox::community) static EXIT_AFTER_REVOKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(any(unix, windows))]
@@ -859,7 +860,8 @@ pub(in crate::sandbox::community) async fn pause_after_check() {
 #[tokio::test]
 async fn revoke_before_consuming_the_ready_check_prevents_execution() {
     use tokio::sync::oneshot;
-    for cancel_before_send in [false, true] {
+    for (cancel_before_send, exit_first) in [(false, false), (true, false), (false, true)] {
+        EXIT_AFTER_REVOKE.set(exit_first);
         let f = peer("wait");
         f.register();
         let (arrive, reached) = oneshot::channel();
@@ -894,8 +896,9 @@ async fn revoke_before_consuming_the_ready_check_prevents_execution() {
         if cancel_before_send {
             assert!(matches!(result, Err(CommunityError::Cancelled)));
         } else {
-            assert!(matches!(result, Err(CommunityError::Unavailable)));
+            assert!(matches!(result, Err(CommunityError::Unavailable)), "{result:?}");
         }
+        assert!(!EXIT_AFTER_REVOKE.take());
         reaped(&f, false);
     }
 }

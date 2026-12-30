@@ -195,8 +195,14 @@ impl Finalization {
                         Ok((input, prepared, line, result))
                     },
                 )
-                .await
-                .map_err(|_| control.check().err().unwrap_or(Unavailable))??;
+                .await;
+            #[cfg(all(test, any(unix, windows)))]
+            if attempt.is_err() && super::tests::process::EXIT_AFTER_REVOKE.take() {
+                // The refused operation has closed stdin. Force the owner to
+                // observe the resulting peer exit before mapping the error.
+                timeout(Duration::from_secs(5), control.cancel.cancelled()).await.unwrap();
+            }
+            let attempt = attempt.map_err(|_| control.check().err().unwrap_or(Unavailable))??;
             let (line, progress);
             (input, prepared, line, progress) = attempt;
             let Some(written) = self.record_write(progress)? else {
