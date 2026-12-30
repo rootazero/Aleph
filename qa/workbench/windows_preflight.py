@@ -3,7 +3,9 @@ import argparse
 import ctypes as C
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import PureWindowsPath
+import re
+import stat
 import sys
 from uuid import UUID
 
@@ -89,12 +91,45 @@ def dxgi_adapters():
         method(factory, 2)(factory)
 
 
-def chrome_info(path):
+def check_chrome(path):
+    # Only use a trusted test installation. Version resources identify the product,
+    # but do not verify its signature or protect against concurrent file replacement.
     exe = PureWindowsPath(path)
-    if not exe.is_absolute() or len(exe.drive) != 2 or exe.suffix.lower() != '.exe':
-        raise ValueError('Expected an absolute local executable path')
-    if C.windll.kernel32.GetDriveTypeW(exe.anchor) != 3 or not Path(path).is_file():
-        raise ValueError('Expected a file on a fixed local drive')
+    device = re.compile(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])', re.I)
+    if (not re.fullmatch('[A-Za-z]:', exe.drive) or not exe.root
+            or exe.name.lower() != 'chrome.exe' or str(exe) != path.replace('/', '\\')
+            or any(part.endswith((' ', '.')) or re.search(r'[\x00-\x1f<>:"|?*]', part)
+                   or device.fullmatch(part.partition('.')[0].rstrip(' '))
+                   for part in exe.parts[1:])):
+        raise ValueError('Expected an absolute local chrome.exe path')
+    kernel = C.windll.kernel32
+    if kernel.GetDriveTypeW(exe.anchor) != 3:
+        raise ValueError('Expected a fixed local drive')
+    # Check each parent before querying its child, including the drive root.
+    kernel.GetFileAttributesW.restype = C.c_uint32
+    for component in [*reversed(exe.parents), exe]:
+        attrs = kernel.GetFileAttributesW(str(component))
+        if (attrs in (0, 0xffffffff)
+                or attrs & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_DEVICE)
+                or bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY) != (component != exe)):
+            raise ValueError('Invalid local Chrome path component')
+
+    from win32api import GetFileVersionInfo
+
+    products = ('Google Chrome', 'Google Chrome for Testing')
+    for language, charset in GetFileVersionInfo(path, r'\VarFileInfo\Translation'):
+        prefix = f'\\StringFileInfo\\{language:04x}{charset:04x}\\'
+        if (GetFileVersionInfo(path, prefix + 'ProductName') in products
+                and GetFileVersionInfo(path, prefix + 'OriginalFilename').lower() == 'chrome.exe'
+                and GetFileVersionInfo(path, prefix + 'CompanyName') == 'Google LLC'
+                and re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}',
+                                 GetFileVersionInfo(path, prefix + 'ProductVersion'))):
+            return
+    raise ValueError('Unconfirmed Chrome product')
+
+
+def chrome_info(path):
+    check_chrome(path)
     from playwright.sync_api import sync_playwright
 
     # launch creates a temporary profile. No page or navigation is needed for CDP.
@@ -114,7 +149,7 @@ def chrome_info(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--chrome', help='Optional local Chrome executable for headless diagnostics')
+    parser.add_argument('--chrome', help='Trusted local Chrome for headless diagnostics (signature not verified)')
     args = parser.parse_args(argv)
     report = dict(ready=False, performance_verified=False, errors={})
     if sys.platform != 'win32':
