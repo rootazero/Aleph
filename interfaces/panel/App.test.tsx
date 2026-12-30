@@ -20824,7 +20824,8 @@ test("an older page failure is retryable without losing the visible transcript",
   ]);
 });
 
-test("a successful reply keeps revealing before terminal history replaces its live row", async () => {
+for (const interrupt of ["never", "streaming", "settling", "settled"] as const)
+test(`a successful reply keeps revealing before terminal history replaces its live row · ${interrupt}`, async () => {
   const reply = `Reply start ${"visible text ".repeat(48)}Reply end`;
   let ended = false;
   const { handlers } = chatGateway({
@@ -20837,6 +20838,16 @@ test("a successful reply keeps revealing before terminal history replaces its li
     }),
   });
   const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  const disconnect = async () => {
+    const shown = app.texts().find(text => text.startsWith("Reply start"));
+    expect(shown).toBeDefined();
+    await app.host.send("aleph.connection", interruptedChat);
+    await app.waitFor("Reconnect");
+    expect(app.texts().find(text => text.startsWith("Reply start"))).toBe(shown);
+    expect(app.shows("text:" + reply)).toBe(interrupt === "settled");
+    expect(app.shows("Incomplete response · Read-only while offline")).toBe(interrupt !== "settled");
+    expect(app.shows("Read-only while offline")).toBe(interrupt === "settled");
+  };
   await app.type("label:Message", "start a long reply");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -20844,6 +20855,7 @@ test("a successful reply keeps revealing before terminal history replaces its li
   await app.wait(200);
   expect(app.shows("text:" + reply)).toBe(false);
   expect(app.shows("id:chat-reveal-edge")).toBe(true);
+  if (interrupt === "streaming") return disconnect();
   const reads = rpcParams(app, "chat.history").length;
   ended = true;
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2 } });
@@ -20851,11 +20863,13 @@ test("a successful reply keeps revealing before terminal history replaces its li
   expect(rpcParams(app, "chat.history").length).toBe(reads);
   expect(app.shows("text:" + reply)).toBe(false);
   expect(app.shows("id:chat-reply-status")).toBe(true);
+  if (interrupt === "settling") return disconnect();
   await app.wait(6500);
   await app.waitFor("Thought blocks");
   expect(app.shows("id:chat-reveal-edge")).toBe(false);
   expect(app.shows("id:chat-reply-status")).toBe(false);
   expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+  if (interrupt === "settled") await disconnect();
 });
 
 test("terminal history gets one follow-up when the committed stamp arrives late", async () => {
@@ -28012,4 +28026,54 @@ test("structured chat answer offline view never substitutes an earlier response 
   await app.host.send("aleph.connection", interruptedChat);
   await app.waitFor("Reconnect");
   expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("structured chat answer offline view excludes a prior run after an empty terminal failure", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: null,
+      session: { last_run: { ...neverRan, disposition: "interrupted", run_id: "r-2" } },
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1", source_seq: 42 }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Earlier answer");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+for (const source of ["web", "inactive", "background"] as const) {
+  test(`structured chat answer offline view expires after losing foreground via ${source}`, async () => {
+    const { handlers } = chatGateway();
+    const app = await openChat(handlers);
+    await app.host.send("aleph.connection", interruptedChat);
+    await app.waitFor("Reconnect");
+    expect(app.shows("Earlier answer")).toBe(true);
+    if (source === "web") {
+      await app.host.send("aleph.chat.foreground", false);
+      await app.host.send("aleph.chat.foreground", true);
+    } else {
+      await app.setLifecycle(source);
+      await app.setLifecycle("active");
+    }
+    expect(app.shows("Earlier answer")).toBe(false);
+  });
+}
+
+test("structured chat answer offline view keeps legacy untagged prose as inert text", async () => {
+  const content = "[Open](https://example.org) ![Preview](https://example.org/image.png)";
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: null,
+      session: { last_run: { ...neverRan, disposition: "clean", run_id: "r-1" } },
+      messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+        { role: "assistant", content, timestamp: "t1" },
+      ], total: 2 }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Preview");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("text:" + content)).toBe(true);
+  expect(app.shows("Read-only while offline")).toBe(true);
 });

@@ -4,7 +4,7 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, pixelRatio, platform, Scroll, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, linkedSignal, pixelRatio, platform, Scroll, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -488,7 +488,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   };
 
   let offlineReader: OfflineReader | null = null;
-  const offlineAnswer = signal<OfflineAnswer | null>(null);
+  const offlineAnswer = linkedSignal<OfflineAnswer | null>(() => {
+    lifecycle();
+    webForeground();
+    return null;
+  });
   const applyConnection = (state: unknown) => {
     const next = readConnection(state) ?? { ...INITIAL, state: "unavailable" } as const;
     const previous = connection();

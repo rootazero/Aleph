@@ -103,10 +103,12 @@ export function MessageBody(props: { t: Translator;
   reveal: RevealPhase;
   typingSpeed: () => number;
   onRevealPending: (pending: boolean) => void;
+  bindVisible: (read: () => { text: string; pending: boolean }) => void;
   layout: (source: string) => Diagram;
 }) {
   const reveal = createLiveTextReveal(props.typingSpeed);
   const visible = signal({ text: props.reveal === "immediate" ? props.text : "", pending: false });
+  props.bindVisible(visible);
   let pendingFrame: number | undefined;
   const cancel = () => {
     if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);

@@ -27,7 +27,13 @@ const messageIcons = {
   retry: "M2.5 2.5v4h4M2.7 6.5a5.5 5.5 0 1 1 .7 4.5",
 };
 
+export type RenderedTranscript = {
+  answers: WeakSet<AnswerRow>;
+  prose: WeakMap<Extract<ChatRow, { kind: "text" }>, () => { text: string; pending: boolean }>;
+};
+
 function TranscriptItem(props: {
+  rendered: RenderedTranscript;
   t: Translator;
   sdk: PanelSdk;
   session: () => string | null;
@@ -153,6 +159,13 @@ function TranscriptItem(props: {
             <View testID="chat-assistant-body" class="min-w-0 max-w-full"
               ref={(node) => bodyRef.set(node)} onLayout={() => props.layoutBody(body()?.key ?? "")}>
               <MessageBody t={props.t} results={props.results} run={body()?.settled_run_id} text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
+                bindVisible={read => effect(() => {
+                  const row = body();
+                  if (row?.role !== "assistant") return;
+                  const { prose } = props.rendered;
+                  prose.set(row, read);
+                  cleanup(() => { if (prose.get(row) === read) prose.delete(row); });
+                })}
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
             <If when={body()?.settled_run_id}>
@@ -189,7 +202,7 @@ export function TranscriptList(props: {
   columnInset: number;
   dockHeight: number;
   bottomFade: number;
-  rendered: WeakSet<ChatRow>;
+  rendered: RenderedTranscript;
   keys: () => string[];
   callKeys: () => string[];
   group: (key: string) => string[] | undefined;
@@ -556,9 +569,9 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
+  const renderItem = (key: () => string) => <TranscriptItem rendered={props.rendered} t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
     const row = props.row(key())?.();
-    if (row?.kind === "answer" || (row?.kind === "text" && row.role === "assistant")) props.rendered.add(row);
+    if (row?.kind === "answer") props.rendered.answers.add(row);
     return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
   }}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}

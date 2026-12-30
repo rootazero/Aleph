@@ -19,7 +19,7 @@ import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
 import { chatColumnWidth, chatToolDisplay } from "../ui/chatColumn";
-import { TranscriptList } from "./chat/TranscriptList";
+import { TranscriptList, type RenderedTranscript } from "./chat/TranscriptList";
 import { openPublishedBrowser } from "./chat/publishedBrowser";
 import { defaultKey, deviceActions } from "../shell/commands";
 import { dispatchAction, mergeActions } from "./chat/chatActions";
@@ -2569,7 +2569,7 @@ export function Chat(props: {
     }
   };
   // A virtualized list can contain authorized rows it has never mounted. Track row identities, not keys reused on refresh.
-  const rendered = new WeakSet<ChatRow>();
+  const rendered: RenderedTranscript = { answers: new WeakSet(), prose: new WeakMap() };
   if (!props.projectRoom && sdk.registerOfflineReader) cleanup(sdk.registerOfflineReader(() => {
     if (!sessionKey() || projectConversation() || team() || !historyReady() || historyFailed() || loading() ||
         recovering() || waitingForAdmission() || fullscreen() || thoughtTarget() || showContext() || voiceOpen() || visibleWorkspace()) return null;
@@ -2583,12 +2583,12 @@ export function Chat(props: {
       if (!row || row.kind === "tool") continue;
       if (row.kind === "text" && row.role === "user") break;
       if (row.kind === "text" && (row.role !== "assistant" || !row.text.trim())) continue;
-      if (!rendered.has(row)) break;
       if (row.kind === "answer") {
+        if (!rendered.answers.has(row)) break;
         if (answer || (prose && prose.assistant_run_id !== row.answer.run_id)) break;
         answer = row;
       } else {
-        if (answer && row.assistant_run_id !== answer.answer.run_id) break;
+        if (!rendered.prose.has(row) || (answer && row.assistant_run_id !== answer.answer.run_id)) break;
         prose ??= row;
         if (!prose.assistant_run_id) break;
       }
@@ -2596,9 +2596,13 @@ export function Chat(props: {
     }
     if (!answer && !prose) return null;
     const run = answer?.answer.run_id ?? prose?.assistant_run_id;
-    if (activeRun() && run !== activeRun()) return null;
-    return { block: answer && offlineBlock(answer), text: prose?.text,
-      incomplete: !!activeRun() || !!prose?.streaming || answer?.answer.block.complete === false };
+    // Legacy history may omit run IDs. A live run always needs an explicit match.
+    const current = activeRun() ?? (run ? latestRun() : null);
+    if (current && run !== current) return null;
+    const visible = prose && rendered.prose.get(prose)?.();
+    if (!answer && !visible?.text) return null;
+    return { block: answer && offlineBlock(answer), text: visible?.text,
+      incomplete: !!activeRun() || !!prose?.streaming || !!visible?.pending || answer?.answer.block.complete === false };
   }));
 
   const canShortcut = () => sdk.chatForeground() && !composing() && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
