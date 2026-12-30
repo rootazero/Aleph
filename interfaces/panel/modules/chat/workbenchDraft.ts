@@ -235,6 +235,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const undo = signal<Change[]>([]);
   const redo = signal<Change[]>([]);
   const selected = signal(memory.selected);
+  const anchor = signal<[string, string] | undefined>(undefined);
   const selectedBlock = signal(memory.selectedBlock);
   const changed = signal(0);
   const inputs = () => Array.from(memory.inputs?.values() ?? []);
@@ -364,6 +365,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   function clearLocal() {
     blocked.set(undefined);
     memory.inputs = undefined; memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
+    anchor.set(undefined);
     memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
     memory.selectedBlock = undefined; selectedBlock.set(undefined);
     forgetHistory();
@@ -401,6 +403,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply", key.kind);
     if (!allowed || memory.instance !== instance) clearLocal();
     memory.instance = instance;
+    if (revision !== memory.selectionRevision) anchor.set(undefined);
     const selectionGrid = findGrid(next.document.body, memory.selectedBlock);
     if (memory.selected && (!selectionGrid?.rows.includes(memory.selected[0]) || !selectionGrid.columns.includes(memory.selected[1]))) {
       memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
@@ -548,7 +551,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     }
   }
   const ownsMemory = (scope: string) => scope === project && current() && sdk.sheetMemory?.(key.session, memoryId) === memory;
-  return { key, document, selected, blocked, reopen, ownsMemory, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
+  return { key, document, selected, anchor, blocked, reopen, ownsMemory, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
     onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {

@@ -24,7 +24,7 @@ export function createChatSends(generation: () => number, connected: () => boole
   let nextDraft = 0;
   let draft = "0";
   const detached = new Map<string, ChatDraftChoice>();
-  type Pending = { id: ComposerId; pending: boolean; unknown: boolean; attempt?: string };
+  type Pending = { id: ComposerId; pending: boolean; unknown: boolean; attempt?: string; feedback?: FeedbackRequest };
   const sends = new Map<string, Pending>();
   const composerId = (key: string | null): ComposerId => ({
     generation: generation(), target: key === null ? { draft } : { session: key },
@@ -42,12 +42,12 @@ export function createChatSends(generation: () => number, connected: () => boole
       changed();
       return true;
     },
-    beginChatSend(id: ComposerId, attempt?: string) {
+    beginChatSend(id: ComposerId, attempt?: string, feedback?: FeedbackRequest) {
       const key = composerKey(id);
       const prior = sends.get(key);
       if (!connected() || id.generation !== generation() || prior?.pending) return null;
       if (prior?.unknown && attempt && prior.attempt !== attempt) return null;
-      const entry = { id, pending: true, unknown: prior?.unknown ?? false, attempt: attempt ?? prior?.attempt };
+      const entry = { id, pending: true, unknown: prior?.unknown ?? false, attempt: attempt ?? prior?.attempt, feedback: prior?.feedback ?? feedback };
       sends.set(key, entry);
       changed();
       return (unknown: boolean, refused = false) => {
@@ -60,6 +60,10 @@ export function createChatSends(generation: () => number, connected: () => boole
         }
         changed();
       };
+    },
+    feedbackRequest(id: ComposerId) {
+      const entry = sends.get(composerKey(id));
+      return entry?.unknown && id.generation === generation() ? entry.feedback : undefined;
     },
     chatSendPending: (id: ComposerId) => sends.get(composerKey(id))?.pending === true,
     chatSendUnknown(id: ComposerId, attempt?: string) {
@@ -143,7 +147,8 @@ export type ChatComposerState = {
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
 };
-type ChatSubmission = { text: string; files: DraftFile[]; binding: AgentBinding | null; attempt?: string };
+type FeedbackRequest = { params: Record<string, unknown>; owner: string; binding: AgentBinding | null };
+type ChatSubmission = { text: string; files: DraftFile[]; binding: AgentBinding | null; attempt?: string; feedback?: FeedbackRequest };
 export type ChatSendLease = {
   clearSubmittedText(): void;
   finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;
@@ -267,8 +272,9 @@ export type ShellAccess = {
   chatDrafts(): ChatDraftChoice[];
   newChatDraft(restore?: string, fresh?: boolean): boolean;
   chatSendPending(id: ComposerId): boolean;
-  beginChatSend(id: ComposerId, attempt?: string): ((unknown: boolean, refused?: boolean) => void) | null;
+  beginChatSend(id: ComposerId, attempt?: string, feedback?: FeedbackRequest): ((unknown: boolean, refused?: boolean) => void) | null;
   acquireChatSend(sessionKey: string | null, submitted: ChatSubmission): ChatSendLease | null;
+  feedbackRequest(id: ComposerId): FeedbackRequest | undefined;
   chatSendUnknown(id: ComposerId, attempt?: string): boolean;
   dismissChatSendUnknown(id: ComposerId, attempt?: string): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
@@ -405,6 +411,7 @@ export type PanelSdk = {
   chatDrafts(): ChatDraftChoice[];
   newChatDraft(restore?: string, fresh?: boolean): boolean;
   chatSendPending(key: string | null): boolean;
+  feedbackRequest(key: string | null): FeedbackRequest | undefined;
   chatSendUnknown(key: string | null, attempt?: string): boolean;
   dismissChatSendUnknown(key: string | null, attempt?: string): void;
   /** Commands this module offers while it is mounted. */
@@ -863,6 +870,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     chatDrafts: () => ownsChatSession(null) ? shell.chatDrafts() : [],
     newChatDraft: (restore, fresh) => ownsChatSession(null) && shell.newChatDraft(restore, fresh),
     chatSendPending: (key) => ownsChatSession(key) && shell.chatSendPending(shell.composerId(key)),
+    feedbackRequest: key => ownsChatSession(key) ? shell.feedbackRequest(shell.composerId(key)) : undefined,
     chatSendUnknown: (key, attempt) => ownsChatSession(key) && shell.chatSendUnknown(shell.composerId(key), attempt),
     dismissChatSendUnknown(key, attempt) {
       if (ownsChatSession(key)) shell.dismissChatSendUnknown(shell.composerId(key), attempt);

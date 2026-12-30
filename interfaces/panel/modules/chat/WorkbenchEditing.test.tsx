@@ -200,7 +200,7 @@ for (const { width, resume, replace } of [
   const subject = "0123456789abcdef0123456789abcdef";
   let revision = 1;
   let doc: ReturnType<typeof presentation>["document"] | undefined;
-  const sends: { session_key: string; message: string }[] = [];
+  const sends: { session_key: string; message: unknown }[] = [];
   const writes: string[] = [];
   const bases: string[] = [];
   let instance = "one";
@@ -570,16 +570,17 @@ for (const { width, resume, replace } of [
   await app.press("Return selection to chat");
   await app.waitFor("label:Message");
   expect(app.value("label:Message")).toBe("Review");
-  await app.waitFor(`Sheet · ${doc!.key.id} · A 1 · v${revision}`);
+  await app.waitFor(`Sheet · ${doc!.key.id.length > 20 ? doc!.key.id.slice(-8) : doc!.key.id} · A 1 · v${revision}`);
   expect(sends).toHaveLength(0);
   if (width === 540) {
     await app.type("label:Message", " more");
     await app.press("Send");
     await app.waitUntil(() => sends.length === 1);
     expect(sends[0].session_key).toBe("s");
-    const [comment, payload] = sends[0].message.split("\n");
-    expect(comment).toBe("Review more");
-    expect(JSON.parse(payload)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" } });
+    expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Review more", selection: { version: 1, items: [{
+      key: doc!.key, revision: String(revision), session_instance: instance, component: "grid",
+      range: { type: "cells", rows: ["1"], columns: ["A"] },
+    }] } });
   }
   expect(writes).toEqual(width === 1300 ? ["中国", "", "中国"] : ["中国"]);
   if (width === 1300) {

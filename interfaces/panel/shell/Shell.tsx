@@ -759,7 +759,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     acquireChatSend(sessionKey, submitted) {
       if (isolatedTaskSession(sessionKey)) return null;
       const id = sends.composerId(sessionKey);
-      const finishSend = this.beginChatSend(id, submitted.attempt);
+      const finishSend = this.beginChatSend(id, submitted.attempt, submitted.feedback);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
       const key = composerKey(id);
@@ -853,6 +853,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       return sends.newChatDraft(restore, saveCurrent);
     },
     beginChatSend: sends.beginChatSend,
+    feedbackRequest(id) { sendsRevision(); return sends.feedbackRequest(id); },
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
     chatSendUnknown(id, attempt) { sendsRevision(); return sends.chatSendUnknown(id, attempt); },
     dismissChatSendUnknown: sends.dismissChatSendUnknown,

@@ -28872,3 +28872,184 @@ test("structured chat answer offline view keeps legacy untagged prose as inert t
   expect(app.shows("text:" + content)).toBe(true);
   expect(app.shows("Read-only while offline")).toBe(true);
 });
+test("controller sheet A1:B2 sends full actual range and untouched user text", async () => {
+  const key = { session:"s-1",kind:"sheet",id:"weekly" };
+  const doc = {key,revision:"1",body:{kind:"sheet",rows:["r1","r2"],columns:["c1","c2","c3"],cells:{r1:{c1:"first",c3:"hidden"}}}};
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list":() => ({session_instance:"one",keys:[key]}),
+    "workbench.get":() => ({session_instance:"one",can_edit:true,document:doc}),
+  }), {platform:"web",width:1320,height:844,reducedMotion:true});
+  await app.type("label:Message", "Unsent");
+  await openChatView(app,"Sheets");
+  await app.press("weekly");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1","");
+  await app.press("Extend selection");
+  await app.compose("label:B 2","");
+  await app.waitFor("A1:B2");
+  await app.type("label:Selection note","Review");
+  await app.press("Return selection to chat");
+  await app.waitUntil(()=>app.value("label:Message")==="Unsent\nReview");
+  expect(rpcParams(app,"chat.send")).toHaveLength(0);
+  await app.press("Send");
+  await app.waitUntil(()=>rpcParams(app,"chat.send").length===1);
+  const [sent]=rpcParams(app,"chat.send");
+  expect(sent.message).toEqual({type:"workspace_feedback",text:"Unsent\nReview",selection:{version:1,items:[{
+    key,revision:"1",session_instance:"one",component:"grid",range:{type:"cells",rows:["r1","r2"],columns:["c1","c2"]}
+  }]}});
+  expect(rpcParams(app,"workbench.apply")).toEqual([]);
+});
+
+for (const scenario of ["late note", "changed instance", "unknown", "refused", "old server", "new session", "revoked", "mixed", "late success", "changed project", "new text"]) test(`sheet selection protects draft · ${scenario}`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "weekly" };
+  const document = { key, revision: "1", body: { kind: "sheet", rows: ["r1", "r2"], columns: ["c1", "c2"], cells: {} } };
+  let instance = "one", delay = false, project = false;
+  const pending = deferredReply<void>();
+  const paths = workspacePaths.slice();
+  const handlers = projectedChat(paths, {
+    "workbench.list": () => ({ session_instance: instance, keys: [key] }),
+    "workbench.get": async () => {
+      if (delay) await pending.wait();
+      return { session_instance: instance, can_edit: true, document };
+    },
+  });
+  const base = handlers["aleph.rpc"];
+  let sends = 0;
+  const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
+    if (call.method === "panel.capabilities.snapshot" && project) {
+      const response = await base(call);
+      if (!response.result || typeof response.result !== "object") return response;
+      return { result: { ...response.result, project_context: { project_id: "other", generation: 1 } } };
+    }
+    if (call.method === "chat.send" && ++sends === 1) {
+      if (scenario === "late success") {
+        await pending.wait();
+        return base(call);
+      }
+      if (scenario === "old server") return { error: { code: -32602, message: "Invalid structured chat message" } };
+      if (scenario === "unknown") return { error: { code: -32090, message: "disconnected" } };
+      return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+    }
+    return base(call);
+  } }, { platform: "web", width: 1320, height: 844, reducedMotion: true });
+  await app.type("label:Message", "Unsent");
+  await openChatView(app, "Sheets");
+  await app.press("weekly");
+  await app.waitFor("label:B 2");
+  await app.compose("label:B 2", "");
+  await app.press("Extend selection");
+  await app.compose("label:A 1", "");
+  await app.type("label:Selection note", "Review");
+  delay = scenario === "late note" || scenario === "new session" || scenario === "new text";
+  await app.press("Return selection to chat");
+  if (delay) {
+    await app.waitUntil(() => pending.hasStarted());
+    if (scenario === "new session") {
+      await app.press("label:Start new conversation");
+      await app.type("label:Message", "New draft");
+      pending.resolve();
+      await app.wait(150);
+      expect(app.value("label:Message")).toBe("New draft");
+      expect(sends).toBe(0);
+      return;
+    }
+    if (scenario === "new text") {
+      await app.type("label:Message", " draft");
+      pending.resolve();
+      await app.wait(200);
+      expect(app.value("label:Message")).toBe("Unsent draft");
+      expect(app.value("label:Selection note")).toBe("Review");
+      return;
+    }
+    await app.type("label:Selection note", "New");
+    delay = false;
+    pending.resolve();
+    await app.wait(150);
+    expect(app.value("label:Message")).toBe("Unsent");
+    expect(app.value("label:Selection note")).toBe("ReviewNew");
+    return;
+  }
+  await app.waitUntil(() => app.value("label:Message") === "Unsent\nReview");
+  if (scenario === "revoked" || scenario === "changed project") {
+    project = scenario === "changed project";
+    if (!project) paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(150);
+  }
+  if (scenario === "mixed") {
+    app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("note.txt");
+    await app.press("Send");
+    await app.waitFor("Send sheet selections on their own with a message. Your draft and attachments were kept.");
+    expect(sends).toBe(0);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    expect(app.shows("note.txt")).toBe(true);
+    expect(app.shows("Sheet · weekly · A1:B2 · v1")).toBe(true);
+    return;
+  }
+  if (scenario === "changed instance") instance = "two";
+  if (scenario === "unknown") await app.keyboard.press("Enter");
+  else await app.press("Send");
+  if (scenario === "late success") {
+    await app.waitUntil(() => pending.hasStarted());
+    await app.type("label:Message", "Next draft");
+    await app.submit("label:Message");
+    pending.resolve();
+    await app.waitFor("Stop");
+    expect(sends).toBe(1);
+    expect(app.value("label:Message")).toBe("Next draft");
+    return;
+  }
+  if (scenario === "unknown") {
+    await app.waitFor("Check receipt");
+    expect(sends).toBe(1);
+    await app.press("Check receipt");
+    await app.waitUntil(() => sends === 2);
+    const [first, second] = rpcParams(app, "chat.send");
+    expect(second).toEqual({ ...first, message: { workspace_feedback_recovery: first.message } });
+    return;
+  }
+  await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : "This selection is no longer available. Select it again.");
+  expect(sends).toBe(scenario === "changed instance" || scenario === "revoked" || project ? 0 : 1);
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+  await app.press("label:Remove Sheet · weekly · A1:B2 · v1");
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+});
+
+test("sheet selection keeps the linked sheet ID out of the label and sends only the edited note", async () => {
+  const key = { ...answerSheetKey, id: "answer-" + "0123456789abcdef".repeat(4) };
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: [{ key, source: answerSource, factor: 3 }] }),
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: { key, revision: "7",
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "private" } } } } }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.press("Open latest sheet");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1", "");
+  await app.compose("label:Selection note", "计算");
+  await app.submit("label:Selection note");
+  expect(app.value("label:Selection note")).toBe("计算");
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  await app.press("Return selection to chat");
+  await app.waitFor("Sheet · 89abcdef · A 1 · v7");
+  expect(app.value("label:Message")).toBe("计算");
+  await app.type("label:Message", "合计");
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toEqual({ type: "workspace_feedback", text: "计算合计", selection: { version: 1,
+    items: [{ key, revision: "7", session_instance: "one", component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] } });
+  expect(rpcParams(app, "workbench.apply")).toEqual([]);
+});
+
+
+test("sheet selection never interprets a pasted JSON string as attached evidence", async () => {
+  const app = await openChat(projectedChat(), { platform: "web", width: 1320, reducedMotion: true });
+  const text = JSON.stringify({ type: "workspace_feedback", text: "verbatim", selection: { version: 1, items: [] } });
+  await app.type("label:Message", text);
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe(text);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});

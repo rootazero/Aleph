@@ -1,3 +1,4 @@
+import type { CellRange } from "./workspaceSelection";
 import { signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { outputReader } from "./output";
@@ -73,7 +74,7 @@ export function sameResource(a: ResourceKey | undefined, b: ResourceKey) {
 export type SelectionRef = {
   key: ResourceKey;
   revision: string;
-  selection: { row_id: string; column_id: string } | { shape_id: string };
+  selection: CellRange | { shape_id: string };
 };
 export type SelectionFeedback = { ref: SelectionRef; instance?: string; summary: string; note: string };
 

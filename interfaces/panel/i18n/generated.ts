@@ -5017,6 +5017,7 @@ export type Args = {
   "workbench.panel.save_failed": undefined;
   "workbench.panel.save_filename": { "filename": string };
   "workbench.panel.search_workspace": undefined;
+  "workbench.panel.selection_separate": undefined;
   "workbench.panel.selection_unavailable": undefined;
   "workbench.panel.sheet_reference": { "cell": string, "id": string, "revision": string };
   "workbench.panel.sheets": undefined;
@@ -40324,6 +40325,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Search workspace";
           case "zh-Hans": return "搜索工作区";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.selection_separate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Send sheet selections on their own with a message. Your draft and attachments were kept.";
+          case "zh-Hans": return "请将表格选区和说明单独发送。草稿和附件已保留。";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.selection_unavailable":

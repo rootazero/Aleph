@@ -1010,3 +1010,21 @@ test("transportInterrupted requires a disconnected host with a subject and endpo
     expect(readConnection({ ...loss, ...patch })?.transportInterrupted).toBe(undefined);
   }
 });
+
+
+test("sheet feedback lookup follows one attempt and never crosses a connection generation", () => {
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  const id = sends.composerId("s");
+  const request = { params: { idempotency_key: "first" }, owner: "same", binding: null };
+  const finish = sends.beginChatSend(id, "first", request)!;
+  expect(sends.beginChatSend(id, "first")).toBe(null);
+  finish(true);
+  expect(sends.feedbackRequest(id)).toBe(request);
+  expect(sends.feedbackRequest(sends.composerId("other"))).toBe(undefined);
+  sends.beginChatSend(id, "first")!(false, true);
+  expect(sends.feedbackRequest(id)).toBe(request);
+  generation++;
+  sends.reconnect(true);
+  expect(sends.feedbackRequest(sends.composerId("s"))).toBe(undefined);
+});

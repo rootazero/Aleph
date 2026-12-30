@@ -66,7 +66,7 @@ export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPay
 
 export function withDesignFeedback(text: string, entries: DraftFile[]) {
   for (const entry of entries) {
-    if ("selection" in entry) text = appendFeedback(text, JSON.stringify(entry.selection.ref));
+    if ("selection" in entry && entry.selection.ref.key.kind === "canvas") text = appendFeedback(text, JSON.stringify(entry.selection.ref));
   }
   const captures = entries.flatMap((entry) => {
     if (!("capture" in entry)) return [];

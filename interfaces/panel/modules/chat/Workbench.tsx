@@ -297,7 +297,7 @@ export function createWorkbench(ctx: Context) {
     opener = null;
     ctx.onReset();
   }
-  function close(discard = false) {
+  function close(discard = false, returnToComposer = false) {
     if (!save(close, discard)) return;
     if (continuity?.workspace) continuity.workspace.open = false;
     restoring = undefined;
@@ -307,7 +307,7 @@ export function createWorkbench(ctx: Context) {
     const version = revision;
     frame = requestAnimationFrame(() => {
       if (!sdk.active() || !sdk.chatForeground() || version !== revision || ctx.fullscreen() || ctx.team() || ctx.hidden()) return;
-      if (composing) return ctx.focusComposer();
+      if (composing || returnToComposer) return ctx.focusComposer();
       const button = origin ? openers.get(origin) : toggleButton;
       restoreOpener(!origin || (available(origin) && ctx.openerVisible(origin)), button && (() => button.focus()), ctx.focusComposer);
     });
@@ -653,7 +653,7 @@ export function createWorkbench(ctx: Context) {
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+  return { focusOnOpen, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), returnToComposer: () => close(false, true), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
     navigation,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },

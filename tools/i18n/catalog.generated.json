@@ -6485,6 +6485,7 @@
       "filename": "string"
     },
     "workbench.panel.search_workspace": {},
+    "workbench.panel.selection_separate": {},
     "workbench.panel.selection_unavailable": {},
     "workbench.panel.sheet_reference": {
       "cell": "string",

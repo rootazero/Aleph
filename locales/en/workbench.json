@@ -29,6 +29,7 @@
     "result_changed": "Referenced v{original} · Current v{current}",
     "sheet_reference": "Sheet · {id} · {cell} · v{revision}",
     "canvas_reference": "Canvas · {id} · {shape} · v{revision}",
+    "selection_separate": "Send sheet selections on their own with a message. Your draft and attachments were kept.",
     "selection_unavailable": "This selection is no longer available. Select it again.",
     "cannot_open_this_resource": "Cannot open this resource",
     "open_view_id": "Open {view} · {id}",

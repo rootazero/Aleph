@@ -1,5 +1,7 @@
 import { expect, test } from "nsh/test";
-import { canQuote, sameBinding, type Selection } from "./workspaceSelection";
+import { createTranslator } from "../../i18n";
+import { canQuote, sameBinding, type Selection, sheetFeedback, selectedCells, includesRange } from "./workspaceSelection";
+import { withDesignFeedback, type DraftFile } from "./draftAttachments";
 
 test("selection_stays_with_source", () => {
   const source = { endpoint: "local", subject: "me", project: "p", generation: "g1", session: "s", instance: "i", kind: "sheet", id: "a", revision: "5" };
@@ -27,4 +29,41 @@ test("ranges keep decimal precision and reject malformed or unrelated targets", 
   expect(valid("document", { type: "paragraph", block: "p" })).toBe(true);
   expect(valid("design_draft", { type: "shape", elements: [""] })).toBe(false);
   expect(valid("evidence", { type: "lines", file: "a", side: "new", first: 8, last: 7 })).toBe(false);
+});
+
+const grid = { rows: ["r1", "r2", "r3"], columns: ["a", "b", "c"] };
+const single = { type: "cells" as const, rows: ["r1"], columns: ["a"] };
+const key = { session: "s", kind: "sheet" as const, id: "test" };
+const file = (count: number, instance = "one"): DraftFile => ({ id: 1, owner: "owner", selection: {
+  instance, summary: "A1", ref: { key, revision: "1", selection: { ...single, rows: Array.from({ length: count }, (_, i) => `r${i + 1}`) } },
+} });
+
+test("sheet feedback preserves single and reversed ranges without cell contents", () => {
+  expect(selectedCells(grid, ["r1", "a"])).toEqual(single);
+  expect(selectedCells(grid, ["r1", "a"], ["r2", "b"])).toEqual({ type: "cells", rows: ["r1", "r2"], columns: ["a", "b"] });
+  expect(selectedCells(grid, ["r1", "a"], ["missing", "b"])).toBe(undefined);
+  expect(includesRange(grid, { ...single, columns: ["a", "c"] })).toBe(false);
+  expect(withDesignFeedback("正文", [file(1)])).toBe("正文");
+  expect(sheetFeedback([file(1)], "正文", "s", "owner")).toEqual({ type: "workspace_feedback", text: "正文", selection: { version: 1,
+    items: [{ key, revision: "1", session_instance: "one", component: "grid", range: single }] } });
+});
+
+test("sheet feedback rejects a whole stale, mixed or oversized batch", () => {
+  const batch = Array.from({ length: 8 }, () => file(32));
+  expect(sheetFeedback(batch, "Review", "s", "owner")?.selection.items.length).toBe(8);
+  for (const files of [[...batch, file(1)], [file(255), file(2)], [file(1), file(1, "two")], [file(1), { id: 2, size: 0, encoded: { name: "a", mime_type: "text/plain", data: "" } }]]) {
+    expect(sheetFeedback(files, "Review", "s", "owner")).toBe(undefined);
+  }
+  expect(sheetFeedback(batch, "Review", "s", "other")).toBe(undefined);
+  expect(sheetFeedback(batch, "Review", "other", "owner")).toBe(undefined);
+});
+
+
+test("sheet feedback localizes the range, receipt and expired selection", () => {
+  const en = createTranslator(() => "en"), zh = createTranslator(() => "zh-Hans");
+  const args = { id: "weekly", cell: "A1:B2", revision: "7" };
+  expect(en("workbench.panel.sheet_reference", args)).toBe("Sheet · weekly · A1:B2 · v7");
+  expect(zh("workbench.panel.sheet_reference", args)).toBe("表格 · weekly · A1:B2 · v7");
+  expect(zh("chat.panel.team_check_receipt")).toBe("查询回执");
+  expect(zh("workbench.panel.selection_unavailable")).toBe("选区已失效，请重新选择。");
 });

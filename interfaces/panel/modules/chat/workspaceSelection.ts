@@ -1,3 +1,6 @@
+import type { DraftFile } from "./draftAttachments";
+import type { Grid } from "./workbenchDraft";
+
 export type Binding = {
   endpoint: string; subject: string; project: string; generation: string;
   session: string; instance: string; kind: string; id: string; revision: string;
@@ -32,4 +35,49 @@ export function canQuote(pick: Selection, current: Binding | null): boolean {
     case "shape": return current.kind === "design_draft" && validIds(r.elements);
     default: return false;
   }
+}
+
+type Axes = Pick<Grid, "rows" | "columns">;
+type Cell = [string, string];
+export type CellRange = Extract<Range, { type: "cells" }>;
+
+export function selectionBox(grid: Axes, cell: Cell, anchor = cell) {
+  const r = grid.rows.indexOf(cell[0]), c = grid.columns.indexOf(cell[1]);
+  const a = grid.rows.indexOf(anchor[0]), b = grid.columns.indexOf(anchor[1]);
+  if (Math.min(r, c, a, b) < 0) return;
+  return { top: Math.min(r, a), bottom: Math.max(r, a), left: Math.min(c, b), right: Math.max(c, b) };
+}
+
+export function selectedCells(grid: Axes, cell: Cell, anchor?: Cell): CellRange | undefined {
+  const box = selectionBox(grid, cell, anchor);
+  if (box) return { type: "cells", rows: grid.rows.slice(box.top, box.bottom + 1), columns: grid.columns.slice(box.left, box.right + 1) };
+}
+
+export function includesRange(grid: Axes, range: CellRange) {
+  const matches = (axis: string[], ids: string[]) => {
+    const start = axis.indexOf(ids[0]);
+    return start >= 0 && ids.length > 0 && ids.every((id, i) => axis[start + i] === id);
+  };
+  return matches(grid.rows, range.rows) && matches(grid.columns, range.columns);
+}
+
+export const isSheetSelection = (entry: DraftFile) => "selection" in entry && entry.selection.ref.key.kind === "sheet";
+
+export function sheetFeedback(files: DraftFile[], text: string, session: string | null, owner?: string | null) {
+  if (!session || !owner || !files.length || files.length > 8 || !text.trim() || text.trimStart().startsWith("/")) return;
+  let remaining = 256, instance: string | undefined;
+  const items = [];
+  for (const file of files) {
+    if (!("selection" in file) || file.owner !== owner) return;
+    const { ref, instance: session_instance } = file.selection;
+    const { key, revision, selection: range } = ref;
+    if (!session_instance || (instance && instance !== session_instance) || key.session !== session || key.kind !== "sheet" ||
+        !("type" in range) || range.type !== "cells" || !validIds(range.rows) || !validIds(range.columns)) return;
+    instance = session_instance;
+    remaining -= range.rows.length * range.columns.length;
+    if (remaining < 0) return;
+    items.push({ key: { session, kind: key.kind, id: key.id }, revision, session_instance, component: "grid",
+      range: { type: "cells", rows: range.rows, columns: range.columns } });
+  }
+  return { type: "workspace_feedback", text, selection: { version: 1, items } };
 }

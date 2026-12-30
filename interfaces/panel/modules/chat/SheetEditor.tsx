@@ -1,3 +1,4 @@
+import { includesRange, selectedCells, selectionBox } from "./workspaceSelection";
 import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View } from "nsh";
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
@@ -107,16 +108,13 @@ function Cell(props: Omit<Editor, "t"> & { row: string; column: string; label: s
 export function SheetEditor(props: Editor) {
   const { draft } = props;
   const { t } = props;
-  const anchor = signal<[string, string] | undefined>(undefined);
+  const anchor = "anchor" in draft ? draft.anchor : signal<[string, string] | undefined>(undefined);
   const nodes = new Map<string, Focus>();
   const key = (row: string, column: string) => JSON.stringify([row, column]);
   const position = ([row, column]: [string, string]) => [props.grid.rows.indexOf(row), props.grid.columns.indexOf(column)];
   const range = () => {
     const cell = draft.selected();
-    if (!cell) return;
-    const [r, c] = position(cell), [a, b] = position(anchor() ?? cell);
-    if (Math.min(r, c, a, b) < 0) return;
-    return { top: Math.min(r, a), bottom: Math.max(r, a), left: Math.min(c, b), right: Math.max(c, b) };
+    return cell && selectionBox(props.grid, cell, anchor());
   };
   function highlighted(row: string, col: string) {
     const box = range(), [r, c] = position([row, col]);
@@ -151,7 +149,9 @@ export function SheetEditor(props: Editor) {
   };
   return <View class="flex-1 min-h-0 gap-1">
     <View class="flex-row flex-wrap gap-1">
-      <PanelAction label={anchor() ? t("chat.panel.sheet_editor_end_selection") : t("chat.panel.sheet_editor_extend_selection")} disabled={!range()} onPress={() => anchor.set(anchor() ? undefined : draft.selected())} />
+      <PanelAction label={anchor() ? t("chat.panel.sheet_editor_end_selection") : t("chat.panel.sheet_editor_extend_selection")}
+        disabled={!range() || ("selectionRevision" in draft && draft.selectionRevision() !== draft.document()?.revision)}
+        onPress={() => anchor.set(anchor() ? undefined : draft.selected())} />
       <PanelAction label={t("chat.panel.sheet_editor_bold")} disabled={locked() || !range()} onPress={() => format("bold")} />
       <PanelAction label={t("chat.panel.sheet_editor_italic")} disabled={locked() || !range()} onPress={() => format("italic")} />
       <PanelAction label={t("chat.panel.sheet_editor_insert_row")} disabled={locked()} onPress={() => commit([{ op: "insert_row", index: range()?.top ?? props.grid.rows.length, id: newIdempotencyKey() }])} />
@@ -181,7 +181,7 @@ export function SheetEditor(props: Editor) {
 import type { SelectionFeedback } from "./workspaceReferences";
 
 type Props = { answerSheets?: AnswerSheets; interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
-  open(key: ResourceKey): void; directory(): void; feedback?(feedback: SelectionFeedback): void };
+  open(key: ResourceKey): void; directory(): void; beginFeedback?(): (feedback: SelectionFeedback) => void };
 export function SheetPane(props: Props) {
   const { sdk, session } = props;
   const kind = props.kind ?? "sheet";
@@ -249,6 +249,7 @@ export function SheetPane(props: Props) {
   const draft = props.draft;
   const preview = signal<{html: string; revision: string} | null>(null);
   const note = signal("");
+  const composingNote = signal(false);
   function removeLabel(op: Mutation) {
     if (op.op === "copy_grid") return t("chat.panel.sheet_editor_cancel_copy");
     if (op.op === "put_block" && op.block.kind === "grid") return t("chat.panel.sheet_editor_remove_table");
@@ -309,30 +310,37 @@ export function SheetPane(props: Props) {
     const token = update;
     const revision = draft.document()?.revision;
     const selection = draft.selected();
+    const anchor = draft.anchor();
+    const body = draft.document()?.body;
+    const range = selection && body?.kind === "sheet" && selectedCells(body, selection, anchor);
     const description = note();
+    if (mode === "feedback" && (!range || composingNote())) return;
     if (!ready() || !revision || !draft.current()) return;
+    const feedback = mode === "feedback" ? props.beginFeedback?.() : undefined;
     busy.set(true);
     try {
       const result = await readSheet(sdk, draft.key, mode === "preview" ? mode : "editor");
       if (!active() || !draft.current()) return;
-      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && (draft.selectionRevision() !== revision || selection !== draft.selected() || description !== note())) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
+      if (mode === "feedback" && (selection !== draft.selected() || anchor !== draft.anchor() || description !== note() || composingNote())) return;
+      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
         message.set({ key: "chat.panel.sheet_editor_sheet_changed_refresh_selection", args: undefined });
         await draft.recover(false); return;
       }
       message.set("");
       if (mode === "preview" && !result.preview_html) throw new Error("Preview unavailable");
       if (mode === "preview" && result.preview_html) preview.set({ html: result.preview_html, revision });
-      if (mode === "feedback" && selection && note().trim()) {
-        const [row_id, column_id] = selection;
-        const grid = result.document.body as Grid;
-        const row = grid.rows.indexOf(row_id), column = grid.columns.indexOf(column_id);
-        if (row < 0 || column < 0) {
+      if (mode === "feedback" && range && description.trim()) {
+        const grid = result.document.body;
+        if (grid.kind !== "sheet" || !includesRange(grid, range) || range.rows.length * range.columns.length > 256) {
           message.set({ key: "workbench.panel.selection_unavailable", args: undefined });
           return;
         }
-        props.feedback?.({ ref: { key: draft.key, revision, selection: { row_id, column_id } },
-          instance: result.session_instance, note: description.trim(),
-          summary: t("workbench.panel.sheet_reference", { id: draft.key.id, revision, cell: `${columnLabel(column)} ${row + 1}` }) });
+        const row = grid.rows.indexOf(range.rows[0]), column = grid.columns.indexOf(range.columns[0]);
+        const cell = range.rows.length === 1 && range.columns.length === 1 ? `${columnLabel(column)} ${row + 1}` :
+          `${columnLabel(column)}${row + 1}:${columnLabel(column + range.columns.length - 1)}${row + range.rows.length}`;
+        const id = draft.key.id.length > 20 ? draft.key.id.slice(-8) : draft.key.id;
+        feedback?.({ ref: { key: draft.key, revision, selection: range }, instance: result.session_instance,
+          note: description.trim(), summary: t("workbench.panel.sheet_reference", { id, revision, cell }) });
       }
     } catch { if (active()) { message.set({ key: "chat.panel.sheet_editor_read_failed", args: undefined }); await draft.recover(false); } }
     finally { busy.set(false); }
@@ -392,8 +400,8 @@ export function SheetPane(props: Props) {
       <SheetEditor interact={props.interact} t={props.t} grid={doc().body as Grid} draft={draft} readOnly={!draft.writable() || busy()} />
       <If when={draft.selected()}>{cell => <View class="gap-1">
         <Text>{`${columnLabel((doc().body as Grid).columns.indexOf(cell()[1]))} ${(doc().body as Grid).rows.indexOf(cell()[0]) + 1}`}</Text>
-        <PanelInput accessibilityLabel={t("chat.panel.sheet_editor_selection_note")} placeholder={t("chat.panel.sheet_editor_selection_note")} value={note()} onChange={({value}) => note.set(value)} />
-        <PanelAction label={t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={!ready() || !note().trim()} onPress={() => void check("feedback")} />
+        <PanelInput accessibilityLabel={t("chat.panel.sheet_editor_selection_note")} placeholder={t("chat.panel.sheet_editor_selection_note")} value={note()} onCompositionChange={({ composing }) => composingNote.set(composing)} onChange={({value}) => note.set(value)} />
+        <PanelAction label={t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={!ready() || composingNote() || !note().trim()} onPress={() => void check("feedback")} />
       </View>}</If>
       </View>}>
         <OfficeEditor interact={props.interact} sdk={sdk} draft={draft} t={props.t} readOnly={!draft.writable() || busy()} />
