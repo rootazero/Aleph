@@ -588,7 +588,7 @@ before its Gateway RPC handlers, independently of the optional result store. MCP
 restart failures emit `ServerCrashed`, allowing the existing bridge to remove stale
 handlers before a later turn snapshots the tool surface.
 
-`ScopedToolService` 检查工具调用权限，`WorkspaceSandbox` 管理工作区、策略与审批。受信根优先，缺省时使用会话键的摘要建立目录。原生 Provider 在第一次获准执行时启动，负责平台隔离和回收。显式授权社区来源的目录只接受其支持的前台请求，拒绝时保留原选择。参见[执行顺序](SANDBOX.md#execution-pipeline--执行顺序)。
+`ScopedToolService` 检查工具调用权限，`WorkspaceSandbox` 管理工作区、策略与审批。受信根优先，缺省时使用会话键的摘要建立目录。原生 Provider 在第一次获准执行时启动，负责平台隔离和回收。显式授权社区来源的目录只接受其支持的前台请求，拒绝时保留原选择。Core 负责[社区命令计时](SANDBOX.md#社区命令计时)，只有受信审批通道等待人工答复的区间可暂停计时。参见[执行顺序](SANDBOX.md#execution-pipeline--执行顺序)。
 
 ---
 

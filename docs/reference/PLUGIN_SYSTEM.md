@@ -96,7 +96,7 @@ version = "1.0.0"
 - 适配器 ID 匹配 `[a-z][a-z0-9-]{0,47}`，保留 `native`。同一 ID 不能让直接登记和插件来源共用。两组声明数组均非空、无重复。`entry` 相对于包根。路径以 `/` 分隔，不能含空段、`.`、`..`、反斜线、冒号、控制字符或以空格、句点结尾的段。
 - 提供独立的包目录，包含清单、本机入口和所需资源，避免符号链接、硬链接和解释器脚本。Core 对包做快照，包含目录中的 `.git`。入口须匹配当前 aarch64 或 x86_64 主机，Unix 要有所有者执行位。macOS 检查 Mach-O 加载命令和系统依赖，Linux 仅支持静态 ELF，Windows 要求 `.exe` 并限制 PE 导入。详见[入口检查](../../src/sandbox/community/executable.rs)和[快照检查](../../src/sandbox/community/snapshot.rs)。
 - 将上述三个文件放进 `./demo/`，以当前用户运行 `aleph-server plugins install ./demo`。仅默认用户插件目录支持此声明。另可省去 TOML，直接运行 `aleph sandbox register ./demo/adapter.json`，此时 JSON 所在目录就是包根。两条路径选其一。安装、启用、登记都不会授权工作区执行。Pi、DSH 的原生插件授权也不能代替 `aleph sandbox select`。
-- 按[本机操作流程](SANDBOX.md#社区沙箱管理)预览和授权。禁用、卸载或更换来源时检查残余作业和绑定，更新后重新核对摘要与修订。插件不能通过项目配置或 RPC 代选。接入前按[协议及一致性验证](SANDBOX.md#社区沙箱协议)核实拒绝、取消和回收行为。公开类型见 [`aleph_slot_api::sandbox`](../../crates/aleph-slot-api/src/sandbox.rs)。
+- 按[本机操作流程](SANDBOX.md#社区沙箱管理)预览和授权。禁用、卸载或更换来源时检查残余作业和绑定，更新后重新核对摘要与修订。插件不能通过项目配置或 RPC 代选。适配器按执行帧中的 `remaining_ms` 限制运行时间，不能重置[命令预算](SANDBOX.md#社区命令计时)或自行暂停计时。接入前按[协议及一致性验证](SANDBOX.md#社区沙箱协议)核实拒绝、取消和回收行为。公开类型见 [`aleph_slot_api::sandbox`](../../crates/aleph-slot-api/src/sandbox.rs)。
 
 ## Provider lifecycle foundation / Provider 生命周期基础（2026-10-21）
 

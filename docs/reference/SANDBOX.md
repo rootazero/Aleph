@@ -118,13 +118,22 @@ aleph sandbox status
 | `env`、`stdin_base64` | `env` 是完整的 `name`、`value` 对象数组，不能继承宿主环境。当前 Core 仅可传与工具名匹配的 `ALEPH_TOOL_NAME`。有限输入用标准 Base64，`null` 表示无输入，空串表示空管道。 |
 | `network`、`allow_local_binding`、`spawn_subprocess` | 网络 `type` 为 `none`、`allow_all`、`allow_hosts`（非空 `hosts`）或 `loopback_ports`（非零 TCP `ports`，仅 IPv4 和 IPv6 回环）。监听回环与创建子进程各用布尔值控制。 |
 | `max_memory_mb`、`cpu_quota_percent`、`max_pids`、`max_active_processes` | 分别为每进程 MiB、CPU 配额（100 为一核）、含线程的 PID 上限和活跃进程数。`null` 表示无对应限额。 |
-| `remaining_ms`、`max_output_bytes` | 正的剩余毫秒数。登记检查、准备、启动和握手共用执行时限。命令确认与提权等待人工答复的时间从时限和实耗中扣除。总输出保留预算由两路均分，超限继续排空并报告截断，Core 负责脱敏。 |
+| `remaining_ms`、`max_output_bytes` | `remaining_ms` 是首写前向下取整的剩余毫秒数，必须为正。见[社区命令计时](#社区命令计时)。总输出保留预算由两路均分，超限继续排空并报告截断，Core 负责脱敏。 |
 
 [策略映射](../../src/sandbox/community/request.rs)要求清单至少支持 `filesystem`、`protected_paths`、`subprocess`、`resource_limits`，还需匹配请求的网络模式、输入、环境和本机监听。额外宿主路径、无法映射的链接、凭据、代理、Unix socket 授权或不可表达的原生专属要求都会导致拒绝。适配器无法执行策略时也须拒绝。
 
 `capabilities.describe` 中社区来源的 `provider_status` 包括 `declared`、`plugin`、`enabled`、`authorized`、`selected`、`starting`、`available`、`failed`、`cleanup_unconfirmed` 和 `generation`。这是按 ID 汇总的进程状态。已选择但空闲时 `available=false` 正常，查看具体工作区用 `aleph sandbox status`。
 
 原生和社区沙箱的资源描述符都显式使用 `revision=1`，目录批次有独立的修订号。来源换代时，Core 通过注册令牌与登记代次使旧句柄失效。社区来源的 `provider_status.generation` 是当前 Provider 句柄的运行代次，代表进程切换时会更新。它和注册表中标识安装来源的 `source.generation` 用途不同。操作员执行 `select` 或 `ack-cleanup` 应使用刚刚检查的社区注册表修订号。
+
+### 社区命令计时
+
+前台 Bash 和 Code Exec 选用社区来源时，[工作区路由](../../src/sandbox/workspace/routing.rs)从查找绑定前开始计时。依次取命令的 `timeout`、能力的 `timeout_secs`、工作区默认时限，第一个有值的设置生效。准备、锁等待、策略与账本操作、Guardian 自动评审、通知投递、授权复核、启动、握手和执行共用这份预算。
+
+- [执行时钟](../../src/sandbox/exec_approval/budget.rs)只扣除 Core 在通知送达后等人答复的时间。确认和提权可以分别等待，重叠时间只扣一次。有限期审批从登记时的剩余额度倒计时，投递不会重置期限。[审批管理器](../../src/exec/manager.rs)在答复入队时记时，答复后的调度延迟计入命令耗时。
+- 例如命令有 5 秒预算，准备和自动评审用去 1 秒，操作员等了 20 秒才答复。若其余开销忽略不计，批准后最多还有 4 秒。批准只表示审批结果，命令仍可能超时、被取消或因授权失效而拒绝。
+- 同步准备无法被异步计时器抢占，Core 在返回时检查实际耗时。到达截止点后不再登记新审批、写入会话提权或派发。无法表示的截止时间按不支持处理。取消、关闭或丢弃等待会撤下未决请求，迟到答复不能恢复执行。
+- [首写](../../src/sandbox/community/process.rs)在取得派发锁后重新检查工作目录和策略根。真正提交时不足 1 毫秒就不发送执行帧。路径复核失败或预算耗尽导致 stdin 关闭时，后续对端退出不会覆盖已有的不可用或超时错误。单独发生的提前退出仍属协议错误。终态清理另按上面的 3 秒契约执行。
 
 ### 一致性和运行验证
 
