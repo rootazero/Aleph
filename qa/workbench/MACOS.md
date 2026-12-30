@@ -189,6 +189,17 @@ python3 qa/workbench/macos_routes.py target/qa/m0/candidate web
 
 每次在 `target/qa/routes-<宿主>-*/` 保存截图、入口与标题记录和 `routes.json`，不生成正式性能 `run.json`。`completed` 仅表示入口、标题和返回检查完成。原生检查 14 项和 Gateway 退出，Web 检查 12 项、草稿保留与零发送。需另看截图确认内容错误和空状态。
 
+## Web 重连与会话草稿
+
+沿用配对 Web 的生产归档和专用测试桌面，串行运行。下例目录分别为起点和候选的构建根目录，按实际路径替换。脚本在英文 1320 视口反复展开、收起工作区，重启自己启动的 Gateway，再配对并核对连接、会话实例、输入框和发送次数。
+
+```bash
+python3 qa/workbench/macos_reconnect.py target/qa/m0/start
+python3 qa/workbench/macos_reconnect.py target/qa/m0/candidate
+```
+
+分别记录退出码，首条失败后单独运行第二条。检查每次输出的 `target/qa/reconnect-*/reconnect.json`。`complete` 只表示流程完成，还需 `draft_result=same` 才退出 0。两版[实测](../../docs/reference/INTELLIGENT_UI_MACOS.md#web-重连与会话草稿)均为 `empty`，退出 1。此检查不替代网络中断或原生断线测试。
+
 ## 可选的拖拽观测开销诊断
 
 仅在正式采集结束后单独运行。沿用上面的环境、权限和专用测试桌面，在仓库根目录指定已完成生产构建的归档目录。脚本校验归档提交、源文件、构建收据和产物，复用原有 Swift 观测助手的编译与权限预检，不重建产品。
@@ -203,7 +214,7 @@ python3 qa/workbench/macos_drag_probe.py target/qa/m0/candidate
 
 ## Windows-test 预检与测试
 
-2026 年 12 月 30 日通过 SSH 在 Windows-test 虚拟机用 Git bundle 对齐独立的 `.worktrees/intelligent-ui-macos`。从当前工作树根目录运行，先用 `git rev-parse HEAD` 核对提交。Python 首批使用 `134e803fc6`，复测使用 `e219de1947`，分批保存结果。环境为 Python 3.14.7、pywin32、Node 26.13.1、NSH 0.11.0、WinRT OCR `zh-Hans-CN`、Noto Sans SC、Python Playwright 1.58、`target/task20/node_modules` 下的 playwright-core 1.56.1 和 Chrome for Testing 145.0.7632.6。
+2026 年 12 月 30 日通过 SSH 在 Windows-test 虚拟机用 Git bundle 对齐独立的 `.worktrees/intelligent-ui-macos`。从当前工作树根目录运行，先用 `git rev-parse HEAD` 核对提交。Python 首批使用 `134e803fc6`，后续使用 `e219de1947` 和 `8e57e0400c`，分批保存结果。环境为 Python 3.14.7、pywin32、Node 26.13.1、NSH 0.11.0、WinRT OCR `zh-Hans-CN`、Noto Sans SC、Python Playwright 1.58、`target/task20/node_modules` 下的 playwright-core 1.56.1 和 Chrome for Testing 145.0.7632.6。
 
 仅在专用 QA PowerShell 进程中将 `LOCALAPPDATA` 指向独立目录，事先将同一受信测试版的完整浏览器文件放在该目录的 `Google\Chrome\Application` 下，供 Chrome 通道发现。本次未全局安装。下例使用工作树内的 `target\qa\windows-local`，若实际目录不同须对应修改。`--chrome` 只接受本机固定磁盘上的绝对路径，路径各级不得含重解析点。预检核对 Google Chrome 或 Google Chrome for Testing 的版本资源，不验证签名，也不能防止并发替换。只用来源可信、受控的文件。
 
@@ -242,3 +253,15 @@ Write-Output "workspace=$workspaceCode ime=$imeCode"
 ```
 
 逐条核对退出码为 0、匹配数非零且全部通过。工作区应命中 101 项，其中包含第二条命令的 8 项，不累加。匹配 0 项即使显示 0 失败也无效。保留 NSH 警告。
+
+在保留原 `LOCALAPPDATA` 的 PowerShell 中复核 Rust 工作区和桥接读取授权。
+
+```powershell
+cargo test --locked -p shared-ui-logic --lib --no-default-features --features panel panel::workbench
+$workbenchRustCode = $LASTEXITCODE
+cargo test --locked -p aleph-panel-ui --lib workbench_dispatch_requires_current_read
+$bridgeCode = $LASTEXITCODE
+Write-Output "workbench=$workbenchRustCode bridge=$bridgeCode"
+```
+
+`e219de1947` 分别通过 26 项和 1 项。各批测试与显示设备复查见[交接记录](../../docs/reference/INTELLIGENT_UI_MACOS.md#windows-test-追加验证12-月-30-日)。

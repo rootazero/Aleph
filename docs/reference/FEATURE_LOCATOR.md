@@ -4639,7 +4639,7 @@ Linux 自动化等待连接超时时，用 [GTK 连接标签判断](../../qa/nsh
 
 ### 对话右栏工作台
 
-[macOS M0 交接记录](INTELLIGENT_UI_MACOS.md)列出组合输入修复、各入口验证范围及待补实测。系统输入法逐键检查与 CDP 复验分列。[Windows-test 预检与测试](../../qa/workbench/MACOS.md)说明如何在独立工作树复核桌面、显卡与 Chrome。SSH 下自动化已通过的项目不计入性能验收。
+[macOS M0 交接记录](INTELLIGENT_UI_MACOS.md)列出组合输入修复、各入口验证范围及待补实测。系统输入法逐键检查与 CDP 复验分列。[Web 重连检查](../../qa/workbench/MACOS.md#web-重连与会话草稿)可复现起点和候选重配对后同一会话输入框为空。[Windows-test 预检与测试](../../qa/workbench/MACOS.md)说明如何在独立工作树复核桌面、显卡与 Chrome。SSH 下自动化已通过的项目不计入性能验收。
 
 在 Web 对话中用输入法选字时，点击“展开工作区”会显示“请先完成输入，再打开工作区。”[对话输入框](../../interfaces/panel/modules/Chat.tsx)保留焦点和草稿，工作区保持关闭。确认选字或取消后提示消失，再点入口即可打开。关闭工作区返回时应保留确认后的文字或取消前的原稿。参见 [macOS 双端采集与 Web 组合输入复核](../../qa/workbench/MACOS.md)。
 

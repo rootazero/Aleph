@@ -1,6 +1,6 @@
 # macOS 智能界面 M0 交接记录
 
-**M0 未通过，没有合格交接提交。** `feat/intelligent-ui-macos` 已修复 Web 选字提示遮挡。Desktop IPC 和 Gateway Web 六批采集完整，四组同端比较中仅 Web 集成起点对候选通过。原生缺客户端收件证据，拖拽未证实达标，系统输入法仍缺三组，Windows 硬件复测未完成。M1–M5 未启动，分支未合并、未推送。[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)的门槛不变。
+**M0 未通过，没有合格交接提交。** `feat/intelligent-ui-macos` 已修复 Web 选字提示遮挡。Desktop IPC 和 Gateway Web 六批采集完整，四组同端比较中仅 Web 集成起点对候选通过。原生缺客户端收件证据，拖拽未证实达标，系统输入法仍缺三组，Web 重连后会话草稿为空，Windows 硬件复测未完成。M1–M5 未启动，分支未合并、未推送。[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)的门槛不变。
 
 ## 实测对象与复现
 
@@ -74,7 +74,13 @@
 
 证据在 `.superpowers/verification/intelligent-ui-macos/input/followup/`，与 `verified8` 分开。系统输入法 `after-draft-1.log` 中英文界面 1320 的确认分支通过，取消时组合未结束，整组未通过。`warm-zh-1.log` 中文试跑漏按键。到 `e219de1947`，探针逐键核对按下和松开，在最后一次前台检查后复核完整输入状态。`last-zh-390.log` 中文 390 首键已有两个事件，预编辑仍未开始，立即停止，发送 0 次。提交版不切换输入源，系统输入法仍缺三组。
 
-`e219de1947` 的 `cdp-after29.log` 和 `cdp29.png` 记录了另一次 CDP 复验。中英文 × 390、1320 共四组，确认和取消八个分支均通过，提示无交叠，发送 0 次。
+`e219de1947` 的 `cdp-after29.log`、`cdp29.png` 及后续 `target/qa/m0/post32ime.log` 记录配对 Web 的 CDP 复验。中英文 × 390、1320 共四组，确认和取消八个分支均通过，提示无交叠，发送 0 次。
+
+### Web 重连与会话草稿
+
+用 `8e57e0400c` 的[重连脚本](../../qa/workbench/MACOS.md#web-重连与会话草稿)分别复核起点 `e44d232b89` 和候选 `756180f2f4`。两次均展开 4 次、收起 3 次。重启独立 Gateway 后，原 WebSocket 2 关闭，重新配对返回 204，新连接 4 读回，同一会话实例，零发送。两次均为 `complete=true`、`draft_result=empty`，退出码 1。流程走完，草稿保留未通过。起点已有此现象。[Shell.tsx](../../interfaces/panel/shell/Shell.tsx#L232) 将普通会话输入限定在当前连接代，见[重连处理](../../interfaces/panel/shell/Shell.tsx#L489)。
+
+`target/qa/m0/reconnect33{s,c}.{log,exit}` 分别对应 `target/qa/reconnect-k78nqqcl/reconnect.json` 和 `target/qa/reconnect-pnjjura9/reconnect.json`。
 
 ### Windows-test 追加验证（12 月 30 日）
 
@@ -82,9 +88,13 @@
 
 `e219de1947` 复测按平台分列，与前批次不累加。Windows-test 的 `end-unit.txt`、`end-workbench.txt` 记录 Python 24 项全过，206 项中 202 通过、4 跳过。macOS 的 `target/qa/m0/after29-tests.log` 记录 Python 24 项全过，206 项中 201 通过、5 跳过，Web 宿主 64 项全过。
 
+`e219de1947` 在 Windows-test 的 Rust 工作区 26 项和桥接读取授权 1 项均通过，退出码均为 0，见 `rust-{wb,bridge}.txt` 和 `target/qa/m0/win-rust-final.log`。
+
+`8e57e0400c` 双机 Python 首组各 24/24，工作台各 213 项，macOS 208 通过、5 跳过，Windows-test 209 通过、4 跳过。macOS Web 宿主 64/64。见 `target/qa/m0/verify33.log` 与 `target/qa/m0/windows/verify33-{unit,workbench}.txt`。
+
 Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1947`，仅 `qa/workbench/` 下的 `workspace_composition.py` 和 `test_workspace_composition.py` 有变化。`workspace-win.txt` 记录 101/101 通过，含 8 项组合测试，`workspace-win.exit` 为 0。`composition.txt` 匹配 0 项，无效。`e219de1947` 单独复跑这 8 项全部通过（`verified-ime.txt`），与 101 项重叠，不累加。NSH 仍有 `tooltip` 用法和在 effect 中写入信号等警告。
 
-较早的 `display.txt`（`8c8b2b6f4c`）显示 SSH 会话 0、控制台会话 1，显示设备为 Microsoft Basic Display Adapter。后续 `preflight.json` 仍为会话 0，DXGI 仅列出 Microsoft Basic Render Driver，无头 Chrome 使用 SwiftShader，合成为 `disabled_software`。预检退出码 1，`ready` 和 `performance_verified` 均为假。缺少可交互且硬件加速的桌面，Windows 性能验证受阻。见[预检和复现命令](../../qa/workbench/MACOS.md#windows-test-预检与测试)。
+较早的 `display.txt`（`8c8b2b6f4c`）显示 SSH 会话 0、控制台会话 1，显示设备为 Microsoft Basic Display Adapter。后续 `preflight.json` 仍为会话 0，DXGI 仅列出 Microsoft Basic Render Driver，无头 Chrome 使用 SwiftShader，合成为 `disabled_software`。预检退出码 1，`ready` 和 `performance_verified` 均为假。复查 `display-followup.json` 新列出 Microsoft Remote Display Adapter，但 `preflight-followup.json` 仍为 SSH 会话 0、Basic Render Driver 和 SwiftShader，`preflight-followup.exit` 为 1。缺少可交互且硬件加速的桌面，Windows 性能验证受阻。见[预检和复现命令](../../qa/workbench/MACOS.md#windows-test-预检与测试)。
 
 ## 验证覆盖与缺口
 
@@ -93,7 +103,7 @@ Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1
 |场景|已有证据|尚缺实机证据|
 |---|---|---|
 |入口与授权|[Panel 测试](../../interfaces/panel/App.test.tsx)逐项打开文件、画布、研究、浏览器、设计预览、托盘、活动、审批、表格、设计稿、文档、模拟交易、表单和上下文。另测缺文件或记录、搜索中撤权、焦点回退。桥接测试要求当前读取权。同一候选 release 的默认样本实窗复核见 `.superpowers/verification/intelligent-ui-macos/routes/`。中文原生 14 项、英文 Web 12 项入口与目标标题相符，Web 未显示浏览器和设计预览。原生收起回原对话，Gateway 正常退出。Web 返回时草稿保留，发送 0 条|仅核实默认样本入口和标题。原生浏览器因 `/Volumes/TBU4` 安装目录信任检查受阻，原型预览运行时不可用。未改权限。未验证内容功能、其他授权组合和撤权后拒绝|
-|断线、迟到、重试与回收|Rust 状态测试覆盖断线后撤权、重连固定和草稿。Panel 覆盖迟到画布响应、未确认写入重试、读取停滞、隐藏及换页释放|真实离线重连、实例替换、旧回执、持续隐藏后资源释放及重复开关仍待核验|
+|断线、迟到、重试与回收|Rust 状态测试覆盖断线后撤权、重连固定和草稿。Panel 覆盖迟到画布响应、未确认写入重试、读取停滞、隐藏及换页释放。Web 实测重复开关和重启重连，见上文|Web 会话草稿未保留。原生重复开关与断线、网络中断、实例替换、旧回执及持续隐藏后资源释放仍待核验|
 |焦点、历史、引用与选区|Panel 覆盖窄屏反复返回、组合确认与取消、历史来源和过期结果、延迟导航及选区反馈|除上述 Chrome 选字与文件返回外，缺两端键盘与读屏、历史回看、成果重开和选区发送全流程|
 |提及、路由与上下文|测试覆盖提及替换与光标、Auto 路由与回退显示、上下文进度恢复、重开和取消。两端实窗打开上下文，均显示占用未知、尚未测量请求|未测实际请求用量、提及与模型路由完整流程及跨模式切换|
 
@@ -105,9 +115,7 @@ Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1
 
 按 `{old,start,candidate}-scope.json` 和六份运行记录相同范围，旧版原职责 1451 行，起点和候选均为原职责 2340 行、新职责 489 行，合计 2829 行。对旧版原职责多 889 行，含新增共多 1378 行，离原职责减半还差 1614.5 行。对起点原职责变化为 0，离减半差 1170 行。两种口径均未达标。
 
-另按 `git diff --numstat e44d232b89 a31abb69d1` 统计本次同步前的 21 个文件。产品 +1/−1，Panel 和 Python 测试 +1857/−14，QA 非测试脚本 +1897/−109，文档含操作手册 +315/−2，合计 +4070/−126，净增 3944 行。此处为提交间增删，不能与职责范围行数相加。
-
-同一起点更新至 `e219de1947`，23 个文件合计 +4598/−126。其中 `qa/` 含操作手册 +4409/−112，产品仍为 +1/−1，Panel 测试仍为 +68/−11，余下 `docs/` +120/−2。两次差异统计覆盖重叠，不能累加。
+另按 `git diff --numstat e44d232b89 8e57e0400c` 统计本次同步前的 25 个文件。产品 +1/−1，Panel 和 Python 测试 +2284/−14，QA 非测试脚本 +2406/−120，文档含操作手册 +385/−2，合计 +5076/−137，净增 4939 行。此处为提交间增删，不能与职责范围行数相加。
 
 ## 实施取舍
 
@@ -123,6 +131,8 @@ Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1
 |仅完整提交号 `ad00fcba942f4d159c7a2316086412bfcedd5696` 且目标为指定表格、选择序列恰为 `sheets → sample-sheet` 时允许通用标签“表格”或“Sheets”|一律要求 `sample-sheet` 会误拒旧版，按短提交号、只看通用标签或允许额外选择步骤会误认其他表格|
 |在同一截图核对值和修订，归档后重新识别，原生拖拽仅保留完成上界|只看值或最终回读会漏掉旧修订。以最后一张旧截图的处理完成时间估算下界会受缓存影响，保留下界未知|
 |每个按键后核对事件对、预编辑和草稿，异常即停|连续发送整串再检查结果难以定位漏键，也可能在组合中断后继续输入|
+|重启脚本自有 Gateway 子进程，核对旧连接关闭和新连接读回|Chrome 离线标记未关闭已有本地 WebSocket，只能用于诊断|
+|保留会话草稿检查失败结果|跨连接代搬运普通会话输入会改变现有隔离规则，不能仅为通过检查而改动|
 |通过 Git bundle 对齐独立工作树，测试浏览器仅供 QA 进程使用|直接更新共享检出或全局安装 Chrome 会影响其他工作。版本资源检查不能替代可信来源|
 |分开检查交互桌面、DXGI 和无头 Chrome|仅看 SSH 命令成功或无头截图无法确认桌面权限与实际加速路径|
 
