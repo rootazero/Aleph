@@ -23082,17 +23082,24 @@ for (const [name, session, pending] of [
   expect([sent.mode, sent.exec_tier]).toEqual(pending ? ["work", "ask"] : [undefined, undefined]);
 });
 
-for (const outcome of ["refused", "accepted", "unknown", "retry"] as const) test(`desktop light repair roster thinking_picker first-turn ${outcome} during history`, async () => {
+for (const outcome of ["refused", "accepted", "unknown", "retry", "unauthorized"] as const) test(`desktop light repair roster thinking_picker first-turn ${outcome} during history`, async () => {
   const history = deferredReply<void>();
   let sent = false;
-  let retry = outcome === "retry";
+  let retry = outcome === "retry" || outcome === "unauthorized";
   const app = await openThinkingDraft({
     "chat.history": async () => {
       if (!sent) {
         await history.wait();
-        return thinkingHistory({ agent_id: "writer", agent_binding: { agent_id: "writer", revision: 2 }, last_run: neverRan });
+        const stale = thinkingHistory({ agent_id: "writer", agent_binding: { agent_id: "writer", revision: 2 }, last_run: neverRan });
+        if (outcome === "unauthorized") {
+          return { ...stale, messages: [{ role: "assistant", content: "Stale first-turn history" }], count: 1, total: 1 };
+        }
+        return stale;
       }
-      if (retry) { retry = false; return new FixtureRefusal("History unavailable"); }
+      if (retry) {
+        retry = false;
+        return outcome === "unauthorized" ? new FixtureRefusal("History denied", -32000) : new FixtureRefusal("History unavailable", -32099);
+      }
       if (outcome === "accepted") return { ...thinkingHistory({ mode: "work", exec_tier: "ask" }), active_run: "r-2" };
       return thinkingHistory({ last_run: neverRan });
     },
@@ -23116,6 +23123,14 @@ for (const outcome of ["refused", "accepted", "unknown", "retry"] as const) test
     history.resolve();
     await Promise.all([saving, sending]);
   }
+  if (outcome === "unauthorized") {
+    await app.waitFor("Retry history");
+    expect(app.shows("History denied")).toBe(true);
+    expect(app.shows("Stale first-turn history")).toBe(false);
+    expect(app.enabled("Send")).toBe(false);
+    expect(rpcCalls(app, "chat.send")).toBe(1);
+    await app.press("Retry history");
+  }
   if (outcome === "retry") {
     await app.waitFor("Retry history");
     expect(app.enabled("label:Team chats")).toBe(false);
@@ -23134,6 +23149,16 @@ for (const outcome of ["refused", "accepted", "unknown", "retry"] as const) test
   }
   expect(rpcCalls(app, "chat.send")).toBe(1);
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-2", expected_revision: 1, mode: "work", exec_tier: "ask" });
+  if (outcome === "unauthorized") {
+    expect(app.shows("Stale first-turn history")).toBe(false);
+    expect(app.shows("Mode · Auto")).toBe(true);
+    expect(app.shows("Execution permissions · Default")).toBe(true);
+    await app.press("Send");
+    const [, manual] = rpcParams(app, "chat.send");
+    expect(manual.session_key).toBe("s-2");
+    expect([manual.mode, manual.exec_tier]).toEqual([undefined, undefined]);
+    await app.waitUntil(() => app.enabled("label:Team chats"));
+  }
   await app.press("label:Team chats");
   await app.waitFor("Leader · Review Agent");
 });
