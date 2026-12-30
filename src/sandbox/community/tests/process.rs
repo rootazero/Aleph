@@ -896,7 +896,10 @@ async fn revoke_before_consuming_the_ready_check_prevents_execution() {
         if cancel_before_send {
             assert!(matches!(result, Err(CommunityError::Cancelled)));
         } else {
-            assert!(matches!(result, Err(CommunityError::Unavailable)), "{result:?}");
+            assert!(
+                matches!(result, Err(CommunityError::Unavailable)),
+                "{result:?}"
+            );
         }
         assert!(!EXIT_AFTER_REVOKE.take());
         reaped(&f, false);

@@ -200,9 +200,20 @@ impl Finalization {
             if attempt.is_err() && super::tests::process::EXIT_AFTER_REVOKE.take() {
                 // The refused operation has closed stdin. Force the owner to
                 // observe the resulting peer exit before mapping the error.
-                timeout(Duration::from_secs(5), control.cancel.cancelled()).await.unwrap();
+                timeout(Duration::from_secs(5), control.cancel.cancelled())
+                    .await
+                    .unwrap();
             }
-            let attempt = attempt.map_err(|_| control.check().err().unwrap_or(Unavailable))??;
+            // Interruption belongs to the lock wait only if the predicate
+            // actually stopped it. A refused operation also closes stdin and
+            // may trigger peer-exit cancellation before this task resumes.
+            let attempt = attempt.map_err(|error| {
+                if error.is::<super::state::WaitInterrupted>() {
+                    control.check().err().unwrap_or(Unavailable)
+                } else {
+                    Unavailable
+                }
+            })??;
             let (line, progress);
             (input, prepared, line, progress) = attempt;
             let Some(written) = self.record_write(progress)? else {

@@ -209,9 +209,8 @@ impl ExecApprovalRecord {
         }
     }
 
-    /// Check the wire timestamp on a standalone record. Registered entries
-    /// use their shared monotonic deadline instead.
-    #[cfg(test)]
+    /// Standalone records and independent operator-once registrations keep
+    /// their wire expiry. The latter also check the caller deadline on use.
     #[must_use]
     pub(crate) fn is_expired(&self) -> bool {
         self.expires_at_ms != 0 && now_ms_or_warn() >= self.expires_at_ms
@@ -378,6 +377,9 @@ impl PendingEntry {
     }
 
     fn is_expired(&self, now: tokio::time::Instant) -> bool {
+        if self.operator_once {
+            return self.record.is_expired();
+        }
         self.deadline.is_some_and(|deadline| now >= deadline)
             || self
                 .delivery_deadline

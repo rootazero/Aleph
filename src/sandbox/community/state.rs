@@ -4,6 +4,10 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 
+#[derive(Debug, thiserror::Error)]
+#[error("sandbox registry wait interrupted")]
+pub(super) struct WaitInterrupted;
+
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static FAIL_REGISTRY_WRITE: PathBuf;
@@ -317,7 +321,7 @@ impl CommunityRegistry {
     {
         use std::ops::ControlFlow::{Break, Continue};
         loop {
-            ensure!(active(), "sandbox registry wait interrupted");
+            ensure!(active(), WaitInterrupted);
             let registry = self.clone();
             let permitted = active.clone();
             // Each blocking task makes one attempt. Only a failed try-lock
@@ -327,7 +331,7 @@ impl CommunityRegistry {
                 match OwnedLock::try_exclusive(lock) {
                     Ok(lock) => {
                         let locked = registry.read_locked(lock)?;
-                        ensure!(permitted(), "sandbox registry wait interrupted");
+                        ensure!(permitted(), WaitInterrupted);
                         operation(&registry, locked).map(Break)
                     }
                     Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
