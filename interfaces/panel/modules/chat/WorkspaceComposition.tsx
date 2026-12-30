@@ -15,10 +15,10 @@ export type CompositionProps = {
      { controls: CatalogControls; select?: never; open?: never });
 
 type Item = { component: Component; ref?: Reference; source?: CurrentSource };
-export function CompositionInput(props: { label: string; value: string; disabled?: boolean; onFocus?(): void; onBlur?(): void; change(value: string): void }) {
+export function CompositionInput(props: { label: string; value: string; disabled?: boolean; onComposition?(composing: boolean): void; onFocus?(): void; onBlur?(): void; change(value: string): void }) {
   return <View class="gap-1"><Text class="text-foreground">{props.label}</Text>
     <PanelInput accessibilityLabel={props.label} disabled={props.disabled} value={props.value}
-      onFocus={props.onFocus} onBlur={props.onBlur} onChange={({ value }) => props.change(value)} /></View>;
+      onCompositionChange={({ composing }) => props.onComposition?.(composing)} onFocus={props.onFocus} onBlur={props.onBlur} onChange={({ value }) => props.change(value)} /></View>;
 }
 
 export function currentSource<T extends Omit<CurrentSource, "id">>(ref: Reference, source?: T): T | undefined {

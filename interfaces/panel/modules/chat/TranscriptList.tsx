@@ -193,7 +193,7 @@ function TranscriptItem(props: {
   );
   return (
     <If when={props.row()?.kind === "answer"} else={messageOrTool()}>
-      <ChatAnswer t={t} onInputFocus={props.onInputFocus} onInputLayout={props.onInputLayout} row={() => props.row() as AnswerRow} />
+      <ChatAnswer t={t} actions={props.results.answerSheets} onInputFocus={props.onInputFocus} onInputLayout={props.onInputLayout} row={() => props.row() as AnswerRow} />
     </If>
   );
 }

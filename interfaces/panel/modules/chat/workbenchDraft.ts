@@ -175,6 +175,7 @@ export type SheetMemory = {
   catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: CatalogSend };
   importing?: { key: ResourceKey; request_id: string; session_instance: string };
   exporting?: ExportRequest;
+  answerRequest?: string;
   creation?: { session_instance: string; request_id: string; document: Document };
   instance?: string; rejected?: boolean; pending?: Pending; staged: Mutation[]; selectedBlock?: string; base?: string;
   selected?: [string, string]; selectionRevision?: string; owner?: object;

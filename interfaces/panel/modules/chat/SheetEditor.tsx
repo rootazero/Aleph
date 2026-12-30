@@ -2,6 +2,7 @@ import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View } from "nsh";
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
+import { OriginalMessage, type AnswerSheets } from "./AnswerSheets";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { endExportRecovery, officeMemory, type ExportRequest, cellStyle, legacyGrid, source, type CellValue, type Op, type Mutation, readSheet, sameKey, sheetAvailable, sheetPermission, type Draft, type Grid, type ResourceKey, type SheetMemory } from "./workbenchDraft";
 import { OfficeEditor } from "./OfficeEditor";
@@ -179,7 +180,7 @@ export function SheetEditor(props: Editor) {
 
 import type { SelectionFeedback } from "./workspaceReferences";
 
-type Props = { interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
+type Props = { answerSheets?: AnswerSheets; interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
   open(key: ResourceKey): void; directory(): void; feedback?(feedback: SelectionFeedback): void };
 export function SheetPane(props: Props) {
   const { sdk, session } = props;
@@ -348,6 +349,8 @@ export function SheetPane(props: Props) {
   return <View class="flex-1 min-h-0 gap-2 p-2">
     <View class="flex-row flex-wrap items-center gap-1">
       <PanelAction label={report ? t("chat.panel.sheet_editor_all_documents") : t("chat.panel.sheet_editor_all_sheets")} onPress={props.directory} />
+      <If when={props.answerSheets && draft.instance() && draft.current() ? props.answerSheets : null}>{actions =>
+        <OriginalMessage actions={actions()} draft={draft} t={t} />}</If>
       <Text>{t("chat.panel.sheet_version", { status: String(draft.discardOnly() ? t("chat.panel.sheet_editor_discard_the_rejected_edit_to_continue") : labels()[draft.status()]), revision: String(draft.document()?.revision ?? "–") })}</Text>
       <PanelAction label={report && draft.status() === "unknown" ? t("chat.panel.sheet_editor_check_and_retry") : t("chat.panel.sheet_editor_refresh")} onPress={() => { preview.set(null); void draft.recover(true); }} />
       <If when={canExport()}>

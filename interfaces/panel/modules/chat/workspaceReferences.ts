@@ -9,8 +9,9 @@ export type ResultRef = { type: "object"; key: ResourceKey; revision?: string } 
 export type ObjectRef = Extract<ResultRef, { type: "object" }>;
 export type EvidenceRef = Extract<ResultRef, { type: "evidence" }>;
 export type Source = { key: string; run_id: string; tool_call_id: string };
-export type ResultLink = { ref: ObjectRef; instance?: string };
+export type ResultLink = { ref: ObjectRef; instance?: string; current?(): boolean };
 export type ResultActions = {
+  answerSheets?: import("./AnswerSheets").AnswerSheets;
   history(run: string): string[];
   restore(run: string, call: string): void;
   links(run: string, call?: string): ResultLink[];

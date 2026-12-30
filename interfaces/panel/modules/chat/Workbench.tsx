@@ -346,6 +346,7 @@ export function createWorkbench(ctx: Context) {
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
     restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string, link?: ResultLink) {
     const origin = scope;
+    if (link?.current && !link.current()) return;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
     const view = key.kind === "simulation" ? "trade" : key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
     if (!available(view)) return;
@@ -385,6 +386,7 @@ export function createWorkbench(ctx: Context) {
     }
     if (opening.get(id) === slot) opening.delete(id);
     if (!sdk.active() || scope !== origin || !available(view)) return;
+    if (link?.current && (!link.current() || leavingAt !== interaction)) return;
     if (restore && restoring !== restore) return;
     const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
     if (link && status === "granted" && identity !== link.instance) status = "denied";
@@ -629,6 +631,7 @@ export function createWorkbench(ctx: Context) {
   }
   return { focusOnOpen, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
+    navigation: () => JSON.stringify([revision, interaction, pinned()]),
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },

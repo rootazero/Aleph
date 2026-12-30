@@ -1,7 +1,8 @@
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
-import { readSheet, type CatalogSend } from "./chat/workbenchDraft";
+import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
 import { CatalogPanel } from "./chat/CatalogView";
+import { matchesAnswer, type AnswerSheets } from "./chat/AnswerSheets";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
@@ -3389,7 +3390,31 @@ export function Chat(props: {
     const row = rows.get(ref.message)?.();
     return row?.kind === "tool" ? evidenceRow(ref, sessionKey(), [row]) : null;
   };
+  const answerSheets: AnswerSheets = {
+    sdk, session: sessionKey, navigation: workbench.navigation, project: () => workbench.scope()?.project,
+    owner() {
+      const owner = resultOwner(), session = sessionKey();
+      if (!owner || !session || !sdk.chatForeground() || !sessionReady() || historyFailed() || recovering() || loading() ||
+          composing() || team() || !workbench.available("sheet") || !sheetAvailable(sdk, session)) return null;
+      return JSON.stringify([owner, conversationEpoch, binding(), sdk.workspaceGeneration()]);
+    },
+    current: row => rows.get(row.key)?.() === row && keys().includes(row.key),
+    canOpen: () => !workbench.pinned() && !workbench.pendingLeave() && !workbench.picking() &&
+      (!workbench.loaded()?.sheet || workbench.loaded()?.sheet?.status() === "saved"),
+    open: workbench.openResult,
+    back(instance, source) {
+      const matches = keys().filter(key => {
+        const row = rows.get(key)?.();
+        return row?.kind === "answer" && matchesAnswer(row, instance, source);
+      });
+      if (matches.length !== 1 || workbench.loaded()?.sheet?.instance() !== instance || workbench.pendingLeave()) return false;
+      workbench.close();
+      jumpUser.set({ key: matches[0] });
+      return true;
+    },
+  };
   const results: ResultActions = {
+    answerSheets,
     history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
     restore: historyResults.restore,
     links(run, call) {
@@ -3879,7 +3904,7 @@ export function Chat(props: {
           onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
         document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
-        sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        sheet: () => <SheetPane answerSheets={answerSheets} interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
           feedback={returnSelection} />,
         files: () => <ConversationFiles t={props.t} openOffice={(key, source) => source

@@ -27083,11 +27083,11 @@ const workspacePaths = [
   ["document", "Documents", "document", "session project"], ["trade", "Simulated trading", "simulation", "session project"],
   ["catalog", "Forms", "surface", "session project subject"],
 ];
-function projectedChat(paths = workspacePaths, answers: Answers = {}) {
+function projectedChat(paths = workspacePaths, answers: Answers = {}, sheetPermissions: string[] = []) {
   const declarations = () => paths.map(([id, , kind, context], order) => {
     const desktop = id === "browser" || id === "design";
     return { descriptor: { key: { plugin_id: "aleph", tab_id: id }, icon: id, label: id, order, entry: `./workspace/${id}`,
-      api_major: 1, trust: "verified", permissions: [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
+      api_major: 1, trust: "verified", permissions: id === "sheet" ? sheetPermissions : [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
       renderer: desktop ? "pixel_stream" : "native", document_kind: kind, accepts: [kind], capability: id,
       availability: desktop ? "desktop_ipc" : id === "tray" ? "tray_feature" : "session", context: context.split(" ") },
       origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 4 };
@@ -27608,6 +27608,155 @@ const chatAnswerEvent = (revision: string, complete: boolean) => ({ topic: "stre
         { type: "table", id: "values", reference: "prices" }, { type: "chart", id: "plot", reference: "prices" }],
       series: [{ id: "prices", multiplier: "count", rows: complete ? [{ label: "Loss", value: -7 }] : [] }] },
   } });
+
+const answerSheetKey = { session: "s-1", kind: "sheet", id: "linked-sheet" };
+const answerSource = { source_seq: "42", run_id: "r-1", block_id: "estimate", revision: "2", series_id: "prices" };
+function answerWorkspace(answers: Answers, writable = true, paths = workspacePaths) {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  return projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance, total: 2, messages: [
+      { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+      { role: "assistant", content: "Estimate summary", run_id, source_seq: 42, answer: { session_instance, run_id, revision, block } }] }),
+    "workbench.get": () => ({ session_instance, can_edit: writable, document: { key: answerSheetKey, revision: "7",
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "edited" } } } } }), ...answers,
+  }, writable ? ["workbench.create", "workbench.apply"] : []);
+}
+
+test("structured chat answer explicitly saves the trial once and returns from its edited sheet", async () => {
+  const key = answerSheetKey, source = answerSource;
+  let created = false, value = "edited", revision = "7";
+  const app = await openChat(answerWorkspace({
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: { key, revision,
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: value } } } } }),
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string; ops: { text: string }[] } };
+      value = edit.ops[0].text;
+      revision = "8";
+      return { key, revision, request_id: edit.request_id };
+    },
+    "workbench.list": () => ({ session_instance: "one", sheets: created ? [{ key, source, factor: 3 }] : [] }),
+    "workbench.create": p => { created = true; return { key, revision: "1", request_id: (p as { request_id: string }).request_id }; },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("label:Quantity");
+  expect(app.count("Continue analysis")).toBe(1);
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  expect(rpcParams(app, "workbench.list")).toEqual([]);
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+  await app.press("Save as new sheet");
+  await app.waitFor("label:A 1");
+  const writes = rpcParams(app, "workbench.create");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toEqual({ presentation: "answer_sheet", session: "s-1", session_instance: "one", source, factor: 3, request_id: writes[0].request_id });
+  expect(!!writes[0].request_id).toBe(true);
+  expect(app.value("label:A 1")).toBe("edited");
+  await app.clear("label:A 1");
+  await app.type("label:A 1", "updated");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Saved v8");
+  expect(value).toBe("updated");
+  expect(rpcParams(app, "workbench.apply")).toHaveLength(1);
+  await app.waitFor("Back to original message");
+  await app.press("Back to original message");
+  await app.waitFor("label:A 1", { state: "gone" });
+  expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(2);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
+test("structured chat answer opens a read-only linked sheet without copying or jumping to a different source", async () => {
+  let changed = false;
+  const app = await openChat(answerWorkspace({ "workbench.list": () => ({ session_instance: "one", sheets: [
+    { key: answerSheetKey, source: changed ? { ...answerSource, source_seq: "41" } : answerSource, factor: 2 }] }) }, false),
+    { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.waitFor("Open latest sheet");
+  expect(app.shows("Save as new sheet")).toBe(false);
+  await app.press("Open latest sheet");
+  await app.waitFor("Back to original message");
+  changed = true;
+  await app.press("Back to original message");
+  await app.waitFor("Original message unavailable");
+  expect(app.shows("label:A 1")).toBe(true);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer reconciles unknown creation with the same request only on explicit retry", async () => {
+  let tries = 0;
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: tries ? [{ key: answerSheetKey, source: answerSource, factor: 1 }] : [] }),
+    "workbench.create": p => { if (++tries === 1) throw new Error("response lost"); return { key: answerSheetKey, revision: "1", request_id: (p as { request_id: string }).request_id }; },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.compose("label:Quantity", "san");
+  expect(app.shows("Continue analysis")).toBe(false);
+  await app.compose("label:Quantity", "");
+  await app.press("Continue analysis");
+  await app.press("Save as new sheet");
+  await app.waitFor("Retry creation");
+  expect(tries).toBe(1);
+  await app.press("Retry creation");
+  await app.waitFor("label:A 1");
+  const writes = rpcParams(app, "workbench.create");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+});
+
+test("structured chat answer discards options on a changed trial or lost connection", async () => {
+  const app = await openChat(answerWorkspace({ "workbench.list": () => ({ session_instance: "one", sheets: [] }) }),
+    { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "2");
+  expect(app.shows("Save as new sheet")).toBe(false);
+  expect(rpcParams(app, "workbench.list")).toHaveLength(1);
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Save as new sheet", { state: "gone" });
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer ignores late options after the multiplier changes", async () => {
+  let finish!: (result: unknown) => void;
+  const held = new Promise<unknown>(resolve => { finish = resolve; });
+  const app = await openChat(answerWorkspace({ "workbench.list": () => held }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "4");
+  finish({ session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] });
+  await app.waitFor("-28");
+  expect(app.shows("Open latest sheet")).toBe(false);
+  expect(app.shows("Save as new sheet")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer returns from an independently reopened sheet on compact screens", async () => {
+  const app = await openChat(answerWorkspace({ "workbench.list": p => (p as { key?: unknown }).key ?
+    { session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] } :
+    { session_instance: "one", keys: [answerSheetKey] } }), { platform: "web", width: 420, reducedMotion: true });
+  await openChatView(app, "Sheets");
+  await app.press("linked-sheet");
+  await app.waitFor("Back to original message");
+  await app.press("Back to original message");
+  await app.waitFor("label:Quantity");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer removes the handoff when Sheets is revoked", async () => {
+  const paths = workspacePaths.slice();
+  const app = await openChat(answerWorkspace({ "workbench.list": () => ({ session_instance: "one", sheets: [] }) }, true, paths),
+    { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("Continue analysis", { state: "gone" });
+  expect(app.shows("Save as new sheet")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
 
 test("structured chat answer keeps local input across streamed rows and replay", async () => {
   const { handlers } = chatGateway({

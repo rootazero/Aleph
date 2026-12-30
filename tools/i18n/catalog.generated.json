@@ -1138,15 +1138,28 @@
     "chat.panel.agent_running": {},
     "chat.panel.agent_timed_out": {},
     "chat.panel.ai_connected": {},
+    "chat.panel.answer_back": {},
+    "chat.panel.answer_continue": {},
     "chat.panel.answer_factor": {},
+    "chat.panel.answer_missing": {},
     "chat.panel.answer_next": {},
+    "chat.panel.answer_no_sheet": {},
     "chat.panel.answer_offline": {},
     "chat.panel.answer_offline_partial": {},
+    "chat.panel.answer_open_latest": {},
     "chat.panel.answer_previous": {},
     "chat.panel.answer_rows": {
       "end": "string",
       "start": "string",
       "total": "string"
+    },
+    "chat.panel.answer_save_new": {},
+    "chat.panel.answer_saved_factor": {
+      "factor": "string"
+    },
+    "chat.panel.answer_trial": {
+      "current": "string",
+      "original": "string"
     },
     "chat.panel.appearance_appearance_commands_are_unavailable": {},
     "chat.panel.attach_files": {},

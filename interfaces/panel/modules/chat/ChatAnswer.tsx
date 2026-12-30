@@ -3,6 +3,7 @@ import { PanelAction } from "../../ui";
 import type { Translator } from "../../i18n";
 import type { Component, Surface } from "./CatalogView";
 import { drawSeries } from "./TradeChart";
+import { ContinueAnalysis, type AnswerSheets } from "./AnswerSheets";
 import { CompositionInput } from "./WorkspaceComposition";
 
 type AnswerComponent = Extract<Component, { type: "text" | "input" | "table" | "chart" }>;
@@ -92,8 +93,9 @@ export function offlineBlock(row: AnswerRow) {
   return { ...block, inputs };
 }
 
-type DisplayRow = Pick<AnswerRow, "generation" | "edits"> & { answer: { block: Block } };
-export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOnly?: boolean; onInputFocus?(node: ViewRef): () => void; onInputLayout?(): void }) {
+type DisplayRow = AnswerRow | { generation?: undefined; edits?: undefined; answer: { block: Block } };
+export function ChatAnswer(props: { row: () => DisplayRow; actions?: AnswerSheets; t: Translator; readOnly?: boolean; onInputFocus?(node: ViewRef): () => void; onInputLayout?(): void }) {
+  const composing = signal(false);
   const block = () => props.row().answer.block;
   const initial = (id: string) => Object.hasOwn(block().inputs, id) ? block().inputs[id] : "1";
   const input = (id: string) => props.row().edits?.().get(id)?.text ?? initial(id);
@@ -161,13 +163,30 @@ export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOn
           if (current && current.text !== current.accepted) change(current.accepted);
         };
         return <View class="gap-1" ref={node => { editor = node; }} onLayout={props.onInputLayout}>
-          <CompositionInput label={c.label} value={input(c.id)} change={change} onFocus={focus} onBlur={finish} />
+          <CompositionInput label={c.label} value={input(c.id)} onComposition={value => composing.set(value)} change={change} onFocus={focus} onBlur={finish} />
           <If when={input(c.id) !== "" && answerFactor(input(c.id)) === null}>
             <Text class="text-xs text-destructive">{props.t("chat.panel.answer_factor")}</Text>
           </If>
         </View>;
       }
-      case "table": return <AnswerValues rows={values().get(c.reference) ?? []} t={props.t} />;
+      case "table": {
+        const selection = () => {
+          const row = props.row();
+          if (!props.actions || props.readOnly || !("source_seq" in row) || !row.source_seq || !block().complete ||
+              composing() || !values().get(c.reference)?.length) return [];
+          const owner = props.actions.owner();
+          const series = block().series.find(s => s.id === c.reference);
+          if (!owner || !series) return [];
+          const id = series.multiplier;
+          return [{ owner, row, factor: id ? answerFactor(input(id)) : null, original: id ? initial(id) : "" }];
+        };
+        return <>
+          <AnswerValues rows={values().get(c.reference) ?? []} t={props.t} />
+          <Each of={selection()} key={s => JSON.stringify([s.owner, s.row.source_seq, s.row.answer.revision, s.factor])}>{s =>
+            <ContinueAnalysis actions={props.actions!} row={s().row} series={c.reference} factor={s().factor} original={s().original} t={props.t} />}
+          </Each>
+        </>;
+      }
       case "chart": {
         const rows = () => values().get(c.reference) ?? [];
         return <View class="min-w-0 gap-1">
