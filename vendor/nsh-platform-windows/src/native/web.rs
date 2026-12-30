@@ -21,9 +21,11 @@
 //! `Hosted::focus` / `Hosted::blur` let Tab, Shift+Tab, `ref.focus()` and
 //! `ref.blur()` enter and leave the page, a click on nsh content returns
 //! focus to the window, Tab out of the page (`MoveFocusRequested`) hands
-//! off to the next or previous stop, and history shortcuts (`Alt+Left` /
-//! `Alt+Right`, Browser Back / Forward via `AcceleratorKeyPressed`, and
-//! mouse side buttons) navigate the page when it has history or forward
+//! off to the next or previous stop, the app's shortcuts (`keymap`) take the
+//! keys the page has first, and history shortcuts (`Alt+Left` /
+//! `Alt+Right`, Browser Back / Forward, both in one `AcceleratorKeyPressed`
+//! handler, and mouse side buttons) navigate the page when it has history or forward
+
 //! Back to [`crate::navigation::go_back`] in the web view's window. The
 //! page is rasterized at the window's
 //! scale (`RasterizationScale`); its bounds are where its view is in the
@@ -33,12 +35,14 @@
 //! WebView2 is asynchronous: the environment (one per thread and profile
 //! folder, `%LOCALAPPDATA%\<app id>\WebView2`) and then the controller are
 //! made in the background, from the first props (`incognito` makes an
-//! InPrivate controller, whose website data stays in memory). Props and
+//! InPrivate controller, whose website data stays in memory, shared by the
+//! InPrivate controllers open at the same time). Props and
 //! commands that come before the controller is ready wait for it
 //! ([`WebItem::ready`]). With MSVC the WebView2 loader is linked
-//! statically (`WebView2LoaderStatic.lib`), so apps do not ship
-//! `WebView2Loader.dll` (`create_environment`); the WebView2 runtime itself comes with Windows 11 (and Edge's installer
-//! on Windows 10). Without it, a web view draws a neutral placeholder, as
+//! statically (`WebView2LoaderStatic.lib`); other runners load the
+//! `WebView2Loader.dll` next to them (`create_environment`). The WebView2
+//! runtime itself comes with Windows 11 (and Edge's installer on Windows
+//! 10). Without it, a web view draws a neutral placeholder, as
 //! on Linux.
 //!
 //! Pages talk to the app through `window.nsh`: the bridge script
@@ -46,16 +50,24 @@
 //! `postMessage()` dispatches a `message` event on the page's `window`.
 //! Top-level navigations stay within the app's `webview` capability; a
 //! `file://` source confines local file navigations to the loaded file's
-//! folder (`file_read_scope`).
+//! folder (`file_read_scope`), and a source of a URL scheme the app serves
+//! opens that scheme's pages (`AppPage`).
 //! Events and their payloads are the iOS ones: `onLoadStart` and
 //! `onNavigationStateChange` when a navigation starts, `onLoad` and
 //! `onNavigationStateChange` when it completes, `onError` when it fails.
+//! The URL reported is that of the page shown: a navigation the page starts
+//! reports its own only once its page replaces the other
+//! (`ContentLoading`), and one that ends before that reports the page that
+//! stays, not loading anymore (`Loading`).
 //!
 //! - `source.html` with a `baseUrl` navigates to the base URL and answers
-//!   that document's request with the HTML (`WebResourceRequested`): the
-//!   page's URL and origin are the base URL's and relative URLs resolve
-//!   against it, as with `loadHTMLString:baseURL:`. Without a base URL the
-//!   HTML is loaded with `NavigateToString`.
+//!   the top-level document request for that URL with the HTML
+//!   (`WebResourceRequested`, scoped to the escaped URL, kept while that
+//!   source remains active, and torn down when changing sources, blanking
+//!   for downloads, or closing the page): the page's URL and origin are the
+//!   base URL's and relative URLs resolve against it, as with
+//!   `loadHTMLString:baseURL:`. Without a base URL the HTML is loaded with
+//!   `NavigateToString`.
 //! - `url_scheme`: the URL schemes the app serves are registered on the
 //!   environment as it is made and answered per web view
 //!   (`super::web_scheme`).
@@ -113,6 +125,7 @@ use nsh_core::{
     Color, Command, EventKind, EventPayload, FocusDirection, JsonValue, NodeId, PayloadValue,
     ROOT_ID, WebProps, WebSource,
     access::{WebHosts, WebMedia, WebOrigin},
+    web_resource::{AppPage, WebUrlScheme},
     webview::{
         self, DownloadEnd, DownloadOffer, DownloadOutcome, WebDownloadSource, WebViewOperation,
         WebViewRequest,
@@ -120,7 +133,7 @@ use nsh_core::{
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ContentLoadingEventHandler,
     CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
     DownloadStartingEventHandler, FocusChangedEventHandler,
@@ -148,21 +161,19 @@ use webview2_com::{
         COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOWN, COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP,
         COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, COREWEBVIEW2_MOVE_FOCUS_REASON,
         COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT, COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,
-        COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PERMISSION_KIND,
-        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-        COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_POINTER_EVENT_KIND,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
-        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PROCESS_FAILED_KIND,
-        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        COREWEBVIEW2_POINTER_EVENT_KIND, COREWEBVIEW2_PREFERRED_COLOR_SCHEME,
+        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, ICoreWebView2, ICoreWebView2_2,
-        ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2CompositionController,
-        ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Controller3,
-        ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        ICoreWebView2, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_13,
+        ICoreWebView2CompositionController, ICoreWebView2Controller, ICoreWebView2Controller2,
+        ICoreWebView2Controller3, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
         ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
         ICoreWebView2Environment2, ICoreWebView2Environment3, ICoreWebView2Environment10,
         ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings2, ICoreWebView2Settings6,
+        ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2WebResourceRequestedEventHandler,
     },
     MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
@@ -188,7 +199,7 @@ use windows::{
     core::{BOOL, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, w},
 };
 
-use super::{Emitter, draw_placeholder, error};
+use super::{Emitter, draw_placeholder, error, web_frame};
 use crate::{
     compose::{Placement, Portal},
     input::{Modifiers, PointerKind, WheelEvent},
@@ -262,6 +273,39 @@ fn accelerator_history_key(
         .and_then(|vk| history_key(vk, modifiers))
 }
 
+/// Where a key the page has goes ([`route_page_key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKey {
+    /// One of the app's shortcuts took it.
+    Shortcut,
+    /// A history key no shortcut took.
+    History(History),
+    /// The page's.
+    Page,
+}
+
+/// Where a key the page has goes (`AcceleratorKeyPressed`): to one of the
+/// app's shortcuts first (`take`: whether one takes virtual key `vk`, an
+/// auto-repeat or not), then to the page's history; a key neither takes is
+/// the page's. Releases are the page's: a shortcut fires on its key down.
+fn route_page_key(
+    kind: COREWEBVIEW2_KEY_EVENT_KIND,
+    vk: u32,
+    status: COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    modifiers: Modifiers,
+    take: impl FnOnce(u16, bool) -> bool,
+) -> PageKey {
+    if !history_key_event_kind(kind) {
+        return PageKey::Page;
+    }
+    if let Ok(key) = u16::try_from(vk)
+        && take(key, status.WasKeyDown.as_bool())
+    {
+        return PageKey::Shortcut;
+    }
+    accelerator_history_key(kind, vk, status, modifiers).map_or(PageKey::Page, PageKey::History)
+}
+
 /// The history action a non-touch/pen mouse button names (`XBUTTON1` = 3,
 /// `XBUTTON2` = 4), if it is one.
 fn history_button(button: u8) -> Option<History> {
@@ -298,7 +342,9 @@ fn plan_history(
 // ship `WebView2Loader.dll`. Other toolchains (`windows-gnu`) cannot link
 // that MSVC library: there the loader DLL is loaded when the first web view
 // starts, so an app that never shows one needs neither, and a missing DLL
-// draws the placeholder as a missing runtime does.
+// draws the placeholder as a missing runtime does. nsh's prebuilt x86_64
+// runner is one of them: `nsh package` ships the DLL next to it, which it
+// knows by the entry point's name below (`loads_webview2_loader`).
 #[cfg(target_env = "msvc")]
 #[link(name = "WebView2LoaderStatic", kind = "static")]
 unsafe extern "system" {
@@ -856,6 +902,9 @@ fn remove_script(webview: &ICoreWebView2, id: &str) {
     let _ = unsafe { webview.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) };
 }
 
+/// Rebind attempts against one window before giving up for that move.
+const MAX_REBIND_ATTEMPTS: u8 = 3;
+
 /// A web view: its visuals and, once made, its controller.
 pub(crate) struct WebItem {
     emitter: Emitter,
@@ -906,6 +955,9 @@ pub(crate) struct WebItem {
     /// Whether the initial `BRIDGE` document script registration is still in
     /// flight.
     bridge_pending: Cell<bool>,
+    /// Whether the profile still forgets its saved capture permissions
+    /// ([`web_frame::forget_saved`]).
+    saved_pending: Cell<bool>,
     /// Navigations and commands waiting for in-flight document script
     /// registrations to finish before the next document loads.
     pending_actions: RefCell<PendingActions>,
@@ -921,7 +973,7 @@ pub(crate) struct WebItem {
     /// The engine's own user agent (restored when the app's is removed).
     default_agent: RefCell<Option<String>>,
     /// The HTML served at its base URL (`baseUrl`).
-    html: RefCell<Option<(String, Arc<str>)>>,
+    html: RefCell<Option<HtmlDocument>>,
     /// The HTML loaded without a base URL (`NavigateToString`): WebView2
     /// reports that load in `NavigationStarting` as a `data:text/html` URI
     /// carrying this exact document.
@@ -930,10 +982,21 @@ pub(crate) struct WebItem {
     /// last loaded here: the only files this web view may open (its pages can
     /// link to each other, never to a file outside it).
     file: RefCell<Option<Vec<u8>>>,
-    /// The document requests are watched (for `html`).
-    serving: Cell<bool>,
+    /// Active WebView2 filter and handler token for `html`.
+    html_filter: RefCell<Option<HtmlFilter>>,
     /// Serves the URL schemes of its first props (`url_scheme`).
     schemes: RefCell<Option<super::web_scheme::SchemeServer>>,
+    /// Those of its schemes WebView2 has registered: a page of any other
+    /// would be asked of the system's apps.
+    page_schemes: RefCell<Vec<WebUrlScheme>>,
+    /// The page of one of [`Self::page_schemes`] the app itself opened last,
+    /// if it did: its pages may link to each other.
+    app_page: RefCell<AppPage>,
+    /// The URLs the app itself asked for whose navigations have not started
+    /// yet, in order.
+    opening: RefCell<Vec<String>>,
+    /// The navigation reported with `onLoadStart` and not ended yet.
+    loading: RefCell<Option<Loading>>,
     /// Where the last frame put it.
     at: Cell<Option<Placement>>,
     /// The controller's bounds applied (window pixels; `None`: hidden).
@@ -990,8 +1053,11 @@ impl WebItem {
             applied: RefCell::new(None),
             queued: RefCell::new(Vec::new()),
             bridge_pending: Cell::new(false),
+            saved_pending: Cell::new(false),
             pending_actions: RefCell::default(),
             defer_pending: Cell::new(0),
+            opening: RefCell::default(),
+            loading: RefCell::default(),
             flushing_pending: Cell::new(false),
             scripts: RefCell::default(),
             scroll_script: RefCell::default(),
@@ -999,8 +1065,10 @@ impl WebItem {
             html: RefCell::new(None),
             inline_html: RefCell::new(None),
             file: RefCell::new(None),
-            serving: Cell::new(false),
+            html_filter: RefCell::new(None),
             schemes: RefCell::new(None),
+            page_schemes: RefCell::default(),
+            app_page: RefCell::default(),
             at: Cell::new(None),
             bounds: Cell::new(None),
             raster: Cell::new(0.0),
@@ -1100,7 +1168,7 @@ impl WebItem {
             1
         };
         self.rebind_retry.set((owner, next));
-        if next < 3 && !self.closed.get() && !self.closing.get() {
+        if next < MAX_REBIND_ATTEMPTS && !self.closed.get() && !self.closing.get() {
             view.changed();
         }
     }
@@ -1116,7 +1184,7 @@ impl WebItem {
             return false;
         };
         let (last_target, attempts) = self.rebind_retry.get();
-        if last_target == owner && attempts >= 3 {
+        if last_target == owner && attempts >= MAX_REBIND_ATTEMPTS {
             return false;
         }
         let window = crate::app_window::window_of(surface, &view);
@@ -1203,8 +1271,29 @@ impl WebItem {
         };
         match made.and_then(|(hwnd, c)| Ok((hwnd, Portal::new(c)?))) {
             Ok((hwnd, portal)) => {
+                // A controller that already exists (a rebind after
+                // [`Self::rebind_to`] failed) attaches to the new portal
+                // here; a fresh one attaches when it is made
+                // (`sync_ready_host`).
+                if self.composition.borrow().is_some() {
+                    let (prev, attempts) = self.rebind_retry.get();
+                    if prev == hwnd && attempts >= MAX_REBIND_ATTEMPTS {
+                        return false;
+                    }
+                    if let Err(err) = self.attach_target(hwnd, portal.target()) {
+                        log::warn!("web view: cannot compose it: {err}");
+                        self.record_rebind_failure(&view, hwnd);
+                        return false;
+                    }
+                    if !self.is_active() {
+                        self.record_rebind_failure(&view, hwnd);
+                        return false;
+                    }
+                    portal.commit();
+                }
                 *self.portal.borrow_mut() = Some(portal);
                 self.host.set(Some((window, hwnd)));
+                self.rebind_retry.set((HWND::default(), 0));
                 true
             }
             Err(err) => {
@@ -1213,6 +1302,58 @@ impl WebItem {
                 false
             }
         }
+    }
+
+    /// Points the page's controller at `target` in `hwnd`: the parent
+    /// window first, then the root visual target. A later retry redoes
+    /// both calls.
+    fn attach_target(
+        &self,
+        hwnd: HWND,
+        target: &IDCompositionVisual2,
+    ) -> Result<(), windows::core::Error> {
+        let Some(controller) = self.composition.borrow().clone() else {
+            return Ok(());
+        };
+        // SAFETY: WebView2 calls on the live controller on its UI thread.
+        controller
+            .cast::<ICoreWebView2Controller>()
+            .and_then(|c| unsafe { c.SetParentWindow(hwnd) })
+            .and_then(|()| unsafe { controller.SetRootVisualTarget(target) })
+    }
+
+    /// Rebinds a bound page to `composition` (its surface's tree moved
+    /// into a host window's composition, or back onto its own window):
+    /// WebView2 draws into a new portal there. No controller yet: the
+    /// next frame's [`Self::bind`] makes the portal on the same
+    /// composition. A failure drops the binding (logged) so the next
+    /// frame binds again, rather than leave the old portal installed on
+    /// a detached composition.
+    pub(crate) fn rebind_to(&self, composition: Rc<crate::compose::Composition>) {
+        if self.closed.get() || self.closing.get() || self.host.get().is_none() {
+            return;
+        }
+        let failed = |err: &windows::core::Error| {
+            log::warn!("web view: cannot rebind composition: {err}");
+            self.portal.borrow_mut().take();
+            self.host.set(None);
+            self.at.set(None);
+            self.bounds.set(None);
+        };
+        let portal = match Portal::new(composition) {
+            Ok(portal) => portal,
+            Err(err) => return failed(&err),
+        };
+        let target = portal.target().clone();
+        let hwnd = self.host.get().map(|(_, h)| h).unwrap_or_default();
+        if let Err(err) = self.attach_target(hwnd, &target) {
+            return failed(&err);
+        }
+        portal.commit();
+        *self.portal.borrow_mut() = Some(portal);
+        self.at.set(None);
+        self.bounds.set(None);
+        self.rebind_retry.set((HWND::default(), 0));
     }
 
     /// Its view changed how it draws: the window it is in draws again.
@@ -1482,8 +1623,17 @@ impl WebItem {
         let props_snapshot = self.props.borrow().clone();
         let env_snapshot = self.env.borrow().clone();
         if let (Some(props), Some(env)) = (props_snapshot.as_ref(), env_snapshot.as_ref()) {
+            let me = Rc::downgrade(self);
             *self.schemes.borrow_mut() =
-                super::web_scheme::serve(&webview, env, &props.url_schemes);
+                super::web_scheme::serve(&webview, env, &props.url_schemes, move |args| {
+                    me.upgrade()
+                        .is_some_and(|web| web.is_active() && web.handle_html_request(args))
+                });
+            if let Some(surface) = self.surface.upgrade() {
+                let folder = profile_folder(&surface.native.app_id.borrow());
+                *self.page_schemes.borrow_mut() =
+                    super::web_scheme::registered(&folder, &props.url_schemes);
+            }
         }
         self.listen_input(&composition, &controller);
         // Re-verify active state, `host`, and `portal` before publishing: any of
@@ -1557,8 +1707,16 @@ impl WebItem {
             };
             let Some(sender) = sender else { return Ok(()) };
             let mut uri = PWSTR::null();
+            let mut nav_id = 0u64;
             // SAFETY: WebView2 calls on the event's live objects.
-            let url = unsafe { args.Uri(&mut uri).map(|()| take_pwstr(uri)) }.unwrap_or_default();
+            let (url, nav_id) = unsafe {
+                let url = args
+                    .Uri(&mut uri)
+                    .map(|()| take_pwstr(uri))
+                    .unwrap_or_default();
+                let nav_id = args.NavigationId(&mut nav_id).ok().map(|()| nav_id);
+                (url, nav_id)
+            };
             if item.downloads_unavailable() {
                 // The fail-closed blank document is the only one that may
                 // load while downloads must be held but cannot be reported.
@@ -1569,17 +1727,30 @@ impl WebItem {
                     return Ok(());
                 }
             } else if !item.allows(&url, true) {
+                // The page is not shown, but WebView2 may have sent its GET:
+                // it does not wait for this handler (docs/dev/windows.md).
                 // SAFETY: as above.
                 let _ = unsafe { args.SetCancel(true) };
+                item.take_opening(&url);
                 item.navigation_refused(&url);
                 return Ok(());
             }
+            item.on_top_level_navigation_starting(&url, nav_id);
             item.evaluations.navigated();
-            let mut state = navigation(&sender, true);
-            state.url = url;
-            item.emitter.emit(EventKind::LoadStart, || state.payload());
-            item.emitter
-                .emit(EventKind::NavigationStateChange, || state.payload());
+            item.on_load_started(nav_id, url, navigation(&sender, true));
+            Ok(())
+        }));
+        let weak = Rc::downgrade(self);
+        let committed = ContentLoadingEventHandler::create(Box::new(move |sender, args| {
+            let (Some(item), Some(sender), Some(args)) =
+                (weak.upgrade().filter(|item| item.is_active()), sender, args)
+            else {
+                return Ok(());
+            };
+            let mut nav_id = 0u64;
+            // SAFETY: a WebView2 call on the event's live object.
+            unsafe { args.NavigationId(&mut nav_id)? };
+            item.on_load_committed(nav_id, || navigation(&sender, true));
             Ok(())
         }));
         let weak = Rc::downgrade(self);
@@ -1591,15 +1762,20 @@ impl WebItem {
             };
             let mut success = BOOL(0);
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+            let mut nav_id = 0u64;
             // SAFETY: WebView2 calls on the event's live objects.
-            unsafe {
+            let nav_id = unsafe {
                 let _ = args.IsSuccess(&mut success);
                 let _ = args.WebErrorStatus(&mut status);
-            }
+                args.NavigationId(&mut nav_id).ok().map(|()| nav_id)
+            };
             if success.as_bool() {
-                item.on_navigation_completed(Ok(navigation(&sender, false)));
+                item.on_navigation_completed(nav_id, Ok(navigation(&sender, false)));
             } else {
-                item.on_navigation_completed(Err(status.0));
+                item.on_navigation_completed(nav_id, Err(status.0));
+                if let Some(id) = nav_id {
+                    item.on_load_failed(id, || navigation(&sender, false));
+                }
             }
             Ok(())
         }));
@@ -1626,30 +1802,22 @@ impl WebItem {
             item.on_web_message(data);
             Ok(())
         }));
+        let watched = self.watch_frames(webview);
         let weak = Rc::downgrade(self);
         let permission = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let Some(item) = weak.upgrade().filter(|item| item.is_active()) else {
-                // SAFETY: a retained controller may only finish existing downloads.
-                return unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY) };
+                // A retained controller may only finish existing downloads.
+                return web_frame::answer(&args, false);
             };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-            // SAFETY: WebView2 calls on the event's live object.
-            unsafe { args.PermissionKind(&mut kind)? };
-            let media = match kind {
-                COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => WebMedia::Microphone,
-                COREWEBVIEW2_PERMISSION_KIND_CAMERA => WebMedia::Camera,
-                // Other permissions keep WebView2's own handling.
-                _ => return Ok(()),
-            };
-            let state = if item.allows_media(media) {
-                COREWEBVIEW2_PERMISSION_STATE_ALLOW
-            } else {
-                log::warn!(target: "js", "web view {} capture is not granted: add it to capabilities.webview.media", media.as_str());
-                COREWEBVIEW2_PERMISSION_STATE_DENY
-            };
-            // SAFETY: as above.
-            unsafe { args.SetState(state) }
+            match web_frame::media(&args)? {
+                // Its frames answer for themselves, while they are watched.
+                Some(media) => {
+                    let watched = watched.as_ref().is_some_and(|watched| watched.get());
+                    web_frame::answer(&args, item.grants_media(media) && watched)
+                }
+                None => Ok(()),
+            }
         }));
         let weak = Rc::downgrade(self);
         let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -1693,19 +1861,152 @@ impl WebItem {
             let _ = webview.add_PermissionRequested(&permission, &mut token);
             let _ = webview.add_NewWindowRequested(&popup, &mut token);
             let _ = webview.add_NavigationStarting(&starting, &mut token);
+            let _ = webview.add_ContentLoading(&committed, &mut token);
             let _ = webview.add_NavigationCompleted(&completed, &mut token);
             let _ = webview.add_WebMessageReceived(&message, &mut token);
             let _ = webview.add_ProcessFailed(&failed, &mut token);
         }
     }
 
+    /// Reports that navigation `id` to `url` started. `state` is that of the
+    /// page shown, which stays until the new one replaces it (and for good
+    /// when the navigation is cancelled or answers with no page), so its URL
+    /// is the one reported, as on the other platforms. Only a load the app
+    /// itself asked for reports the URL asked for, also while its redirects
+    /// are followed (WebView2 reports each as a start of the same id).
+    fn on_load_started(&self, id: Option<u64>, url: String, mut state: Navigation) {
+        let asked = match self.loading.take() {
+            Some(before) if id == Some(before.id) => before.asked,
+            _ => self.take_opening(&url).then_some(url),
+        };
+        if let Some(asked) = &asked {
+            state.url.clone_from(asked);
+        }
+        *self.loading.borrow_mut() = id.map(|id| Loading { id, asked });
+        self.emitter.emit(EventKind::LoadStart, || state.payload());
+        self.emitter
+            .emit(EventKind::NavigationStateChange, || state.payload());
+    }
+
+    /// The app itself asked for `url`, whose navigation starts later.
+    fn push_opening(&self, url: &str) {
+        let mut opening = self.opening.borrow_mut();
+        // Far more than ever wait: one that never starts does not add up.
+        if opening.len() == 16 {
+            opening.remove(0);
+        }
+        opening.push(url.to_owned());
+    }
+
+    /// Whether the navigation to `url` that starts is one the app asked for,
+    /// which it then waits for no more, nor for those asked for before it.
+    fn take_opening(&self, url: &str) -> bool {
+        let mut opening = self.opening.borrow_mut();
+        let at = opening.iter().position(|asked| same_address(asked, url));
+        if let Some(at) = at {
+            opening.drain(..=at);
+        }
+        at.is_some()
+    }
+
+    /// Whether `id` is the navigation under way.
+    fn is_loading(&self, id: u64) -> bool {
+        self.loading.borrow().as_ref().is_some_and(|l| l.id == id)
+    }
+
+    /// The page of navigation `id` replaced the one before it and is still
+    /// loading, perhaps for long: its URL is the current one from now on.
+    fn on_load_committed(&self, id: u64, state: impl FnOnce() -> Navigation) {
+        if self.is_loading(id) {
+            self.emitter
+                .emit(EventKind::NavigationStateChange, || state().payload());
+        }
+    }
+
+    /// Navigation `id` ended without loading its page: the page shown is
+    /// not loading anymore. One that another replaced reports nothing, since
+    /// that one is under way.
+    fn on_load_failed(&self, id: u64, state: impl FnOnce() -> Navigation) {
+        if self.is_loading(id) && self.is_active() {
+            self.loading.take();
+            self.emitter
+                .emit(EventKind::NavigationStateChange, || state().payload());
+        }
+    }
+
+    /// Answers what the page's frames ask to capture ([`web_frame::watch`]);
+    /// `None` when nothing does. An app without `webview.media` captures
+    /// nothing, so its frames are not listened to.
+    fn watch_frames(self: &Rc<Self>, webview: &ICoreWebView2) -> Option<Rc<Cell<bool>>> {
+        if ![WebMedia::Camera, WebMedia::Microphone]
+            .into_iter()
+            .any(|media| self.allows_media(media))
+        {
+            return None;
+        }
+        let incognito = self.props.borrow().as_ref().is_some_and(|p| p.incognito);
+        if !incognito {
+            let folder = profile_folder(&self.surface.upgrade()?.native.app_id.borrow());
+            self.saved_pending.set(true);
+            let me = Rc::downgrade(self);
+            let forgotten = move || {
+                if let Some(item) = me.upgrade() {
+                    item.saved_pending.set(false);
+                    item.flush_pending_actions();
+                }
+            };
+            if let Err(err) = web_frame::forget_saved(webview, folder, forgotten) {
+                log::debug!("web view: the saved capture permissions stay: {err}");
+            }
+        }
+        let weak = Rc::downgrade(self);
+        web_frame::watch(
+            webview,
+            Rc::new(move |media, frame| {
+                weak.upgrade().is_some_and(|item| {
+                    item.is_active() && item.grants_media(media) && item.allows_frame(media, frame)
+                })
+            }),
+        )
+        .map_err(|err| log::warn!("web view: this WebView2 runtime reports no frames: {err}"))
+        .ok()
+    }
+
+    /// Whether `frame` may capture, once the app is granted `media`: at the
+    /// page's own origin, or at one the web view may show.
+    fn allows_frame(&self, media: WebMedia, frame: &web_frame::Frame) -> bool {
+        let webview = self.webview.borrow().clone();
+        let mut page = PWSTR::null();
+        let page = webview.and_then(|webview| {
+            // SAFETY: a WebView2 call on the live web view; the string is
+            // taken over.
+            unsafe { webview.Source(&mut page).ok().map(|()| take_pwstr(page)) }
+        });
+        let page = page.as_deref().and_then(web_origin);
+        let allowed = frame.captures(&|url| {
+            let origin = web_origin(url);
+            origin.is_some()
+                && (origin == page || self.allows(url.strip_prefix("blob:").unwrap_or(url), false))
+        });
+        if !allowed {
+            log::warn!(target: "js", "web view {} capture is refused for a frame of {}, which the web view may not show", media.as_str(), frame.url());
+        }
+        allowed
+    }
+
     /// Emits navigation completion or error events for an active page.
-    fn on_navigation_completed(&self, result: Result<Navigation, i32>) {
+    fn on_navigation_completed(&self, navigation_id: Option<u64>, result: Result<Navigation, i32>) {
+        if let Some(doc) = self.html.borrow_mut().as_mut() {
+            doc.disarm_navigation(navigation_id);
+        }
         if !self.is_active() {
             return;
         }
         match result {
             Ok(state) => {
+                if navigation_id.is_some_and(|id| self.is_loading(id)) {
+                    self.loading.take();
+                }
                 self.emitter.emit(EventKind::Load, || state.payload());
                 self.emitter
                     .emit(EventKind::NavigationStateChange, || state.payload());
@@ -2296,6 +2597,9 @@ impl WebItem {
             }
             Ok(())
         }));
+        // The window never hears the keys the page has: the app's shortcuts
+        // take theirs first, then the history keys go back and forward. One
+        // handler, so a key one of them took does nothing else.
         let weak = Rc::downgrade(self);
         let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let (Some(item), Some(args)) = (weak.upgrade().filter(|item| item.is_active()), args)
@@ -2315,9 +2619,20 @@ impl WebItem {
             {
                 return Ok(());
             }
-            if let Some(way) = accelerator_history_key(kind, vk, status, crate::window::modifiers())
-                && (item.dialog_shown() || item.handle_history(way))
-            {
+            let shortcut = |vk: u16, repeat: bool| {
+                let (Some(surface), Some((window, _))) = (item.surface.upgrade(), item.host.get())
+                else {
+                    return false;
+                };
+                crate::keymap::component_key(&surface, window, vk, repeat)
+            };
+            let handled =
+                match route_page_key(kind, vk, status, crate::window::modifiers(), shortcut) {
+                    PageKey::Shortcut => true,
+                    PageKey::History(way) => item.dialog_shown() || item.handle_history(way),
+                    PageKey::Page => false,
+                };
+            if handled {
                 // SAFETY: a WebView2 call on the event's live object.
                 let _ = unsafe { args.SetHandled(true) };
             }
@@ -2566,19 +2881,20 @@ impl WebItem {
         let inline_html = allow_inline_html
             .then(|| self.inline_html.borrow().clone())
             .flatten();
-        navigation_allowed(
-            access.as_deref(),
-            origin.as_ref(),
-            hosts.as_ref(),
-            file.as_deref(),
-            inline_html.as_deref(),
-            url,
-        )
+        self.app_page.borrow().allows(access.as_deref(), url)
+            || navigation_allowed(
+                access.as_deref(),
+                origin.as_ref(),
+                hosts.as_ref(),
+                file.as_deref(),
+                inline_html.as_deref(),
+                url,
+            )
     }
 
     /// True when WebView2's own default download UI may download from `url`
     /// (with the web view's `allowOrigin`, `allowNavigation`, and loaded
-    /// `file://` folder scope).
+    /// `file://` folder scope or [`AppPage`]).
     fn allows_default_download(&self, url: &str) -> bool {
         let Some(surface) = self.surface.upgrade() else {
             return false;
@@ -2591,13 +2907,14 @@ impl WebItem {
             .map(|p| (p.allow_origin.clone(), p.allow_navigation.clone()))
             .unwrap_or_default();
         let file = self.file.borrow();
-        allows_default_download(
-            access.as_deref(),
-            origin.as_ref(),
-            hosts.as_ref(),
-            file.as_deref(),
-            url,
-        )
+        self.app_page.borrow().allows(access.as_deref(), url)
+            || allows_default_download(
+                access.as_deref(),
+                origin.as_ref(),
+                hosts.as_ref(),
+                file.as_deref(),
+                url,
+            )
     }
 
     /// Whether the page may capture `media` (`webview.media`): never
@@ -2608,6 +2925,16 @@ impl WebItem {
         };
         let access = surface.native.access.borrow().clone();
         access.is_some_and(|a| a.allows_web_media(media))
+    }
+
+    /// [`Self::allows_media`] for a request, which says why when it is
+    /// refused.
+    fn grants_media(&self, media: WebMedia) -> bool {
+        let granted = self.allows_media(media);
+        if !granted {
+            log::warn!(target: "js", "web view {} capture is not granted: add it to capabilities.webview.media", media.as_str());
+        }
+        granted
     }
 
     pub(crate) fn set(self: &Rc<Self>, surface: &Rc<Surface>, view: &NshView, p: &WebProps) {
@@ -2658,6 +2985,7 @@ impl WebItem {
     /// required by the current page configuration is still in flight.
     fn scripts_pending(&self) -> bool {
         self.bridge_pending.get()
+            || self.saved_pending.get()
             || self.scripts.borrow().is_pending()
             || self.scroll_script.borrow().is_pending()
     }
@@ -2768,9 +3096,10 @@ impl WebItem {
             // app's document scripts are removed so the blank page cannot
             // start anything either.
             if !self.downloads_blank.replace(true) {
-                self.html.borrow_mut().take();
+                self.clear_html(webview);
                 self.inline_html.borrow_mut().take();
                 self.file.borrow_mut().take();
+                self.app_page.take();
                 self.abort_pending_actions("the document navigated");
                 self.clear_scripts(webview);
                 // Removing them is not what the props say: a later apply
@@ -2935,11 +3264,21 @@ impl WebItem {
         // Only the file this load opens is the page's own: none for
         // any other source.
         *self.file.borrow_mut() = source_file_scope(source);
+        // So is only the scheme of the page it opens.
+        *self.app_page.borrow_mut() = AppPage::shown(source, &self.page_schemes.borrow());
+        let asked = match source {
+            WebSource::Uri(url) => Some(url),
+            WebSource::Html { base_url, .. } => base_url.as_ref(),
+            WebSource::None => None,
+        };
+        if let Some(asked) = asked {
+            self.push_opening(asked);
+        }
         // SAFETY: WebView2 calls on the live web view, on its thread.
         let result = unsafe {
             match source {
                 WebSource::Uri(uri) => {
-                    self.html.borrow_mut().take();
+                    self.clear_html(Some(webview));
                     self.inline_html.borrow_mut().take();
                     webview.Navigate(&HSTRING::from(&**uri))
                 }
@@ -2947,13 +3286,18 @@ impl WebItem {
                     html,
                     base_url: Some(base),
                 } if !base.is_empty() => {
-                    *self.html.borrow_mut() = Some((base.to_string(), html.clone()));
+                    *self.html.borrow_mut() =
+                        Some(HtmlDocument::new(base.to_string(), html.clone()));
                     self.inline_html.borrow_mut().take();
-                    self.serve_html(webview);
-                    webview.Navigate(&HSTRING::from(&**base))
+                    self.serve_html(webview, base);
+                    let navigated = webview.Navigate(&HSTRING::from(&**base));
+                    if navigated.is_err() {
+                        self.clear_html(Some(webview));
+                    }
+                    navigated
                 }
                 WebSource::Html { html, .. } => {
-                    self.html.borrow_mut().take();
+                    self.clear_html(Some(webview));
                     if self.allows_webviews() {
                         *self.inline_html.borrow_mut() = Some(html.clone());
                         webview.NavigateToString(&HSTRING::from(&**html))
@@ -2964,7 +3308,7 @@ impl WebItem {
                     }
                 }
                 WebSource::None => {
-                    self.html.borrow_mut().take();
+                    self.clear_html(Some(webview));
                     self.inline_html.borrow_mut().take();
                     if self.allows_webviews() {
                         webview.Navigate(w!("about:blank"))
@@ -2974,6 +3318,9 @@ impl WebItem {
                 }
             }
         };
+        if result.is_err() && asked.is_some() {
+            self.opening.borrow_mut().pop();
+        }
         self.emit_navigation_result(result);
     }
 
@@ -3029,56 +3376,134 @@ impl WebItem {
         }
     }
 
-    /// Answers the request of the document at the base URL with the app's
-    /// HTML (`baseUrl`).
-    fn serve_html(&self, webview: &ICoreWebView2) {
-        if self.serving.replace(true) {
+    /// Answers top-level document requests for the base URL with the app's
+    /// HTML (`baseUrl`), replacing any prior filter registration.
+    fn serve_html(&self, webview: &ICoreWebView2, base: &str) {
+        self.serve_html_with(webview, base);
+    }
+
+    fn serve_html_with<T: HtmlFilterTarget>(&self, target: &T, base: &str) {
+        let filter = html_filter_uri(base);
+        if self
+            .html_filter
+            .borrow()
+            .as_ref()
+            .is_some_and(|reg| reg.filter == filter)
+        {
             return;
         }
-        let item = self.emitter.clone();
-        let surface = self.surface.clone();
+        self.remove_html_filter_with(Some(target));
+        let weak = self.me.borrow().clone();
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            let Some(web) = surface
-                .upgrade()
-                .and_then(|s| super::web_item(&s, item.id))
-                .filter(|web| web.is_active())
-            else {
+            let Some(web) = weak.upgrade().filter(|web| web.is_active()) else {
                 return Ok(());
             };
-            let Some((base, html)) = web.html.borrow().clone() else {
-                return Ok(());
-            };
-            let Some(env) = web.env.borrow().clone() else {
-                return Ok(());
-            };
-            // SAFETY: WebView2 calls on the event's live objects; the
-            // response holds the HTML.
-            unsafe {
-                let request = args.Request()?;
-                let mut uri = PWSTR::null();
-                request.Uri(&mut uri)?;
-                if !same_document(&take_pwstr(uri), &base) {
-                    return Ok(());
-                }
-                let response = super::web_scheme::response(
-                    &env,
-                    Some(Arc::from(html)),
-                    200,
-                    "OK",
-                    "Content-Type: text/html; charset=utf-8",
-                )?;
-                args.SetResponse(&response)?;
-            }
+            web.handle_html_request(&args);
             Ok(())
         }));
-        let mut token = 0i64;
-        // SAFETY: WebView2 calls on the live web view; the handler finds the
-        // item through its surface.
+        if let Err(err) = target.add_filter(&filter) {
+            log::warn!("web view: cannot intercept baseUrl document request: {err}");
+            return;
+        }
+        match target.add_handler(&handler) {
+            Ok(token) => {
+                *self.html_filter.borrow_mut() = Some(HtmlFilter { filter, token });
+            }
+            Err(err) => {
+                let _ = target.remove_filter(&filter);
+                log::warn!("web view: cannot intercept baseUrl document request: {err}");
+            }
+        }
+    }
+
+    fn remove_html_filter(&self, webview: Option<&ICoreWebView2>) {
+        self.remove_html_filter_with(webview);
+    }
+
+    fn remove_html_filter_with<T: HtmlFilterTarget>(&self, target: Option<&T>) {
+        let Some(reg) = self.html_filter.borrow_mut().take() else {
+            return;
+        };
+        if let Some(target) = target {
+            let _ = target.remove_handler(reg.token);
+            let _ = target.remove_filter(&reg.filter);
+        }
+    }
+
+    fn clear_html(&self, webview: Option<&ICoreWebView2>) {
+        self.clear_html_with(webview);
+    }
+
+    fn clear_html_with<T: HtmlFilterTarget>(&self, target: Option<&T>) {
+        self.html.borrow_mut().take();
+        self.remove_html_filter_with(target);
+    }
+
+    /// Answers the request with the app's HTML when it is the one for the
+    /// base URL's document; whether it did.
+    fn handle_html_request(&self, args: &ICoreWebView2WebResourceRequestedEventArgs) -> bool {
+        // SAFETY: WebView2 calls on the event's live objects.
+        let (uri, context, method, sec_fetch_dest) = unsafe {
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(0);
+            if args.ResourceContext(&mut context).is_err()
+                || context != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            {
+                return false;
+            }
+            let Ok(request) = args.Request() else {
+                return false;
+            };
+            let mut uri = PWSTR::null();
+            if request.Uri(&mut uri).is_err() {
+                return false;
+            }
+            let uri = take_pwstr(uri);
+            let mut method = PWSTR::null();
+            let method = match request.Method(&mut method) {
+                Ok(()) => take_pwstr(method),
+                Err(_) => return false,
+            };
+            let sec_fetch_dest = request.Headers().ok().and_then(|headers| {
+                let mut value = PWSTR::null();
+                headers
+                    .GetHeader(w!("Sec-Fetch-Dest"), &mut value)
+                    .ok()
+                    .map(|()| take_pwstr(value))
+            });
+            (uri, context, method, sec_fetch_dest)
+        };
+        let html =
+            self.html.borrow_mut().as_mut().and_then(|doc| {
+                doc.take_response(&uri, context, &method, sec_fetch_dest.as_deref())
+            });
+        let Some(html) = html else {
+            return false;
+        };
+        let Some(env) = self.env.borrow().clone() else {
+            return false;
+        };
+        // SAFETY: WebView2 calls on the live environment and event objects;
+        // the response holds the HTML.
         unsafe {
-            let _ = webview
-                .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
-            let _ = webview.add_WebResourceRequested(&handler, &mut token);
+            if let Ok(response) = super::web_scheme::response(
+                &env,
+                Some(Arc::from(html)),
+                200,
+                "OK",
+                "Content-Type: text/html; charset=utf-8",
+            ) {
+                let _ = args.SetResponse(&response);
+            }
+        }
+        true
+    }
+
+    fn on_top_level_navigation_starting(&self, url: &str, navigation_id: Option<u64>) {
+        if let Some(doc) = self.html.borrow_mut().as_mut()
+            && same_document(url, &doc.base)
+        {
+            doc.arm(navigation_id);
         }
     }
 
@@ -3192,7 +3617,13 @@ impl WebItem {
                 Command::Reload => webview.Reload(),
                 Command::GoBack => webview.GoBack(),
                 Command::GoForward => webview.GoForward(),
-                Command::StopLoading => webview.Stop(),
+                Command::StopLoading => {
+                    if let Some(doc) = self.html.borrow_mut().as_mut() {
+                        doc.disarm();
+                    }
+                    self.opening.borrow_mut().clear();
+                    webview.Stop()
+                }
                 Command::InjectJavaScript(js) => webview.ExecuteScript(&HSTRING::from(js), none),
                 Command::PostMessage(data) => {
                     webview.ExecuteScript(&HSTRING::from(post_message(data)), none)
@@ -3224,11 +3655,22 @@ impl WebItem {
         // Only the file this load opens is the page's own: none for any other
         // source.
         let prev_file = self.file.replace(file_read_scope(src));
+        let prev_page = self
+            .app_page
+            .replace(AppPage::opened(src, &self.page_schemes.borrow()));
+        self.push_opening(src);
         let result = navigate();
+        if result.is_err() {
+            self.opening.borrow_mut().pop();
+        }
         if result.is_err() && !self.closed.get() && !self.closing.get() {
             *self.html.borrow_mut() = prev_html;
             *self.inline_html.borrow_mut() = prev_inline_html;
             *self.file.borrow_mut() = prev_file;
+            *self.app_page.borrow_mut() = prev_page;
+        } else {
+            let webview = self.webview.borrow().clone();
+            self.remove_html_filter(webview.as_ref());
         }
         result
     }
@@ -3577,8 +4019,10 @@ impl WebItem {
         self.inline_html.borrow_mut().take();
         self.schemes.borrow_mut().take();
         self.file.borrow_mut().take();
+        self.app_page.take();
         {
             let webview = self.webview.borrow_mut().take();
+            self.remove_html_filter(webview.as_ref());
             self.clear_scripts(webview.as_ref());
         }
         self.queued.borrow_mut().clear();
@@ -3591,6 +4035,9 @@ impl WebItem {
         }
         // Its visuals leave the composition (gone with the last web view).
         self.portal.borrow_mut().take();
+        if let Some(surface) = self.surface.upgrade() {
+            surface.note_host_closed();
+        }
         self.invalidate();
     }
 
@@ -3974,11 +4421,20 @@ impl Hosted for WebItem {
         !self.failed.get() && !self.closed.get() && !self.closing.get()
     }
 
+    fn wants_clips(&self) -> bool {
+        true
+    }
+
     fn visual(&self) -> Option<IDCompositionVisual2> {
         self.portal.borrow().as_ref().map(|p| p.visual().clone())
     }
 
-    fn compose_at_in(&self, owner: HWND, at: Option<&Placement>) -> bool {
+    fn compose_at_in(
+        &self,
+        owner: HWND,
+        at: Option<&Placement>,
+        clips: &[crate::compose::RoundedClip],
+    ) -> bool {
         // Ignore a late `compose_at_in(old_owner, None)` after another window
         // has already adopted this web view.
         if at.is_none() && self.host.get().is_some_and(|(_, h)| h != owner) {
@@ -4038,7 +4494,7 @@ impl Hosted for WebItem {
         }
         if let Some(portal) = &*self.portal.borrow() {
             match at {
-                Some(p) => portal.place(p),
+                Some(p) => portal.place(p, clips),
                 None => portal.hidden(),
             }
         }
@@ -4054,7 +4510,7 @@ impl Hosted for WebItem {
         at.is_some() && self.host.get().is_some_and(|(_, h)| h == owner)
     }
 
-    fn compose_at(&self, at: Option<&Placement>) {
+    fn compose_at(&self, at: Option<&Placement>, clips: &[crate::compose::RoundedClip]) {
         let owner = self
             .surface
             .upgrade()
@@ -4064,7 +4520,7 @@ impl Hosted for WebItem {
             })
             .or_else(|| self.hwnd())
             .unwrap_or_default();
-        let _ = self.compose_at_in(owner, at);
+        let _ = self.compose_at_in(owner, at, clips);
     }
 
     fn raw(&self) -> bool {
@@ -4270,6 +4726,23 @@ fn navigation_allowed(
         return true;
     }
     access.allows_webview_with(url, origin)
+}
+
+/// The origin of `url`, its scheme and its host with the port, in lower case.
+/// `None` where it has none of its own (`about:blank`, `data:`).
+fn web_origin(url: &str) -> Option<(String, String)> {
+    let url = url.strip_prefix("blob:").unwrap_or(url);
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = authority.rsplit('@').next()?.to_ascii_lowercase();
+    let port = match scheme.as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => "",
+    };
+    let host = host.strip_suffix(port).unwrap_or(&host).to_owned();
+    Some((scheme, host))
 }
 
 /// Whether `url` names content of the page itself (`data:`, `blob:`), which
@@ -4540,28 +5013,200 @@ fn percent_decoded(s: &str) -> Vec<u8> {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArmedNavigation {
+    /// Armed with a known WebView2 `NavigationId`; only the matching
+    /// `NavigationCompleted` disarms it.
+    Id(u64),
+    /// Armed when `NavigationId()` could not be read; any
+    /// `NavigationCompleted` disarms it.
+    Any,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HtmlDocument {
+    base: String,
+    html: Arc<str>,
+    /// Armed by top-level `NavigationStarting` to `base` and disarmed once
+    /// that document request is answered, its navigation completes, or loading
+    /// stops, so `<iframe>` document requests to `base` are never intercepted.
+    armed: Option<ArmedNavigation>,
+}
+
+impl HtmlDocument {
+    fn new(base: String, html: Arc<str>) -> Self {
+        Self {
+            base,
+            html,
+            armed: None,
+        }
+    }
+
+    fn arm(&mut self, navigation_id: Option<u64>) {
+        self.armed = Some(navigation_id.map_or(ArmedNavigation::Any, ArmedNavigation::Id));
+    }
+
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+
+    fn disarm_navigation(&mut self, navigation_id: Option<u64>) {
+        match (self.armed, navigation_id) {
+            (Some(ArmedNavigation::Id(armed)), Some(completed)) if armed == completed => {
+                self.armed = None;
+            }
+            (Some(ArmedNavigation::Any), _) | (Some(_), None) => {
+                self.armed = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn take_response(
+        &mut self,
+        uri: &str,
+        context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+        method: &str,
+        sec_fetch_dest: Option<&str>,
+    ) -> Option<Arc<str>> {
+        if context != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+            return None;
+        }
+        if !method.eq_ignore_ascii_case("GET") {
+            return None;
+        }
+        if sec_fetch_dest.is_some_and(|dest| !dest.eq_ignore_ascii_case("document")) {
+            return None;
+        }
+        if self.armed.is_none() || !same_document(uri, &self.base) {
+            return None;
+        }
+        self.armed = None;
+        Some(self.html.clone())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HtmlFilter {
+    filter: String,
+    token: i64,
+}
+
+trait HtmlFilterTarget {
+    fn add_filter(&self, filter: &str) -> windows::core::Result<()>;
+    fn remove_filter(&self, filter: &str) -> windows::core::Result<()>;
+    fn add_handler(
+        &self,
+        handler: &ICoreWebView2WebResourceRequestedEventHandler,
+    ) -> windows::core::Result<i64>;
+    fn remove_handler(&self, token: i64) -> windows::core::Result<()>;
+}
+
+impl HtmlFilterTarget for ICoreWebView2 {
+    fn add_filter(&self, filter: &str) -> windows::core::Result<()> {
+        // SAFETY: WebView2 call on the live web view, on its thread.
+        unsafe {
+            self.AddWebResourceRequestedFilter(
+                &HSTRING::from(filter),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            )
+        }
+    }
+
+    fn remove_filter(&self, filter: &str) -> windows::core::Result<()> {
+        // SAFETY: WebView2 call on the live web view, on its thread.
+        unsafe {
+            self.RemoveWebResourceRequestedFilter(
+                &HSTRING::from(filter),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            )
+        }
+    }
+
+    fn add_handler(
+        &self,
+        handler: &ICoreWebView2WebResourceRequestedEventHandler,
+    ) -> windows::core::Result<i64> {
+        let mut token = 0i64;
+        // SAFETY: WebView2 call on the live web view, on its thread.
+        unsafe {
+            self.add_WebResourceRequested(handler, &mut token)?;
+        }
+        Ok(token)
+    }
+
+    fn remove_handler(&self, token: i64) -> windows::core::Result<()> {
+        // SAFETY: WebView2 call on the live web view, on its thread.
+        unsafe { self.remove_WebResourceRequested(token) }
+    }
+}
+
+fn normal_document_url(url: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(url)
+        && matches!(parsed.scheme(), "http" | "https")
+    {
+        parsed.set_fragment(None);
+        return parsed.into();
+    }
+    let url = url.split('#').next().unwrap_or(url);
+    match url.find("://") {
+        Some(i) => {
+            let rest = &url[i + 3..];
+            let (host, path) = match rest.find('/') {
+                Some(j) => (&rest[..j], &rest[j..]),
+                None => (rest, "/"),
+            };
+            format!(
+                "{}://{}{path}",
+                url[..i].to_ascii_lowercase(),
+                host.to_ascii_lowercase()
+            )
+        }
+        None => url.to_owned(),
+    }
+}
+
 /// True when `a` and `b` name the same document (fragments aside; a URL
 /// with no path is its root's).
 fn same_document(a: &str, b: &str) -> bool {
-    fn normal(url: &str) -> String {
-        let url = url.split('#').next().unwrap_or(url);
-        match url.find("://") {
-            Some(i) => {
-                let rest = &url[i + 3..];
-                let (host, path) = match rest.find('/') {
-                    Some(j) => (&rest[..j], &rest[j..]),
-                    None => (rest, "/"),
-                };
-                format!(
-                    "{}://{}{path}",
-                    url[..i].to_ascii_lowercase(),
-                    host.to_ascii_lowercase()
-                )
-            }
-            None => url.to_owned(),
-        }
+    normal_document_url(a) == normal_document_url(b)
+}
+
+/// Whether the app's `asked` is what WebView2 reports as `url`, which it
+/// writes in its own form (`file:///c:/My Docs/a.html` as
+/// `file:///C:/My%20Docs/a.html`), fragments aside.
+fn same_address(asked: &str, url: &str) -> bool {
+    let parsed = |url: &str| {
+        let mut url = url::Url::parse(url).ok()?;
+        url.set_fragment(None);
+        Some(url)
+    };
+    match (parsed(asked), parsed(url)) {
+        (Some(a), Some(b)) if a.scheme() == "file" => a.as_str().eq_ignore_ascii_case(b.as_str()),
+        (Some(a), Some(b)) => a == b,
+        _ => same_document(asked, url),
     }
-    normal(a) == normal(b)
+}
+
+fn escape_webview_filter(uri: &str) -> String {
+    let mut escaped = String::with_capacity(uri.len());
+    for ch in uri.chars() {
+        if matches!(ch, '\\' | '*' | '?') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+fn html_filter_uri(base: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(base)
+        && matches!(parsed.scheme(), "http" | "https")
+    {
+        parsed.set_fragment(None);
+        return escape_webview_filter(parsed.as_str());
+    }
+    "*".to_owned()
 }
 
 /// The script that lets the page's viewport scroll, or keeps it from
@@ -4575,6 +5220,15 @@ fn scroll_style(enabled: bool) -> String {
          s.textContent = 'html, body {{ overflow: hidden !important; }}'; document.documentElement.appendChild(s); }} }} \
          if (document.documentElement) apply(); else document.addEventListener('readystatechange', apply, {{ once: true }}); }})();"
     )
+}
+
+/// A navigation under way.
+#[derive(Debug)]
+struct Loading {
+    id: u64,
+    /// The URL the app itself asked for, when it did; `None` for a
+    /// navigation the page or the user started, reload and history included.
+    asked: Option<String>,
 }
 
 /// The page's navigation state, as `WebViewNavigation`.
@@ -4727,6 +5381,34 @@ thread_local! {
     static ENVIRONMENTS: RefCell<HashMap<String, EnvState>> = RefCell::default();
 }
 
+/// Lets go of this UI thread's environments once its last surface closes. A
+/// web view opened later asks for a new one.
+pub(super) fn clear_thread_cache() {
+    // Taken out first: releasing a proxy of the browser process may run the
+    // message loop, which must not find the map borrowed.
+    let environments = ENVIRONMENTS.try_with(|envs| std::mem::take(&mut *envs.borrow_mut()));
+    drop(environments);
+}
+
+/// Records `env` as the answer for profile `folder`, and returns who waits
+/// for it. Nobody does once the thread's surfaces closed
+/// ([`clear_thread_cache`]): the late environment is then not kept.
+fn answer_environment(folder: &str, env: Option<&ICoreWebView2Environment>) -> Vec<EnvCallback> {
+    ENVIRONMENTS.with_borrow_mut(|envs| match envs.get_mut(folder) {
+        Some(state @ EnvState::Pending(_)) => {
+            let answered = match env {
+                Some(env) => EnvState::Ready(env.clone()),
+                None => EnvState::Failed,
+            };
+            match std::mem::replace(state, answered) {
+                EnvState::Pending(waiting) => waiting,
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    })
+}
+
 /// Calls `f` with the environment of profile `folder` once it is made
 /// (`None` when it cannot be).
 fn with_environment(folder: &str, f: impl FnOnce(Option<ICoreWebView2Environment>) + 'static) {
@@ -4763,18 +5445,7 @@ fn start_environment(folder: &str) {
                 log::warn!("web view: no WebView2 environment: {err}");
             }
             let env = result.ok().and(env);
-            let waiting = ENVIRONMENTS.with(|envs| {
-                let mut envs = envs.borrow_mut();
-                let state = match &env {
-                    Some(env) => EnvState::Ready(env.clone()),
-                    None => EnvState::Failed,
-                };
-                match envs.insert(key.clone(), state) {
-                    Some(EnvState::Pending(waiting)) => waiting,
-                    _ => Vec::new(),
-                }
-            });
-            for f in waiting {
+            for f in answer_environment(&key, env.as_ref()) {
                 f(env.clone());
             }
             Ok(())
@@ -4797,16 +5468,7 @@ fn start_environment(folder: &str) {
     };
     if let Err(err) = result.ok() {
         log::warn!("web view: cannot start WebView2: {err}");
-        let waiting = ENVIRONMENTS.with(|envs| {
-            match envs
-                .borrow_mut()
-                .insert(folder.to_string(), EnvState::Failed)
-            {
-                Some(EnvState::Pending(waiting)) => waiting,
-                _ => Vec::new(),
-            }
-        });
-        for f in waiting {
+        for f in answer_environment(&folder.to_string(), None) {
             f(None);
         }
     }
@@ -5151,9 +5813,26 @@ mod tests {
     fn matches_base_documents() {
         assert!(same_document("https://Example.com", "https://example.com/"));
         assert!(same_document(
+            "https://Example.com:443",
+            "https://example.com/"
+        ));
+        assert!(same_document(
+            "http://example.com:80/a?x=1#top",
+            "http://example.com/a?x=1"
+        ));
+        assert!(same_document(
+            "https://example.com?a=1",
+            "https://example.com/?a=1"
+        ));
+        assert!(same_document(
             "https://example.com/a/b.html#top",
             "https://example.com/a/b.html"
         ));
+        assert!(same_document(
+            "https://b\u{00fc}cher.example/caf\u{00e9}",
+            "https://xn--bcher-kva.example/caf%C3%A9"
+        ));
+        assert!(same_document("app://Host", "app://host/"));
         assert!(!same_document(
             "https://example.com/a/",
             "https://example.com/a/b.html"
@@ -5162,6 +5841,576 @@ mod tests {
             "https://example.com/A",
             "https://example.com/a"
         ));
+
+        assert_eq!(
+            html_filter_uri("https://Example.com:443/path?a=1&b=*\\c#frag"),
+            r"https://example.com/path\?a=1&b=\*\\c"
+        );
+        assert_eq!(
+            html_filter_uri("http://example.com:80"),
+            "http://example.com/"
+        );
+        assert_eq!(
+            html_filter_uri("https://b\u{00fc}cher.example/caf\u{00e9}#frag"),
+            "https://xn--bcher-kva.example/caf%C3%A9"
+        );
+        assert_eq!(html_filter_uri("app://host/page"), "*");
+    }
+
+    #[test]
+    fn html_document_answers_only_armed_top_level_get_requests() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+        };
+
+        let mut doc = HtmlDocument::new("http://example.com/page".into(), Arc::from("<p>hi</p>"));
+
+        // Unarmed requests (e.g. an iframe loading `base` after load) are ignored.
+        assert_eq!(
+            doc.take_response(
+                "http://example.com/page",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                "GET",
+                None,
+            ),
+            None
+        );
+
+        // Top-level navigation arms the document.
+        doc.arm(Some(1));
+
+        // Non-document contexts and non-GET methods are ignored without disarming.
+        for context in [
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+        ] {
+            assert_eq!(
+                doc.take_response("http://example.com/page", context, "GET", None),
+                None
+            );
+        }
+        for method in ["POST", "HEAD"] {
+            assert_eq!(
+                doc.take_response(
+                    "http://example.com/page",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                    method,
+                    Some("document"),
+                ),
+                None
+            );
+        }
+
+        // Subframe destinations are ignored even while armed, leaving the
+        // document armed for the top-level request.
+        for dest in ["iframe", "frame", "object", "embed"] {
+            assert_eq!(
+                doc.take_response(
+                    "http://example.com/page",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                    "GET",
+                    Some(dest),
+                ),
+                None
+            );
+        }
+
+        // A completion for an older navigation does not disarm the current one.
+        doc.disarm_navigation(Some(0));
+
+        // First matching top-level GET document request receives the HTML and disarms.
+        assert_eq!(
+            doc.take_response(
+                "http://example.com:80/page#top",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                "get",
+                Some("document"),
+            )
+            .as_deref(),
+            Some("<p>hi</p>")
+        );
+
+        // Subsequent iframe request (even with no Sec-Fetch-Dest on plain HTTP) is ignored.
+        assert_eq!(
+            doc.take_response(
+                "http://example.com/page",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                "GET",
+                None,
+            ),
+            None
+        );
+
+        // Matching NavigationCompleted disarms an unconsumed arm.
+        doc.arm(Some(2));
+        doc.disarm_navigation(Some(2));
+        assert_eq!(
+            doc.take_response(
+                "http://example.com/page",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                "GET",
+                None,
+            ),
+            None
+        );
+
+        // Unconditional disarm (StopLoading) clears any pending arm.
+        doc.arm(Some(3));
+        doc.disarm();
+        assert_eq!(
+            doc.take_response(
+                "http://example.com/page",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                "GET",
+                None,
+            ),
+            None
+        );
+
+        // Unknown NavigationId values disarm conservatively.
+        doc.arm(Some(4));
+        doc.disarm_navigation(None);
+        assert_eq!(doc.armed, None);
+        doc.arm(None);
+        doc.disarm_navigation(Some(5));
+        assert_eq!(doc.armed, None);
+
+        // Reload re-arms and serves the HTML again (including when Sec-Fetch-Dest is absent).
+        doc.arm(Some(6));
+        assert_eq!(
+            doc.take_response(
+                "http://example.com/page",
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+                "GET",
+                None,
+            )
+            .as_deref(),
+            Some("<p>hi</p>")
+        );
+    }
+
+    #[derive(Default)]
+    struct FakeHtmlFilterTarget {
+        ops: RefCell<Vec<String>>,
+        next_token: Cell<i64>,
+        fail_add_filter: Cell<bool>,
+        fail_add_handler: Cell<bool>,
+    }
+
+    impl HtmlFilterTarget for FakeHtmlFilterTarget {
+        fn add_filter(&self, filter: &str) -> windows::core::Result<()> {
+            self.ops.borrow_mut().push(format!("+filter:{filter}"));
+            if self.fail_add_filter.get() {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_FAIL,
+                    "add_filter failed",
+                ));
+            }
+            Ok(())
+        }
+
+        fn remove_filter(&self, filter: &str) -> windows::core::Result<()> {
+            self.ops.borrow_mut().push(format!("-filter:{filter}"));
+            Ok(())
+        }
+
+        fn add_handler(
+            &self,
+            _handler: &ICoreWebView2WebResourceRequestedEventHandler,
+        ) -> windows::core::Result<i64> {
+            let token = self.next_token.get() + 1;
+            self.next_token.set(token);
+            self.ops.borrow_mut().push(format!("+handler:{token}"));
+            if self.fail_add_handler.get() {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_FAIL,
+                    "add_handler failed",
+                ));
+            }
+            Ok(token)
+        }
+
+        fn remove_handler(&self, token: i64) -> windows::core::Result<()> {
+            self.ops.borrow_mut().push(format!("-handler:{token}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn html_filter_lifecycle_scopes_replaces_rolls_back_and_clears() {
+        let (_surface, item) = test_web_item();
+        let target = FakeHtmlFilterTarget::default();
+
+        // Registers escaped filter and handler token; equivalent normalized URL is a no-op.
+        *item.html.borrow_mut() = Some(HtmlDocument::new(
+            "https://Example.com:443/app?x=1#a".into(),
+            Arc::from("<p>v1</p>"),
+        ));
+        item.serve_html_with(&target, "https://Example.com:443/app?x=1#a");
+        item.serve_html_with(&target, "https://example.com/app?x=1#b");
+        assert_eq!(
+            *target.ops.borrow(),
+            vec![
+                r"+filter:https://example.com/app\?x=1".to_owned(),
+                "+handler:1".to_owned(),
+            ]
+        );
+        assert_eq!(
+            item.html_filter.borrow().as_ref(),
+            Some(&HtmlFilter {
+                filter: r"https://example.com/app\?x=1".to_owned(),
+                token: 1,
+            })
+        );
+
+        // Changing baseUrl removes the old handler and filter before adding the new one.
+        target.ops.borrow_mut().clear();
+        item.serve_html_with(&target, "https://other.example/docs");
+        assert_eq!(
+            *target.ops.borrow(),
+            vec![
+                "-handler:1".to_owned(),
+                r"-filter:https://example.com/app\?x=1".to_owned(),
+                "+filter:https://other.example/docs".to_owned(),
+                "+handler:2".to_owned(),
+            ]
+        );
+
+        // `clear_html_with` removes the active HTML document, handler, and filter.
+        target.ops.borrow_mut().clear();
+        *item.html.borrow_mut() = Some(HtmlDocument::new(
+            "https://other.example/docs".into(),
+            Arc::from("<p>v2</p>"),
+        ));
+        item.clear_html_with(Some(&target));
+        assert!(item.html.borrow().is_none());
+        assert!(item.html_filter.borrow().is_none());
+        assert_eq!(
+            *target.ops.borrow(),
+            vec![
+                "-handler:2".to_owned(),
+                "-filter:https://other.example/docs".to_owned(),
+            ]
+        );
+
+        // Rollback when `add_filter` fails skips `add_handler` and leaves no stale state.
+        target.ops.borrow_mut().clear();
+        target.fail_add_filter.set(true);
+        item.serve_html_with(&target, "https://retry.example/");
+        assert_eq!(
+            *target.ops.borrow(),
+            vec!["+filter:https://retry.example/".to_owned()]
+        );
+        assert!(item.html_filter.borrow().is_none());
+
+        // Rollback when `add_handler` fails removes the filter and allows a later retry.
+        target.ops.borrow_mut().clear();
+        target.fail_add_filter.set(false);
+        target.fail_add_handler.set(true);
+        item.serve_html_with(&target, "https://retry.example/");
+        assert_eq!(
+            *target.ops.borrow(),
+            vec![
+                "+filter:https://retry.example/".to_owned(),
+                "+handler:3".to_owned(),
+                "-filter:https://retry.example/".to_owned(),
+            ]
+        );
+        assert!(item.html_filter.borrow().is_none());
+
+        target.ops.borrow_mut().clear();
+        target.fail_add_handler.set(false);
+        *item.html.borrow_mut() = Some(HtmlDocument::new(
+            "https://retry.example/".into(),
+            Arc::from("<p>retry</p>"),
+        ));
+        item.serve_html_with(&target, "https://retry.example/");
+        assert_eq!(
+            *target.ops.borrow(),
+            vec![
+                "+filter:https://retry.example/".to_owned(),
+                "+handler:4".to_owned(),
+            ]
+        );
+        assert!(item.html_filter.borrow().is_some());
+
+        // Navigating to the baseUrl arms that navigation id without tearing down.
+        target.ops.borrow_mut().clear();
+        item.on_top_level_navigation_starting("https://retry.example/#start", Some(10));
+        assert_eq!(
+            item.html.borrow().as_ref().and_then(|doc| doc.armed),
+            Some(ArmedNavigation::Id(10))
+        );
+        assert!(target.ops.borrow().is_empty());
+
+        // Navigating to another URL keeps `html` and the filter intact so Back
+        // and non-committing navigations still serve the app's document.
+        item.on_top_level_navigation_starting("https://away.example/", Some(11));
+        assert!(item.html.borrow().is_some());
+        assert!(item.html_filter.borrow().is_some());
+        assert!(target.ops.borrow().is_empty());
+
+        // `clear_html_with` (used by source changes, download blanking, and close)
+        // removes the filter and handler.
+        item.clear_html_with(Some(&target));
+        assert!(item.html.borrow().is_none());
+        assert!(item.html_filter.borrow().is_none());
+        assert_eq!(
+            *target.ops.borrow(),
+            vec![
+                "-handler:4".to_owned(),
+                "-filter:https://retry.example/".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn base_url_html_survives_leave_back_and_non_committing_navigation() {
+        let (_surface, item) = test_web_item();
+        let target = FakeHtmlFilterTarget::default();
+        let base = "https://app.example/";
+        let take = |item: &WebItem, url: &str, dest: Option<&str>| {
+            item.html.borrow_mut().as_mut().and_then(|doc| {
+                doc.take_response(url, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, "GET", dest)
+            })
+        };
+
+        *item.html.borrow_mut() = Some(HtmlDocument::new(base.into(), Arc::from("<p>app</p>")));
+        item.serve_html_with(&target, base);
+
+        // Initial load serves HTML and disarms.
+        item.on_top_level_navigation_starting(base, Some(1));
+        assert_eq!(
+            take(&item, base, Some("document")).as_deref(),
+            Some("<p>app</p>")
+        );
+        item.on_navigation_completed(
+            Some(1),
+            Ok(Navigation {
+                url: base.into(),
+                ..Navigation::default()
+            }),
+        );
+
+        // Leave -> goBack(): HTML and filter remain active and serve again on Back,
+        // while a follow-up iframe request to `base` is still ignored.
+        target.ops.borrow_mut().clear();
+        item.on_top_level_navigation_starting("https://other.example/", Some(2));
+        item.on_navigation_completed(
+            Some(2),
+            Ok(Navigation {
+                url: "https://other.example/".into(),
+                ..Navigation::default()
+            }),
+        );
+        assert!(item.html.borrow().is_some());
+        assert!(item.html_filter.borrow().is_some());
+        assert!(target.ops.borrow().is_empty());
+
+        item.on_top_level_navigation_starting(base, Some(3));
+        assert_eq!(
+            take(&item, base, Some("document")).as_deref(),
+            Some("<p>app</p>")
+        );
+        assert_eq!(take(&item, base, None), None);
+
+        // Non-committing navigation (e.g. HTTP 204 or download) -> reload():
+        // HTML and filter remain active and serve again on Reload.
+        item.on_top_level_navigation_starting("https://other.example/no-content", Some(4));
+        assert!(item.html.borrow().is_some());
+        assert!(item.html_filter.borrow().is_some());
+        assert!(target.ops.borrow().is_empty());
+
+        item.on_top_level_navigation_starting(base, Some(5));
+        assert_eq!(take(&item, base, None).as_deref(), Some("<p>app</p>"));
+    }
+
+    /// The `url` and `loading` of the navigation events `item` sent.
+    fn navigations(surface: &Rc<Surface>) -> Vec<(EventKind, String, bool)> {
+        let of = |payload: &EventPayload, key: &str| match payload {
+            EventPayload::Map(map) => map
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, v)| v.clone()),
+            _ => None,
+        };
+        surface
+            .take_events()
+            .iter()
+            .map(|(_, kind, payload)| {
+                let Some(PayloadValue::Str(url)) = of(payload, "url") else {
+                    panic!("no url: {payload:?}")
+                };
+                let loading = of(payload, "loading") == Some(PayloadValue::Bool(true));
+                (*kind, url, loading)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_navigation_reports_the_page_shown_until_it_replaces_it() {
+        const SHOWN: &str = "https://app.example/";
+        const NEXT: &str = "https://other.example/next";
+        let (surface, item) = test_web_item();
+        set_events(
+            &surface,
+            &[
+                EventKind::LoadStart,
+                EventKind::Load,
+                EventKind::NavigationStateChange,
+            ],
+        );
+        let page = |url: &str, loading| Navigation {
+            url: url.into(),
+            loading,
+            ..Navigation::default()
+        };
+        let start = |url: &str| {
+            [EventKind::LoadStart, EventKind::NavigationStateChange]
+                .map(|kind| (kind, url.to_owned(), true))
+        };
+        let change =
+            |url: &str, loading| [(EventKind::NavigationStateChange, url.to_owned(), loading)];
+
+        // The page starts one and cancels it (or it has no page to show).
+        item.on_load_started(Some(1), NEXT.into(), page(SHOWN, true));
+        assert_eq!(navigations(&surface), start(SHOWN));
+        item.on_navigation_completed(Some(1), Err(14));
+        item.on_load_failed(1, || page(SHOWN, false));
+        assert_eq!(navigations(&surface), change(SHOWN, false));
+
+        // Another replaces one under way: only the last one ends the load.
+        item.on_load_started(Some(2), NEXT.into(), page(SHOWN, true));
+        item.on_load_started(Some(3), NEXT.into(), page(SHOWN, true));
+        navigations(&surface);
+        item.on_load_failed(2, || page(SHOWN, false));
+        assert_eq!(navigations(&surface), []);
+
+        // It replaces the page: its URL counts before it finished loading.
+        item.on_load_committed(3, || page(NEXT, true));
+        assert_eq!(navigations(&surface), change(NEXT, true));
+        item.on_navigation_completed(Some(3), Ok(page(NEXT, false)));
+        assert_eq!(navigations(&surface)[0].1, NEXT);
+        item.on_load_failed(3, || page(NEXT, false));
+        assert_eq!(navigations(&surface), []);
+    }
+
+    #[test]
+    fn a_load_the_app_asked_for_reports_its_url_at_once() {
+        const SHOWN: &str = "https://app.example/";
+        let (surface, item) = test_web_item();
+        set_events(&surface, &[EventKind::LoadStart]);
+        let shown = || Navigation {
+            url: SHOWN.into(),
+            ..Navigation::default()
+        };
+        let started = |id, url: &str| {
+            item.on_load_started(Some(id), url.into(), shown());
+            navigations(&surface).remove(0).1
+        };
+        item.push_opening("https://docs.example");
+        // One the page started just before.
+        assert_eq!(started(1, "https://other.example/"), SHOWN);
+        assert_eq!(started(2, "https://docs.example/"), "https://docs.example/");
+        // Its redirect: still the URL the app asked for.
+        assert_eq!(
+            started(2, "https://moved.example/"),
+            "https://docs.example/"
+        );
+        // The page's own, to the same URL.
+        assert_eq!(started(3, "https://docs.example/"), SHOWN);
+        assert_eq!(started(3, "https://moved.example/"), SHOWN);
+
+        // Twice the same before either starts, the second replacing the first.
+        let file = "file:///c:/My Docs/a.html";
+        item.push_opening(file);
+        item.push_opening(file);
+        let reported = "file:///C:/My%20Docs/a.html";
+        assert_eq!(started(4, reported), reported);
+        assert_eq!(started(5, reported), reported);
+        assert_eq!(started(6, reported), SHOWN);
+        // One asked for before the one that starts does not come later.
+        item.push_opening("https://a.example/");
+        item.push_opening("https://b.example/");
+        assert_eq!(started(7, "https://b.example/"), "https://b.example/");
+        assert_eq!(started(8, "https://a.example/"), SHOWN);
+    }
+
+    #[test]
+    fn base_url_html_ignores_stale_navigation_starting_and_completed() {
+        let (_surface, item) = test_web_item();
+        let target = FakeHtmlFilterTarget::default();
+        let base1 = "https://base1.example/";
+        let base2 = "https://base2.example/";
+        let take = |item: &WebItem, url: &str| {
+            item.html.borrow_mut().as_mut().and_then(|doc| {
+                doc.take_response(url, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, "GET", None)
+            })
+        };
+
+        // Case A: late `about:blank` NavigationStarting/Completed from a prior
+        // source does not clear newly set `base1` HTML or filter.
+        *item.html.borrow_mut() = Some(HtmlDocument::new(base1.into(), Arc::from("<p>one</p>")));
+        item.serve_html_with(&target, base1);
+        target.ops.borrow_mut().clear();
+
+        item.on_top_level_navigation_starting("about:blank", Some(1));
+        item.on_navigation_completed(Some(1), Err(13));
+        assert!(item.html.borrow().is_some());
+        assert!(item.html_filter.borrow().is_some());
+        assert!(target.ops.borrow().is_empty());
+
+        item.on_top_level_navigation_starting(base1, Some(2));
+        assert_eq!(take(&item, base1).as_deref(), Some("<p>one</p>"));
+
+        // Case B: quick switch `base1` -> `base2`; late `base1` events leave
+        // `base2` intact and unarmed.
+        *item.html.borrow_mut() = Some(HtmlDocument::new(base2.into(), Arc::from("<p>two</p>")));
+        item.serve_html_with(&target, base2);
+        target.ops.borrow_mut().clear();
+
+        item.on_top_level_navigation_starting(base1, Some(3));
+        item.on_navigation_completed(Some(3), Err(13));
+        assert_eq!(
+            item.html
+                .borrow()
+                .as_ref()
+                .map(|doc| (doc.base.as_str(), doc.armed)),
+            Some((base2, None))
+        );
+        assert!(item.html_filter.borrow().is_some());
+        assert!(target.ops.borrow().is_empty());
+
+        // Case C: stale NavigationCompleted between NavigationStarting(base2)
+        // and WebResourceRequested(base2) does not disarm the new navigation;
+        // the matching NavigationCompleted disarms an unconsumed arm.
+        item.on_top_level_navigation_starting(base2, Some(10));
+        item.on_navigation_completed(
+            Some(9),
+            Ok(Navigation {
+                url: "https://previous.example/".into(),
+                ..Navigation::default()
+            }),
+        );
+        assert_eq!(
+            item.html.borrow().as_ref().and_then(|doc| doc.armed),
+            Some(ArmedNavigation::Id(10))
+        );
+        assert_eq!(take(&item, base2).as_deref(), Some("<p>two</p>"));
+
+        item.on_top_level_navigation_starting(base2, Some(11));
+        item.on_navigation_completed(
+            Some(11),
+            Ok(Navigation {
+                url: base2.into(),
+                ..Navigation::default()
+            }),
+        );
+        assert_eq!(take(&item, base2), None);
     }
 
     #[test]
@@ -5559,6 +6808,40 @@ mod tests {
             None,
             "data:text/html,<p>x</p>"
         ));
+    }
+
+    /// #8281: a frame of the page's own origin captures as the page does;
+    /// any other needs a grant.
+    #[test]
+    fn compares_origins() {
+        for (a, b) in [
+            ("https://a.test/", "https://a.test/meet?room=1#x"),
+            ("https://a.test:443/", "HTTPS://A.test"),
+            ("http://a.test/", "http://a.test:80/x"),
+            ("http://127.0.0.1:8302/", "http://127.0.0.1:8302/frame"),
+            ("app-assets://app/", "app-assets://app/index.html"),
+            ("blob:https://a.test/0b9f", "https://a.test/"),
+        ] {
+            assert_eq!(web_origin(a), web_origin(b), "{a} {b}");
+        }
+        for (a, b) in [
+            ("http://a.test/", "https://a.test/"),
+            ("https://a.test:8443/", "https://a.test/"),
+            ("https://b.a.test/", "https://a.test/"),
+            ("https://evil.test/", "https://evil.test@a.test/"),
+            ("https://evil.test/", "https://a.test/https://evil.test/"),
+        ] {
+            assert_ne!(web_origin(a), web_origin(b), "{a} {b}");
+        }
+        for url in [
+            "",
+            "null",
+            "about:blank",
+            "data:text/html,hi",
+            "blob:null/0b9f",
+        ] {
+            assert_eq!(web_origin(url), None, "{url}");
+        }
     }
 
     #[test]
@@ -6073,14 +7356,17 @@ mod tests {
             );
             let _ = surface.take_events();
 
-            web.on_navigation_completed(Ok(Navigation {
-                url: "https://example.test/".into(),
-                title: "Example".into(),
-                loading: false,
-                can_go_back: false,
-                can_go_forward: false,
-            }));
-            web.on_navigation_completed(Err(13));
+            web.on_navigation_completed(
+                None,
+                Ok(Navigation {
+                    url: "https://example.test/".into(),
+                    title: "Example".into(),
+                    loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                }),
+            );
+            web.on_navigation_completed(None, Err(13));
             web.on_web_message("hello".into());
             let kinds: Vec<_> = surface
                 .take_events()
@@ -6140,14 +7426,17 @@ mod tests {
             deactivate(&web);
             assert!(!web.is_active(), "{label}: expected inactive");
 
-            web.on_navigation_completed(Ok(Navigation {
-                url: "https://example.test/".into(),
-                title: "Example".into(),
-                loading: false,
-                can_go_back: false,
-                can_go_forward: false,
-            }));
-            web.on_navigation_completed(Err(13));
+            web.on_navigation_completed(
+                None,
+                Ok(Navigation {
+                    url: "https://example.test/".into(),
+                    title: "Example".into(),
+                    loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                }),
+            );
+            web.on_navigation_completed(None, Err(13));
             web.on_web_message("stale".into());
             assert!(
                 surface.take_events().is_empty(),
@@ -7310,6 +8599,95 @@ mod tests {
         }
     }
 
+    /// Asks for `folder`'s environment and waits for the answer (`None`
+    /// where the WebView2 runtime is not installed).
+    fn wait_for_environment(folder: &str) -> Option<ICoreWebView2Environment> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+
+        let answer = Rc::new(RefCell::new(None));
+        let slot = answer.clone();
+        with_environment(folder, move |env| *slot.borrow_mut() = Some(env));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let mut msg = MSG::default();
+            // SAFETY: a message loop on the test's own thread.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+            }
+            if let Some(env) = answer.borrow_mut().take() {
+                return env;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "WebView2 did not answer"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn dropping_the_last_surface_releases_the_environments() {
+        use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+
+        let folder =
+            std::env::temp_dir().join(format!("nsh-test-environment-{}", std::process::id()));
+        let profile = folder.to_string_lossy().into_owned();
+        std::thread::spawn(move || {
+            // SAFETY: the test's own thread, paired below.
+            unsafe { OleInitialize(None) }.expect("OLE");
+            // Twice: a web view opened after the release gets an environment.
+            for _ in 0..2 {
+                let surface = Surface::new(nsh_core::platform::Environment::default());
+                let made = wait_for_environment(&profile).is_some();
+                ENVIRONMENTS.with_borrow(|envs| match envs.get(&profile) {
+                    Some(EnvState::Ready(_)) => assert!(made),
+                    Some(EnvState::Failed) => assert!(!made),
+                    _ => panic!("the answer is kept"),
+                });
+                drop(surface);
+                assert!(ENVIRONMENTS.with_borrow(HashMap::is_empty));
+            }
+            // SAFETY: pairs the call above; the environments are gone.
+            unsafe { OleUninitialize() };
+        })
+        .join()
+        .expect("isolated WebView2 thread panicked");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn an_environment_made_after_the_last_surface_is_not_kept() {
+        std::thread::spawn(|| {
+            let surface = Surface::new(nsh_core::platform::Environment::default());
+            let called = Rc::new(Cell::new(0));
+            let wait = || {
+                let called = called.clone();
+                EnvState::Pending(vec![Box::new(move |_| called.set(called.get() + 1))])
+            };
+            ENVIRONMENTS.with_borrow_mut(|envs| envs.insert("p".into(), wait()));
+            drop(surface);
+            assert!(answer_environment("p", None).is_empty());
+            assert!(ENVIRONMENTS.with_borrow(HashMap::is_empty));
+
+            // While a surface waits, its answer is kept and handed over once.
+            ENVIRONMENTS.with_borrow_mut(|envs| envs.insert("p".into(), wait()));
+            for f in answer_environment("p", None) {
+                f(None);
+            }
+            assert_eq!(called.get(), 1);
+            assert!(answer_environment("p", None).is_empty());
+            assert!(
+                ENVIRONMENTS.with_borrow(|envs| matches!(envs.get("p"), Some(EnvState::Failed)))
+            );
+        })
+        .join()
+        .expect("isolated environment thread panicked");
+    }
+
     fn test_web_item() -> (Rc<Surface>, Rc<WebItem>) {
         use nsh_core::{MountItem, ViewKind};
 
@@ -7342,7 +8720,14 @@ mod tests {
     fn seed_loaded_state(item: &WebItem, props: WebProps) {
         *item.props.borrow_mut() = Some(props.clone());
         *item.applied.borrow_mut() = Some(props);
-        *item.html.borrow_mut() = Some(("https://example.com/".to_owned(), Arc::from("<p>hi</p>")));
+        *item.html.borrow_mut() = Some(HtmlDocument::new(
+            "https://example.com/".to_owned(),
+            Arc::from("<p>hi</p>"),
+        ));
+        *item.html_filter.borrow_mut() = Some(HtmlFilter {
+            filter: "https://example.com/".to_owned(),
+            token: 7,
+        });
         *item.inline_html.borrow_mut() = Some(Arc::from("<p>inline</p>"));
         *item.file.borrow_mut() = Some(b"/c:/users/me/opened/".to_vec());
         let mut scripts = item.scripts.borrow_mut();
@@ -7360,6 +8745,7 @@ mod tests {
         assert!(item.downloads_blank.get());
         assert!(item.applied.borrow().is_none());
         assert!(item.html.borrow().is_none());
+        assert!(item.html_filter.borrow().is_none());
         assert!(item.inline_html.borrow().is_none());
         assert!(item.file.borrow().is_none());
         assert!(item.scripts.borrow().ids.is_empty());
@@ -7840,20 +9226,34 @@ mod tests {
         );
         let web = super::super::web_item(&surface, 8).expect("web item");
 
-        *web.html.borrow_mut() = Some(("https://base.example/".into(), "<p>base</p>".into()));
+        *web.html.borrow_mut() = Some(HtmlDocument::new(
+            "https://base.example/".into(),
+            "<p>base</p>".into(),
+        ));
+        *web.html_filter.borrow_mut() = Some(HtmlFilter {
+            filter: "https://base.example/".into(),
+            token: 11,
+        });
         *web.inline_html.borrow_mut() = Some("<p>inline</p>".into());
         *web.file.borrow_mut() = file_read_scope("file:///C:/Users/me/opened/doc.html");
+        let scheme = WebUrlScheme::new("app-assets", |request| request.fail()).unwrap();
+        *web.page_schemes.borrow_mut() = vec![scheme];
+        let assets = AppPage::opened("app-assets://app/", &web.page_schemes.borrow());
+        assert_ne!(assets, AppPage::default());
+        *web.app_page.borrow_mut() = assets.clone();
 
         // Loading a web URI clears stale HTML and file scope before the
-        // navigation runs and keeps them cleared on success.
+        // navigation runs and removes the filter on success.
         let result = web.navigate_uri("https://next.example/", || {
             assert!(web.html.borrow().is_none());
             assert!(web.inline_html.borrow().is_none());
             assert!(web.file.borrow().is_none());
+            assert_eq!(*web.app_page.borrow(), AppPage::default());
             Ok(())
         });
         assert!(result.is_ok());
         assert!(web.html.borrow().is_none());
+        assert!(web.html_filter.borrow().is_none());
         assert!(web.inline_html.borrow().is_none());
         assert!(web.file.borrow().is_none());
 
@@ -7871,30 +9271,45 @@ mod tests {
             Some(b"/c:/users/me/other/".as_slice())
         );
 
-        // A failed navigation restores prior source state so a rejected
-        // `file://` load does not leak a folder scope to the current page.
-        *web.html.borrow_mut() = Some(("https://base.example/".into(), "<p>base</p>".into()));
+        // Loading a page of a scheme the web view serves opens the scheme.
+        let result = web.navigate_uri("app-assets://app/", || {
+            assert_eq!(*web.app_page.borrow(), assets);
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(*web.app_page.borrow(), assets);
+
+        // A failed navigation restores prior source state and keeps the active
+        // filter so a rejected `file://` load does not leak a folder scope to
+        // the current page.
+        let expected_html = HtmlDocument::new("https://base.example/".into(), "<p>base</p>".into());
+        let expected_filter = HtmlFilter {
+            filter: "https://base.example/".into(),
+            token: 12,
+        };
+        *web.html.borrow_mut() = Some(expected_html.clone());
+        *web.html_filter.borrow_mut() = Some(expected_filter.clone());
         *web.inline_html.borrow_mut() = Some("<p>inline</p>".into());
         *web.file.borrow_mut() = None;
         let result = web.navigate_uri("file:///C:/Users/me/secret/doc.html", || {
             Err(windows::core::Error::new(E_INVALIDARG, "rejected"))
         });
         assert!(result.is_err());
-        assert_eq!(
-            web.html.borrow().as_ref(),
-            Some(&("https://base.example/".to_owned(), Arc::from("<p>base</p>")))
-        );
+        assert_eq!(web.html.borrow().as_ref(), Some(&expected_html));
+        assert_eq!(web.html_filter.borrow().as_ref(), Some(&expected_filter));
         assert_eq!(web.inline_html.borrow().as_deref(), Some("<p>inline</p>"));
         assert!(web.file.borrow().is_none());
+        assert_eq!(*web.app_page.borrow(), assets);
 
         // If the view started closing during the navigation call, failure does
-        // not restore stale state onto the closing item.
+        // not restore stale state onto the closing item and drops the filter.
         let result = web.navigate_uri("https://next.example/", || {
             web.closing.set(true);
             Err(windows::core::Error::new(E_INVALIDARG, "closing"))
         });
         assert!(result.is_err());
         assert!(web.html.borrow().is_none());
+        assert!(web.html_filter.borrow().is_none());
         assert!(web.inline_html.borrow().is_none());
         assert!(web.file.borrow().is_none());
     }
@@ -8441,6 +9856,74 @@ mod tests {
         assert_eq!(history_button(0), None);
         assert_eq!(history_button(1), None);
         assert_eq!(history_button(2), None);
+    }
+
+    /// A key the page has goes to one of the app's shortcuts first, and a
+    /// shortcut that takes it leaves the page's history alone (`Alt+Left`
+    /// acts once); the shortcuts hear key downs only.
+    #[test]
+    fn the_apps_shortcuts_take_a_pages_key_before_its_history() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
+
+        let menu = COREWEBVIEW2_PHYSICAL_KEY_STATUS {
+            IsMenuKeyDown: BOOL(1),
+            ..Default::default()
+        };
+        let alt_left = |take: bool| {
+            let mut asked = None;
+            let way = route_page_key(
+                COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+                u32::from(VK_LEFT),
+                menu,
+                Modifiers::default(),
+                |vk, repeat| {
+                    asked = Some((vk, repeat));
+                    take
+                },
+            );
+            (way, asked)
+        };
+        assert_eq!(alt_left(true), (PageKey::Shortcut, Some((VK_LEFT, false))));
+        assert_eq!(
+            alt_left(false),
+            (PageKey::History(History::Back), Some((VK_LEFT, false)))
+        );
+
+        // Ctrl+F: an app that binds it gets it, else the page finds.
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let f = u32::from(b'F');
+        let down = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+        let status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        assert_eq!(
+            route_page_key(down, f, status, ctrl, |_, _| true),
+            PageKey::Shortcut
+        );
+        assert_eq!(
+            route_page_key(down, f, status, ctrl, |_, _| false),
+            PageKey::Page
+        );
+
+        // An auto-repeat is asked as one; a release is the page's, unasked.
+        let held = COREWEBVIEW2_PHYSICAL_KEY_STATUS {
+            WasKeyDown: BOOL(1),
+            ..Default::default()
+        };
+        let mut repeat = None;
+        route_page_key(down, f, held, ctrl, |_, r| {
+            repeat = Some(r);
+            false
+        });
+        assert_eq!(repeat, Some(true));
+        let up = COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP;
+        assert_eq!(
+            route_page_key(up, f, status, ctrl, |_, _| unreachable!(
+                "a release is not asked"
+            )),
+            PageKey::Page
+        );
     }
 
     #[test]

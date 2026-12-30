@@ -28,6 +28,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     ffi::c_void,
+    path::Path,
     rc::{Rc, Weak},
     sync::{
         Arc, Mutex,
@@ -38,8 +39,8 @@ use std::{
 
 use nsh_core::{
     Affinity, AttributedText, Bounds, Color, DecorationStyle, EllipsizeMode, EventKind, FontFamily,
-    Points, ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextPosition,
-    TextSpan, geometry::px,
+    NodeId, Points, ResolvedTextStyle, Size, TextAlign, TextEngine, TextLayout, TextLine, TextLink,
+    TextPosition, TextSpan, geometry::px,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use windows::{
@@ -87,7 +88,10 @@ use windows::{
                 IDWriteTextLayout4, IDWriteTextRenderer, IDWriteTextRenderer_Impl,
                 IDWriteTypography,
             },
-            Gdi::{AddFontMemResourceEx, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+            Gdi::{
+                AddFontMemResourceEx, AddFontResourceExW, FR_PRIVATE, HMONITOR,
+                MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
+            },
         },
     },
     core::{BOOL, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement},
@@ -148,8 +152,8 @@ unsafe impl<T> Sync for Shared<T> {}
 
 // --- Custom fonts ---------------------------------------------------------------------
 
-/// Fonts registered by any engine (`register_font`): one collection every
-/// engine searches before the system's.
+/// Fonts registered by any engine (`register_font` or `register_font_file`):
+/// one collection every engine searches before the system's.
 struct Registry {
     /// The loader of in-memory font files (registered once with the
     /// shared factory).
@@ -164,7 +168,7 @@ struct Registry {
     /// kept alive for the process lifetime.
     gdi_handles: Vec<HANDLE>,
     /// Lowercased family names successfully loaded into GDI via
-    /// `AddFontMemResourceEx`.
+    /// `AddFontMemResourceEx` or `AddFontResourceExW`.
     gdi_families: Option<FxHashSet<String>>,
 }
 
@@ -185,11 +189,140 @@ pub(crate) fn font_generation() -> u64 {
     FONT_GENERATION.load(Ordering::Acquire)
 }
 
+/// The tests share the process's registered fonts: each registration holds this
+/// exclusively, a test that needs the fonts to stay the same holds it shared.
+#[cfg(test)]
+static TEST_FONTS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Keeps parallel tests from registering a font until dropped. A test holds
+/// one at a time, and registers none itself meanwhile (it would wait forever).
+#[cfg(test)]
+pub(crate) fn hold_fonts() -> std::sync::RwLockReadGuard<'static, ()> {
+    TEST_FONTS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits until no test holds the fonts, and keeps them from it until dropped.
+#[cfg(test)]
+fn hold_fonts_exclusive() -> std::sync::RwLockWriteGuard<'static, ()> {
+    TEST_FONTS.write().unwrap_or_else(|e| e.into_inner())
+}
+
 fn hash(data: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     data.hash(&mut hasher);
     hasher.finish()
+}
+
+/// Records every family name of the font or font collection in `data` as
+/// registered in GDI.
+fn record_gdi_families(r: &mut Registry, data: &[u8]) {
+    let Ok(fonts) = skrifa::raw::FileRef::new(data) else {
+        return;
+    };
+    let set = r.gdi_families.get_or_insert_with(FxHashSet::default);
+    for font in fonts.fonts().flatten() {
+        for s in font_family_names(&font) {
+            set.insert(s.to_lowercase());
+        }
+    }
+}
+
+/// Exposes `data` to GDI privately via `AddFontMemResourceEx` so windowless
+/// RichEdit (`<Input>`) can resolve process-private memory fonts. A GDI
+/// rejection never fails DirectWrite registration.
+fn register_gdi_mem(r: &mut Registry, data: &[u8]) {
+    let Ok(len) = u32::try_from(data.len()) else {
+        return;
+    };
+    let mut installed = 0u32;
+    // SAFETY: `AddFontMemResourceEx` copies `data` into session memory and
+    // writes the installed count to our local `u32`.
+    let handle = unsafe {
+        AddFontMemResourceEx(
+            data.as_ptr().cast(),
+            len,
+            None,
+            (&raw mut installed).cast_const(),
+        )
+    };
+    if !handle.is_invalid() && installed > 0 {
+        r.gdi_handles.push(handle);
+        record_gdi_families(r, data);
+    } else {
+        log::debug!("GDI AddFontMemResourceEx could not register custom font");
+    }
+}
+
+/// Exposes the font file at `wide` to GDI privately via `AddFontResourceExW`
+/// so windowless RichEdit (`<Input>`) can resolve it without copying bytes
+/// into session memory, falling back to [`register_gdi_mem`] if GDI rejects
+/// the path. A GDI rejection never fails DirectWrite registration.
+fn register_gdi_file_or_mem(r: &mut Registry, wide: &HSTRING, data: &[u8]) {
+    // SAFETY: `wide` is a live null-terminated UTF-16 path and `FR_PRIVATE`
+    // scopes the registration to this process.
+    let installed = unsafe { AddFontResourceExW(wide, FR_PRIVATE, None) };
+    if installed > 0 {
+        record_gdi_families(r, data);
+    } else {
+        log::debug!(
+            "GDI AddFontResourceExW could not register custom font file, falling back to memory"
+        );
+        register_gdi_mem(r, data);
+    }
+}
+
+/// Adds `file` (whose bytes are `data`) to DirectWrite's custom font
+/// collection under `key`.
+fn register_in_dwrite(
+    factory: &IDWriteFactory6,
+    r: &mut Registry,
+    key: u64,
+    file: &IDWriteFontFile,
+    data: &[u8],
+) -> Result<(), String> {
+    let faces = font_set::add_faces(factory, file, data, r.faces.as_ref())
+        .map_err(|e| format!("font rejected: {e}"))?;
+    let collection = font_set::collection(factory, &faces).map_err(|e| e.to_string())?;
+    r.files.push(key);
+    r.faces = Some(faces);
+    r.collection = Some(collection);
+    Ok(())
+}
+
+/// Resolves `path` to an absolute Win32 path for DirectWrite and GDI.
+///
+/// Strips a verbatim local drive prefix (`\\?\X:\…`) when the plain path is
+/// shorter than `MAX_PATH` (260 UTF-16 code units) because
+/// `AddFontResourceExW` can reject `\\?\` on some Windows configurations,
+/// while keeping verbatim paths for long paths and UNC shares.
+fn win32_font_path(path: &Path) -> Result<HSTRING, String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    const MAX_PATH: usize = 260;
+    const BACKSLASH: u16 = b'\\' as u16;
+    const QUESTION: u16 = b'?' as u16;
+    const COLON: u16 = b':' as u16;
+
+    let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let units: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    let wide = match units.as_slice() {
+        [
+            BACKSLASH,
+            BACKSLASH,
+            QUESTION,
+            BACKSLASH,
+            drive,
+            COLON,
+            BACKSLASH,
+            ..,
+        ] if u8::try_from(*drive).is_ok_and(|c| c.is_ascii_alphabetic())
+            && units.len() - 4 < MAX_PATH =>
+        {
+            &units[4..]
+        }
+        _ => units.as_slice(),
+    };
+    Ok(HSTRING::from_wide(wide))
 }
 
 /// Adds the font in `data` to the registry's collection.
@@ -198,16 +331,16 @@ fn add_font(data: &[u8]) -> Result<(), String> {
         .cast()
         .map_err(|_| "custom fonts need Windows 10 1803 or later".to_owned())?;
     let key = hash(data);
+    #[cfg(test)]
+    let _fonts = hold_fonts_exclusive();
     let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     let r = &mut registry.0;
     if r.files.contains(&key) {
         return Ok(());
     }
-    // SAFETY: COM calls on live objects; without an owner object
-    // DirectWrite copies the font data, which only has to live through the
-    // call. `AddFontMemResourceEx` likewise copies `data` into session memory
-    // and writes the installed count to our local `u32`.
-    unsafe {
+    // SAFETY: COM calls on live objects; without an owner object DirectWrite
+    // copies the font data, which only has to live through the call.
+    let file = unsafe {
         if r.loader.is_none() {
             let loader = factory
                 .CreateInMemoryFontFileLoader()
@@ -220,50 +353,92 @@ fn add_font(data: &[u8]) -> Result<(), String> {
         let Some(loader) = &r.loader else {
             return Err("no font loader".to_owned());
         };
-        let file = loader
-            .CreateInMemoryFontFileReference(
-                &factory,
-                data.as_ptr() as *const c_void,
-                data.len() as u32,
-                None::<&IUnknown>,
-            )
-            .map_err(|e| e.to_string())?;
-        let faces = font_set::add_faces(&factory, &file, data, r.faces.as_ref())
-            .map_err(|e| format!("font rejected: {e}"))?;
-        let collection = font_set::collection(&factory, &faces).map_err(|e| e.to_string())?;
-        r.files.push(key);
-        r.faces = Some(faces);
-        r.collection = Some(collection);
-        // Also expose the decoded TrueType/OpenType bytes to GDI so windowless
-        // RichEdit (`<Input>`) can resolve process-private memory fonts. A GDI
-        // rejection never fails DirectWrite registration.
-        if let Ok(len) = u32::try_from(data.len()) {
-            let mut installed = 0u32;
-            let handle = AddFontMemResourceEx(
-                data.as_ptr().cast(),
-                len,
-                None,
-                (&raw mut installed).cast_const(),
-            );
-            if !handle.is_invalid() && installed > 0 {
-                r.gdi_handles.push(handle);
-                if let Ok(font) = parse_font(data) {
-                    let set = r.gdi_families.get_or_insert_with(FxHashSet::default);
-                    for s in font_family_names(&font) {
-                        set.insert(s.to_lowercase());
-                    }
-                }
-            } else {
-                log::debug!("GDI AddFontMemResourceEx could not register custom font");
-            }
-        }
-    }
+        let len = u32::try_from(data.len()).map_err(|_| "font data too large".to_owned())?;
+        loader
+            .CreateInMemoryFontFileReference(&factory, data.as_ptr().cast(), len, None::<&IUnknown>)
+            .map_err(|e| e.to_string())?
+    };
+    register_in_dwrite(&factory, r, key, &file, data)?;
+    register_gdi_mem(r, data);
     FONT_GENERATION.fetch_add(1, Ordering::Release);
     Ok(())
 }
 
+/// Registers a local TrueType / OpenType font file directly by path so
+/// DirectWrite and GDI map it from disk instead of keeping duplicate copies in
+/// private memory.
+///
+/// Returns `Ok(true)` if the font was registered (or was already registered by
+/// content hash), `Ok(false)` if the file must go through the in-memory bytes
+/// path (WOFF / WOFF2, shorter than a header, or larger than
+/// [`nsh_core::image::loader::MAX_BYTES`]), and `Err` if reading or
+/// registering the path failed.
+fn add_font_file(path: &Path) -> Result<bool, String> {
+    use std::io::Read as _;
+
+    let max_bytes = nsh_core::image::loader::MAX_BYTES;
+    let mut disk_file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file_len = disk_file.metadata().map_err(|e| e.to_string())?.len();
+    if file_len > max_bytes {
+        return Ok(false);
+    }
+    let mut magic = [0u8; 4];
+    match disk_file.read_exact(&mut magic) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    }
+    if matches!(&magic, b"wOFF" | b"wOF2") {
+        return Ok(false);
+    }
+    // Allocate one extra byte so `read_to_end`'s final EOF probe fits without
+    // doubling a large CJK font buffer.
+    let cap = usize::try_from(file_len)
+        .unwrap_or(0)
+        .saturating_add(1)
+        .max(magic.len());
+    let mut data = Vec::with_capacity(cap);
+    data.extend_from_slice(&magic);
+    let remaining_limit = max_bytes - magic.len() as u64 + 1;
+    disk_file
+        .take(remaining_limit)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > max_bytes {
+        return Ok(false);
+    }
+
+    let font = parse_font(&data)?;
+    if font_family_names(&font).next().is_none() {
+        return Err("the font has no family name".to_owned());
+    }
+    let key = hash(&data);
+    let wide = win32_font_path(path)?;
+    let factory: IDWriteFactory6 = crate::gfx::dwrite()
+        .cast()
+        .map_err(|_| "custom fonts need Windows 10 1803 or later".to_owned())?;
+
+    #[cfg(test)]
+    let _fonts = hold_fonts_exclusive();
+    let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let r = &mut registry.0;
+    if r.files.contains(&key) {
+        return Ok(true);
+    }
+    // SAFETY: COM call on a live factory with a null-terminated UTF-16 path.
+    let file = unsafe {
+        factory
+            .CreateFontFileReference(&wide, None)
+            .map_err(|e| e.to_string())?
+    };
+    register_in_dwrite(&factory, r, key, &file, &data)?;
+    register_gdi_file_or_mem(r, &wide, &data);
+    FONT_GENERATION.fetch_add(1, Ordering::Release);
+    Ok(true)
+}
+
 /// Whether `family` was successfully registered in GDI via
-/// `AddFontMemResourceEx`.
+/// `AddFontMemResourceEx` or `AddFontResourceExW`.
 fn has_gdi_family(family: &str) -> bool {
     let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     registry
@@ -735,6 +910,18 @@ thread_local! {
     static PRESENTATION_FONTS: RefCell<Option<Option<PresentationFonts>>> = const { RefCell::new(None) };
 }
 
+/// Drops the system fonts this UI thread keeps for emoji presentation. They
+/// belong to DirectWrite, not to the graphics device, so losing the device
+/// keeps them.
+pub(crate) fn clear_presentation_fonts() {
+    let _ = PRESENTATION_FONTS.try_with(|fonts| fonts.borrow_mut().take());
+}
+
+#[cfg(test)]
+pub(crate) fn presentation_fonts_cached() -> bool {
+    PRESENTATION_FONTS.with_borrow(Option::is_some)
+}
+
 #[derive(Debug)]
 struct PresentationFamily {
     name: HSTRING,
@@ -954,9 +1141,10 @@ pub(crate) struct ResolvedFamily {
     pub(crate) name: HSTRING,
     /// The face name for RichEdit `CHARFORMAT2W.szFaceName`.
     pub(crate) gdi_name: String,
-    /// True when `gdi_name` is an app-registered memory font loaded via GDI
-    /// `AddFontMemResourceEx` (RichEdit must render in GDI mode because
-    /// `TXTBIT_D2DDWRITE` only sees DirectWrite's system font collection).
+    /// True when `gdi_name` is an app-registered font loaded via GDI
+    /// (`AddFontMemResourceEx` or `AddFontResourceExW`; RichEdit must render in
+    /// GDI mode because `TXTBIT_D2DDWRITE` only sees DirectWrite's system font
+    /// collection).
     pub(crate) gdi_custom: bool,
     /// The custom font collection when the primary family is app-registered.
     pub(crate) collection: Option<IDWriteFontCollection>,
@@ -967,6 +1155,44 @@ pub(crate) struct ResolvedFamily {
 }
 
 impl ResolvedFamily {
+    /// Whether the family RichEdit draws with has Chinese, Japanese or Korean
+    /// glyphs in its regular face, or cannot be found. Looked up once per
+    /// family and set of registered fonts.
+    pub(crate) fn has_cjk(&self) -> bool {
+        thread_local! {
+            static KNOWN: RefCell<(u64, Vec<(String, bool)>)> = const { RefCell::new((0, Vec::new())) };
+        }
+        let generation = font_generation();
+        KNOWN.with_borrow_mut(|(seen, known)| {
+            if *seen != generation {
+                known.clear();
+                *seen = generation;
+            }
+            if let Some((_, cjk)) = known.iter().find(|(name, _)| *name == self.gdi_name) {
+                return *cjk;
+            }
+            let font = if self.gdi_custom {
+                let name = self.name.to_string_lossy();
+                self.collection
+                    .as_ref()
+                    .and_then(|c| find_matching_font(c, &name, 400, false))
+            } else {
+                let mut system = None;
+                // SAFETY: a COM call with a local out value.
+                let _ = unsafe { crate::gfx::dwrite().GetSystemFontCollection(&mut system, false) };
+                system.and_then(|c| find_matching_font(&c, &self.gdi_name, 400, false))
+            };
+            // A Han character, a kana and a Hangul syllable.
+            let cjk = font.is_none_or(|font| {
+                [0x4E2D, 0x3042, 0xAC00]
+                    .into_iter()
+                    .any(|c| font_has_char(&font, c))
+            });
+            known.push((self.gdi_name.clone(), cjk));
+            cjk
+        })
+    }
+
     pub(crate) fn apply_canvas_presentation(
         &self,
         layout: &IDWriteTextLayout,
@@ -4995,9 +5221,35 @@ impl TextEngine for DWriteTextEngine {
         self.fonts.borrow_mut().clear();
         Ok(())
     }
+
+    fn register_font_file(
+        &self,
+        resolve: &mut dyn FnMut() -> Option<std::path::PathBuf>,
+    ) -> Result<bool, String> {
+        let Some(path) = resolve() else {
+            return Ok(false);
+        };
+        if add_font_file(&path)? {
+            self.fonts.borrow_mut().clear();
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 // --- Drawing --------------------------------------------------------------------------------
+
+/// Horizontal padding around each line rectangle of a focused inline link (points).
+const LINK_RING_PAD_X: f32 = 2.5;
+/// Vertical padding around each line rectangle of a focused inline link (points).
+const LINK_RING_PAD_Y: f32 = 1.5;
+/// Stroke width of the focused inline link ring (points).
+const LINK_RING_STROKE: f32 = 2.0;
+/// Corner radius of the focused inline link ring (points).
+const LINK_RING_RADIUS: f32 = 3.0;
+
+/// Cached `(width_bits, height_bits, has_focus_ring)` key paired with its overflow.
+type OverflowCache = ((u32, u32, bool), TextOverflow);
 
 /// The text a view draws.
 pub(crate) struct DrawnText {
@@ -5012,11 +5264,18 @@ pub(crate) struct DrawnText {
     /// The part of a selectable view's selection in this text (UTF-16,
     /// `start < end`), which [`crate::selectable_view`] sets.
     pub(crate) area_range: Cell<Option<(u32, u32)>>,
+    /// The inline link node inside this text that currently holds keyboard
+    /// focus, if any: updated when keyboard focus enters or leaves a link so
+    /// drawing needs no per-view table lookup.
+    focused_link: Cell<Option<NodeId>>,
+    /// Whether any link of the text is a stop of Tab (`TextLink::focus_stop`).
+    pub(crate) link_stops: bool,
     /// The text shadow's effect, cached for the recording's settings.
     shadow: RefCell<Option<CachedShadow>>,
-    /// Cached `paint_overflow` keyed by `(frame.width.to_bits(), frame.height.to_bits())`
+    /// Cached `paint_overflow` keyed by
+    /// `(frame.width.to_bits(), frame.height.to_bits(), has_focus_ring)`
     /// so repeated draw and damage queries stay O(1).
-    overflow: Cell<Option<((u32, u32), TextOverflow)>>,
+    overflow: Cell<Option<OverflowCache>>,
     /// Cached vertical reach `(above, below)` of underline / strikethrough
     /// decorations relative to a line's baseline, for vertical line culling.
     decoration_reach: Cell<Option<(f32, f32)>>,
@@ -5040,6 +5299,7 @@ pub(crate) fn set(
     let was = old.as_ref().is_some_and(|o| o.text.is_selectable());
     // The area clamps it to the new content at the batch's end.
     let area_range = old.as_ref().and_then(|o| o.area_range.get());
+    let focused_link = old.as_ref().and_then(|o| o.focused_link.get());
     let selection = match old.and_then(|o| o.selection.map(|s| (s, o.text))) {
         Some((s, old)) if text.is_selectable() => {
             // Offsets into other text mean nothing: the selection goes,
@@ -5064,6 +5324,8 @@ pub(crate) fn set(
         content,
         selection,
         area_range: Cell::new(area_range),
+        focused_link: Cell::new(focused_link),
+        link_stops: text.links.iter().any(|l| l.focus_stop && l.start < l.end),
         shadow: RefCell::new(None),
         overflow: Cell::new(None),
         decoration_reach: Cell::new(None),
@@ -5073,6 +5335,99 @@ pub(crate) fn set(
         crate::input::style_changed(view);
     }
     view.changed();
+}
+
+/// Marks `link` (or none) as the inline link holding keyboard focus inside
+/// `view`, invalidating its cached paint overflow.
+pub(crate) fn set_focused_link(view: &NshView, link: Option<NodeId>) {
+    if let Some(state) = view.try_state()
+        && let Some(drawn) = &state.text
+    {
+        drawn.focused_link.set(link);
+        drawn.overflow.set(None);
+    }
+}
+
+/// The inline link node currently marked focused inside `state`'s text.
+#[cfg(test)]
+pub(crate) fn focused_link(state: &ViewState) -> Option<NodeId> {
+    state.text.as_ref()?.focused_link.get()
+}
+
+/// Whether `link` has at least one visible laid-out stop in `layout`.
+fn link_visible(text: &AttributedText, layout: &WinLayout, link: &TextLink) -> bool {
+    if !text.has_hidden() {
+        return layout.has_visible_stop(link.start, link.end);
+    }
+    text.visible_ranges(link.start..link.end)
+        .into_iter()
+        .any(|range| layout.has_visible_stop(range.start, range.end))
+}
+
+/// Eligible inline link Tab stops in `state`'s text in document order
+/// `(start, Reverse(end))` (nested inner links after outer links, deduplicated
+/// by node id), excluding links completely hidden or truncated away by
+/// `numberOfLines`, into `out` (cleared first). Pure-Rust O(lines) with no
+/// DirectWrite calls.
+pub(crate) fn visible_link_stops(state: &ViewState, out: &mut Vec<NodeId>) {
+    out.clear();
+    let Some(drawn) = state.text.as_ref().filter(|drawn| drawn.link_stops) else {
+        return;
+    };
+    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
+        return;
+    };
+    let links = &drawn.text.links;
+    let shown = |link: &TextLink| {
+        link.focus_stop && link.start < link.end && link_visible(&drawn.text, layout, link)
+    };
+    if let [link] = links.as_slice() {
+        if shown(link) {
+            out.push(link.node);
+        }
+        return;
+    }
+    let mut eligible: Vec<_> = links
+        .iter()
+        .enumerate()
+        .filter(|(_, link)| shown(link))
+        .map(|(i, link)| {
+            (
+                link.start,
+                std::cmp::Reverse(link.end),
+                std::cmp::Reverse(i),
+                link.node,
+            )
+        })
+        .collect();
+    eligible.sort_unstable();
+    let mut seen = FxHashSet::default();
+    out.extend(
+        eligible
+            .into_iter()
+            .map(|(.., node)| node)
+            .filter(|node| seen.insert(*node)),
+    );
+}
+
+/// Whether `node` is currently an eligible visible inline link Tab stop in
+/// `state`'s text (zero allocations when no spans are hidden).
+pub(crate) fn is_visible_link_stop(state: &ViewState, node: NodeId) -> bool {
+    let Some(drawn) = state.text.as_ref().filter(|drawn| drawn.link_stops) else {
+        return false;
+    };
+    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
+        return false;
+    };
+    if layout.lines.is_empty() {
+        return false;
+    }
+    drawn.text.links.iter().any(|link| {
+        link.node == node
+            && link.focus_stop
+            && link.start < link.end
+            && link_visible(&drawn.text, layout, link)
+    })
 }
 
 /// Minimum display gamma for DirectWrite text rendering. Windows' uncalibrated
@@ -5648,10 +6003,21 @@ impl Painter<'_> {
                 let rtl = run.rtl();
                 let n = run.glyphs.len();
                 if let (Some(layers), None) = (&run.layers, over) {
+                    // Fixed-palette color emoji layers keep their own colors
+                    // in the main text pass rather than receiving the clipped
+                    // background (avoiding halos and stacked alpha under COLR
+                    // layers); foreground-colored layers (`l.color.is_none()`)
+                    // still paint the clipped background.
+                    if self.fill.is_some() && layers.iter().all(|l| l.color.is_some()) {
+                        continue;
+                    }
                     let first = run.indices.first().copied().unwrap_or(0);
                     let s = style(first);
                     let draw_layers = |s: &ResolvedTextStyle| {
                         for l in layers.iter() {
+                            if self.fill.is_some() && l.color.is_some() {
+                                continue;
+                            }
                             self.glyphs(
                                 &l.face.0,
                                 l.size,
@@ -6079,9 +6445,12 @@ pub(crate) fn paint_overflow(state: &ViewState) -> TextOverflow {
     let Some(drawn) = &state.text else {
         return TextOverflow::default();
     };
+    let has_ring =
+        drawn.focused_link.get().is_some() && !state.clips() && drawn.text.max_lines == 0;
     let key = (
         state.frame.size.width.0.to_bits(),
         state.frame.size.height.0.to_bits(),
+        has_ring,
     );
     if let Some((cached_key, cached)) = drawn.overflow.get()
         && cached_key == key
@@ -6094,6 +6463,14 @@ pub(crate) fn paint_overflow(state: &ViewState) -> TextOverflow {
     let (above, below) = vertical_overflow(state);
     out.top = out.top.max(above.ceil());
     out.bottom = out.bottom.max(below.ceil());
+    if has_ring {
+        let pad_x = (LINK_RING_PAD_X + LINK_RING_STROKE * 0.5).ceil();
+        let pad_y = (LINK_RING_PAD_Y + LINK_RING_STROKE * 0.5).ceil();
+        out.left = out.left.max(pad_x);
+        out.right = out.right.max(pad_x);
+        out.top = out.top.max(pad_y);
+        out.bottom = out.bottom.max(pad_y);
+    }
     drawn.overflow.set(Some((key, out)));
     out
 }
@@ -6388,46 +6765,165 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
             });
         }
     }
-    if layout.runs.is_empty() {
-        return;
-    }
-    let Some(res) = resources(cx.gfx) else { return };
-    let brush = cx.solid(Color::BLACK).clone();
-    let scale = cx.scale.max(0.01);
-    let painter = Painter {
-        fill: None,
-        dc: cx.dc,
-        brush: &brush,
-        res: &res,
-        transform: cx.transform.to_3x2(),
-        scale,
-        px: 1.0 / scale,
-    };
-    let deco = decoration_reach(drawn, layout);
-    if let Some(shadow) = drawn.text.shadow
-        && !shadow.color.is_transparent()
+    if !layout.runs.is_empty()
+        && let Some(res) = resources(cx.gfx)
     {
-        if shadow.radius <= Points::ZERO {
-            painter.paint_clipped(
+        let brush = cx.solid(Color::BLACK).clone();
+        let scale = cx.scale.max(0.01);
+        let painter = Painter {
+            fill: None,
+            dc: cx.dc,
+            brush: &brush,
+            res: &res,
+            transform: cx.transform.to_3x2(),
+            scale,
+            px: 1.0 / scale,
+        };
+        let deco = decoration_reach(drawn, layout);
+        if let Some(shadow) = drawn.text.shadow
+            && !shadow.color.is_transparent()
+        {
+            if shadow.radius <= Points::ZERO {
+                painter.paint_clipped(
+                    &drawn.text,
+                    layout,
+                    ox + shadow.offset_x.0,
+                    oy + shadow.offset_y.0,
+                    Some(shadow.color),
+                    y_clip,
+                    deco,
+                );
+            } else {
+                draw_shadow(cx, &res, drawn, layout, shadow);
+            }
+        }
+        // An animated color, or a transition of the text's color, over the
+        // runs' own.
+        let color = state
+            .anim
+            .color
+            .or_else(|| state.live.as_ref()?.text_color());
+        painter.paint_clipped(&drawn.text, layout, ox, oy, color, y_clip, deco);
+    }
+    if let Some(link_node) = drawn.focused_link.get() {
+        draw_link_focus_ring(cx, state, link_node, y_clip);
+    }
+}
+
+/// Calls `f` with each padded (and, when clipped, inset-clamped) rounded focus
+/// ring rectangle in view coordinates for inline link `node`.
+fn link_ring_rects(
+    state: &ViewState,
+    node: NodeId,
+    y_clip: Option<&YClip>,
+    mut f: impl FnMut(Bounds<Points>),
+) {
+    let Some(drawn) = &state.text else { return };
+    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
+        return;
+    };
+    let (ox, oy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
+    let clamp = state.clips() || drawn.text.max_lines > 0;
+    let (fw, fh) = (state.frame.size.width.0, state.frame.size.height.0);
+    let mut emit = |x: f32, y: f32, w: f32, h: f32| {
+        let mut left = ox + x - LINK_RING_PAD_X;
+        let mut top = oy + y - LINK_RING_PAD_Y;
+        let mut right = ox + x + w + LINK_RING_PAD_X;
+        let mut bottom = oy + y + h + LINK_RING_PAD_Y;
+        if clamp {
+            let half = LINK_RING_STROKE * 0.5;
+            if fw >= LINK_RING_STROKE {
+                left = left.clamp(half, fw - half);
+                right = right.clamp(left, fw - half);
+            } else {
+                left = left.clamp(0.0, fw);
+                right = right.clamp(left, fw);
+            }
+            if fh >= LINK_RING_STROKE {
+                top = top.clamp(half, fh - half);
+                bottom = bottom.clamp(top, fh - half);
+            } else {
+                top = top.clamp(0.0, fh);
+                bottom = bottom.clamp(top, fh);
+            }
+        }
+        if right > left && bottom > top {
+            f(crate::geom::rect(left, top, right - left, bottom - top));
+        }
+    };
+    for link in &drawn.text.links {
+        if link.node != node || !link.focus_stop || link.start >= link.end {
+            continue;
+        }
+        if !drawn.text.has_hidden() {
+            layout.trimmed_range_rects_clipped(
                 &drawn.text,
-                layout,
-                ox + shadow.offset_x.0,
-                oy + shadow.offset_y.0,
-                Some(shadow.color),
+                (link.start, link.end),
+                oy,
                 y_clip,
-                deco,
+                &mut emit,
             );
         } else {
-            draw_shadow(cx, &res, drawn, layout, shadow);
+            for shown in drawn.text.visible_ranges(link.start..link.end) {
+                layout.trimmed_range_rects_clipped(
+                    &drawn.text,
+                    (shown.start, shown.end),
+                    oy,
+                    y_clip,
+                    &mut emit,
+                );
+            }
         }
     }
-    // An animated color, or a transition of the text's color, over the
-    // runs' own.
-    let color = state
-        .anim
-        .color
-        .or_else(|| state.live.as_ref()?.text_color());
-    painter.paint_clipped(&drawn.text, layout, ox, oy, color, y_clip, deco);
+}
+
+/// Draws the theme-aware rounded focus ring around focused inline link
+/// `link_node`.
+fn draw_link_focus_ring(
+    cx: &DrawCx<'_>,
+    state: &ViewState,
+    link_node: NodeId,
+    y_clip: Option<&YClip>,
+) {
+    let brush = cx.solid(crate::system::accent(cx.dark));
+    link_ring_rects(state, link_node, y_clip, |r| {
+        let rr = windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+            rect: rect_f(r.origin.x.0, r.origin.y.0, r.size.width.0, r.size.height.0),
+            radiusX: LINK_RING_RADIUS,
+            radiusY: LINK_RING_RADIUS,
+        };
+        // SAFETY: a COM call between BeginDraw and EndDraw with the pass's
+        // live device context and solid brush.
+        unsafe {
+            cx.dc
+                .DrawRoundedRectangle(&rr, brush, LINK_RING_STROKE, None);
+        }
+    });
+}
+
+/// The bounding box (view coordinates) around focused inline link `node`
+/// including its focus ring stroke, for scrolling it into view.
+pub(crate) fn link_reveal_rect(state: &ViewState, node: NodeId) -> Option<Bounds<Points>> {
+    let half = LINK_RING_STROKE * 0.5;
+    let mut out: Option<Bounds<Points>> = None;
+    link_ring_rects(state, node, None, |r| {
+        let grown = crate::geom::rect(
+            r.origin.x.0 - half,
+            r.origin.y.0 - half,
+            r.size.width.0 + LINK_RING_STROKE,
+            r.size.height.0 + LINK_RING_STROKE,
+        );
+        out = Some(out.map_or(grown, |b| b.union(&grown)));
+    });
+    out
+}
+
+/// Focus ring rectangles (view coordinates) for inline link `node`.
+#[cfg(test)]
+pub(crate) fn link_focus_ring_rects(state: &ViewState, node: NodeId) -> Vec<Bounds<Points>> {
+    let mut out = Vec::new();
+    link_ring_rects(state, node, None, |r| out.push(r));
+    out
 }
 
 /// `backgroundClip: "text"`: paints the view's background inside its
@@ -6440,6 +6936,9 @@ fn draw_clipped_background(
     layout: &WinLayout,
     y_clip: Option<&YClip>,
 ) {
+    if layout.runs.is_empty() {
+        return;
+    }
     let Some(fill) = crate::decor::text_clip_brush(cx, state) else {
         return;
     };
@@ -7084,7 +7583,9 @@ pub(crate) fn key(
     }) else {
         return false;
     };
-    let ctrl = event.modifiers.ctrl && !event.modifiers.alt;
+    let m = event.modifiers;
+    let ctrl = m.ctrl && !m.alt && !m.shift && !m.meta;
+    let plain = !m.ctrl && !m.alt && !m.shift && !m.meta;
     match event.vk {
         VK_C | VK_INSERT if ctrl => {
             if let Some(text) = selected_text(&view) {
@@ -7095,7 +7596,7 @@ pub(crate) fn key(
             let len = view.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
             select(surface.key(), &view, Some((0, len)));
         }
-        VK_ESCAPE => select(surface.key(), &view, None),
+        VK_ESCAPE if plain => select(surface.key(), &view, None),
         _ => return false,
     }
     true
@@ -7130,8 +7631,18 @@ fn word_class(c: char) -> u8 {
 
 /// The word or paragraph (`unit`) holding the character at `index`
 /// (UTF-16): a run of letters and digits (apostrophes inside them too),
-/// of CJK characters or of spaces, or one other character.
+/// of CJK characters (a dictionary word where available) or of spaces,
+/// or one other character.
 fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+    unit_with(text, index, unit, nsh_core::words::spaceless_word_at)
+}
+
+fn unit_with(
+    text: &str,
+    index: u32,
+    unit: Unit,
+    segment: nsh_core::words::Segmenter,
+) -> (u32, u32) {
     let chars: Vec<(u32, char)> = text
         .chars()
         .scan(0u32, |at, c| {
@@ -7160,6 +7671,14 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
             (end_of(start), end_of(end))
         }
         Unit::Word => {
+            if nsh_core::words::is_spaceless(chars[k].1)
+                && let Some((at, _)) = text.char_indices().nth(k)
+                && let Some(word) = segment(text, at)
+            {
+                use nsh_core::text_edit::utf16_len;
+                let start = chars[k].0 - utf16_len(&text[word.start..at]) as u32;
+                return (start, start + utf16_len(&text[word]) as u32);
+            }
             let class = |j: usize| {
                 let c = chars[j].1;
                 let word = |j: Option<usize>| {
@@ -7415,6 +7934,108 @@ impl WinLayout {
         }
     }
 
+    /// Whether any non-sign laid-out glyph or inline attachment with positive
+    /// width falls within UTF-16 range `a..b`. Pure-Rust O(lines) with no
+    /// DirectWrite calls.
+    fn has_visible_stop(&self, a: u32, b: u32) -> bool {
+        if a >= b {
+            return false;
+        }
+        for line in &self.lines {
+            if line.stop_range.end <= a || line.stop_range.start >= b {
+                continue;
+            }
+            if self
+                .runs
+                .get(line.runs.clone())
+                .unwrap_or_default()
+                .iter()
+                .any(|run| {
+                    !run.sign
+                        && run
+                            .indices
+                            .iter()
+                            .zip(run.advances.iter())
+                            .any(|(&idx, &w)| idx >= a && idx < b && w > 0.0)
+                })
+            {
+                return true;
+            }
+            let (start, end) = (line.info.start, line.info.end);
+            if self.inline.iter().any(|o| {
+                o.width > 0.0 && o.index >= start && o.index < end && o.index >= a && o.index < b
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// As [`Self::range_rects_clipped`], trimming trailing line-wrap whitespace
+    /// on lines broken before the end of the paragraph so a multi-line link's
+    /// focus ring does not extend over trailing spaces at wrapped line ends.
+    fn trimmed_range_rects_clipped(
+        &self,
+        text: &AttributedText,
+        (a, b): (u32, u32),
+        oy: f32,
+        y_clip: Option<&YClip>,
+        mut f: impl FnMut(f32, f32, f32, f32),
+    ) {
+        if a >= b {
+            return;
+        }
+        let text_len = text.len_utf16();
+        let mut spans: Vec<(f32, f32)> = Vec::new();
+        for (line_idx, line) in self.lines.iter().enumerate() {
+            if line.stop_range.end <= a || line.stop_range.start >= b {
+                continue;
+            }
+            let (y, h) = (line.info.y.0, line.info.height.0);
+            if let Some(clip) = y_clip
+                && !clip.intersects(
+                    oy + y - (LINK_RING_PAD_Y + LINK_RING_STROKE),
+                    oy + y + h + (LINK_RING_PAD_Y + LINK_RING_STROKE),
+                )
+            {
+                continue;
+            }
+            let line_end = if line_idx + 1 < self.lines.len() || line.info.end < text_len {
+                b.min(trimmed_utf16_end(
+                    &text.text,
+                    line.info.start,
+                    line.info.end,
+                ))
+            } else {
+                b
+            };
+            if a >= line_end {
+                continue;
+            }
+            spans.clear();
+            for s in self.line_stops(line) {
+                if !s.sign && s.width > 0.0 && s.index >= a && s.index < line_end {
+                    spans.push((s.x, s.x + s.width));
+                }
+            }
+            spans.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut current: Option<(f32, f32)> = None;
+            for &(x0, x1) in &spans {
+                current = match current {
+                    Some((c0, c1)) if x0 <= c1 + 0.5 => Some((c0, c1.max(x1))),
+                    Some((c0, c1)) => {
+                        f(c0, y, c1 - c0, h);
+                        Some((x0, x1))
+                    }
+                    None => Some((x0, x1)),
+                };
+            }
+            if let Some((c0, c1)) = current {
+                f(c0, y, c1 - c0, h);
+            }
+        }
+    }
+
     /// Calls `f(x, y, width, height)` with the rectangles (content
     /// coordinates) that highlight the characters of `range`: per line,
     /// the spans of selected glyphs and attachments, line high. The
@@ -7471,6 +8092,37 @@ impl WinLayout {
             }
         }
     }
+}
+
+/// The UTF-16 offset after the last non-whitespace character in `text` within
+/// UTF-16 range `start..end` (returns `start` when the slice is all
+/// whitespace).
+fn trimmed_utf16_end(text: &str, start: u32, end: u32) -> u32 {
+    if start >= end {
+        return start;
+    }
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let s = (start as usize).min(bytes.len());
+        let mut e = (end as usize).min(bytes.len());
+        while e > s && bytes[e - 1].is_ascii_whitespace() {
+            e -= 1;
+        }
+        return e as u32;
+    }
+    let mut at = 0u32;
+    let mut trimmed = start;
+    for ch in text.chars() {
+        let next = at + ch.len_utf16() as u32;
+        if next > end {
+            break;
+        }
+        if at >= start && !ch.is_whitespace() {
+            trimmed = next;
+        }
+        at = next;
+    }
+    trimmed
 }
 
 /// `data`'s first font, if it has the tables every font does.
@@ -8544,6 +9196,360 @@ mod tests {
             fallback_faces(&text, &family, 400, false, ""),
             [(1, 1, "NSH Test Variable Text".to_owned())]
         );
+    }
+
+    struct TempFontDir(std::path::PathBuf);
+
+    impl TempFontDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("nsh-font-test-{}-{tag}-{id}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempFontDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Clones a TrueType fixture and replaces `old_family` (plus its
+    /// space-stripped PostScript name) with `new_family` of the same length,
+    /// updating table and `head` checksums so the font stays spec-compliant.
+    fn rename_ttf(base: &[u8], old_family: &str, new_family: &str) -> Vec<u8> {
+        let mut data = base.to_vec();
+        let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+        let checksum = |slice: &[u8]| -> u32 {
+            let mut sum = 0u32;
+            for chunk in slice.chunks(4) {
+                let mut word = [0u8; 4];
+                word[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(word));
+            }
+            sum
+        };
+        let encode_utf16be =
+            |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+        let replace_utf16be = |table: &mut [u8], from: &str, to: &str| -> usize {
+            let from = encode_utf16be(from);
+            let to = encode_utf16be(to);
+            assert_eq!(from.len(), to.len(), "replacement must keep byte length");
+            let mut replaced = 0;
+            let mut i = 0;
+            while i + from.len() <= table.len() {
+                if table[i..].starts_with(&from) {
+                    table[i..i + from.len()].copy_from_slice(&to);
+                    replaced += 1;
+                    i += from.len();
+                } else {
+                    i += 1;
+                }
+            }
+            replaced
+        };
+
+        let mut head_offset = None;
+        let mut name_record = None;
+        for idx in 0..num_tables {
+            let rec = 12 + idx * 16;
+            let tag = &data[rec..rec + 4];
+            let offset = u32::from_be_bytes(data[rec + 8..rec + 12].try_into().unwrap()) as usize;
+            let len = u32::from_be_bytes(data[rec + 12..rec + 16].try_into().unwrap()) as usize;
+            if tag == b"head" {
+                head_offset = Some(offset);
+            } else if tag == b"name" {
+                name_record = Some((rec, offset, len));
+            }
+        }
+        let (rec, name_off, name_len) = name_record.expect("fixture has name table");
+        let head_off = head_offset.expect("fixture has head table");
+
+        let count = replace_utf16be(
+            &mut data[name_off..name_off + name_len],
+            old_family,
+            new_family,
+        );
+        assert!(count > 0, "expected {old_family:?} in fixture name table");
+        let old_ps = old_family.replace(' ', "");
+        let new_ps = new_family.replace(' ', "");
+        if old_ps != old_family {
+            let ps_count =
+                replace_utf16be(&mut data[name_off..name_off + name_len], &old_ps, &new_ps);
+            assert!(ps_count > 0, "expected {old_ps:?} in fixture name table");
+        }
+
+        let name_sum = checksum(&data[name_off..name_off + name_len]);
+        data[rec + 4..rec + 8].copy_from_slice(&name_sum.to_be_bytes());
+        data[head_off + 8..head_off + 12].copy_from_slice(&0u32.to_be_bytes());
+        let adj = 0xB1B0_AFBAu32.wrapping_sub(checksum(&data));
+        data[head_off + 8..head_off + 12].copy_from_slice(&adj.to_be_bytes());
+        data
+    }
+
+    fn registry_key_count(key: u64) -> usize {
+        let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        registry.0.files.iter().filter(|&&k| k == key).count()
+    }
+
+    #[test]
+    fn file_backed_variable_font_matches_weights_families_and_gdi() {
+        use skrifa::{MetadataProvider as _, instance::Size};
+
+        let var_bytes = rename_ttf(VARIABLE, "NSH Test Variable", "NSH File Variable");
+        let black_bytes = rename_ttf(BLACK, "NSH Test Black", "NSH File Black");
+        let dir = TempFontDir::new("var-file");
+        let var_path = dir.write("variable.ttf", &var_bytes);
+        let black_path = dir.write("black.ttf", &black_bytes);
+
+        let engine = engine();
+        assert_eq!(
+            engine.register_font_file(&mut || Some(var_path.clone())),
+            Ok(true)
+        );
+        assert_eq!(
+            engine.register_font_file(&mut || Some(black_path.clone())),
+            Ok(true)
+        );
+
+        let file = parse_font(&var_bytes).unwrap();
+        let glyph = file.charmap().map('H').unwrap();
+        for weight in (100..=900).step_by(100) {
+            let style = ResolvedTextStyle {
+                font_family: Some(nsh_core::FontFamily::new("NSH File Variable")),
+                font_weight: weight,
+                ..plain(40.0)
+            };
+            let prepared = engine.prepare(&text(&[("HHHHHHHH", style)]));
+            let size = engine.measure(&prepared, None);
+            let at = file.axes().location([("wght", f32::from(weight))]);
+            let advance = file
+                .glyph_metrics(Size::new(40.0), &at)
+                .advance_width(glyph);
+            let expected = advance.unwrap() * 8.0;
+            assert!(
+                (size.width.0 - expected).abs() <= 1.0,
+                "NSH File Variable {weight}: {size:?}, {expected} in the file"
+            );
+            let layout = engine.layout(&prepared, size);
+            let layout = layout.downcast::<WinLayout>().unwrap();
+            // SAFETY: a COM call on a live font face.
+            let simulated = unsafe { layout.runs[0].font.face.0.GetSimulations() };
+            assert_eq!(simulated.0, 0, "NSH File Variable {weight}");
+        }
+
+        for family in ["NSH File Variable", "NSH File Black", "nsh file black"] {
+            for weight in [300, 400, 700] {
+                let found = resolve_family(Some(family), weight, false);
+                assert!(found.collection.is_some(), "{family} {weight}");
+                assert!(found.gdi_custom, "{family} {weight}");
+                assert!(has_gdi_family(family), "{family} {weight}");
+            }
+        }
+        assert_eq!(
+            resolve_family(Some("NSH File Black"), 400, false).gdi_name,
+            "NSH File Black"
+        );
+        for family in ["NSH File Variable Text", "NSH File"] {
+            let found = resolve_family(Some(family), 400, false);
+            assert!(found.collection.is_some(), "{family}");
+        }
+
+        let family = resolve_family(Some("'NSH File Black', 'NSH File Variable'"), 400, false);
+        let units: Vec<u16> = "HΔ".encode_utf16().collect();
+        assert_eq!(
+            fallback_faces(&units, &family, 400, false, ""),
+            [(1, 1, "NSH File Variable Text".to_owned())]
+        );
+    }
+
+    #[test]
+    fn file_then_memory_registration_deduplicates() {
+        let bytes = rename_ttf(REGULAR, "NSH Test Serif", "NSH Dedup F2M1");
+        let key = hash(&bytes);
+        let dir = TempFontDir::new("dedup-f2m");
+        let path = dir.write("font.ttf", &bytes);
+
+        assert_eq!(registry_key_count(key), 0);
+
+        assert_eq!(add_font_file(&path), Ok(true));
+        assert_eq!(registry_key_count(key), 1);
+
+        add_font(&bytes).unwrap();
+        assert_eq!(registry_key_count(key), 1);
+    }
+
+    #[test]
+    fn memory_then_file_registration_deduplicates() {
+        let bytes = rename_ttf(REGULAR, "NSH Test Serif", "NSH Dedup M2F1");
+        let key = hash(&bytes);
+        let dir = TempFontDir::new("dedup-m2f");
+        let path = dir.write("font.ttf", &bytes);
+
+        assert_eq!(registry_key_count(key), 0);
+
+        add_font(&bytes).unwrap();
+        assert_eq!(registry_key_count(key), 1);
+
+        assert_eq!(add_font_file(&path), Ok(true));
+        assert_eq!(registry_key_count(key), 1);
+    }
+
+    #[test]
+    fn add_font_file_defers_woff_and_rejects_missing_or_invalid() {
+        let dir = TempFontDir::new("woff-invalid");
+        let woff = dir.write("font.woff", b"wOFF\x00\x01\x00\x00payload");
+        let woff2 = dir.write("font.woff2", b"wOF2\x00\x01\x00\x00payload");
+        let short = dir.write("short.ttf", b"ab");
+        let invalid = dir.write("invalid.ttf", b"not a valid font file");
+        let missing = dir.0.join("missing.ttf");
+
+        assert_eq!(add_font_file(&woff), Ok(false));
+        assert_eq!(add_font_file(&woff2), Ok(false));
+        assert_eq!(add_font_file(&short), Ok(false));
+        assert!(add_font_file(&missing).is_err());
+        assert!(add_font_file(&invalid).is_err());
+    }
+
+    #[test]
+    fn win32_font_path_strips_short_verbatim_drive_only() {
+        assert_eq!(
+            win32_font_path(Path::new(r"\\?\C:\fonts\demo.ttf"))
+                .unwrap()
+                .to_string_lossy(),
+            r"C:\fonts\demo.ttf"
+        );
+        let unc = r"\\?\UNC\server\share\demo.ttf";
+        assert_eq!(
+            win32_font_path(Path::new(unc)).unwrap().to_string_lossy(),
+            unc
+        );
+        let boundary_short = format!(r"C:\{}.ttf", "a".repeat(252));
+        assert_eq!(boundary_short.len(), 259);
+        assert_eq!(
+            win32_font_path(Path::new(&format!(r"\\?\{boundary_short}")))
+                .unwrap()
+                .to_string_lossy(),
+            boundary_short
+        );
+        let boundary_long = format!(r"\\?\C:\{}.ttf", "a".repeat(253));
+        assert_eq!(boundary_long.len() - 4, 260);
+        assert_eq!(
+            win32_font_path(Path::new(&boundary_long))
+                .unwrap()
+                .to_string_lossy(),
+            boundary_long
+        );
+    }
+
+    #[test]
+    fn file_backed_font_accepts_canonicalized_verbatim_path() {
+        let bytes = rename_ttf(REGULAR, "NSH Test Serif", "NSH Verbatim 1");
+        let dir = TempFontDir::new("verbatim");
+        let path = dir.write("verbatim.ttf", &bytes);
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        assert!(
+            canonical.to_string_lossy().starts_with(r"\\?\"),
+            "expected verbatim path from canonicalize: {canonical:?}"
+        );
+        if canonical.as_os_str().len() - 4 < 260 {
+            assert!(
+                !win32_font_path(&canonical)
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(r"\\?\")
+            );
+        }
+
+        assert_eq!(add_font_file(&canonical), Ok(true));
+        let found = resolve_family(Some("NSH Verbatim 1"), 400, false);
+        assert!(found.collection.is_some());
+        assert!(found.gdi_custom);
+        assert!(has_gdi_family("NSH Verbatim 1"));
+    }
+
+    #[test]
+    fn file_backed_font_allows_rename_and_temp_dir_removal_while_active() {
+        use skrifa::{
+            MetadataProvider as _,
+            instance::{LocationRef, Size},
+        };
+
+        let bytes = rename_ttf(REGULAR, "NSH Test Serif", "NSH LiveMove 1");
+        let dir = TempFontDir::new("live-move");
+        let font_path = dir.write("live.ttf", &bytes);
+        let engine = engine();
+        assert_eq!(
+            engine.register_font_file(&mut || Some(font_path.clone())),
+            Ok(true)
+        );
+
+        let file = parse_font(&bytes).unwrap();
+        let glyph = file.charmap().map('H').unwrap();
+        let expected_h = file
+            .glyph_metrics(Size::new(40.0), LocationRef::default())
+            .advance_width(glyph)
+            .unwrap();
+
+        let style = ResolvedTextStyle {
+            font_family: Some(nsh_core::FontFamily::new("NSH LiveMove 1")),
+            ..plain(40.0)
+        };
+        let before_prepared = engine.prepare(&text(&[("HHHHHHHH", style)]));
+        let before_size = engine.measure(&before_prepared, None);
+        assert!(
+            (before_size.width.0 - expected_h * 8.0).abs() <= 1.0,
+            "{before_size:?}, expected {}",
+            expected_h * 8.0
+        );
+        let active_layout = engine.layout(&before_prepared, before_size);
+        let active_win = active_layout.downcast::<WinLayout>().unwrap();
+        assert!(!active_win.runs.is_empty());
+
+        let renamed_path = dir.0.join("live-renamed.ttf");
+        std::fs::rename(&font_path, &renamed_path).unwrap();
+        std::fs::remove_dir_all(&dir.0).unwrap();
+        assert!(!dir.0.exists());
+
+        let after_prepared = engine.prepare(&text(&[("HHHH", style)]));
+        let after_size = engine.measure(&after_prepared, None);
+        assert!(
+            (after_size.width.0 - expected_h * 4.0).abs() <= 1.0,
+            "{after_size:?}, expected {}",
+            expected_h * 4.0
+        );
+        let after_layout = engine.layout(&after_prepared, after_size);
+        let after_win = after_layout.downcast::<WinLayout>().unwrap();
+        assert!(!after_win.runs.is_empty());
+        drop(active_layout);
+    }
+
+    #[test]
+    fn gdi_file_failure_falls_back_to_memory_registration() {
+        let bytes = rename_ttf(REGULAR, "NSH Test Serif", "NSH Gdi Fallbk");
+        let missing = HSTRING::from(r"C:\nsh-nonexistent-gdi-fallback-test.ttf");
+
+        assert!(!has_gdi_family("NSH Gdi Fallbk"));
+        let (handles_before, handles_after) = {
+            let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+            let r = &mut registry.0;
+            let before = r.gdi_handles.len();
+            register_gdi_file_or_mem(r, &missing, &bytes);
+            (before, r.gdi_handles.len())
+        };
+
+        assert_eq!(handles_after, handles_before + 1);
+        assert!(has_gdi_family("NSH Gdi Fallbk"));
     }
 
     #[test]
@@ -10288,7 +11294,7 @@ mod tests {
 
     #[test]
     fn word_and_paragraph_units() {
-        let s = "Hello, don't stop\n中文字 next  end";
+        let s = "Hello, don't stop\n한글날 next  end";
         assert_eq!(unit_at(s, 1, Unit::Word), (0, 5));
         assert_eq!(unit_at(s, 5, Unit::Word), (5, 6));
         // Apostrophes inside a word belong to it.
@@ -10302,6 +11308,22 @@ mod tests {
         assert_eq!(unit_at("", 0, Unit::Word), (0, 0));
         // Surrogate pairs count two units.
         assert_eq!(unit_at("a😀b c", 3, Unit::Word), (3, 4));
+        // A missing or still loading dictionary leaves the run intact.
+        assert_eq!(unit_with("中文字", 1, Unit::Word, |_, _| None), (0, 3));
+    }
+
+    #[test]
+    fn double_click_and_drag_select_dictionary_words() {
+        nsh_core::words::install(crate::words::word_at);
+        let s = "𠀀选择这一句话";
+        let mut text = AttributedText::default();
+        text.push(s, plain(15.0));
+        crate::words::prepare(&text);
+        crate::words::wait_for_dictionary();
+        assert_eq!(unit_at(s, 3, Unit::Word), (2, 4));
+        assert_eq!(extend(s, (2, 4), 6, Unit::Word), (2, 7));
+        assert_eq!(unit_at("我喜欢北京天安门", 6, Unit::Word), (5, 8));
+        assert_eq!(unit_at("今日は良い天気ですね", 3, Unit::Word), (3, 5));
     }
 
     #[test]
@@ -10762,6 +11784,8 @@ mod tests {
     #[test]
     fn prepared_lazily_builds_and_releases_dwrite_state_after_layout() {
         let engine = engine();
+        // So that no retained layout expires on a runner that stalls.
+        engine.set_hot_reflow_clock(Instant::now());
         let t = text(&[(
             "Lazy DirectWrite state should not sit on resting text nodes",
             plain(14.0),
@@ -10878,6 +11902,8 @@ mod tests {
         // nodes. The loop stamps each retention touch with a pinned clock:
         // on a busy runner it can outlast `HOT_REFLOW_TTL`, and wall-clock
         // stamps would let early entries expire before the loop ends.
+        // A parallel test's font registration would clear `hot_reflow`.
+        let _fonts = hold_fonts();
         let reflow_clock = Instant::now();
         engine.set_hot_reflow_clock(reflow_clock);
         for p in &nodes {
@@ -11271,10 +12297,187 @@ mod tests {
             assert_eq!(commands(&surface), 1);
             assert!(crate::keymap::key(&surface, &key_down(0x43, true, false)));
             assert_eq!(commands(&surface), 1);
+
+            let field = crate::text_input::focused(&surface).expect("focused editor sink");
+            let apply_selection = |selection: Option<(u32, u32)>, text_val: &str| {
+                let mut props = field.state().props.clone();
+                props.accessibility.value = Some(nsh_core::AccessibilityValue {
+                    text: Some(text_val.into()),
+                    text_selection: selection,
+                    ..Default::default()
+                });
+                let old = std::mem::replace(&mut field.state_mut().props, props.clone());
+                crate::text_input::props_changed(&surface, &field, &old, &props);
+            };
+
+            // Direction 1 (editor selected first, then outside text selected — nsh#6663):
+            // keeping the editor's non-empty selection unchanged must NOT override
+            // the newer surrounding text selection.
+            apply_selection(Some((0, 6)), "Editor text");
+            select(surface.key(), &text_a, Some((0, 5)));
+            apply_selection(Some((0, 6)), "Editor text");
+            surface.take_events();
+            assert!(crate::keymap::key(&surface, &key_down(0x43, true, false)));
+            assert_eq!(crate::system::clipboard_text().as_deref(), Some("Hello"));
+            assert_eq!(commands(&surface), 0);
+            assert_eq!(range(), Some((0, 5)));
+
+            // Direction 2 (outside text selected first, then editor selection changes to a
+            // new non-empty range): the newer editor selection clears the stale outside
+            // selection so Ctrl+C fires the editor's focus binding.
+            apply_selection(Some((7, 11)), "Editor text");
+            assert_eq!(range(), None);
+            assert!(!crate::text_input::copies_around(
+                &surface,
+                surface.input_root().id()
+            ));
+            surface.take_events();
+            assert!(crate::keymap::key(&surface, &key_down(0x43, true, false)));
+            assert_eq!(commands(&surface), 1);
             crate::text_input::stopped(&surface);
         })
         .join()
         .expect("editor copy selection thread panicked");
+    }
+
+    #[test]
+    fn editor_selection_props_update_scopes_clearing_to_its_own_window() {
+        std::thread::spawn(|| {
+            use nsh_core::{
+                EventKind, MountItem, ViewKind,
+                keymap::{KeyBinding, Keymap, Keystroke, When},
+                platform::Os,
+            };
+
+            let app = crate::app::AppView::new(None, Default::default()).unwrap();
+            let surface = app.surface();
+            surface.record_events();
+            let _ = crate::app_window::tests::open_test_window(surface, 7, None);
+            let _ = crate::app_window::tests::open_test_window(surface, 8, None);
+            let win7 = crate::app_window::root_view(surface, 7).unwrap();
+            let win8 = crate::app_window::root_view(surface, 8).unwrap();
+
+            // Mount the editor input sink in secondary window 7 through Mounter.
+            {
+                let mut mounter = surface.mounter.borrow_mut();
+                for item in [
+                    MountItem::Create {
+                        id: 41,
+                        kind: ViewKind::Input,
+                    },
+                    MountItem::Insert {
+                        parent: 7,
+                        child: 41,
+                        before: None,
+                    },
+                    MountItem::Input {
+                        id: 41,
+                        config: Default::default(),
+                    },
+                ] {
+                    mounter.apply(surface, &item);
+                }
+            }
+            let field = win7
+                .with_children(|children| children.iter().find(|v| v.id() == 41).cloned())
+                .expect("mounted input");
+            crate::text_input::focus(&field);
+
+            let engine = engine();
+            let make_text = |id: u32, parent: &NshView| {
+                let view = NshView::new(id, ViewKind::Text);
+                view.state_mut().frame = crate::geom::rect(10.0, 10.0, 200.0, 40.0);
+                let mut content = text(&[("Hello selectable world", plain(15.0))]);
+                content.selectable = Some(true);
+                let content = Arc::new(content);
+                let (size, layout) = layout_of(&engine, &content, None);
+                set(
+                    &view,
+                    &content,
+                    &layout,
+                    Bounds::new(nsh_core::Point::default(), size),
+                );
+                view.insert_before(parent, None);
+                view
+            };
+            let text_7 = make_text(70, &win7);
+            let text_8 = make_text(80, &win8);
+
+            let binding = KeyBinding::new(
+                1,
+                Keystroke::parse("ctrl+c", Os::Windows).unwrap(),
+                When::Always,
+                true,
+            )
+            .focus_keys(true);
+            crate::keymap::set(surface, Arc::new(Keymap::new(vec![binding])));
+            let commands = || {
+                surface
+                    .take_events()
+                    .into_iter()
+                    .filter(|(_, kind, _)| *kind == EventKind::KeyCommand)
+                    .count()
+            };
+            let apply_selection = |selection: Option<(u32, u32)>, text_val: &str| {
+                let mut props = field.state().props.clone();
+                props.accessibility.value = Some(nsh_core::AccessibilityValue {
+                    text: Some(text_val.into()),
+                    text_selection: selection,
+                    ..Default::default()
+                });
+                surface
+                    .mounter
+                    .borrow_mut()
+                    .apply(surface, &MountItem::ViewProps { id: 41, props });
+            };
+
+            // With input_root still at ROOT_ID (as during WM_NSH_WAKE):
+            // 1. A selection in another window (window 8) must stay intact.
+            select(surface.key(), &text_8, Some((0, 5)));
+            apply_selection(Some((0, 6)), "Editor text");
+            assert_eq!(view_selection(&text_8).unwrap().range.get(), Some((0, 5)));
+
+            // 2. Selecting outside text in window 7 after the editor already had a
+            //    selection keeps the outside selection across unchanged prop updates (nsh#6663).
+            select(surface.key(), &text_7, Some((0, 5)));
+            apply_selection(Some((0, 6)), "Editor text");
+            assert_eq!(view_selection(&text_7).unwrap().range.get(), Some((0, 5)));
+            {
+                let _win7 = crate::app_window::enter(surface, 7);
+                surface.take_events();
+                assert!(crate::keymap::key(surface, &key_down(0x43, true, false)));
+                assert_eq!(crate::system::clipboard_text().as_deref(), Some("Hello"));
+                assert_eq!(commands(), 0);
+            }
+
+            // 3. Programmatic edits that shift text_selection along with a text change
+            //    (e.g. inserting before the selection) must leave the outside selection intact.
+            apply_selection(Some((2, 8)), "xxEditor text");
+            assert_eq!(view_selection(&text_7).unwrap().range.get(), Some((0, 5)));
+            {
+                let _win7 = crate::app_window::enter(surface, 7);
+                surface.take_events();
+                assert!(crate::keymap::key(surface, &key_down(0x43, true, false)));
+                assert_eq!(crate::system::clipboard_text().as_deref(), Some("Hello"));
+                assert_eq!(commands(), 0);
+            }
+
+            // 4. Updating the editor selection to a new non-empty range with unchanged text
+            //    via MountItem::ViewProps while input_root is ROOT_ID clears window 7's
+            //    outside selection.
+            assert_eq!(surface.input_root().id(), nsh_core::ROOT_ID);
+            apply_selection(Some((9, 13)), "xxEditor text");
+            assert_eq!(view_selection(&text_7).unwrap().range.get(), None);
+            {
+                let _win7 = crate::app_window::enter(surface, 7);
+                surface.take_events();
+                assert!(crate::keymap::key(surface, &key_down(0x43, true, false)));
+                assert_eq!(commands(), 1);
+            }
+            crate::text_input::stopped(surface);
+        })
+        .join()
+        .expect("secondary window editor selection thread panicked");
     }
 
     #[test]
@@ -11401,13 +12604,102 @@ mod tests {
                 );
             }
 
-            // 4. In window 7, Ctrl+A expands and Escape clears as expected.
+            // 4. In window 7, modified shortcuts pass through while Ctrl+A and plain Escape work.
             select(surface.key(), &text_a, Some((0, 5)));
             {
                 let _win7 = crate::app_window::enter(surface, 7);
+                let with_mods = |vk: u16, modifiers: crate::input::Modifiers| crate::input::KeyEvent {
+                    vk,
+                    down: true,
+                    repeat: false,
+                    modifiers,
+                    scan: 0,
+                    extended: false,
+                    sys: false,
+                    translated: false,
+                    time: None,
+                };
+                let ctrl_shift = crate::input::Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                };
+                let ctrl_alt = crate::input::Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Default::default()
+                };
+                let ctrl_meta = crate::input::Modifiers {
+                    ctrl: true,
+                    meta: true,
+                    ..Default::default()
+                };
+                let shift_only = crate::input::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                };
+                assert!(!key(surface, &with_mods(0x41, ctrl_shift))); // Ctrl+Shift+A
+                assert!(!key(surface, &with_mods(0x43, ctrl_shift))); // Ctrl+Shift+C
+                assert!(!key(surface, &with_mods(0x2D, ctrl_shift))); // Ctrl+Shift+Insert
+                assert!(!key(surface, &with_mods(0x41, ctrl_meta))); // Ctrl+Win+A
+                assert!(!key(surface, &with_mods(0x43, ctrl_meta))); // Ctrl+Win+C
+                assert!(!key(surface, &with_mods(0x43, ctrl_alt))); // Ctrl+Alt+C
+                assert!(!key(surface, &with_mods(0x1B, shift_only))); // Shift+Escape
+                assert!(!key(surface, &key_down(0x1B, true))); // Ctrl+Escape
+                assert_eq!(range(), Some((0, 5)));
+
                 assert!(key(surface, &key_down(0x41, true)));
                 assert_eq!(range(), Some((0, full_len)));
                 assert!(key(surface, &key_down(0x1B, false)));
+                assert_eq!(range(), None);
+
+                // 5. Through full input::key dispatch: with a focused field (empty selection)
+                // and surrounding selected text, modified shortcuts pass through intact;
+                // after blurring the field, modified Escape/Copy/Select All also pass through
+                // while exact Ctrl+A and plain Escape still act.
+                let field = NshView::new(73, ViewKind::Input);
+                crate::text_input::create(surface, &field);
+                field.insert_before(&win7, None);
+                crate::text_input::focus(&field);
+                crate::text_input::value(&field, "draft", 0);
+                select(surface.key(), &text_a, Some((0, 5)));
+                assert!(crate::text_input::copies_around(surface, 7));
+                let ctrl_only = crate::input::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                };
+                for (vk, mods) in [
+                    (0x41, ctrl_shift),
+                    (0x41, ctrl_meta),
+                    (0x43, ctrl_shift),
+                    (0x43, ctrl_meta),
+                    (0x43, ctrl_alt),
+                    (0x2D, ctrl_shift),
+                    (0x2D, ctrl_meta),
+                    (0x1B, ctrl_only),
+                ] {
+                    assert!(!crate::input::key(surface, with_mods(vk, mods)));
+                    assert_eq!(range(), Some((0, 5)));
+                }
+                crate::text_input::blur(&field);
+                assert!(!crate::text_input::copies_around(surface, 7));
+                for (vk, mods) in [
+                    (0x41, ctrl_shift),
+                    (0x41, ctrl_meta),
+                    (0x43, ctrl_shift),
+                    (0x43, ctrl_meta),
+                    (0x43, ctrl_alt),
+                    (0x2D, ctrl_shift),
+                    (0x2D, ctrl_meta),
+                    (0x1B, shift_only),
+                    (0x1B, ctrl_only),
+                ] {
+                    assert!(!crate::input::key(surface, with_mods(vk, mods)));
+                    assert_eq!(range(), Some((0, 5)));
+                }
+                assert!(crate::input::key(surface, key_down(0x41, true)));
+                assert_eq!(range(), Some((0, full_len)));
+                assert!(crate::input::key(surface, key_down(0x1B, false)));
                 assert_eq!(range(), None);
             }
 
@@ -12129,5 +13421,274 @@ mod tests {
             height: Points(18.0),
         });
         check("attachments", &attached, Some(110.0), None);
+    }
+
+    fn link_stops(view: &NshView) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        visible_link_stops(&view.state(), &mut out);
+        out
+    }
+
+    #[test]
+    fn visible_link_stops_orders_nested_dedupes_and_excludes_truncated_or_hidden() {
+        let eng = engine();
+        let style = plain(14.0);
+        let hidden = ResolvedTextStyle {
+            hidden: true,
+            ..style
+        };
+        let mut press_events = nsh_core::EventMask::default();
+        press_events.set(EventKind::Press, true);
+
+        let mount = |t: AttributedText, width: f32| -> NshView {
+            let (size, layout) = layout_of(&eng, &t, Some(width));
+            let view = NshView::new(2, nsh_core::ViewKind::Text);
+            view.state_mut().frame = crate::geom::rect(0.0, 0.0, width, size.height.0.max(20.0));
+            set(
+                &view,
+                &Arc::new(t),
+                &layout,
+                crate::geom::rect(0.0, 0.0, width, size.height.0.max(20.0)),
+            );
+            view
+        };
+
+        // Nested links (inner pushed before outer as core does), split/duplicate
+        // node id, non-focusable link, and completely hidden-span link.
+        let mut t = text(&[
+            ("Read ", style),
+            ("outer ", style),
+            ("inner", style),
+            (" tail ", style),
+            ("skip ", style),
+            ("ghost", hidden),
+            (" end", style),
+        ]);
+        // Inner (11..16) pushed before outer (5..21), plus duplicate of outer
+        // and same-start nested link (5..10) after outer.
+        t.links = vec![
+            TextLink {
+                start: 11,
+                end: 16,
+                node: 20,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 5,
+                end: 10,
+                node: 15,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 5,
+                end: 21,
+                node: 10,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 16,
+                end: 21,
+                node: 10,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 22,
+                end: 26,
+                node: 30,
+                events: press_events,
+                focus_stop: false,
+            },
+            TextLink {
+                start: 27,
+                end: 32,
+                node: 40,
+                events: press_events,
+                focus_stop: true,
+            },
+        ];
+        let view = mount(t, 400.0);
+        // Outer (5..21) first, then same-start narrower inner (5..10), then
+        // later inner (11..16); node 10 deduplicated; node 30 (`focus_stop:
+        // false`) and node 40 (hidden span) excluded.
+        assert_eq!(link_stops(&view), vec![10, 15, 20]);
+        assert!(is_visible_link_stop(&view.state(), 10));
+        assert!(is_visible_link_stop(&view.state(), 15));
+        assert!(is_visible_link_stop(&view.state(), 20));
+        assert!(!is_visible_link_stop(&view.state(), 30));
+        assert!(!is_visible_link_stop(&view.state(), 40));
+
+        // Tail truncation (`numberOfLines = 1`) keeps the first link and drops
+        // the link cut away onto line 2+.
+        let mut trunc = text(&[(
+            "First link here followed by a lot of filler words before second link at the very end",
+            style,
+        )]);
+        trunc.max_lines = 1;
+        trunc.ellipsize = EllipsizeMode::Tail;
+        trunc.links = vec![
+            TextLink {
+                start: 0,
+                end: 10,
+                node: 101,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 57,
+                end: 68,
+                node: 102,
+                events: press_events,
+                focus_stop: true,
+            },
+        ];
+        let trunc_view = mount(trunc, 140.0);
+        assert_eq!(link_stops(&trunc_view), vec![101]);
+        assert!(is_visible_link_stop(&trunc_view.state(), 101));
+        assert!(!is_visible_link_stop(&trunc_view.state(), 102));
+
+        // Middle ellipsis excludes a link replaced by the ellipsis sign even
+        // though the single line's `stop_range` spans around it.
+        let mut middle = text(&[(
+            "Start word then middlelinkword in the center then trailing end words",
+            style,
+        )]);
+        middle.max_lines = 1;
+        middle.ellipsize = EllipsizeMode::Middle;
+        middle.links = vec![
+            TextLink {
+                start: 0,
+                end: 5,
+                node: 201,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 16,
+                end: 30,
+                node: 202,
+                events: press_events,
+                focus_stop: true,
+            },
+            TextLink {
+                start: 63,
+                end: 68,
+                node: 203,
+                events: press_events,
+                focus_stop: true,
+            },
+        ];
+        let middle_view = mount(middle, 130.0);
+        assert_eq!(link_stops(&middle_view), vec![201, 203]);
+        assert!(!is_visible_link_stop(&middle_view.state(), 202));
+    }
+
+    #[test]
+    fn link_focus_ring_trims_trailing_wrap_whitespace_and_clamps_when_clipped() {
+        let eng = engine();
+        let style = plain(15.0);
+        let mut press_events = nsh_core::EventMask::default();
+        press_events.set(EventKind::Press, true);
+
+        // Wrap mid-link so line 0 ends with a trailing space ("very long ") and
+        // line 1 starts with "documentation".
+        let mut t = text(&[("Visit our very long documentation link today", style)]);
+        let link_start = 10;
+        let link_end = 38; // "very long documentation link"
+        t.links = vec![TextLink {
+            start: link_start,
+            end: link_end,
+            node: 77,
+            events: press_events,
+            focus_stop: true,
+        }];
+        let width = 155.0;
+        let (size, layout) = layout_of(&eng, &t, Some(width));
+        let wl = layout.downcast::<WinLayout>().unwrap();
+        assert!(
+            wl.lines.len() >= 2,
+            "expected wrapped multi-line link, got {} line(s)",
+            wl.lines.len()
+        );
+        // Verify line 0 actually ends with whitespace inside the link range so
+        // this test exercises trailing-space trimming.
+        let line0_end = wl.lines[0].info.end;
+        assert!(
+            line0_end > link_start && line0_end < link_end,
+            "expected line 0 to wrap inside link {link_start}..{link_end}, got end={line0_end}"
+        );
+        let trimmed_end = trimmed_utf16_end(&t.text, wl.lines[0].info.start, line0_end);
+        assert!(
+            trimmed_end < line0_end,
+            "expected trailing space on wrapped line 0 ({trimmed_end} < {line0_end})"
+        );
+
+        let view = NshView::new(2, nsh_core::ViewKind::Text);
+        view.state_mut().frame = crate::geom::rect(0.0, 0.0, width, size.height.0);
+        set(
+            &view,
+            &Arc::new(t),
+            &layout,
+            crate::geom::rect(0.0, 0.0, width, size.height.0),
+        );
+
+        // Compare line 0's raw range rect (which includes the trailing space)
+        // with the focus ring rect (which trims the trailing space and adds
+        // LINK_RING_PAD_X on both sides).
+        let mut raw_rects = Vec::new();
+        wl.range_rects((link_start, link_end), |x, y, w, h| {
+            raw_rects.push((x, y, w, h));
+        });
+        let mut trimmed_rects = Vec::new();
+        wl.range_rects((link_start, trimmed_end), |x, y, w, h| {
+            trimmed_rects.push((x, y, w, h));
+        });
+        assert!(
+            trimmed_rects[0].2 < raw_rects[0].2,
+            "trailing wrap space should have positive width ({:?} vs {:?})",
+            trimmed_rects[0],
+            raw_rects[0]
+        );
+
+        let ring_rects = link_focus_ring_rects(&view.state(), 77);
+        assert!(ring_rects.len() >= 2);
+        let expected_w = trimmed_rects[0].2 + 2.0 * LINK_RING_PAD_X;
+        assert!(
+            (ring_rects[0].size.width.0 - expected_w).abs() < 0.05,
+            "line 0 ring width {} should match trimmed width {expected_w} (untrimmed would be {})",
+            ring_rects[0].size.width.0,
+            raw_rects[0].2 + 2.0 * LINK_RING_PAD_X
+        );
+
+        // Unclipped text widens `paint_overflow` while a link is focused so the
+        // ring is neither clipped nor left behind by partial damage.
+        let before_overflow = paint_overflow(&view.state());
+        set_focused_link(&view, Some(77));
+        let focused_overflow = paint_overflow(&view.state());
+        assert!(focused_overflow.left >= 4.0 && focused_overflow.right >= 4.0);
+        assert!(focused_overflow.top >= 3.0 && focused_overflow.bottom >= 3.0);
+        set_focused_link(&view, None);
+        assert_eq!(paint_overflow(&view.state()), before_overflow);
+
+        // When the view clips (`overflow_hidden`), focus ring rects clamp
+        // inside `[stroke/2, frame - stroke/2]` so the stroke is never cut off.
+        view.state_mut().style.overflow_hidden = true;
+        let clamped = link_focus_ring_rects(&view.state(), 77);
+        let half = LINK_RING_STROKE * 0.5;
+        for r in &clamped {
+            assert!(r.origin.x.0 >= half - 1e-4, "{r:?}");
+            assert!(r.origin.y.0 >= half - 1e-4, "{r:?}");
+            assert!(
+                r.origin.x.0 + r.size.width.0 <= width - half + 1e-4,
+                "{r:?}"
+            );
+            assert!(
+                r.origin.y.0 + r.size.height.0 <= size.height.0 - half + 1e-4,
+                "{r:?}"
+            );
+        }
     }
 }

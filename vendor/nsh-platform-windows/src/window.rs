@@ -19,9 +19,10 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -67,11 +68,14 @@ use crate::{
     surface::Surface,
 };
 
+mod characters;
+
 /// The engine sent something ([`Surface::drain`]).
 pub(crate) const WM_NSH_WAKE: u32 = WM_APP + 1;
 /// A frame of the ticker ([`Surface::tick`]).
 pub(crate) const WM_NSH_TICK: u32 = WM_APP + 2;
-/// A closure from another thread ([`UiThread::invoke`]); `lparam` owns it.
+/// A closure from another thread waits in [`CALLS`] ([`UiThread::invoke`]).
+/// No payload crosses the window: any process of the session can post this.
 const WM_NSH_CALL: u32 = WM_APP + 3;
 /// A context menu to show ([`crate::chrome::show_popup`]).
 pub(crate) const WM_NSH_MENU: u32 = WM_APP + 4;
@@ -119,9 +123,6 @@ const DISPATCH_CLASS: PCWSTR = w!("NshDispatcher");
 
 /// What a window's `GWLP_USERDATA` points to.
 struct WindowData {
-    /// True once `WM_NCCREATE` stored this `Rc<WindowData>` in `GWLP_USERDATA`
-    /// so `CreateWindowExW` failure knows whether `WM_NCDESTROY` owns the ref.
-    attached: Cell<bool>,
     surface: Weak<Surface>,
     /// Closing it ends the message loop when it is the last one.
     top_level: bool,
@@ -131,8 +132,8 @@ struct WindowData {
     buttons: Cell<u8>,
     /// The last mouse press, for double-click counting.
     last_press: Cell<Option<MousePress>>,
-    /// A high surrogate waiting for its low half (`WM_CHAR`).
-    surrogate: Cell<u16>,
+    /// A high surrogate and the text recipient that received it.
+    surrogate: Cell<Option<characters::Pending>>,
     /// The Alt key combination just handled: its `WM_SYSCHAR` (Alt+Return
     /// makes one) must not reach `DefWindowProc`, which beeps for a menu
     /// mnemonic it cannot find.
@@ -157,6 +158,11 @@ struct WindowData {
     /// shows: Windows can keep a hidden placement's visible borders out of
     /// the rectangle it gives the window.
     held_placement: Cell<Option<nsh_core::desktop::WindowPlacement>>,
+    /// The content size (`width`, `height`) a hidden window was asked for via
+    /// `WindowRequest::SetContentSize`, applied again on show after any held
+    /// placement so a menu bar or frame change that arrived meanwhile cannot
+    /// cut into the content area.
+    held_content_size: Cell<(Option<nsh_core::Points>, Option<nsh_core::Points>)>,
     /// What it holds of the app's window API ([`crate::shell`]).
     shell: crate::shell::Shell,
     /// The embedding app's root window an embedded surface's window
@@ -178,6 +184,39 @@ thread_local! {
     /// closure touches the thread-locals of the thread that owns its
     /// surface, so it must run on that one.
     static DISPATCHER: Cell<isize> = const { Cell::new(0) };
+    /// The data of the window [`create_with`] is making, until its
+    /// `WM_NCCREATE` takes it ([`attach`]). It waits here and not in
+    /// `lpCreateParams`: a message need not be this process's own, so no
+    /// address in it is taken for the window's data.
+    static CREATING: RefCell<Option<Rc<WindowData>>> = const { RefCell::new(None) };
+}
+
+/// Runs `create`, which makes one window of [`CLASS`], with `data` as that
+/// window's. The window releases its ref in `WM_NCDESTROY`; when no window
+/// took it, it is released here.
+fn create_with(
+    data: Rc<WindowData>,
+    create: impl FnOnce() -> windows::core::Result<HWND>,
+) -> windows::core::Result<HWND> {
+    let outer = CREATING.replace(Some(data));
+    let made = create();
+    let untaken = CREATING.replace(outer);
+    drop(untaken);
+    made
+}
+
+/// `WM_NCCREATE` of `hwnd`: the window takes the data waiting for it. One
+/// that has its data already is not being made: the message changes nothing.
+fn attach(hwnd: HWND) {
+    // SAFETY: a plain query of a window of this thread.
+    if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 {
+        return;
+    }
+    if let Some(data) = CREATING.take() {
+        // SAFETY: a window of this thread and class: `WM_NCDESTROY` releases
+        // the ref stored here.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(data) as isize) };
+    }
 }
 
 pub(crate) fn instance() -> HINSTANCE {
@@ -243,6 +282,9 @@ fn register_classes() {
             Some(hinstance),
             None,
         ) {
+            // Closures left by an ended thread whose window had this handle.
+            let stale = calls().remove(&(hwnd.0 as isize));
+            drop(stale);
             DISPATCHER.with(|d| d.set(hwnd.0 as isize));
         }
     }
@@ -261,13 +303,12 @@ pub(crate) fn create(
 ) -> windows::core::Result<HWND> {
     register_classes();
     let data = Rc::new(WindowData {
-        attached: Cell::new(false),
         surface: Rc::downgrade(surface),
         top_level: parent.is_none(),
         tracking: Cell::new(crate::chrome::Tracking::default()),
         buttons: Cell::new(0),
         last_press: Cell::new(None),
-        surrogate: Cell::new(0),
+        surrogate: Cell::new(None),
         sys_char: Cell::new(false),
         extents: Cell::new(None),
         margins: Cell::new(None),
@@ -275,6 +316,7 @@ pub(crate) fn create(
         windowed_style: Cell::new(0),
         held_mode: Cell::new(None),
         held_placement: Cell::new(None),
+        held_content_size: Cell::new((None, None)),
         shell: crate::shell::Shell::new(nsh_core::desktop::WindowKind::Normal),
         root: Cell::new(None),
         window: None,
@@ -291,10 +333,8 @@ pub(crate) fn create(
         None => (WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0)),
         Some(_) => (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, WINDOW_EX_STYLE(0)),
     };
-    let raw = Rc::into_raw(data.clone());
-    // SAFETY: the class is registered; `raw` hands one `Rc` ref to the window
-    // (`WM_NCCREATE` stores it, `WM_NCDESTROY` releases it).
-    let hwnd = match unsafe {
+    // SAFETY: the class is registered and the title outlives the call.
+    let hwnd = create_with(data, || unsafe {
         CreateWindowExW(
             ex_style,
             CLASS,
@@ -307,23 +347,31 @@ pub(crate) fn create(
             parent,
             None,
             Some(instance()),
-            Some(raw as *const _),
+            None,
         )
-    } {
-        Ok(hwnd) => hwnd,
-        Err(err) => {
-            if !data.attached.get() {
-                // SAFETY: `WM_NCCREATE` did not run, so reclaim our `Rc` ref.
-                unsafe { drop(Rc::from_raw(raw)) };
-            }
-            return Err(err);
-        }
-    };
+    })?;
     surface.set_hwnd(hwnd);
     if transparent && parent.is_none() {
         // SetWindowPos can synchronously paint through WM_SIZE. Composition
         // must exist before that first frame chooses its swap chain.
         *surface.base.borrow_mut() = Some(crate::compose::Composition::new(hwnd)?);
+        surface.own_composition.set(true);
+    }
+    if let Some(parent) = parent
+        && self::data(parent).is_some()
+    {
+        // A child of an NSH window on this thread (the thread `AppView::new`
+        // requires): its first frame is composition's too, because a swap
+        // chain made for the HWND itself cannot later show in the host
+        // window's composition. A plain Win32 parent's child keeps the
+        // HWND swap chain and opaque background.
+        match crate::compose::Composition::new(hwnd) {
+            Ok(c) => {
+                *surface.base.borrow_mut() = Some(c);
+                surface.own_composition.set(true);
+            }
+            Err(err) => log::warn!("window: no composition for a child window: {err}"),
+        }
     }
     if let Some(window) = self::data(hwnd) {
         if parent.is_some() {
@@ -361,34 +409,33 @@ pub(crate) fn create(
 
 /// Makes a window of the app's own ([`crate::app_window`]) showing dialog
 /// root `id` of `surface`, hidden, of `kind` with `attributes` (resolved:
-/// every field set), owned by `owner`; `composed`: its content is shown by
-/// a composition of its own, see-through where the app draws nothing (no
-/// redirection bitmap). [`crate::app_window`] sizes and places it. It is
-/// not counted as one of the app's top-level windows: the surface's window
-/// still ends the app.
+/// every field set), owned by `owner`; `unredirected`: without a redirection
+/// bitmap, so only what its composition draws shows of its client area and
+/// nothing GDI draws does. Windows ignores a later change of it.
+/// [`crate::app_window`] sizes and places it. It is not counted as one of the
+/// app's top-level windows: the surface's window still ends the app.
 pub(crate) fn create_app_window(
     surface: &Rc<Surface>,
     id: NodeId,
     kind: nsh_core::desktop::WindowKind,
     attributes: &nsh_core::desktop::WindowAttributes,
     owner: Option<HWND>,
-    composed: bool,
+    unredirected: bool,
 ) -> windows::core::Result<HWND> {
     register_classes();
     let shell = crate::shell::Shell::new(kind);
     shell.merge(attributes);
     let (style, mut ex) = crate::shell::styles(kind, &shell.attrs(), owner.is_some());
-    if composed {
+    if unredirected {
         ex |= WS_EX_NOREDIRECTIONBITMAP.0;
     }
     let data = Rc::new(WindowData {
-        attached: Cell::new(false),
         surface: Rc::downgrade(surface),
         top_level: false,
         tracking: Cell::new(crate::chrome::Tracking::default()),
         buttons: Cell::new(0),
         last_press: Cell::new(None),
-        surrogate: Cell::new(0),
+        surrogate: Cell::new(None),
         sys_char: Cell::new(false),
         extents: Cell::new(None),
         margins: Cell::new(None),
@@ -396,6 +443,7 @@ pub(crate) fn create_app_window(
         windowed_style: Cell::new(0),
         held_mode: Cell::new(None),
         held_placement: Cell::new(None),
+        held_content_size: Cell::new((None, None)),
         shell,
         root: Cell::new(None),
         window: Some(id),
@@ -403,10 +451,8 @@ pub(crate) fn create_app_window(
     });
     let title = attributes.title.clone().unwrap_or_default();
     let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-    let raw = Rc::into_raw(data.clone());
-    // SAFETY: the class is registered; `raw` hands one `Rc` ref to the window
-    // (`WM_NCCREATE` stores it, `WM_NCDESTROY` releases it).
-    let hwnd = match unsafe {
+    // SAFETY: the class is registered and the title outlives the call.
+    let hwnd = create_with(data, || unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(ex),
             CLASS,
@@ -419,18 +465,9 @@ pub(crate) fn create_app_window(
             owner,
             None,
             Some(instance()),
-            Some(raw as *const _),
+            None,
         )
-    } {
-        Ok(hwnd) => hwnd,
-        Err(err) => {
-            if !data.attached.get() {
-                // SAFETY: `WM_NCCREATE` did not run, so reclaim our `Rc` ref.
-                unsafe { drop(Rc::from_raw(raw)) };
-            }
-            return Err(err);
-        }
-    };
+    })?;
     if ex & WS_EX_LAYERED.0 != 0 {
         crate::shell::opaque_layer(hwnd);
     }
@@ -456,6 +493,37 @@ pub(crate) fn fit_content(hwnd: HWND, content: (i32, i32)) {
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         )
     };
+}
+
+/// Windows asks for the restored track limits while the maximized frame
+/// can still be in place. Its extra resize borders belong to that frame only.
+fn track_frame(hwnd: HWND, attrs: &crate::shell::Attrs) -> (i32, i32) {
+    if attrs.frameless() {
+        return (0, 0);
+    }
+    if attrs.hidden_title_bar() {
+        let mut rect = RECT::default();
+        // SAFETY: read this window's styles and expand a local client rect.
+        let adjusted = unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            AdjustWindowRectExForDpi(
+                &mut rect,
+                WINDOW_STYLE(style & !(WS_MAXIMIZE | WS_MINIMIZE).0),
+                false,
+                WINDOW_EX_STYLE(ex),
+                dpi(hwnd),
+            )
+        };
+        if adjusted.is_ok() {
+            return (
+                rect.right - rect.left,
+                crate::chrome::top_border(hwnd) + rect.bottom,
+            );
+        }
+    }
+    let (l, t, r, b) = frame_extents(hwnd);
+    (l + r, t + b)
 }
 
 /// What `hwnd`'s frame takes around its client area, in pixels: left, top,
@@ -550,6 +618,41 @@ pub(crate) fn hold_placement(hwnd: HWND, placement: Option<nsh_core::desktop::Wi
 /// The placement `hwnd` takes again when it shows, if one is held.
 pub(crate) fn held_placement(hwnd: HWND) -> Option<nsh_core::desktop::WindowPlacement> {
     data(hwnd).and_then(|d| d.held_placement.get())
+}
+
+/// Records requested content-size axes for a hidden window, merging with any
+/// axis already held so sequential width/height requests both survive show.
+pub(crate) fn hold_content_size(
+    hwnd: HWND,
+    width: Option<nsh_core::Points>,
+    height: Option<nsh_core::Points>,
+) {
+    if let Some(data) = data(hwnd) {
+        let (prev_w, prev_h) = data.held_content_size.get();
+        data.held_content_size
+            .set((width.or(prev_w), height.or(prev_h)));
+    }
+}
+
+/// Clears held content-size axes for `hwnd` (`clear_w`, `clear_h`).
+pub(crate) fn clear_held_content_size(hwnd: HWND, clear_w: bool, clear_h: bool) {
+    if let Some(data) = data(hwnd) {
+        let (prev_w, prev_h) = data.held_content_size.get();
+        data.held_content_size.set((
+            if clear_w { None } else { prev_w },
+            if clear_h { None } else { prev_h },
+        ));
+    }
+}
+
+/// Returns the content size currently held for a hidden window, if any.
+#[cfg(test)]
+pub(crate) fn held_content_size(
+    hwnd: HWND,
+) -> (Option<nsh_core::Points>, Option<nsh_core::Points>) {
+    data(hwnd)
+        .map(|d| d.held_content_size.get())
+        .unwrap_or((None, None))
 }
 
 /// Reports the state of top-level window `hwnd` to its app, after a change
@@ -743,15 +846,23 @@ pub(crate) fn show_as_it_is(hwnd: HWND) {
             },
         );
     }
-    if let Some(placement) = data(hwnd).and_then(|d| d.held_placement.get()) {
+    let content_size = data(hwnd)
+        .map(|d| d.held_content_size.replace((None, None)))
+        .unwrap_or((None, None));
+    let placement = data(hwnd).and_then(|d| d.held_placement.get());
+    let mode_locked = placement.is_some_and(|p| p.mode != nsh_core::desktop::WindowMode::Normal);
+    if let Some(placement) = placement {
         crate::window_state::set_placement(hwnd, placement);
+    }
+    if (content_size.0.is_some() || content_size.1.is_some()) && !mode_locked {
+        crate::shell::set_content_size(hwnd, content_size.0, content_size.1);
     }
     // SAFETY: a plain call on a live window.
     unsafe {
         let _ = UpdateWindow(hwnd);
     }
     crate::shell::shown(hwnd);
-    if activate && background {
+    if activate && (background || crate::notifications::take_front(std::time::Instant::now())) {
         set_foreground(hwnd);
     }
 }
@@ -769,9 +880,10 @@ thread_local! {
 /// ([`crate::AppOptions::background`], `nsh test`'s apps): its windows show
 /// without activating and nothing activates them (no `SetForegroundWindow`,
 /// no `SetFocus`, which activates the window it focuses), so the keyboard
-/// stays with the app the user works in. The window that would have the
-/// keyboard is kept here: the app sees it as focused (its state, its
-/// focused field's caret), and the test agent's keys go to it.
+/// stays with the app the user works in. Windows still activates a window the
+/// app maximizes or restores. The window that would have the keyboard is
+/// kept here: the app sees it as focused (its state, its focused field's
+/// caret), and the test agent's keys go to it.
 pub(crate) fn run_in_background() {
     BACKGROUND.set(true);
 }
@@ -967,6 +1079,11 @@ fn sync_size(surface: &Rc<Surface>, hwnd: HWND) {
     if is_minimized(hwnd) {
         return;
     }
+    // An embedded surface lays out at its placement size, not its
+    // window's (the window is sized to the placement's bounds).
+    if surface.is_embedded() && hwnd == surface.hwnd() {
+        return;
+    }
     let mut rect = RECT::default();
     // SAFETY: plain call with a local out value.
     let _ = unsafe { GetClientRect(hwnd, &mut rect) };
@@ -1020,7 +1137,9 @@ pub(crate) fn wake_shader(hwnd: isize) {
 /// until the first present, nor past the last frame while a resize's is on
 /// its way.
 pub(crate) fn fill_background(surface: &Surface, hwnd: HWND) {
-    if !surface.transparent() {
+    // Shown in a host surface's composition, this window's redirection
+    // surface is its picture there: filling it would cover the panel.
+    if !surface.transparent() && !surface.is_embedded() {
         fill(hwnd, crate::system::window_background(surface));
     }
 }
@@ -1047,6 +1166,20 @@ pub(crate) fn fill(hwnd: HWND, color: nsh_core::Color) {
         }
         let _ = DeleteObject(brush.into());
     }
+}
+
+/// Clears the client area of a window whose frame is extended over it: GDI's
+/// black has no alpha, so the system backdrop shows there.
+pub(crate) fn fill_clear(hwnd: HWND) {
+    fill(hwnd, nsh_core::Color(0x0000_00ff));
+}
+
+/// Whether the window was made without a redirection bitmap: what GDI draws
+/// in it, its menu bar too, does not show.
+pub(crate) fn is_unredirected(hwnd: HWND) -> bool {
+    // SAFETY: a plain query on a handle.
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    ex & WS_EX_NOREDIRECTIONBITMAP.0 != 0
 }
 
 /// Asks for `WM_PAINT`.
@@ -1118,23 +1251,37 @@ impl UiThread {
         if self.0 == 0 {
             return;
         }
-        let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
-        let raw = Box::into_raw(boxed);
-        // SAFETY: the dispatcher takes ownership of `raw` when it gets the
-        // message; if posting fails it is freed here.
-        unsafe {
-            if PostMessageW(
+        let mut calls = calls();
+        let queue = calls.entry(self.0).or_default();
+        queue.push_back(Box::new(f));
+        // One message for each closure, posted under the lock, so the
+        // closure of a failed post is the last one.
+        // SAFETY: a plain post; it runs no window procedure.
+        let posted = unsafe {
+            PostMessageW(
                 Some(HWND(self.0 as *mut _)),
                 WM_NSH_CALL,
                 WPARAM(0),
-                LPARAM(raw as isize),
+                LPARAM(0),
             )
-            .is_err()
-            {
-                drop(Box::from_raw(raw));
-            }
-        }
+        };
+        let failed = match posted {
+            Ok(()) => None,
+            Err(_) => queue.pop_back(),
+        };
+        // Its captures' drops are other code: not under the lock.
+        drop(calls);
+        drop(failed);
     }
+}
+
+type Call = Box<dyn FnOnce() + Send>;
+
+/// The closures waiting for each dispatcher window, first come first run.
+static CALLS: LazyLock<Mutex<HashMap<isize, VecDeque<Call>>>> = LazyLock::new(Default::default);
+
+fn calls() -> MutexGuard<'static, HashMap<isize, VecDeque<Call>>> {
+    CALLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 unsafe extern "system" fn dispatch_proc(
@@ -1144,9 +1291,14 @@ unsafe extern "system" fn dispatch_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NSH_CALL {
-        // SAFETY: `UiThread::invoke` posted a leaked box of this type.
-        let f = unsafe { Box::from_raw(lparam.0 as *mut Box<dyn FnOnce() + Send>) };
-        f();
+        let call = calls()
+            .get_mut(&(hwnd.0 as isize))
+            .and_then(VecDeque::pop_front);
+        // The lock is released: the closure may invoke others. None waits
+        // when the message is another process's.
+        if let Some(call) = call {
+            call();
+        }
         return LRESULT(0);
     }
     // SAFETY: default handling.
@@ -1307,6 +1459,20 @@ fn data(hwnd: HWND) -> Option<Rc<WindowData>> {
     }
 }
 
+/// The surface of an embedded `AppView` behind `hwnd`: a child window
+/// of this thread's own class, showing no window of the app's own, and
+/// made composition-shown ([`Surface::own_composition`]) — a plain
+/// Win32 parent's `AppView` keeps its HWND swap chain and stays a plain
+/// child window. `None` for any other window (a top-level one, a window
+/// of the app's own, another app's) and off the window's creating UI
+/// thread, where [`data`] cannot answer.
+pub(crate) fn embedded_surface(hwnd: HWND) -> Option<Rc<Surface>> {
+    let data = data(hwnd)?;
+    (!data.top_level && data.window.is_none())
+        .then(|| data.surface.upgrade())?
+        .filter(|surface| surface.own_composition.get())
+}
+
 fn lo(l: isize) -> i32 {
     (l & 0xFFFF) as i16 as i32
 }
@@ -1426,16 +1592,7 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_NCCREATE {
-        // SAFETY: `lparam` is the CREATESTRUCTW of this window; its
-        // `lpCreateParams` is the `Rc<WindowData>` pointer `create` handed off.
-        unsafe {
-            let cs = &*(lparam.0 as *const CREATESTRUCTW);
-            let ptr = cs.lpCreateParams as *const WindowData;
-            if let Some(d) = ptr.as_ref() {
-                d.attached.set(true);
-            }
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
-        }
+        attach(hwnd);
     }
     let Some(data) = data(hwnd) else {
         // SAFETY: default handling.
@@ -1707,11 +1864,18 @@ fn handle(
     }
     // A window of the app's own handles its frame itself; its input is
     // the surface's, in its root view.
-    let _root = match data.window {
+    let root = match data.window {
         Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
             Some(result) => return result,
             None => crate::app_window::enter(surface, id),
         },
+        None if matches!(
+            msg,
+            WM_CHAR | WM_UNICHAR | WM_SETFOCUS | WM_KILLFOCUS | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+        ) =>
+        {
+            Some(crate::app_window::enter_main(surface))
+        }
         None => None,
     };
     let scale = match data.window {
@@ -1757,6 +1921,17 @@ fn handle(
         }
         WM_NCCALCSIZE if data.top_level || data.window.is_some() => {
             return crate::chrome::nc_calc_size(hwnd, wparam, lparam);
+        }
+        WM_NCHITTEST if surface.is_embedded() => {
+            // Shown in a host surface's composition: where the host
+            // draws over this surface's view, the pointer is the host's.
+            let at = POINT {
+                x: lo(lparam.0),
+                y: hi(lparam.0),
+            };
+            if surface.embedded_covered(at) {
+                return Some(LRESULT(HTTRANSPARENT as isize));
+            }
         }
         WM_NCHITTEST if data.top_level || data.window.is_some() => {
             return crate::chrome::nc_hit_test(surface, hwnd, lparam);
@@ -1840,6 +2015,10 @@ fn handle(
             }
         }
         WM_DPICHANGED => {
+            // Refresh cached display scales before `SetWindowPos` emits
+            // synchronous `WM_WINDOWPOSCHANGED` bounds reports, without
+            // reporting the pre-resize rectangle at the new scale first.
+            crate::window_state::refresh_displays(surface);
             // In full screen it keeps covering its monitor.
             if !is_full_screen(hwnd) && !crate::window_state::placing(hwnd) {
                 // SAFETY: `lparam` is the suggested window rectangle.
@@ -1860,7 +2039,8 @@ fn handle(
             sync_size(surface, hwnd);
             crate::chrome::dpi_changed(surface, hwnd);
             crate::tray::refresh(hwnd);
-            crate::window_state::displays_changed(surface);
+            // Re-sync main window state after the resize and chrome DPI update.
+            crate::window_state::report_main(surface);
         }
         WM_MOUSEMOVE => {
             if from_touch() {
@@ -1995,6 +2175,11 @@ fn handle(
             }
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            // A closing app window no longer has a tree. Never scroll
+            // the window whose message this wheel interrupted.
+            if root.is_none() {
+                return Some(LRESULT(0));
+            }
             let mut p = POINT {
                 x: lo(lparam.0),
                 y: hi(lparam.0),
@@ -2021,7 +2206,15 @@ fn handle(
                     dy,
                     precise,
                     modifiers: modifiers(),
-                    time: surface.clock(),
+                    // Notches are timed by their messages: those posted
+                    // while the thread was busy arrive together.
+                    time: if precise {
+                        surface.clock()
+                    } else {
+                        // SAFETY: a plain query.
+                        let posted = unsafe { GetMessageTime() } as u32;
+                        surface.event_time(Some(posted)) / 1000.0
+                    },
                 },
             );
             return Some(LRESULT(0));
@@ -2056,18 +2249,15 @@ fn handle(
             // Alt+F4 and the system menu keep working.
         }
         WM_SYSCHAR if data.sys_char.replace(false) => return Some(LRESULT(0)),
-        WM_CHAR => {
-            let unit = wparam.0 as u16;
-            if (0xD800..0xDC00).contains(&unit) {
-                data.surrogate.set(unit);
-                return Some(LRESULT(0));
-            }
-            let text = if (0xDC00..0xE000).contains(&unit) {
-                String::from_utf16_lossy(&[data.surrogate.replace(0), unit])
+        WM_UNICHAR if wparam.0 == UNICODE_NOCHAR as usize => return Some(LRESULT(1)),
+        WM_CHAR | WM_UNICHAR => {
+            // An app window that has already gone must not type into
+            // the window whose message this one interrupted.
+            if root.is_some() {
+                characters::input(surface, &data.surrogate, msg, wparam.0);
             } else {
-                String::from_utf16_lossy(&[unit])
-            };
-            crate::text_input::char_input(surface, &text);
+                data.surrogate.take();
+            }
             return Some(LRESULT(0));
         }
         WM_IME_SETCONTEXT
@@ -2076,6 +2266,15 @@ fn handle(
         | WM_IME_ENDCOMPOSITION
         | WM_IME_NOTIFY
         | WM_IME_REQUEST => {
+            if matches!(
+                msg,
+                WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION
+            ) {
+                data.surrogate.take();
+            }
+            if let Some(handled) = crate::system::ime(surface, hwnd, msg, wparam, lparam) {
+                return handled;
+            }
             return crate::text_input::ime(surface, hwnd, msg, wparam, lparam);
         }
         WM_SETFOCUS => {
@@ -2085,7 +2284,10 @@ fn handle(
             let from_child = !prev.is_invalid() && unsafe { IsChild(hwnd, prev).as_bool() };
             crate::keyboard::window_activated(surface, from_child);
         }
-        WM_KILLFOCUS => crate::text_input::window_focus(surface, false),
+        WM_KILLFOCUS => {
+            data.surrogate.take();
+            crate::text_input::window_focus(surface, false);
+        }
         WM_GETOBJECT => return crate::access::get_object(surface, ROOT_ID, hwnd, wparam, lparam),
         // `WM_TIMECHANGE`: the time zone changed (`localeSettings()`).
         WM_SETTINGCHANGE
@@ -2098,6 +2300,8 @@ fn handle(
             // settings changed (`SPI_SETWHEELSCROLLLINES` / `SPI_SETWHEELSCROLLCHARS`).
             if msg == WM_SETTINGCHANGE {
                 clear_wheel_settings();
+                // Its own, turned from the user's I-beam.
+                crate::cursor::scheme_changed();
                 crate::window_state::displays_changed(surface);
             }
         }
@@ -2188,8 +2392,8 @@ fn window_api(
             let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
             let attrs = shell.attrs();
             let scale = dpi(hwnd) as f32 / 96.0;
-            let (l, t, r, b) = frame_extents(hwnd);
-            let (min, max) = crate::shell::track_sizes(&attrs, scale, (l + r, t + b));
+            let extra = track_frame(hwnd, &attrs);
+            let (min, max) = crate::shell::track_sizes(&attrs, scale, extra);
             match min {
                 Some((x, y)) => info.ptMinTrackSize = POINT { x, y },
                 // The main window stays big enough to show something.
@@ -2203,6 +2407,15 @@ fn window_api(
             }
             if let Some((x, y)) = max {
                 info.ptMaxTrackSize = POINT { x, y };
+            } else if surface.keep_size.get() {
+                // Windows defaults `ptMaxTrackSize` to `SM_CXMAXTRACK` ×
+                // `SM_CYMAXTRACK`, which clamps `SetWindowPos` for viewports
+                // larger than the target display. Raise it while staying
+                // within signed 16-bit WM_SIZE coordinates.
+                info.ptMaxTrackSize = POINT {
+                    x: info.ptMaxTrackSize.x.max(i16::MAX as i32),
+                    y: info.ptMaxTrackSize.y.max(i16::MAX as i32),
+                };
             }
             Some(Some(LRESULT(0)))
         }
@@ -2210,7 +2423,15 @@ fn window_api(
             // SAFETY: `lparam` is the system's proposed WINDOWPOS for this window.
             let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
             crate::chrome::fit_maximized_frame(hwnd, pos);
-            None
+            let id = data.window.filter(|_| shell.attrs().custom_caption())?;
+            // It holds the frame to the window's limits (`WM_GETMINMAXINFO`),
+            // which is the one to prepare.
+            // SAFETY: the default handling of this message.
+            let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            // SAFETY: as above; the call left the WINDOWPOS in place.
+            let pos = unsafe { &*(lparam.0 as *const WINDOWPOS) };
+            crate::app_window::prepare_maximized(surface, id, pos);
+            Some(Some(result))
         }
         WM_SIZING => {
             let attrs = shell.attrs();
@@ -2218,8 +2439,7 @@ fn window_api(
             let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
             let result = attrs.aspect_ratio.map(|ratio| {
                 let scale = dpi(hwnd) as f32 / 96.0;
-                let (l, t, r, b) = frame_extents(hwnd);
-                let extra = (l + r, t + b);
+                let extra = track_frame(hwnd, &attrs);
                 let limits = crate::shell::track_sizes(&attrs, scale, extra);
                 let (left, top, right, bottom) = crate::shell::aspect_sizing(
                     (rect.left, rect.top, rect.right, rect.bottom),
@@ -2768,7 +2988,7 @@ fn touch_or_pen(
             hit.0 as u32 == HTCLIENT
         };
         if over_client {
-            set_cursor(crate::input::cursor(surface, x, y));
+            set_cursor(hwnd, crate::input::cursor(surface, x, y));
         }
     }
     Some(LRESULT(0))
@@ -3452,11 +3672,10 @@ fn update_cursor(surface: &Rc<Surface>, hwnd: HWND, scale: f32) {
         let _ = GetCursorPos(&mut p);
         let _ = ScreenToClient(hwnd, &mut p);
     }
-    set_cursor(crate::input::cursor(
-        surface,
-        p.x as f32 / scale,
-        p.y as f32 / scale,
-    ));
+    set_cursor(
+        hwnd,
+        crate::input::cursor(surface, p.x as f32 / scale, p.y as f32 / scale),
+    );
 }
 
 /// True when the system cursor currently lies over `hwnd` (or one of its
@@ -3533,7 +3752,7 @@ pub(crate) fn refresh_cursor(surface: &Rc<Surface>) {
 }
 
 /// Sets the cursor shown over the window.
-pub(crate) fn set_cursor(cursor: crate::input::Cursor) {
+pub(crate) fn set_cursor(hwnd: HWND, cursor: crate::input::Cursor) {
     use crate::input::Cursor;
     let id = match cursor {
         Cursor::Hidden => {
@@ -3549,7 +3768,8 @@ pub(crate) fn set_cursor(cursor: crate::input::Cursor) {
         }
         Cursor::Arrow => IDC_ARROW,
         Cursor::Hand => IDC_HAND,
-        Cursor::Text => IDC_IBEAM,
+        Cursor::VerticalText if crate::cursor::set_vertical_text(dpi(hwnd)) => return,
+        Cursor::Text | Cursor::VerticalText => IDC_IBEAM,
         Cursor::Crosshair => IDC_CROSS,
         Cursor::Move => IDC_SIZEALL,
         Cursor::NotAllowed => IDC_NO,
@@ -3826,6 +4046,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn track_limits_survive_maximize() {
+        use nsh_core::{
+            desktop::{TitleBarStyle, WindowFrameStyle},
+            geometry::{px, size},
+        };
+
+        for frameless in [false, true] {
+            let app = crate::AppView::new(None, Default::default()).unwrap();
+            let hwnd = app.hwnd();
+            let shell = shell(hwnd).unwrap();
+            let mut attrs = shell.attrs();
+            attrs.title_bar.style = TitleBarStyle::Hidden;
+            if frameless {
+                attrs.frame = WindowFrameStyle::None;
+            }
+            attrs.min_size = Some(size(px(300.0), px(200.0)));
+            attrs.max_size = Some(size(px(900.0), px(700.0)));
+            shell.set(attrs);
+            frame_changed(hwnd);
+            let limits = || {
+                let mut info = MINMAXINFO::default();
+                // SAFETY: the synchronous message fills this local structure.
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        WM_GETMINMAXINFO,
+                        None,
+                        Some(LPARAM(&mut info as *mut _ as isize)),
+                    );
+                }
+                (info.ptMinTrackSize, info.ptMaxTrackSize)
+            };
+            let normal = limits();
+            // SAFETY: the test owns this live top-level window.
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                assert!(IsZoomed(hwnd).as_bool());
+            }
+            assert_eq!(limits(), normal, "frameless={frameless}");
+        }
+    }
+
+    /// Any process of the session can post the dispatcher's message: it
+    /// carries nothing, so one with a made-up address runs only what waits.
+    #[test]
+    fn a_foreign_dispatch_message_is_harmless() {
+        let ui = UiThread::current();
+        let dispatcher = HWND(ui.0 as *mut _);
+        let forged = [0, 1, 8, isize::MAX];
+        for address in forged {
+            // SAFETY: sends to this thread's own dispatcher.
+            unsafe { SendMessageW(dispatcher, WM_NSH_CALL, None, Some(LPARAM(address))) };
+        }
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        for n in 0..3 {
+            let ran = ran.clone();
+            ui.invoke(move || ran.lock().unwrap().push(n));
+        }
+        // SAFETY: as above.
+        unsafe { SendMessageW(dispatcher, WM_NSH_CALL, None, Some(LPARAM(1))) };
+        assert_eq!(*ran.lock().unwrap(), [0]);
+        let mut message = MSG::default();
+        // SAFETY: this thread's own messages.
+        while unsafe {
+            PeekMessageW(
+                &mut message,
+                Some(dispatcher),
+                WM_NSH_CALL,
+                WM_NSH_CALL,
+                PM_REMOVE,
+            )
+        }
+        .as_bool()
+        {
+            // SAFETY: as above.
+            unsafe { DispatchMessageW(&message) };
+        }
+        assert_eq!(*ran.lock().unwrap(), [0, 1, 2]);
+    }
+
+    #[test]
     fn capped_slots_keep_the_requested_average_without_catching_up() {
         for display in [60_i32, 120, 144] {
             for hz in [10, 24, 30, 60, 144, 240] {
@@ -3995,13 +4296,19 @@ mod tests {
     fn pump_for(ms: u64) {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
         let mut msg = MSG::default();
-        while std::time::Instant::now() < until {
+        loop {
+            // Read before the queue: on a busy machine the sleep below can
+            // take the whole wait, and a timer due by then still has to run.
+            let last = std::time::Instant::now() >= until;
             // SAFETY: the test thread's own queue.
             unsafe {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+            }
+            if last {
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
@@ -4878,6 +5185,64 @@ mod tests {
             DestroyWindow(hwnd).unwrap();
         }
         assert!(surface_of(HWND::default()).is_none());
+    }
+
+    /// A window that has its data keeps it, whatever a later creation
+    /// message says.
+    #[test]
+    fn a_later_creation_message_keeps_the_windows_data() {
+        let surface = Surface::new(Default::default());
+        let hwnd = create(&surface, "NSH created once", (160, 120), None, false).unwrap();
+        let other = create(&surface, "NSH other", (160, 120), None, false).unwrap();
+        let (own, others) = (data(hwnd).unwrap(), data(other).unwrap());
+        // Another window's data, so that a window that took it is seen here
+        // and not by a crash.
+        let forged = CREATESTRUCTW {
+            lpCreateParams: Rc::as_ptr(&others) as *mut _,
+            ..Default::default()
+        };
+        // SAFETY: the test's own window; the structure outlives the call. The
+        // window's own data is put back whatever the message did.
+        let after = unsafe {
+            SendMessageW(
+                hwnd,
+                WM_NCCREATE,
+                None,
+                Some(LPARAM(&raw const forged as isize)),
+            );
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&own) as isize)
+        };
+        assert_eq!(after, Rc::as_ptr(&own) as isize, "the window's data");
+        for hwnd in [hwnd, other] {
+            // SAFETY: destroys the test's own windows synchronously.
+            unsafe { DestroyWindow(hwnd).unwrap() };
+        }
+        assert_eq!(Rc::strong_count(&own), 1, "the window released its data");
+        assert_eq!(Rc::strong_count(&others), 1);
+    }
+
+    /// Data no window took is released, and the window being made around it
+    /// still gets its own.
+    #[test]
+    fn data_of_a_window_that_was_not_made_is_released() {
+        let surface = Surface::new(Default::default());
+        let hwnd = create(&surface, "NSH data", (160, 120), None, false).unwrap();
+        let outer = data(hwnd).expect("the window's data");
+        let count = Rc::strong_count(&outer);
+        let made = create_with(outer.clone(), || {
+            let inner = create_with(outer.clone(), || Err(windows::core::Error::empty()));
+            assert!(inner.is_err());
+            assert_eq!(
+                Rc::strong_count(&outer),
+                count + 1,
+                "only the outer one waits"
+            );
+            Err(windows::core::Error::empty())
+        });
+        assert!(made.is_err());
+        assert_eq!(Rc::strong_count(&outer), count);
+        // SAFETY: destroys the test's own window synchronously.
+        unsafe { DestroyWindow(hwnd).unwrap() };
     }
 
     #[test]

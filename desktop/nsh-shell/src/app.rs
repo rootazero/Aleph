@@ -552,11 +552,11 @@ fn listen_for_intents(show: impl Fn() + 'static, updates: Option<Updates>) {
                     next_url = next_url_scheme_open();
                 }
                 press = &mut next_press => {
-                    if press == panel_bridge::CHAT_NOTIFICATION {
+                    if press.id == panel_bridge::CHAT_NOTIFICATION {
                         show();
                         panel_bridge::open_chat_in_current_panel();
                     } else if let Some(updates) = &updates {
-                        let revision = updates.offers.borrow().notification_revision(&press);
+                        let revision = updates.offers.borrow().notification_revision(&press.id);
                         if let Some(revision) = revision {
                             updates.install(revision);
                         }

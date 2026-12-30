@@ -77,12 +77,13 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use gtk4::{self as gtk, gdk, glib, prelude::*};
 use nsh_core::{
     Command, EventKind, EventPayload, JsonValue, PayloadValue, WebProps, WebSource,
+    web_resource::{AppPage, WebUrlScheme},
     webview::{
         self, DownloadEnd, DownloadOffer, DownloadOutcome, WebDownloadSource, WebViewOperation,
         WebViewRequest,
@@ -100,14 +101,46 @@ use super::{
 };
 use crate::{decor::rgba, surface::Surface, view::NshView};
 
-/// The script message handler the bridge posts to.
-const HANDLER: &str = "nsh";
+/// Lets pages talk to the app: `window.nsh.postMessage(data)`, which posts to
+/// the script message handler `handler`. WebKit gives every frame of a page
+/// its handlers and does not name the frame that posts, so `handler` is a name
+/// no page can guess ([`handler_name`]) and WebKit does not list. Only this
+/// script knows it: it runs in the page alone. It also runs once in a window:
+/// WebKit runs it again when the page calls `document.open()`, with what the
+/// page replaced by then, which could read the name for a frame to use later.
+fn bridge(handler: &str) -> String {
+    format!(
+        "(function () {{ 'use strict'; if ('__nshBridge' in window) return; \
+         Object.defineProperty(window, '__nshBridge', {{ value: true }}); \
+         const handler = window.webkit.messageHandlers.{handler}, \
+         post = handler.postMessage.bind(handler), string = String; \
+         window.nsh = {{ postMessage: function (data) {{ post(string(data)); }} }}; }})();"
+    )
+}
 
-/// Lets pages talk to the app: `window.nsh.postMessage(data)`.
-const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.webkit.messageHandlers.nsh.postMessage(String(data)); } };";
+/// The `handler` of [`bridge`], with 128 random bits: one for the process, as
+/// no page reads it and GLib keeps the name of every signal connected to.
+fn handler_name() -> Result<&'static str, String> {
+    static NAME: OnceLock<Result<String, String>> = OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        use std::{fmt::Write, io::Read};
+        let mut bytes = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut random| random.read_exact(&mut bytes))
+            .map_err(|err| format!("no random numbers for the web view: {err}"))?;
+        Ok(bytes.iter().fold("nsh".to_owned(), |mut name, byte| {
+            let _ = write!(name, "{byte:02x}");
+            name
+        }))
+    });
+    name.as_deref().map_err(Clone::clone)
+}
 
 /// `scrollable: false`: the top document does not scroll.
 const NO_SCROLL: &str = "html, body { overflow: hidden !important; }";
+
+/// What loads a page into its web view.
+type PendingLoad = Box<dyn FnOnce(&WebView)>;
 
 /// What a web view's signal handlers share.
 pub(super) struct Shared {
@@ -132,12 +165,21 @@ pub(super) struct Shared {
     allow_origin: RefCell<Option<nsh_core::access::WebOrigin>>,
     /// The web view's `allowNavigation`, from its latest props.
     allow_navigation: RefCell<Option<nsh_core::access::WebHosts>>,
+    /// The URL schemes it serves, from the props it was made with.
+    url_schemes: Vec<WebUrlScheme>,
+    /// The page of one of them the app itself opened last, if it did: its
+    /// pages may link to each other.
+    app_page: RefCell<AppPage>,
     /// Downloads WebKit started for this page, by their id.
     downloads: RefCell<HashMap<String, Rc<DownloadState>>>,
     /// The id the next download is reported with.
     next_download: Cell<u64>,
     /// The page's `evaluate` requests (set once the page is made).
     evaluations: std::cell::OnceCell<Rc<super::web_evaluation::Evaluations>>,
+    /// The latest load, until the web view can show it ([`WebHost::load`]).
+    pending: RefCell<Option<PendingLoad>>,
+    /// The first page is still pending: no web process runs yet.
+    unstarted: Cell<bool>,
 }
 
 impl Shared {
@@ -254,8 +296,6 @@ pub(super) struct WebHost {
     props: Option<WebProps>,
     /// WebKit's own background (white), for views without an opaque one.
     default_background: gdk::RGBA,
-    /// A page to load once the web view is mapped ([`WebHost::load`]).
-    pending: Rc<RefCell<Option<WebSource>>>,
     /// Serves the URL schemes of the first props while the web view is
     /// here (held for its drop).
     _schemes: Option<super::web_scheme::SchemeServer>,
@@ -284,12 +324,17 @@ impl WebHost {
             defer_downloads: Cell::new(p.defer_downloads),
             allow_origin: RefCell::new(p.allow_origin.clone()),
             allow_navigation: RefCell::new(p.allow_navigation.clone()),
+            url_schemes: p.url_schemes.clone(),
+            app_page: RefCell::default(),
             downloads: RefCell::default(),
             next_download: Cell::new(0),
             evaluations: std::cell::OnceCell::new(),
+            pending: RefCell::default(),
+            unstarted: Cell::new(false),
         });
         let content = UserContentManager::new()?;
-        content.register_script_message_handler(HANDLER);
+        let handler = handler_name()?;
+        content.register_script_message_handler(handler);
         let session = if incognito {
             NetworkSession::new_ephemeral()?
         } else {
@@ -328,7 +373,7 @@ impl WebHost {
         };
         let message = {
             let shared = shared.clone();
-            content.connect_script_message_received(HANDLER, move |data| {
+            content.connect_script_message_received(handler, move |data| {
                 shared.emit(EventKind::Message, || {
                     EventPayload::Map(vec![("data", PayloadValue::Str(data))])
                 });
@@ -366,15 +411,9 @@ impl WebHost {
                 }
             }),
         ];
-        let pending: Rc<RefCell<Option<WebSource>>> = Rc::default();
         handlers.push(web.connect_map({
-            let pending = pending.clone();
-            move |web| {
-                let source = pending.borrow_mut().take();
-                if let Some(source) = source {
-                    load(web, &source);
-                }
-            }
+            let shared = shared.clone();
+            move |web| load_when_sized(web, &shared)
         }));
         history_keys(&web, surface);
         presses(&web, surface, view.id());
@@ -387,20 +426,14 @@ impl WebHost {
             handlers,
             download_started: Some(download_started),
             message: Some(message),
-            pending,
             props: None,
             default_background,
             _schemes: schemes,
         })
     }
 
-    /// The page (to call outside the hosts' borrow).
-    pub(super) fn web(&self) -> WebView {
-        self.web.clone()
-    }
-
-    /// The page and what its requests share: a request is answered with
-    /// these, outside the hosts' borrow (WebKit may call back at once).
+    /// The page and what its requests share: a command is carried out and a
+    /// request answered with these, outside the hosts' borrow (WebKit may call back at once).
     pub(super) fn request_target(&self) -> (WebView, Rc<Shared>) {
         (self.web.clone(), self.shared.clone())
     }
@@ -427,7 +460,10 @@ impl WebHost {
         if scripts_changed {
             self.content.remove_all_scripts();
             let add = |source: &str, time| self.content.add_script(source, time);
-            add(BRIDGE, UserScriptInjectionTime::Start);
+            // It has a name: the host was made with it.
+            if let Ok(handler) = handler_name() {
+                add(&bridge(handler), UserScriptInjectionTime::Start);
+            }
             if let Some(js) = &p.injected_js_before {
                 add(js, UserScriptInjectionTime::Start);
             }
@@ -466,23 +502,61 @@ impl WebHost {
 }
 
 impl WebHost {
-    /// Loads `source`, once the web view is mapped. With WebKit's DMA-BUF
-    /// renderer, a page loaded before its web view is mapped sometimes
-    /// never shows (about one in six, on X11 and Wayland alike): it
-    /// loads, but the view stays blank for good, whatever happens to it
-    /// later. Loaded once mapped, as WebKit's MiniBrowser does, it always
-    /// shows.
+    /// Loads `source`, once the web view is mapped and has a size. The
+    /// first load starts the page's web process with the size the view has
+    /// then. At 0 × 0 WebKit's compositor may begin a frame before the real
+    /// size reaches it, and never ends that one (`renderLayerTree` leaves
+    /// its state in progress when the viewport is empty): the page loads
+    /// and runs, but the view stays blank for good, whatever happens to it
+    /// later. A widget is mapped before its first allocation.
     fn load(&self, source: &WebSource) {
-        if self.web.is_mapped() {
-            self.pending.borrow_mut().take();
-            load(&self.web, source);
-        } else {
-            *self.pending.borrow_mut() = Some(source.clone());
+        let source = source.clone();
+        if !matches!(source, WebSource::None) {
+            self.shared.unstarted.set(self.web.uri().is_none());
         }
+        let shared = self.shared.clone();
+        *self.shared.pending.borrow_mut() = Some(Box::new(move |web| load(web, &shared, &source)));
+        load_when_sized(&self.web, &self.shared);
     }
 }
 
-fn load(web: &WebView, source: &WebSource) {
+fn sized(web: &WebView) -> bool {
+    web.is_mapped() && web.width() > 0 && web.height() > 0
+}
+
+/// Loads the pending page if the web view can show it now, on a later
+/// frame if it is mapped but not allocated yet, else once it is mapped.
+fn load_when_sized(web: &WebView, shared: &Rc<Shared>) {
+    let run = |web: &WebView, shared: &Shared| {
+        let load = shared.pending.borrow_mut().take();
+        if let Some(load) = load {
+            shared.unstarted.set(false);
+            load(web);
+        }
+    };
+    if sized(web) {
+        run(web, shared);
+    } else if web.is_mapped() && shared.pending.borrow().is_some() {
+        let shared = Rc::downgrade(shared);
+        web.add_tick_callback(move |web, _| {
+            let Some(shared) = shared.upgrade().filter(|s| s.live.get()) else {
+                return glib::ControlFlow::Break;
+            };
+            if sized(web) {
+                run(web, &shared);
+            } else if web.is_mapped() {
+                return glib::ControlFlow::Continue;
+            }
+            glib::ControlFlow::Break
+        });
+    }
+}
+
+fn load(web: &WebView, shared: &Shared, source: &WebSource) {
+    // Without a source the page, which `load()` may have opened, stays.
+    if *source != WebSource::None {
+        *shared.app_page.borrow_mut() = AppPage::shown(source, &shared.url_schemes);
+    }
     match source {
         WebSource::Uri(uri) => web.load_uri(uri),
         WebSource::Html { html, base_url } => web.load_html(html, base_url.as_deref()),
@@ -517,13 +591,24 @@ impl Drop for WebHost {
         if let Some(id) = self.message.take() {
             self.content.disconnect(id);
         }
-        self.content.unregister_script_message_handler(HANDLER);
+        if let Ok(handler) = handler_name() {
+            self.content.unregister_script_message_handler(handler);
+        }
     }
 }
 
 /// `reload()`, `goBack()`, `goForward()`, `stopLoading()`,
 /// `injectJavaScript()`, `postMessage()` and `load()`.
-pub(super) fn command(web: &WebView, command: &Command) {
+pub(super) fn command(web: &WebView, shared: &Rc<Shared>, command: &Command) {
+    // Before the first page: a script would run in the blank page that one
+    // replaces, and like a reload start the web process before the view has
+    // a size ([`WebHost::load`]).
+    if shared.unstarted.get() && !matches!(command, Command::Load(_)) {
+        if matches!(command, Command::StopLoading) {
+            shared.pending.borrow_mut().take();
+        }
+        return;
+    }
     let script = match command {
         Command::InjectJavaScript(js) => Some(js.clone()),
         Command::PostMessage(data) => Some(post_message(data)),
@@ -553,14 +638,16 @@ pub(super) fn command(web: &WebView, command: &Command) {
                     headers.append(name, value);
                 }
             }
-            web.load_request(&request);
+            *shared.app_page.borrow_mut() = AppPage::opened(&load.src, &shared.url_schemes);
+            *shared.pending.borrow_mut() = Some(Box::new(move |web| web.load_request(&request)));
+            load_when_sized(web, shared);
         }
         _ => {}
     }
 }
 
-/// Navigations stay within the app's `webview` capability; responses
-/// WebKit cannot show are not downloaded.
+/// Navigations stay within the app's `webview` capability and the app's own
+/// pages ([`AppPage`]); responses WebKit cannot show are not downloaded.
 fn decide_policy(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
     let shared = shared.clone();
     web.connect_decide_policy(move |decision, kind| match kind {
@@ -570,12 +657,17 @@ fn decide_policy(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
                 .and_then(|d| d.request())
                 .and_then(|r| r.uri())
                 .unwrap_or_default();
-            if allows(
-                shared.access.as_deref(),
-                shared.allow_origin.borrow().as_ref(),
-                shared.allow_navigation.borrow().as_ref(),
-                &url,
-            ) {
+            if shared
+                .app_page
+                .borrow()
+                .allows(shared.access.as_deref(), &url)
+                || allows(
+                    shared.access.as_deref(),
+                    shared.allow_origin.borrow().as_ref(),
+                    shared.allow_navigation.borrow().as_ref(),
+                    &url,
+                )
+            {
                 // WebKit's own handling: it loads (a new window opens
                 // nothing, as there is no `create` handler).
                 return false;
@@ -634,8 +726,10 @@ fn is_download(decision: &ResponsePolicyDecision) -> bool {
         .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("attachment"))
 }
 
-/// The page's `getUserMedia` gets what the app's `webview.media` grants;
-/// WebKit's other permission requests keep its own handling.
+/// The page's `getUserMedia` gets what the app's `webview.media` grants, and
+/// so do its frames: [`decide_policy`] holds those to the hosts the web view
+/// may show, and WebKit does not say which one asks. WebKit's other permission
+/// requests keep its own handling.
 fn permission_request(web: &WebView, shared: &Rc<Shared>) -> glib::SignalHandlerId {
     use nsh_core::access::WebMedia;
     let allows = |media| {
@@ -1351,6 +1445,65 @@ mod tests {
             // Nothing holds it once its last web view is gone, so WebKit
             // ends its network process.
             assert!(ended.upgrade().is_none());
+        });
+    }
+
+    /// #8282: a sandboxed frame reaches WebKit's message handler as the page
+    /// does, and what it posts is not taken for the page's. The page cannot
+    /// read what tells them apart.
+    #[test]
+    fn hears_the_page_and_not_its_frames() {
+        crate::gtk_test::run(|| {
+            let content = match UserContentManager::new() {
+                Ok(content) => content,
+                Err(err) => {
+                    eprintln!("{err}: skipped");
+                    return;
+                }
+            };
+            let handler = handler_name().unwrap();
+            assert_eq!(handler.len(), 35);
+            assert!(content.register_script_message_handler(handler));
+            content.add_script(&bridge(handler), UserScriptInjectionTime::Start);
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            content.connect_script_message_received(handler, {
+                let heard = heard.clone();
+                move |message| heard.borrow_mut().push(message)
+            });
+            let session = NetworkSession::new_ephemeral().unwrap();
+            let web = WebView::new(&session, &content).unwrap();
+            // The page posts once its frame has tried to. It opens its document
+            // again first, which runs the script again, and tells what both
+            // saw: neither may see the handler's name.
+            web.load_html(
+                "<!doctype html><script>const seen = [String(nsh.postMessage)];\
+                 const messageHandlers = new Proxy({}, { get: (_, name) => {\
+                 seen.push(name); return { postMessage() {} } } });\
+                 Object.defineProperty(webkit.__proto__, 'messageHandlers', { get: () => messageHandlers });\
+                 window.String = Reflect.apply = (...a) => seen.push(JSON.stringify(a));\
+                 Function.prototype.bind = function () { seen.push('bound'); return this };\
+                 addEventListener('message', (e) => {\
+                 document.open(); document.write('<html></html>'); document.close();\
+                 nsh.postMessage(e.data + ' ' + seen.join()) })</script>\
+                 <iframe sandbox='allow-scripts' srcdoc=\"<script>\
+                 const all = window.webkit.messageHandlers, names = Reflect.ownKeys(all);\
+                 for (const name in all) names.push(name);\
+                 for (const name of ['nsh', ...names]) { try { all[name].postMessage('forged') } catch {} }\
+                 parent.postMessage('bridge ' + typeof window.nsh + ' [' + names.map(String) + ']', '*')\
+                 </script>\"></iframe>",
+                None,
+            );
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let context = glib::MainContext::default();
+            while heard.borrow().is_empty() {
+                assert!(std::time::Instant::now() < end, "the page never posted");
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let heard = heard.borrow();
+            assert_eq!(heard.len(), 1, "{heard:?}");
+            assert!(heard[0].starts_with("bridge undefined [] "), "{heard:?}");
+            assert!(!heard[0].contains(handler), "{heard:?}");
         });
     }
 

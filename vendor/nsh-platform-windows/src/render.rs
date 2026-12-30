@@ -129,6 +129,11 @@ enum Pushed {
         world_bounds: Option<D2D_RECT_F>,
         bounds: D2D_RECT_F,
         options: D2D1_LAYER_OPTIONS1,
+        /// The rounded rectangle this layer clips to, when it is a
+        /// rounded clip ([`DrawCx::clip_rounded`]): its bounds and radii
+        /// in the coordinates it was pushed with, for the placements of
+        /// the composed items it contains.
+        rounded: Option<(D2D_RECT_F, CornerRadii)>,
     },
     /// An axis-aligned clip, with the transform it was pushed with and its
     /// precomputed world-space bounds.
@@ -136,6 +141,9 @@ enum Pushed {
         transform: Matrix3x2,
         rect: D2D_RECT_F,
         world_bounds: D2D_RECT_F,
+        /// The rounded rectangle this clip stands in for, when it is the
+        /// rect of a rounded clip ([`DrawCx::clip_rounded`]'s shortcut).
+        rounded: Option<(D2D_RECT_F, CornerRadii)>,
     },
 }
 
@@ -158,6 +166,12 @@ pub(crate) struct DrawCx<'a> {
     pub(crate) now: f64,
     brush: ID2D1SolidColorBrush,
     pushed: Vec<Pushed>,
+    /// Bumped on every push/pop of `pushed` (entries themselves never
+    /// mutate their rounded record): the validity key of `clips_cache`.
+    push_gen: u64,
+    /// The rounded clips of the current pushed stack, reused while it
+    /// is unchanged.
+    clips_cache: Option<(u64, u32, usize, Rc<[crate::compose::RoundedClip]>)>,
     /// Hosted items drawn in this pass, with their window rectangles.
     pub(crate) drawn: Vec<(Rc<dyn Hosted>, RECT)>,
     /// True when drawing offscreen (a snapshot): child windows are not
@@ -238,6 +252,8 @@ pub(crate) struct Composed {
     pub(crate) item: Rc<dyn Hosted>,
     /// Where it goes.
     pub(crate) at: Placement,
+    /// Its clipping ancestors' rounded rectangles (window pixels).
+    pub(crate) clips: Rc<[crate::compose::RoundedClip]>,
 }
 
 /// The layers a window's pass draws into ([`DrawCx::realize`]).
@@ -290,6 +306,8 @@ impl<'a> DrawCx<'a> {
             now,
             brush,
             pushed: Vec::new(),
+            push_gen: 0,
+            clips_cache: None,
             drawn: Vec::new(),
             offscreen: false,
             owner: windows::Win32::Foundation::HWND::default(),
@@ -384,27 +402,123 @@ impl<'a> DrawCx<'a> {
         r
     }
 
+    /// The rounded rectangles the clips pushed so far cut to, in window
+    /// pixels (`scale` pixels per point), outermost first: a composed
+    /// item's visuals are clipped to them as nsh's own drawing is
+    /// ([`crate::compose::Portal`]). A clip pushed under a rotated
+    /// transform contributes its axis-aligned bounds and radii scaled by
+    /// the transform's area factor, as [`Self::clip_bounds`] does.
+    fn rounded_clips(&mut self, scale: f32) -> Rc<[crate::compose::RoundedClip]> {
+        let key = (self.push_gen, scale.to_bits(), self.clip_skip);
+        if let Some((generation, bits, skip, clips)) = &self.clips_cache
+            && (*generation, *bits, *skip) == key
+        {
+            return clips.clone();
+        }
+        let clips: Rc<[crate::compose::RoundedClip]> = self.collect_clips(scale).into();
+        self.clips_cache = Some((key.0, key.1, key.2, clips.clone()));
+        clips
+    }
+
+    fn collect_clips(&self, scale: f32) -> Vec<crate::compose::RoundedClip> {
+        let mut clips = Vec::new();
+        for p in self.pushed.iter().skip(self.clip_skip) {
+            let (transform, rounded) = match p {
+                Pushed::Layer {
+                    transform, rounded, ..
+                } => (transform, rounded),
+                Pushed::Clip {
+                    transform, rounded, ..
+                } => (transform, rounded),
+            };
+            let Some((rect, radii)) = rounded else {
+                continue;
+            };
+            let w = crate::compose::map_bounds(transform, rect);
+            let rect = D2D_RECT_F {
+                left: w.left * scale,
+                top: w.top * scale,
+                right: w.right * scale,
+                bottom: w.bottom * scale,
+            };
+            if crate::compose::is_empty(&rect) {
+                continue;
+            }
+            let factor = (transform.M11 * transform.M22 - transform.M12 * transform.M21)
+                .abs()
+                .sqrt();
+            let radii = radii.to_array().map(|r| r.0 * scale * factor);
+            if radii.iter().all(|&r| r <= 0.0) {
+                continue;
+            }
+            clips.push(crate::compose::RoundedClip { rect, radii });
+        }
+        clips
+    }
+
     /// A composed item (`item`, `size` points with `radii`, at `m`) is
     /// drawn here: records where it goes, and what follows goes into the
-    /// next layer.
-    fn compose(&mut self, item: &Rc<dyn Hosted>, m: Mat4, size: (f32, f32), radii: CornerRadii) {
-        let Some(at) = self.placement(m, size, radii) else {
-            return;
+    /// next layer. Its placement, or `None` when clipped away entirely.
+    fn compose(
+        &mut self,
+        item: &Rc<dyn Hosted>,
+        m: Mat4,
+        size: (f32, f32),
+        radii: CornerRadii,
+    ) -> Option<Placement> {
+        let at = self.placement(m, size, radii, item.keeps_child_window())?;
+        let clips = if item.wants_clips() {
+            self.rounded_clips(self.scale)
+        } else {
+            Rc::from([])
         };
         self.composed.push(Composed {
             item: item.clone(),
+            clips,
             at,
         });
         if let Some(split) = &mut self.split {
             split.pending = true;
         }
+        Some(at)
     }
 
     /// Where something of `size` points with `radii`, at `m`, goes in the
     /// window (pixels), or `None` when it is empty or clipped away.
-    fn placement(&self, m: Mat4, size: (f32, f32), radii: CornerRadii) -> Option<Placement> {
+    /// `keeps_child_window`: the item's surface lays out at the scaled
+    /// size, so its visual only translates (below).
+    fn placement(
+        &self,
+        m: Mat4,
+        size: (f32, f32),
+        radii: CornerRadii,
+        keeps_child_window: bool,
+    ) -> Option<Placement> {
         let s = self.scale;
         let t = m.to_3x2();
+        // An embedded surface lays out at the scaled size, so the
+        // transform's scale is in its texture, not in the visual: only
+        // the translation remains, at the scaled bounds' corner.
+        // Axis-aligned affine only (any sign: a flip's bounds are its
+        // AABB); rotations and 3D transforms take the generic path
+        // below, where the matrix carries them as it does a web view's
+        // page and the child window rect is only an approximation.
+        let scaled = keeps_child_window
+            && m.is_affine()
+            && m.m[2][2] == 1.0
+            && m.m[0][2] == 0.0
+            && m.m[1][2] == 0.0
+            && m.m[2][0] == 0.0
+            && m.m[2][1] == 0.0
+            && t.M12 == 0.0
+            && t.M21 == 0.0
+            && t.M11 != 0.0
+            && t.M22 != 0.0;
+        let (fx, fy) = if scaled {
+            (t.M11.abs(), t.M22.abs())
+        } else {
+            (1.0, 1.0)
+        };
         // The page's pixels are the view's points times the scale: the
         // linear part stays, the translation is in pixels.
         let mut matrix = Matrix3x2 {
@@ -412,10 +526,25 @@ impl<'a> DrawCx<'a> {
             M32: t.M32 * s,
             ..t
         };
-        if t.M11 == 1.0 && t.M22 == 1.0 && t.M12 == 0.0 && t.M21 == 0.0 {
-            // Only moved: on whole pixels, so that the page stays sharp.
+        if !scaled && t.M11 == 1.0 && t.M22 == 1.0 && t.M12 == 0.0 && t.M21 == 0.0 {
+            // Only moved: on whole pixels, so that the page stays
+            // sharp. (The scaled branch rounds its corner below.)
             matrix.M31 = matrix.M31.round();
             matrix.M32 = matrix.M32.round();
+        }
+        if scaled {
+            // The scaled bounds' corner: the generic matrix over the
+            // unscaled rect (a flip's AABB minimum).
+            let bounds =
+                crate::compose::map_bounds(&matrix, &rect_f(0.0, 0.0, size.0 * s, size.1 * s));
+            matrix = Matrix3x2 {
+                M11: 1.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: bounds.left.round(),
+                M32: bounds.top.round(),
+            };
         }
         let c = self.clip_bounds();
         let clip = D2D_RECT_F {
@@ -424,11 +553,36 @@ impl<'a> DrawCx<'a> {
             right: (c.right * s).min(1.0e7),
             bottom: (c.bottom * s).min(1.0e7),
         };
-        let size_px = ((size.0 * s).round() as i32, (size.1 * s).round() as i32);
-        let bounds = crate::compose::map_bounds(
-            &matrix,
-            &rect_f(0.0, 0.0, size_px.0 as f32, size_px.1 as f32),
+        let size_px = (
+            (size.0 * fx * s).round() as i32,
+            (size.1 * fy * s).round() as i32,
         );
+        // Radii scale with x: `Placement` carries one radius per
+        // corner, circular in pixels, so a non-uniform scale's y
+        // radius is approximated by its x one. A flip permutes the
+        // corners onto the AABB's.
+        let mut radii_px = radii.to_array().map(|r| r.0 * fx * s);
+        if scaled && t.M11 < 0.0 {
+            radii_px.swap(0, 1);
+            radii_px.swap(2, 3);
+        }
+        if scaled && t.M22 < 0.0 {
+            radii_px.swap(0, 3);
+            radii_px.swap(1, 2);
+        }
+        let bounds = if scaled {
+            D2D_RECT_F {
+                left: matrix.M31,
+                top: matrix.M32,
+                right: matrix.M31 + size_px.0 as f32,
+                bottom: matrix.M32 + size_px.1 as f32,
+            }
+        } else {
+            crate::compose::map_bounds(
+                &matrix,
+                &rect_f(0.0, 0.0, size_px.0 as f32, size_px.1 as f32),
+            )
+        };
         if size_px.0 <= 0
             || size_px.1 <= 0
             || crate::compose::is_empty(&crate::compose::intersect(bounds, clip))
@@ -439,7 +593,7 @@ impl<'a> DrawCx<'a> {
             matrix,
             size: size_px,
             clip,
-            radii: radii.to_array().map(|r| r.0 * s),
+            radii: radii_px,
             continuous: radii.continuous,
             alpha: self.alpha,
         })
@@ -560,28 +714,48 @@ impl<'a> DrawCx<'a> {
 
     /// Draws what follows at `opacity`.
     pub(crate) fn push_opacity(&mut self, opacity: f32) {
-        self.push_layer(opacity, None, None, INFINITE, true);
+        self.push_layer(opacity, None, None, INFINITE, true, None);
     }
 
     /// Draws what follows at `opacity`, all of it inside `bounds` (current
     /// coordinates): Direct2D sizes the layer's surface to them, where an
     /// unbounded layer takes the whole clip (the window's, often).
     pub(crate) fn push_opacity_within(&mut self, opacity: f32, bounds: D2D_RECT_F) {
-        self.push_layer(opacity, None, None, bounds, true);
+        self.push_layer(opacity, None, None, bounds, true, None);
     }
 
     /// Clips what follows to `geometry` (in the current coordinates), its
     /// content inside `bounds` (the same coordinates): the layer's
     /// surface, and an opaque clip's background copy, covers them only.
     pub(crate) fn push_clip_geometry(&mut self, geometry: &ID2D1Geometry, bounds: D2D_RECT_F) {
-        self.push_layer(1.0, Some(geometry.clone()), None, bounds, true);
+        self.push_layer(1.0, Some(geometry.clone()), None, bounds, true, None);
+    }
+
+    /// [`Self::push_clip_geometry`] for a rounded rectangle of `radii`:
+    /// placements of composed items inside it carry its corners
+    /// ([`crate::compose::Placement`]).
+    fn push_clip_rounded_geometry(
+        &mut self,
+        geometry: &ID2D1Geometry,
+        bounds: D2D_RECT_F,
+        radii: CornerRadii,
+        text: bool,
+    ) {
+        self.push_layer(
+            1.0,
+            Some(geometry.clone()),
+            None,
+            bounds,
+            text,
+            Some((bounds, radii)),
+        );
     }
 
     /// Clips what follows to `geometry` as [`Self::push_clip_geometry`],
     /// for clipped drawing that holds no text (fills, borders, images):
     /// the background copy that keeps text as on the window buys nothing then.
     pub(crate) fn push_clip_shapes(&mut self, geometry: &ID2D1Geometry, bounds: D2D_RECT_F) {
-        self.push_layer(1.0, Some(geometry.clone()), None, bounds, false);
+        self.push_layer(1.0, Some(geometry.clone()), None, bounds, false, None);
     }
 
     /// Draws what follows with its alpha multiplied by `brush`'s (in the
@@ -593,7 +767,7 @@ impl<'a> DrawCx<'a> {
         geometry: Option<ID2D1Geometry>,
         bounds: D2D_RECT_F,
     ) {
-        self.push_layer(1.0, geometry, Some(brush.clone()), bounds, true);
+        self.push_layer(1.0, geometry, Some(brush.clone()), bounds, true, None);
     }
 
     /// Pushes a layer of `opacity` masked by `mask` and by the alpha of
@@ -606,6 +780,7 @@ impl<'a> DrawCx<'a> {
         brush: Option<ID2D1Brush>,
         bounds: D2D_RECT_F,
         text: bool,
+        rounded: Option<(D2D_RECT_F, CornerRadii)>,
     ) {
         // On an opaque target with no open alpha-preserving layers, an opaque
         // geometric clip layer (rounded corners, multi-rect partial frames) can
@@ -638,7 +813,9 @@ impl<'a> DrawCx<'a> {
             world_bounds,
             bounds,
             options,
+            rounded,
         });
+        self.push_gen += 1;
     }
 
     fn push_layer_raw(
@@ -730,6 +907,17 @@ impl<'a> DrawCx<'a> {
     /// when the transform keeps rectangles axis-aligned; otherwise a
     /// geometric layer.
     pub(crate) fn push_clip_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.push_clip_inner(x, y, w, h, None);
+    }
+
+    fn push_clip_inner(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rounded: Option<(D2D_RECT_F, CornerRadii)>,
+    ) {
         let t = self.transform.to_3x2();
         if t.M12 == 0.0 && t.M21 == 0.0 {
             // Snapped to pixels when the edges fall on them, as UIKit's
@@ -746,7 +934,9 @@ impl<'a> DrawCx<'a> {
                 transform,
                 rect,
                 world_bounds,
+                rounded,
             });
+            self.push_gen += 1;
         } else if let Some(g) =
             self.rounded_geometry(crate::geom::rect(x, y, w, h), CornerRadii::default())
         {
@@ -833,12 +1023,29 @@ impl<'a> DrawCx<'a> {
 
     /// [`Self::push_clip_rounded`], `text` as in [`Self::push_clip_shapes`].
     fn clip_rounded(&mut self, rect: Bounds<Points>, radii: CornerRadii, text: bool) {
-        if radii.is_zero() || self.damage_inside_rounded_interior(rect, radii) {
+        if radii.is_zero() {
             return self.push_clip_rect(
                 rect.origin.x.0,
                 rect.origin.y.0,
                 rect.size.width.0,
                 rect.size.height.0,
+            );
+        }
+        if self.damage_inside_rounded_interior(rect, radii) {
+            // The rect clip draws the same pixels this frame, but a
+            // composed item inside still needs the corners recorded.
+            let bounds = rect_f(
+                rect.origin.x.0,
+                rect.origin.y.0,
+                rect.size.width.0,
+                rect.size.height.0,
+            );
+            return self.push_clip_inner(
+                rect.origin.x.0,
+                rect.origin.y.0,
+                rect.size.width.0,
+                rect.size.height.0,
+                Some((bounds, radii)),
             );
         }
         let bounds = rect_f(
@@ -848,15 +1055,10 @@ impl<'a> DrawCx<'a> {
             rect.size.height.0,
         );
         match self.rounded_geometry(rect, radii) {
-            Some(g) if text => {
-                #[cfg(test)]
-                ROUNDED_LAYERS.with(|n| n.set(n.get() + 1));
-                self.push_clip_geometry(&g, bounds);
-            }
             Some(g) => {
                 #[cfg(test)]
                 ROUNDED_LAYERS.with(|n| n.set(n.get() + 1));
-                self.push_clip_shapes(&g, bounds);
+                self.push_clip_rounded_geometry(&g, bounds, radii, text);
             }
             None => self.push_clip_rect(
                 rect.origin.x.0,
@@ -869,6 +1071,7 @@ impl<'a> DrawCx<'a> {
 
     /// Pops the last push.
     pub(crate) fn pop(&mut self) {
+        self.push_gen += 1;
         match self.pushed.pop() {
             Some(Pushed::Layer { options, .. }) => {
                 if options == D2D1_LAYER_OPTIONS1_NONE {
@@ -1719,6 +1922,23 @@ pub(crate) fn draw_content(cx: &mut DrawCx<'_>, view: &NshView, world: Mat4, pai
     draw_content_inner(cx, view, world, paint_own, false);
 }
 
+/// The window rectangle of a composed item that keeps a child window:
+/// its placement's axis-aligned bounds. The child's surface lays out
+/// at this size; for an axis-aligned transform its visual only
+/// translates, so the transform is applied once, by the layout.
+fn windowed_rect(at: &Placement) -> RECT {
+    let bounds = crate::compose::map_bounds(
+        &at.matrix,
+        &rect_f(0.0, 0.0, at.size.0 as f32, at.size.1 as f32),
+    );
+    RECT {
+        left: bounds.left.floor() as i32,
+        top: bounds.top.floor() as i32,
+        right: bounds.right.ceil() as i32,
+        bottom: bounds.bottom.ceil() as i32,
+    }
+}
+
 /// Shared implementation of [`draw_content`]. When `external_frame` is true
 /// (an opaque motion-cache capture pass), outer `boxShadow`s, borders, and
 /// outlines are omitted here and painted on the outer window context instead.
@@ -1738,7 +1958,7 @@ pub(super) fn draw_content_inner(
     if paint_own {
         if state.style.windows_backdrop.is_some() && cx.backdrops.is_some() {
             let size = (state.frame.size.width.0, state.frame.size.height.0);
-            if let Some(at) = cx.placement(world, size, state.radii())
+            if let Some(at) = cx.placement(world, size, state.radii(), false)
                 && let Some(backdrops) = &mut cx.backdrops
             {
                 backdrops.push(at);
@@ -1819,7 +2039,17 @@ pub(super) fn draw_content_inner(
                     CornerRadii::default()
                 }
             };
-            cx.compose(&native.item, m, (r.size.width.0, r.size.height.0), radii);
+            let size = (r.size.width.0, r.size.height.0);
+            let placed = cx.compose(&native.item, m, size, radii);
+            // A composed item that keeps a child window for its input
+            // (an embedded `AppView`, [`crate::native`]) still follows
+            // its view with that window, as a windowed item does below.
+            if let Some(at) = placed
+                && native.item.keeps_child_window()
+            {
+                let rect = windowed_rect(&at);
+                cx.drawn.push((native.item.clone(), rect));
+            }
             continue;
         }
         cx.realize();
@@ -2753,7 +2983,17 @@ fn device_lost(surface: &Rc<Surface>, origin_hwnd: Option<HWND>) {
     if let Some(c) = surface.composition() {
         c.device_lost();
     }
+    if let Some(base) = surface.base.borrow().clone()
+        && surface.composition().is_none_or(|c| !Rc::ptr_eq(&base, &c))
+    {
+        base.device_lost();
+    }
     gfx::lost();
+    // Surfaces nested in this surface's composition drew on the lost
+    // device too.
+    for child in surface.nested_children() {
+        child.note_nested_device_lost();
+    }
     // The popups of overlays shown beyond their windows showed frames of the lost device: drawn
     // again with the frame `invalidate` asks for (their swap chains are
     // stale now, made anew).
@@ -4072,7 +4312,7 @@ mod tests {
             return;
         }
         assert_eq!(shown.len(), 1);
-        let at = shown[0];
+        let at = &shown[0];
         assert_eq!(at.size, (100, 50));
         assert_eq!((at.matrix.M31, at.matrix.M32), (10.0, 20.0));
         assert_eq!(at.radii, [12.0; 4]);
@@ -8715,6 +8955,673 @@ mod tests {
         assert_eq!(count(&opaque, green), 0, "the gradient covers the color");
     }
 
+    struct TextClipCase<'a> {
+        label: &'a str,
+        color: Color,
+        background_color: Option<&'a str>,
+        background_image: Option<&'a str>,
+        prepend_gradients: &'a [nsh_core::Gradient],
+        clip_text: bool,
+        dip_size: (f32, f32),
+        view_width: Option<f32>,
+        scale: f32,
+        center_x: bool,
+    }
+
+    impl Default for TextClipCase<'_> {
+        fn default() -> Self {
+            Self {
+                label: "MW",
+                color: Color::TRANSPARENT,
+                background_color: None,
+                background_image: None,
+                prepend_gradients: &[],
+                clip_text: true,
+                dip_size: (140.0, 80.0),
+                view_width: None,
+                scale: 1.0,
+                center_x: false,
+            }
+        }
+    }
+
+    /// Renders a single `<Text>` view configured by `case` over a white
+    /// surface, returning physical BGR pixels and pixel dimensions.
+    fn render_text_clip_pixels(gfx: &Gfx, case: TextClipCase<'_>) -> (Vec<[u8; 3]>, (u32, u32)) {
+        use nsh_core::{AttributedText, ResolvedTextStyle, StyleValue, TextEngine, TextSpan};
+        let engine = crate::text::DWriteTextEngine::new(crate::text::ui_family());
+        let text = std::sync::Arc::new(AttributedText {
+            text: case.label.into(),
+            spans: vec![TextSpan {
+                start: 0,
+                end: case.label.encode_utf16().count() as u32,
+                style: ResolvedTextStyle {
+                    font_size: Points(40.0),
+                    color: case.color,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        });
+        let prepared = engine.prepare(&text);
+        let measured = engine.measure(&prepared, None);
+        let layout = engine.layout(&prepared, measured);
+        let px_size = (
+            (case.dip_size.0 * case.scale).round() as u32,
+            (case.dip_size.1 * case.scale).round() as u32,
+        );
+        let surface = Surface::new(Default::default());
+        surface.resized(px_size, case.scale);
+        surface.root.state_mut().style.background_color = Color::rgba(255, 255, 255, 255);
+        let tv = view(
+            Some(&surface.root),
+            2,
+            ViewKind::Text,
+            rect(
+                0.0,
+                0.0,
+                case.view_width.unwrap_or(case.dip_size.0),
+                case.dip_size.1,
+            ),
+        );
+        let mut style = nsh_core::Style::default();
+        if let Some(bg) = case.background_color {
+            style.set("backgroundColor", StyleValue::Str(bg)).unwrap();
+        }
+        if let Some(img) = case.background_image {
+            style.set("backgroundImage", StyleValue::Str(img)).unwrap();
+        }
+        if case.clip_text {
+            style
+                .set("backgroundClip", StyleValue::Str("text"))
+                .unwrap();
+        }
+        if !case.prepend_gradients.is_empty() {
+            let effects =
+                std::sync::Arc::make_mut(style.view.effects.get_or_insert_with(Default::default));
+            let mut imgs = case.prepend_gradients.to_vec();
+            imgs.append(&mut effects.background_images);
+            effects.background_images = imgs;
+        }
+        *tv.state_mut().style = style.view;
+        let ox = if case.center_x {
+            ((case.dip_size.0 - measured.width.0) * 0.5).max(0.0)
+        } else {
+            10.0
+        };
+        let content = Bounds::new(Point::new(Points(ox), Points(10.0)), measured);
+        crate::text::set(&tv, &text, &layout, content);
+        let into = opaque_target_at(gfx, px_size, case.scale);
+        draw_into(&surface, gfx, &into, case.scale, false, None, None, None).unwrap();
+        let pixels = read_opaque(gfx, &into, px_size)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        (pixels, px_size)
+    }
+
+    fn bgr_near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
+        (i32::from(a[0]) - i32::from(b[0])).abs() <= tol
+            && (i32::from(a[1]) - i32::from(b[1])).abs() <= tol
+            && (i32::from(a[2]) - i32::from(b[2])).abs() <= tol
+    }
+
+    fn assert_box_corners_white(pixels: &[[u8; 3]], (w, h): (u32, u32), context: &str) {
+        let white = [255, 255, 255];
+        let (w, h) = (w as usize, h as usize);
+        for (name, idx) in [
+            ("top-left", 0),
+            ("top-right", w - 1),
+            ("bottom-left", (h - 1) * w),
+            ("bottom-right", h * w - 1),
+        ] {
+            assert_eq!(
+                pixels[idx], white,
+                "{context}: {name} corner leaked background"
+            );
+        }
+    }
+
+    /// `backgroundClip: "text"` composites every gradient layer (linear,
+    /// radial, conic) bottom to top over `backgroundColor`, strictly inside
+    /// the glyphs.
+    #[test]
+    fn background_clip_text_composites_multiple_gradient_layers_and_base_color() {
+        let Ok(gfx) = gfx::get() else {
+            return;
+        };
+
+        // Semi-transparent blue linear gradient over opaque red linear gradient
+        // composites to purple (BGR ~[128, 0, 127]), never light blue over white.
+        let (stacked_linear, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_image: Some(
+                    "linear-gradient(rgba(0, 0, 255, 0.5), rgba(0, 0, 255, 0.5)), \
+                     linear-gradient(#ff0000, #ff0000)",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&stacked_linear, px, "two linear gradients");
+        let purple = stacked_linear
+            .iter()
+            .filter(|&&p| bgr_near(p, [128, 0, 127], 4))
+            .count();
+        assert!(
+            purple > 50,
+            "lower gradient did not show through semi-transparent top gradient: {purple}"
+        );
+
+        // Semi-transparent green gradient over opaque red base `backgroundColor`
+        // composites to olive (BGR ~[0, 128, 127]) with box corners untouched.
+        let (over_base, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 255, 0, 0.5), rgba(0, 255, 0, 0.5))",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&over_base, px, "gradient over backgroundColor");
+        let olive = over_base
+            .iter()
+            .filter(|&&p| bgr_near(p, [0, 128, 127], 4))
+            .count();
+        assert!(
+            olive > 50,
+            "base backgroundColor did not show through semi-transparent gradient: {olive}"
+        );
+
+        // Semi-transparent radial gradient over opaque green linear gradient
+        // composites to teal (BGR ~[128, 127, 0]).
+        let (radial_over_linear, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_image: Some(
+                    "radial-gradient(rgba(0, 0, 255, 0.5), rgba(0, 0, 255, 0.5)), \
+                     linear-gradient(#00ff00, #00ff00)",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&radial_over_linear, px, "radial over linear");
+        let teal = radial_over_linear
+            .iter()
+            .filter(|&&p| bgr_near(p, [128, 127, 0], 4))
+            .count();
+        assert!(
+            teal > 50,
+            "radial gradient did not composite over lower linear gradient: {teal}"
+        );
+
+        // Semi-transparent conic gradient (bitmap paint) over opaque green base
+        // `backgroundColor` composites to olive (BGR ~[0, 127, 128]).
+        let (conic_over_base, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#00ff00"),
+                background_image: Some(
+                    "conic-gradient(rgba(255, 0, 0, 0.5), rgba(255, 0, 0, 0.5))",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&conic_over_base, px, "conic over backgroundColor");
+        let conic_olive = conic_over_base
+            .iter()
+            .filter(|&&p| bgr_near(p, [0, 127, 128], 4))
+            .count();
+        assert!(
+            conic_olive > 50,
+            "conic gradient did not composite over backgroundColor: {conic_olive}"
+        );
+    }
+
+    /// Foreground text color composites over a multi-layer clipped background,
+    /// and an opaque top layer over a contrasting base color keeps crisp glyph
+    /// edges with no lower-layer fringe.
+    #[test]
+    fn background_clip_text_composites_foreground_over_layers_and_keeps_crisp_edges() {
+        let Ok(gfx) = gfx::get() else {
+            return;
+        };
+
+        // Semi-transparent blue foreground over olive clipped background
+        // (50% green over red -> BGR [0, 128, 127]) blends to BGR ~[128, 64, 63].
+        let (semi_fg, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                color: Color::rgba(0, 0, 255, 128),
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 255, 0, 0.5), rgba(0, 255, 0, 0.5))",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&semi_fg, px, "semi-transparent foreground");
+        let blended = semi_fg
+            .iter()
+            .filter(|&&p| bgr_near(p, [128, 64, 63], 5))
+            .count();
+        assert!(
+            blended > 50,
+            "semi-transparent foreground did not blend over clipped layers: {blended}"
+        );
+
+        // Opaque blue foreground completely covers the clipped layers inside the glyphs.
+        let (opaque_fg, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                color: Color::rgba(0, 0, 255, 255),
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 255, 0, 0.5), rgba(0, 255, 0, 0.5))",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&opaque_fg, px, "opaque foreground");
+        let blue = opaque_fg.iter().filter(|&&p| p == [255, 0, 0]).count();
+        let leaked_olive = opaque_fg
+            .iter()
+            .filter(|&&p| bgr_near(p, [0, 128, 127], 4))
+            .count();
+        assert!(blue > 50, "opaque foreground text not drawn: {blue}");
+        assert_eq!(
+            leaked_olive, 0,
+            "clipped background showed over opaque text"
+        );
+
+        // Opaque blue gradient over opaque red base color must match a single
+        // blue gradient pixel-for-pixel at glyph edges (no red fringe/halo).
+        let (single_blue, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_image: Some("linear-gradient(#0000ff, #0000ff)"),
+                ..Default::default()
+            },
+        );
+        let (blue_over_red, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#ff0000"),
+                background_image: Some("linear-gradient(#0000ff, #0000ff)"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(single_blue.len(), blue_over_red.len());
+        for (i, (&a, &b)) in single_blue.iter().zip(&blue_over_red).enumerate() {
+            assert!(
+                bgr_near(a, b, 1),
+                "pixel {i} differed between single-layer {a:?} and layered {b:?}"
+            );
+            assert!(
+                i32::from(b[2]) <= i32::from(b[1]) + 2,
+                "red base color leaked at edge pixel {i}: {b:?}"
+            );
+        }
+    }
+
+    /// Multi-layer `backgroundClip: "text"` fills text glyphs without
+    /// flattening color emoji or adding a background halo around them.
+    #[test]
+    fn background_clip_text_preserves_color_emoji() {
+        let Ok(gfx) = gfx::get() else {
+            return;
+        };
+        let white = [255, 255, 255];
+
+        // Plain transparent text: 'M' is invisible while '😀' draws its COLR layers.
+        let (plain, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                label: "M  😀",
+                clip_text: false,
+                dip_size: (220.0, 80.0),
+                ..Default::default()
+            },
+        );
+        let emoji_pixels: Vec<(usize, [u8; 3])> = plain
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, p)| p != white)
+            .collect();
+        assert!(
+            emoji_pixels.len() > 50,
+            "expected Segoe UI Emoji color glyph pixels, got {}",
+            emoji_pixels.len()
+        );
+
+        // With multi-layer cyan clipped background (50% green over blue -> BGR ~[127, 128, 0]),
+        // 'M' receives cyan while '😀' keeps its exact native color pixels.
+        let (clipped, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                label: "M  😀",
+                background_color: Some("#0000ff"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 255, 0, 0.5), rgba(0, 255, 0, 0.5))",
+                ),
+                dip_size: (220.0, 80.0),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&clipped, px, "color emoji clipped text");
+        let cyan = clipped
+            .iter()
+            .filter(|&&p| bgr_near(p, [127, 128, 0], 4))
+            .count();
+        assert!(
+            cyan > 50,
+            "text glyph did not receive multi-layer cyan fill: {cyan}"
+        );
+        for (idx, want) in emoji_pixels {
+            assert_eq!(
+                clipped[idx], want,
+                "color emoji pixel {idx} was altered under backgroundClip: text"
+            );
+        }
+    }
+
+    /// Single-layer `backgroundClip: "text"` (including an opaque top gradient
+    /// over a fallback `backgroundColor` or lower gradients) takes the direct
+    /// brush fast path with zero offscreen bitmaps, while multi-layer
+    /// compositing trims obscured layers, caches cleanly, and aligns with HiDPI
+    /// coordinates.
+    #[test]
+    fn background_clip_text_single_layer_fast_path_and_hidpi_alignment() {
+        let Ok(gfx) = gfx::get() else {
+            return;
+        };
+        // Keep one surface alive across the helper calls so dropping a helper's
+        // temporary surface does not empty `SURFACES` and call
+        // `gfx::release_thread_resources()`, which would clear `decor::cache`.
+        let _keep = Surface::new(Default::default());
+
+        // Single solid `backgroundColor` only: paints glyphs directly, zero cached bitmaps.
+        crate::decor::clear_caches();
+        let (solid_only, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#00ff00"),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&solid_only, px, "solid backgroundColor only");
+        assert!(
+            solid_only.iter().filter(|&&p| p == [0, 255, 0]).count() > 50,
+            "solid backgroundColor did not fill clipped glyphs"
+        );
+        assert_eq!(
+            crate::decor::cache_stats().1,
+            0,
+            "solid backgroundColor fast path must not bake an offscreen bitmap"
+        );
+
+        // Single linear gradient only: paints glyphs directly, zero cached bitmaps.
+        crate::decor::clear_caches();
+        let (gradient_only, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_image: Some("linear-gradient(#00ff00, #00ff00)"),
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&gradient_only, px, "single linear gradient only");
+        assert!(
+            gradient_only.iter().filter(|&&p| p == [0, 255, 0]).count() > 50,
+            "single gradient did not fill clipped glyphs"
+        );
+        assert_eq!(
+            crate::decor::cache_stats().1,
+            0,
+            "single linear gradient fast path must not bake an offscreen bitmap"
+        );
+
+        // Opaque top gradient over fallback `backgroundColor` (and/or lower
+        // gradients) takes the direct brush fast path with zero cached bitmaps.
+        crate::decor::clear_caches();
+        let (opaque_grad_alone, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_image: Some("linear-gradient(90deg, #7c3aed, #f59e0b)"),
+                scale: 2.0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(crate::decor::cache_stats(), (0, 0));
+        let (opaque_grad_with_fallback, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#7c3aed"),
+                background_image: Some(
+                    "linear-gradient(90deg, #7c3aed, #f59e0b), \
+                     radial-gradient(#00ff00, transparent)",
+                ),
+                scale: 2.0,
+                ..Default::default()
+            },
+        );
+        assert_box_corners_white(&opaque_grad_with_fallback, px, "opaque top gradient");
+        assert_eq!(
+            crate::decor::cache_stats(),
+            (0, 0),
+            "opaque top gradient over backgroundColor must keep cache empty"
+        );
+        assert_eq!(
+            opaque_grad_alone, opaque_grad_with_fallback,
+            "opaque top gradient over obscured layers must match standalone brush"
+        );
+
+        // Opaque radial top gradient over `backgroundColor` also stays on the
+        // direct brush fast path.
+        let (opaque_radial_alone, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_image: Some("radial-gradient(#7c3aed, #f59e0b)"),
+                ..Default::default()
+            },
+        );
+        let (opaque_radial_over_bg, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#ff0000"),
+                background_image: Some("radial-gradient(#7c3aed, #f59e0b)"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(crate::decor::cache_stats(), (0, 0));
+        assert_eq!(opaque_radial_alone, opaque_radial_over_bg);
+
+        // Semi-transparent top gradient over an opaque middle gradient omits
+        // obscured lower gradients and `backgroundColor` from both painting and
+        // the cache key, hitting the same single cache entry.
+        crate::decor::clear_caches();
+        let (trimmed_a, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 0, 255, 0.5), rgba(0, 0, 255, 0.5)), \
+                     linear-gradient(#00ff00, #00ff00), \
+                     radial-gradient(#ffff00, #ff00ff)",
+                ),
+                ..Default::default()
+            },
+        );
+        let (trimmed_bytes, trimmed_entries) = crate::decor::cache_stats();
+        assert_eq!(trimmed_entries, 1);
+        assert!(trimmed_bytes > 0);
+        let (trimmed_b, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#123456"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 0, 255, 0.5), rgba(0, 0, 255, 0.5)), \
+                     linear-gradient(#00ff00, #00ff00)",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            crate::decor::cache_stats(),
+            (trimmed_bytes, 1),
+            "changing obscured layers below an opaque middle gradient must reuse the cached bitmap"
+        );
+        assert_eq!(trimmed_a, trimmed_b);
+
+        // Degenerate (`stops.len() < 2`) or unpaintable (`gradient::paint`
+        // returning `None`) top gradients must not mask layers beneath them.
+        crate::decor::clear_caches();
+        let degenerate = [
+            nsh_core::Gradient {
+                kind: nsh_core::GradientKind::Linear {
+                    angle: nsh_core::geometry::deg(90.0),
+                },
+                stops: Vec::new(),
+                repeating: false,
+            },
+            nsh_core::Gradient {
+                kind: nsh_core::GradientKind::Linear {
+                    angle: nsh_core::geometry::deg(90.0),
+                },
+                stops: vec![nsh_core::ColorStop {
+                    color: Color(0x0000_ffff),
+                    position: None,
+                }],
+                repeating: false,
+            },
+        ];
+        let (under_degenerate, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#00ff00"),
+                prepend_gradients: &degenerate,
+                ..Default::default()
+            },
+        );
+        assert_eq!(under_degenerate, solid_only);
+        assert_eq!(crate::decor::cache_stats(), (0, 0));
+
+        // A 2-stop opaque conic gradient whose bitmap exceeds
+        // `GetMaximumBitmapSize()` returns `None` from `gradient::paint`;
+        // `text_clip_brush` falls back to the underlying `backgroundColor`.
+        // SAFETY: a COM call on the live context.
+        let max_side = unsafe { gfx.dc.GetMaximumBitmapSize() };
+        let unpaintable_conic = [nsh_core::Gradient {
+            kind: nsh_core::GradientKind::Conic {
+                from: nsh_core::geometry::deg(0.0),
+                x: nsh_core::geometry::Percentage(0.5),
+                y: nsh_core::geometry::Percentage(0.5),
+            },
+            stops: vec![
+                nsh_core::ColorStop {
+                    color: Color(0x0000_ffff),
+                    position: None,
+                },
+                nsh_core::ColorStop {
+                    color: Color(0x0000_ffff),
+                    position: None,
+                },
+            ],
+            repeating: false,
+        }];
+        let (under_unpaintable, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#00ff00"),
+                prepend_gradients: &unpaintable_conic,
+                view_width: Some((max_side + 100) as f32 * 100.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(under_unpaintable, solid_only);
+        assert_eq!(crate::decor::cache_stats(), (0, 0));
+
+        // Multi-layer compositing bakes once and hits the decoration cache on redraw.
+        crate::decor::clear_caches();
+        let (first, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 255, 0, 0.5), rgba(0, 255, 0, 0.5))",
+                ),
+                ..Default::default()
+            },
+        );
+        let (cached_bytes, cached_entries) = crate::decor::cache_stats();
+        assert_eq!(cached_entries, 1);
+        assert!(cached_bytes > 0);
+        let (second, _) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(rgba(0, 255, 0, 0.5), rgba(0, 255, 0, 0.5))",
+                ),
+                ..Default::default()
+            },
+        );
+        assert_eq!(crate::decor::cache_stats(), (cached_bytes, 1));
+        assert_eq!(first, second, "cached redraw must match first draw");
+
+        // HiDPI (2.0x) alignment: a hard 50% horizontal split (opaque blue left,
+        // transparent right over opaque red base) must split at the physical
+        // midpoint (x = 200 px for a 200 pt box at 2.0x).
+        let (hidpi, px) = render_text_clip_pixels(
+            &gfx,
+            TextClipCase {
+                label: "MMMM",
+                background_color: Some("#ff0000"),
+                background_image: Some(
+                    "linear-gradient(90deg, rgba(0, 0, 255, 1) 0%, rgba(0, 0, 255, 1) 49%, \
+                     rgba(0, 0, 255, 0) 51%, rgba(0, 0, 255, 0) 100%)",
+                ),
+                dip_size: (200.0, 80.0),
+                scale: 2.0,
+                center_x: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(px, (400, 160));
+        assert_box_corners_white(&hidpi, px, "HiDPI split gradient");
+        let (mut left_blue, mut left_red, mut right_blue, mut right_red) = (0, 0, 0, 0);
+        for y in 0..px.1 as usize {
+            for x in 0..px.0 as usize {
+                let p = hidpi[y * px.0 as usize + x];
+                if x < 190 {
+                    if p == [255, 0, 0] {
+                        left_blue += 1;
+                    } else if p == [0, 0, 255] {
+                        left_red += 1;
+                    }
+                } else if x > 210 {
+                    if p == [255, 0, 0] {
+                        right_blue += 1;
+                    } else if p == [0, 0, 255] {
+                        right_red += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            left_blue > 100 && left_red == 0,
+            "2x HiDPI left half wrong: blue={left_blue}, red={left_red}"
+        );
+        assert!(
+            right_red > 100 && right_blue == 0,
+            "2x HiDPI right half wrong: blue={right_blue}, red={right_red}"
+        );
+    }
+
     /// `Readback::read` and `read_back` match an opaque `D2D1_ALPHA_MODE_IGNORE`
     /// source's pixel format so `CopyFromBitmap` succeeds, and normalize the
     /// undefined BGRX alpha byte to `255`.
@@ -8893,6 +9800,200 @@ mod tests {
             .expect("second IGNORE read after PREMULTIPLIED at same size");
         for p in px.data.as_chunks::<4>().0 {
             assert_eq!(*p, [0x30, 0x60, 0x90, 0xff]);
+        }
+    }
+
+    /// A composed item inside a rounded, clipping ancestor carries that
+    /// ancestor's rounded rectangle in its placement (window pixels), so
+    /// its visuals are cut to the same corners as nsh's drawing.
+    #[test]
+    fn a_composed_item_inherits_its_rounded_clipping_ancestor() {
+        struct Item;
+        impl Hosted for Item {
+            fn draw(&self, _cx: &mut DrawCx<'_>, _size: (f32, f32)) {}
+            fn composed(&self) -> bool {
+                true
+            }
+            fn wants_clips(&self) -> bool {
+                true
+            }
+        }
+
+        let Ok(gfx) = gfx::get() else {
+            return;
+        };
+        let surface = Surface::new(Default::default());
+        surface.resized((200, 200), 1.0);
+        surface.root.state_mut().frame = rect(0.0, 0.0, 200.0, 200.0);
+        let panel = view(
+            Some(&surface.root),
+            2,
+            ViewKind::View,
+            rect(10.0, 10.0, 150.0, 100.0),
+        );
+        {
+            let mut s = panel.state_mut();
+            s.style.overflow_hidden = true;
+            s.style.border_radius = Points(12.0);
+        }
+        let host = view(
+            Some(&panel),
+            3,
+            ViewKind::Native,
+            rect(20.0, 20.0, 100.0, 60.0),
+        );
+        let item: Rc<dyn Hosted> = Rc::new(Item);
+        host.state_mut().natives.push(crate::view::Native {
+            item,
+            rect: rect(0.0, 0.0, 100.0, 60.0),
+        });
+
+        let back = target(&gfx, (200, 200));
+        let drawn = draw_into(&surface, &gfx, &back, 1.0, false, None, None, None).unwrap();
+        assert_eq!(drawn.composed.len(), 1);
+        let at = &drawn.composed[0].at;
+        assert_eq!(drawn.composed[0].clips.len(), 1);
+        let clip = &drawn.composed[0].clips[0];
+        assert_eq!(
+            (
+                clip.rect.left,
+                clip.rect.top,
+                clip.rect.right,
+                clip.rect.bottom
+            ),
+            (10.0, 10.0, 160.0, 110.0)
+        );
+        assert_eq!(clip.radii, [12.0; 4]);
+        assert_eq!(at.radii, [0.0; 4]);
+    }
+
+    /// An embedded item under a scaled ancestor lays out at the scaled
+    /// size: its placement only translates, and its child window rect
+    /// is that scaled size at that translation.
+    #[test]
+    fn an_embedded_item_is_scaled_by_its_layout_not_its_visual() {
+        struct Item;
+        impl Hosted for Item {
+            fn draw(&self, _cx: &mut DrawCx<'_>, _size: (f32, f32)) {}
+            fn composed(&self) -> bool {
+                true
+            }
+            fn keeps_child_window(&self) -> bool {
+                true
+            }
+        }
+
+        let Ok(gfx) = gfx::get() else {
+            return;
+        };
+        // (transforms, expected window-rect origin, expected size,
+        // expected corner radii): scaled about the container's centre
+        // (100, 100), the host's (20, 20)-(120, 80) box maps to
+        // (-60, -60)-(140, 60) at 2x, to the AABB (60, 140)-(260, 260)
+        // at -2x (both flips: the corner radii rotate too), and to
+        // (-60, 20)-(140, 80) at scaleX 2 (radii scale with x).
+        // Host corner radii in points: [TL 4, TR 8, BR 12, BL 16].
+        for (transforms, origin, size, radii) in [
+            (
+                [(nsh_core::TransformKind::Scale, 2.0f32)].as_slice(),
+                (-60, -60),
+                (200, 120),
+                [8.0, 16.0, 24.0, 32.0],
+            ),
+            (
+                [(nsh_core::TransformKind::Scale, -2.0f32)].as_slice(),
+                (60, 140),
+                (200, 120),
+                [24.0, 32.0, 8.0, 16.0],
+            ),
+            (
+                [
+                    (nsh_core::TransformKind::ScaleX, 2.0f32),
+                    (nsh_core::TransformKind::ScaleY, 1.0f32),
+                ]
+                .as_slice(),
+                (-60, 20),
+                (200, 60),
+                [8.0, 16.0, 24.0, 32.0],
+            ),
+            (
+                [
+                    (nsh_core::TransformKind::ScaleX, -2.0f32),
+                    (nsh_core::TransformKind::ScaleY, 1.0f32),
+                ]
+                .as_slice(),
+                (60, 20),
+                (200, 60),
+                [16.0, 8.0, 32.0, 24.0],
+            ),
+            (
+                [
+                    (nsh_core::TransformKind::ScaleX, 1.0f32),
+                    (nsh_core::TransformKind::ScaleY, -2.0f32),
+                ]
+                .as_slice(),
+                (20, 140),
+                (100, 120),
+                [16.0, 12.0, 8.0, 4.0],
+            ),
+        ] {
+            let surface = Surface::new(Default::default());
+            surface.resized((400, 400), 1.0);
+            surface.root.state_mut().frame = rect(0.0, 0.0, 400.0, 400.0);
+            let container = view(
+                Some(&surface.root),
+                2,
+                ViewKind::View,
+                rect(0.0, 0.0, 200.0, 200.0),
+            );
+            {
+                let mut transform = nsh_core::Transform::IDENTITY;
+                for &(kind, value) in transforms {
+                    transform.push(kind, value);
+                }
+                container.state_mut().style.transform = transform;
+            }
+            let host = view(
+                Some(&container),
+                3,
+                ViewKind::Native,
+                rect(20.0, 20.0, 100.0, 60.0),
+            );
+            {
+                let mut s = host.state_mut();
+                s.style.overflow_hidden = true;
+                s.style.corner_radius = nsh_core::Corners {
+                    top_left: Some(Points(4.0)),
+                    top_right: Some(Points(8.0)),
+                    bottom_right: Some(Points(12.0)),
+                    bottom_left: Some(Points(16.0)),
+                };
+            }
+            let item: Rc<dyn Hosted> = Rc::new(Item);
+            host.state_mut().natives.push(crate::view::Native {
+                item,
+                rect: rect(0.0, 0.0, 100.0, 60.0),
+            });
+
+            let back = target(&gfx, (400, 400));
+            let drawn = draw_into(&surface, &gfx, &back, 1.0, false, None, None, None).unwrap();
+            assert_eq!(drawn.composed.len(), 1, "transforms {transforms:?}");
+            let at = &drawn.composed[0].at;
+            assert_eq!(
+                (at.matrix.M11, at.matrix.M12, at.matrix.M21, at.matrix.M22),
+                (1.0, 0.0, 0.0, 1.0),
+                "transforms {transforms:?}"
+            );
+            assert_eq!(at.size, size, "transforms {transforms:?}");
+            assert_eq!(at.radii, radii, "transforms {transforms:?}");
+            assert_eq!(drawn.items.len(), 1, "transforms {transforms:?}");
+            let rect = drawn.items[0].1;
+            assert_eq!(
+                (rect.right - rect.left, rect.bottom - rect.top),
+                size,
+                "transforms {transforms:?}"
+            );
+            assert_eq!((rect.left, rect.top), origin, "transforms {transforms:?}");
         }
     }
 }

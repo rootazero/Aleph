@@ -35,6 +35,7 @@ mod box_none;
 mod canvas;
 mod chrome;
 mod compose;
+mod cursor;
 mod cxx_guard;
 mod decor;
 #[cfg(feature = "dev")]
@@ -83,6 +84,7 @@ mod view;
 mod window;
 mod window_close;
 mod window_state;
+mod words;
 
 pub use nsh_core::{
     Cursor, FocusDirection, file_type,
@@ -99,8 +101,8 @@ pub use crate::app::host_profile;
 pub use crate::app::set_root;
 pub use crate::{
     app::{
-        AppOptions, AppSource, AppView, debug_output, fatal_error, run_app, set_components,
-        set_ui_sets,
+        AppOptions, AppSource, AppView, WindowDisplay, debug_output, fatal_error, run_app,
+        set_components, set_ui_sets,
     },
     compose::Placement,
     image::AssetBase,

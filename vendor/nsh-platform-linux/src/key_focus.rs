@@ -29,6 +29,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::Rc,
 };
 
@@ -51,6 +52,18 @@ thread_local! {
     static TYPE_INTO: RefCell<Option<gtk::Widget>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// Whether a view said it is laid out left to right, and right to left
+    /// ([`told`]).
+    static TOLD: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// Whether some view may be laid out the other way than the desktop's
+    /// language goes, so that the Tab moving the focus right now looks at
+    /// their directions ([`directed`]).
+    static DIRECTED: Cell<bool> = const { Cell::new(false) };
+    /// The direction of the view that Tab is in.
+    static AROUND: Cell<Option<gtk::TextDirection>> = const { Cell::new(None) };
+}
+
 /// Whether a Tab key is moving the focus right now.
 pub(crate) fn tabbing() -> bool {
     TABBING.get()
@@ -60,7 +73,11 @@ pub(crate) fn tabbing() -> bool {
 /// traversal ([`offer`]).
 pub(crate) fn tab_with<R>(f: impl FnOnce() -> R) -> R {
     let was = TABBING.replace(true);
+    let was_directed = DIRECTED.replace(any_directed());
+    let around = AROUND.take();
     let res = f();
+    AROUND.set(around);
+    DIRECTED.set(was_directed);
     TABBING.set(was);
     res
 }
@@ -71,6 +88,428 @@ pub(crate) fn offer(view: &NshView) {
     if TABBING.get() {
         view.set_focusable(is_stop(view) && has_area(view));
     }
+}
+
+/// Tab at a view that holds shown overlays with a place in the Tab order
+/// ([`nsh_core::ViewProps::tab_after`]): GTK sorts the overlays among their
+/// siblings by where they are on screen, away from what opened them, so the
+/// views under `root` are walked here instead, in screen order still but for
+/// each overlay right after the view it follows
+/// ([`core_input::tab_order`]). `None` leaves the traversal to GTK, else
+/// whether the focus moved: past the last stop or the first it does not, and
+/// GTK goes on from `root` (around the window).
+pub(crate) fn tab_through_overlays(root: &NshView, direction: gtk::DirectionType) -> Option<bool> {
+    let backward = match direction {
+        gtk::DirectionType::TabForward => false,
+        gtk::DirectionType::TabBackward => true,
+        _ => return None,
+    };
+    if !tabbing() || !holds_placed_overlay(root) {
+        return None;
+    }
+    // The views Tab passes by keep their place: an overlay may follow one (a
+    // popover whose trigger went disabled), and a selection in a disabled
+    // region has the focus there.
+    let mut passed = HashSet::new();
+    let mut directions = Directions::new();
+    let mut order = core_input::tab_order(
+        root.clone(),
+        |view| {
+            if hosts_controls(view) {
+                return Vec::new();
+            }
+            let children = children_on_screen(view, &mut directions);
+            let within = passed.contains(view);
+            passed.extend(
+                children
+                    .iter()
+                    .filter(|c| within || !tab_enters(c))
+                    .cloned(),
+            );
+            children
+        },
+        NshView::id,
+        |view| view.state().props.tab_after,
+    );
+    if backward {
+        order.reverse();
+    }
+    // The view with the focus, or the one around the hosted widget with it.
+    let focus = root
+        .root()
+        .and_then(|window| window.focus())
+        .filter(|focus| focus == root.upcast_ref::<gtk::Widget>() || focus.is_ancestor(root));
+    let current = match focus {
+        Some(focus) => {
+            let at = std::iter::successors(Some(focus.clone()), |widget| widget.parent())
+                .filter_map(|widget| widget.downcast::<NshView>().ok())
+                .find_map(|view| order.iter().position(|v| *v == view))?;
+            // A widget NSH shows over its views (a menu, an alert) keeps
+            // Tab to itself.
+            if *order[at].upcast_ref::<gtk::Widget>() != focus && !hosts_controls(&order[at]) {
+                return None;
+            }
+            Some(at)
+        }
+        None => None,
+    };
+    // Its other controls first, for a view that hosts some.
+    let next = match current {
+        Some(at) if hosts_controls(&order[at]) => at,
+        Some(at) => {
+            offer(&order[at]);
+            at + 1
+        }
+        None => 0,
+    };
+    let moved = order[next..].iter().any(|view| {
+        if passed.contains(view) {
+            false
+        } else if hosts_controls(view) {
+            // Entered from here, not through the views around it.
+            let around = AROUND.take();
+            let moved = view.child_focus(direction);
+            AROUND.set(around);
+            moved
+        } else {
+            offer(view);
+            let moved = view.is_focusable() && view.grab_focus();
+            offered(view);
+            moved
+        }
+    });
+    if let Some(at) = current {
+        offered(&order[at]);
+    }
+    Some(moved)
+}
+
+/// A view says which way it is laid out (`MountItem::Directions`), and
+/// whether its children go from the left all the same.
+pub(crate) fn told(rtl: Option<bool>, from_left: bool) {
+    if let Some(rtl) = rtl {
+        let (left, right) = TOLD.get();
+        TOLD.set((left || !rtl || from_left, right || rtl));
+    }
+}
+
+/// Whether some view may be laid out the other way than the desktop's
+/// language goes: an app is, or a view said so.
+fn any_directed() -> bool {
+    let desktop = gtk::Widget::default_direction();
+    let (left, right) = TOLD.get();
+    let told = if desktop == gtk::TextDirection::Rtl {
+        left
+    } else {
+        right
+    };
+    told || Surface::any(|surface| {
+        let app = surface.root.state().right_to_left;
+        app.is_some_and(|rtl| text_direction(rtl) != desktop)
+    })
+}
+
+fn text_direction(rtl: bool) -> gtk::TextDirection {
+    if rtl {
+        gtk::TextDirection::Rtl
+    } else {
+        gtk::TextDirection::Ltr
+    }
+}
+
+/// Runs `focus`, GTK's own traversal of `view`. A Tab may stop at the view
+/// itself ([`offer`]).
+#[inline]
+pub(crate) fn traverse(
+    view: &NshView,
+    direction: gtk::DirectionType,
+    focus: impl Fn() -> bool,
+) -> bool {
+    if !TABBING.get() {
+        return focus();
+    }
+    view.set_focusable(is_stop(view) && has_area(view));
+    let moved = if DIRECTED.get() {
+        directed(view, direction, &focus)
+    } else {
+        focus()
+    };
+    if !view.is_focus() {
+        view.set_focusable(false);
+    }
+    moved
+}
+
+/// Runs `focus`, GTK's Tab through `view`, or [`tab_through`] in its place.
+/// GTK goes through the children in a row in the direction of the widget they
+/// are in, the desktop language's; where they are placed in the other one,
+/// the same way through them is gone here. Giving the widget that direction
+/// would leave the way to GTK, but has it resolve its style and lay it out
+/// again. The direction is handed down as GTK goes through the views, and
+/// while all of them have the desktop's nothing is looked at.
+#[inline(never)]
+pub(crate) fn directed(
+    view: &NshView,
+    direction: gtk::DirectionType,
+    focus: &dyn Fn() -> bool,
+) -> bool {
+    if !DIRECTED.get() {
+        return focus();
+    }
+    // SAFETY: a getter of a live widget.
+    let first =
+        unsafe { gtk::ffi::gtk_widget_get_first_child(view.upcast_ref::<gtk::Widget>().as_ptr()) };
+    if first.is_null() {
+        return focus();
+    }
+    let around = AROUND.get();
+    let (own, from_left) = own_direction(view);
+    let laid_out = own.or(around).unwrap_or_else(|| laid_out(view));
+    let placed = placed(laid_out, from_left);
+    AROUND.set(Some(laid_out));
+    let moved = if view.direction() != placed
+        // SAFETY: `first` is a child of the live `view`.
+        && !unsafe { gtk::ffi::gtk_widget_get_next_sibling(first) }.is_null()
+    {
+        match direction {
+            gtk::DirectionType::TabForward => tab_through(view, direction, false, placed),
+            gtk::DirectionType::TabBackward => tab_through(view, direction, true, placed),
+            _ => focus(),
+        }
+    } else {
+        focus()
+    };
+    AROUND.set(around);
+    moved
+}
+
+/// Tab into `view`, or on from what has the focus in it, as GTK's own
+/// `GtkWidget::focus` does it, but through its children as `placed`: the view
+/// itself comes before them.
+fn tab_through(
+    view: &NshView,
+    direction: gtk::DirectionType,
+    backward: bool,
+    placed: gtk::TextDirection,
+) -> bool {
+    let widget = view.upcast_ref::<gtk::Widget>();
+    if view.is_focus() {
+        return !backward && tab_through_children(widget, direction, backward, placed);
+    }
+    let within = view
+        .root()
+        .and_then(|window| window.focus())
+        .is_some_and(|focus| focus.is_ancestor(widget));
+    if backward {
+        tab_through_children(widget, direction, backward, placed) || view.grab_focus()
+    } else {
+        (!within && view.grab_focus()) || tab_through_children(widget, direction, backward, placed)
+    }
+}
+
+/// Moves the focus in the children of `widget`, from the one that has it.
+fn tab_through_children(
+    widget: &gtk::Widget,
+    direction: gtk::DirectionType,
+    backward: bool,
+    placed: gtk::TextDirection,
+) -> bool {
+    let mut children = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(at) = child {
+        child = at.next_sibling();
+        if at.is_mapped() && at.get_sensitive() {
+            let (y, x) = middle(&at, widget);
+            children.push((y, x, at));
+        }
+    }
+    sort_for_tab(&mut children, placed);
+    if backward {
+        children.reverse();
+    }
+    let mut from = widget.focus_child();
+    children.iter().any(|(_, _, child)| {
+        match &from {
+            // A stop may have changed the tree as the focus left it.
+            None => {
+                if !child.is_mapped() || !child.is_ancestor(widget) {
+                    return false;
+                }
+            }
+            Some(focus) if focus == child => from = None,
+            Some(_) => return false,
+        }
+        child.child_focus(direction)
+    })
+}
+
+/// The middle of `child` in `parent`, down and across: what GTK sorts the
+/// children of a widget by for Tab.
+fn middle(child: &impl IsA<gtk::Widget>, parent: &impl IsA<gtk::Widget>) -> (f32, f32) {
+    let middle = child
+        .compute_bounds(parent)
+        .map_or(graphene::Point::zero(), |bounds| bounds.center());
+    (middle.y(), middle.x())
+}
+
+/// Sorts children by their [`middle`] as GTK does for Tab: down, then along
+/// the text, which goes in `direction`.
+fn sort_for_tab<W>(children: &mut [(f32, f32, W)], direction: gtk::TextDirection) {
+    let rtl = direction == gtk::TextDirection::Rtl;
+    children.sort_by(|a, b| {
+        let along = a.1.total_cmp(&b.1);
+        a.0.total_cmp(&b.0)
+            .then(if rtl { along.reverse() } else { along })
+    });
+}
+
+/// The direction `view` says it is laid out in (`MountItem::Directions`), or
+/// that of its surface for its root view (`MountItem::LayoutDirection`);
+/// `None` is as the view around it. And whether its children go from the left
+/// all the same: the cells of a list that is not mirrored.
+fn own_direction(view: &NshView) -> (Option<gtk::TextDirection>, bool) {
+    let state = view.state();
+    (state.right_to_left.map(text_direction), state.from_left)
+}
+
+/// The direction the children of a view laid out in `direction` are placed
+/// in.
+fn placed(direction: gtk::TextDirection, from_left: bool) -> gtk::TextDirection {
+    if from_left {
+        gtk::TextDirection::Ltr
+    } else {
+        direction
+    }
+}
+
+/// The directions of the views that [`tab_through_overlays`] goes through,
+/// handed down as they are: depth first, so the view around one is the last
+/// gone through that is not done, but where an overlay is met out of its
+/// place.
+struct Directions {
+    /// The desktop language's, which every view has while `around` is `None`.
+    desktop: gtk::TextDirection,
+    /// The views around the one gone through now, and the directions they are
+    /// laid out in. The pointers are only compared.
+    around: Option<Vec<(*mut gtk::ffi::GtkWidget, gtk::TextDirection)>>,
+}
+
+impl Directions {
+    fn new() -> Self {
+        Self {
+            desktop: gtk::Widget::default_direction(),
+            around: DIRECTED.get().then(Vec::new),
+        }
+    }
+
+    /// The direction the children of `view`, which has some, are placed in.
+    fn of_children(&mut self, view: &NshView) -> gtk::TextDirection {
+        let Some(around) = &mut self.around else {
+            return self.desktop;
+        };
+        let widget = view.upcast_ref::<gtk::Widget>().as_ptr();
+        let (own, from_left) = own_direction(view);
+        // SAFETY: a getter of a live widget.
+        let parent = unsafe { gtk::ffi::gtk_widget_get_parent(widget) };
+        while around.last().is_some_and(|(view, _)| *view != parent) {
+            around.pop();
+        }
+        let direction = match (own, around.last()) {
+            (Some(own), _) => own,
+            (None, Some((_, direction))) => *direction,
+            // The first, or the first after an overlay: its siblings find
+            // the view around them again.
+            (None, None) => {
+                let direction = laid_out(view);
+                around.push((parent, direction));
+                direction
+            }
+        };
+        around.push((widget, direction));
+        placed(direction, from_left)
+    }
+}
+
+/// The direction `view` is laid out in: its own, else that of the nearest
+/// view around it that has one, else the surface's.
+fn laid_out(view: &NshView) -> gtk::TextDirection {
+    let mut at = view.clone();
+    loop {
+        if let (Some(direction), _) = own_direction(&at) {
+            return direction;
+        }
+        match at.parent_view() {
+            Some(around) => at = around,
+            None => break,
+        }
+    }
+    // The root view of a window of the app's own.
+    Surface::all()
+        .into_iter()
+        .find(|surface| {
+            crate::window::roots(surface)
+                .iter()
+                .any(|(_, root)| *root == at)
+        })
+        .and_then(|surface| own_direction(&surface.root).0)
+        .unwrap_or_else(gtk::Widget::default_direction)
+}
+
+/// Whether a view right under `view` is an overlay with a place of its own
+/// in the Tab order that Tab may enter.
+fn holds_placed_overlay(view: &NshView) -> bool {
+    // Every view Tab goes through comes by here, so its children are looked
+    // at without a reference taken on each.
+    // SAFETY: getters of live widgets, on the GTK thread; nothing in the loop
+    // changes the tree, so `child` stays a child of `view`.
+    let mut child =
+        unsafe { gtk::ffi::gtk_widget_get_first_child(view.upcast_ref::<gtk::Widget>().as_ptr()) };
+    while !child.is_null() {
+        let widget: glib::translate::Borrowed<gtk::Widget> =
+            unsafe { glib::translate::from_glib_borrow(child) };
+        child = unsafe { gtk::ffi::gtk_widget_get_next_sibling(child) };
+        if let Some(view) = widget.downcast_ref::<NshView>()
+            && view.state().props.tab_after.is_some()
+            && view.is_mapped()
+            && tab_enters(view)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether Tab goes on into the mapped `view`: GTK's own conditions, and ours.
+fn tab_enters(view: &NshView) -> bool {
+    view.is_sensitive() && view.can_focus() && !skips_subtree(view)
+}
+
+/// Whether `view` hosts GTK widgets with stops of their own, which GTK's
+/// traversal goes through.
+fn hosts_controls(view: &NshView) -> bool {
+    matches!(
+        view.kind(),
+        ViewKind::Input | ViewKind::Native | ViewKind::WebView | ViewKind::Video
+    )
+}
+
+/// The mapped views in `view`, sorted as GTK sorts a container's children
+/// for Tab: by the middle of each, down, then along the text.
+fn children_on_screen(view: &NshView, directions: &mut Directions) -> Vec<NshView> {
+    let mut children: Vec<(f32, f32, NshView)> = view
+        .child_views()
+        .into_iter()
+        .filter(|child| child.is_mapped())
+        .map(|child| {
+            let (y, x) = middle(&child, view);
+            (y, x, child)
+        })
+        .collect();
+    if children.is_empty() {
+        return Vec::new();
+    }
+    sort_for_tab(&mut children, directions.of_children(view));
+    children.into_iter().map(|(_, _, child)| child).collect()
 }
 
 /// Whether `view` has an area, or is on its way to one in a layout
@@ -87,12 +526,9 @@ fn has_area(view: &NshView) -> bool {
 /// ([`skips_subtree`]), or over the native widgets a view at no size hosts
 /// (an input's field, a component's). Any other view at no size may hold
 /// views that overflow it, and [`offer`] judges a stop.
+#[inline]
 pub(crate) fn traversal_skips(view: &NshView) -> bool {
-    skips_subtree(view)
-        || (matches!(
-            view.kind(),
-            ViewKind::Input | ViewKind::Native | ViewKind::WebView | ViewKind::Video
-        ) && !has_area(view))
+    skips_subtree(view) || (hosts_controls(view) && !has_area(view))
 }
 
 /// Whether GTK's focus traversal (Tab, Shift+Tab, the focus GTK hands out
@@ -111,6 +547,7 @@ pub(crate) fn skips_subtree(view: &NshView) -> bool {
 /// hands to the first focusable widget as the window maps, which would
 /// land on the first text field (its caret blinking and the window
 /// redrawing for it) though no input asked for `autoFocus`.
+#[inline]
 pub(crate) fn refuses_traversal(view: &NshView) -> bool {
     !TABBING.get()
         && view
@@ -163,18 +600,17 @@ pub(crate) fn changed(view: &NshView) {
 /// focus there and the keys would act on what the user cannot see.
 /// [`changed`] sees only the view whose own style or props changed.
 pub(crate) fn release_hidden_focus(surface: &Surface) {
-    for root in std::iter::once(surface.root.clone())
-        .chain(crate::window::roots(surface).into_iter().map(|(_, r)| r))
-    {
+    let windows = crate::window::roots(surface);
+    for root in std::iter::once(&surface.root).chain(windows.iter().map(|(_, r)| r)) {
         let Some(window) = root.root() else { continue };
-        let Some(focus) = window.focus().filter(|focus| focus.is_ancestor(&root)) else {
+        let Some(focus) = window.focus().filter(|focus| focus.is_ancestor(root)) else {
             continue;
         };
         // A GTK menu open over a view (an edit menu) has the focus itself,
         // and shows whatever the view does.
         if focus
             .ancestor(gtk::Popover::static_type())
-            .is_some_and(|popover| popover.is_ancestor(&root))
+            .is_some_and(|popover| popover.is_ancestor(root))
         {
             continue;
         }
@@ -184,7 +620,7 @@ pub(crate) fn release_hidden_focus(surface: &Surface) {
             Err(focus) => focus.ancestor(NshView::static_type()).and_downcast(),
         };
         if let Some(view) = view
-            && view != root
+            && view != *root
             && !keeps_focus(&view)
         {
             // A selection the focus is in goes with it: kept, it would show
@@ -265,6 +701,7 @@ pub(crate) fn install(surface: &Rc<Surface>) {
 /// Follows the focus in `window` (the main one or one of the app's own,
 /// each with focus chains of its own) and takes a focused stop's keys.
 pub(crate) fn watch(surface: &Rc<Surface>, window: &gtk::Window) {
+    crate::window::drop_token_on_press(window);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let pressed = Rc::downgrade(surface);
@@ -362,6 +799,7 @@ pub(crate) fn watch(surface: &Rc<Surface>, window: &gtk::Window) {
         if let Some(surface) = weak.upgrade() {
             // The screen reader follows the keyboard focus again.
             crate::access::clear_reader_focus(&surface);
+            crate::selectable_view::focus_moved(&surface, window);
             moved(&surface, window, &current);
             crate::native::focus_moved(&surface);
             // A focus inside a widget a view hosts (WebKit focuses a page
@@ -369,6 +807,96 @@ pub(crate) fn watch(surface: &Rc<Surface>, window: &gtk::Window) {
             crate::native::focus_entered(&surface, window);
         }
     });
+}
+
+/// Whether the keyboard focus of `window` went from `view`, in it, to a
+/// widget elsewhere in the window, which ends a selection in `view`. A GTK
+/// menu (an edit menu, the menu bar's), an anchored overlay (a menu or
+/// popover of `nsh/base`, whose items the pointer focuses too), an alert and
+/// a dialog of the app's over `view` have the focus only until they close,
+/// and may leave the window without a focus widget.
+///
+/// To be asked as the window's `focus-widget` is notified: while a focus
+/// controller hears of the change, GTK has no focus widget set, wherever
+/// the focus goes.
+pub(crate) fn settled_outside(window: &gtk::Window, view: &NshView) -> bool {
+    let in_menu = |focus: &gtk::Widget| {
+        [
+            gtk::Popover::static_type(),
+            gtk::PopoverMenuBar::static_type(),
+        ]
+        .into_iter()
+        .filter_map(|menu| focus.ancestor(menu))
+        .any(|menu| !view.is_ancestor(&menu))
+    };
+    let in_overlay = |focus: &gtk::Widget| {
+        std::iter::successors(Some(focus.clone()), gtk::Widget::parent)
+            .filter_map(|widget| widget.downcast::<NshView>().ok())
+            .any(|over| over.state().props.overlay_anchor.is_some() && !view.is_ancestor(&over))
+    };
+    // `can-focus` is off under a dialog (`ScreenNav::scope_focus`).
+    let under_dialog = || {
+        std::iter::successors(Some(view.clone()), NshView::parent_view)
+            .any(|view| !view.can_focus())
+    };
+    view.is_ancestor(window)
+        && GtkWindowExt::focus(window).is_some_and(|focus| {
+            focus != *view.upcast_ref::<gtk::Widget>()
+                && !focus.is_ancestor(view)
+                && !in_menu(&focus)
+                && !in_overlay(&focus)
+                && !crate::system::in_dialog(&focus)
+                && !under_dialog()
+        })
+}
+
+/// Shows `menu`, which gives the focus back as it closes.
+pub(crate) fn popup_menu(surface: &Rc<Surface>, menu: &gtk::PopoverMenu) {
+    let previous = glib::WeakRef::new();
+    previous.set(menu.root().and_then(|root| root.focus()).as_ref());
+    // Not once the menu is taken down (from an idle callback): GTK moves the
+    // focus out of a hidden popover as it draws the next frame, to whatever
+    // widget comes first, and which of the two is first is timing.
+    menu.connect_closed(move |menu| give_back(menu.upcast_ref(), previous.upgrade()));
+    crate::popup::popup_menu(surface, menu.upcast_ref());
+}
+
+/// `from`, a closing menu or alert, gives the focus back to `previous`,
+/// which had it as `from` opened, or to no widget if that takes it no more.
+/// A focus that went elsewhere meanwhile stays there.
+pub(crate) fn give_back(from: &gtk::Widget, previous: Option<gtk::Widget>) {
+    let Some(root) = from.root() else {
+        return;
+    };
+    let inside = || root.focus().is_some_and(|focus| focus.is_ancestor(from));
+    if root.focus().is_some() && !inside() {
+        return;
+    }
+    if let Some(previous) = previous
+        && previous.root().as_ref() == Some(&root)
+        && previous.is_sensitive()
+        // Not under a dialog shown meanwhile.
+        && std::iter::successors(Some(previous.clone()), gtk::Widget::parent)
+            .all(|widget| widget.can_focus())
+    {
+        // The user may have scrolled it out of view.
+        crate::scroll::in_place(|| {
+            if let Some(text) = previous.downcast_ref::<gtk::Text>() {
+                // It would select all its text otherwise.
+                text.grab_focus_without_selecting();
+            } else if let Some(view) = previous.downcast_ref::<NshView>()
+                && !view.is_focusable()
+            {
+                // A stop takes the focus only while it has it ([`moved`]).
+                focus(view);
+            } else {
+                previous.grab_focus();
+            }
+        });
+    }
+    if inside() {
+        root.set_focus(None::<&gtk::Widget>);
+    }
 }
 
 /// The focused stop of `surface` in `window`.
@@ -424,6 +952,7 @@ pub(crate) fn observe_popovers(surface: &Rc<Surface>, widget: &gtk::Widget) {
     if let Some(popover) = widget.downcast_ref::<gtk::Popover>()
         && !popover_watched(surface, popover)
     {
+        crate::window::drop_token_on_press(popover);
         // The default `SameNative` propagation limit is what this needs:
         // the popover's own native surface delivers the keys, and its
         // widget tree is the one they propagate through.
@@ -590,6 +1119,11 @@ pub(crate) fn press(
             .filter(|root| crate::keyboard::listens(surface, root))
             .map(|root| (root, true)),
     };
+    // Before any path runs the app's bindings.
+    let offered = event.and_then(|event| crate::keymap::input_method_takes(surface, event));
+    if offered == Some(true) {
+        return true;
+    }
     let Some((view, at_root)) = target else {
         // A native field (or no focus) has no view to notify: the app's
         // bindings first, then the menu's shortcuts, then Tab's traversal.
@@ -601,7 +1135,11 @@ pub(crate) fn press(
             // preedit off) sends the field no preedit, so nothing knows it
             // is composing, and its Backspace would edit the text (#7330).
             // The field then never sees the key, so the input method is
-            // asked once per press.
+            // asked once per press: not again for a key it left just now,
+            // and not for a letter's shortcut, which is the app's.
+            if offered.is_some() || crate::input::modifiers(modifiers).holds_shortcut() {
+                return false;
+            }
             return focus
                 .as_ref()
                 .is_some_and(|focus| crate::text_input::input_method_takes(focus, event));
@@ -804,7 +1342,11 @@ fn is_tab(keyval: gdk::Key) -> bool {
 
 fn arm_tab() {
     TABBING.set(true);
-    glib::idle_add_local_once(|| TABBING.set(false));
+    DIRECTED.set(any_directed());
+    glib::idle_add_local_once(|| {
+        TABBING.set(false);
+        DIRECTED.set(false);
+    });
 }
 
 /// The defaults of a focused stop: Tab's traversal, a context menu on
@@ -922,7 +1464,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::gtk_test::{apply, frame, run, show, surface, view, wait_until};
+    use crate::gtk_test::{apply, flush, frame, run, show, surface, view, wait_until};
 
     /// A stop (2, it takes presses), a plain view (3) and a stop (4).
     fn views(surface: &Rc<Surface>) {
@@ -1452,6 +1994,433 @@ mod tests {
         });
     }
 
+    /// [`pane`] whose view 5 is a selectable area, with a text (6) and a stop
+    /// (7) in it, all of it selected.
+    fn selected_area(surface: &Rc<Surface>) -> gtk::Window {
+        pane(surface);
+        let mut events = EventMask::default();
+        events.set(EventKind::Press, true);
+        let props = ViewProps {
+            selectable_view: true,
+            ..Default::default()
+        };
+        let mut items = vec![MountItem::ViewProps {
+            id: 5,
+            props: Box::new(props),
+        }];
+        for (id, kind, x) in [(6, ViewKind::Text, 0.0), (7, ViewKind::View, 60.0)] {
+            items.extend([
+                MountItem::Create { id, kind },
+                MountItem::Insert {
+                    parent: 5,
+                    child: id,
+                    before: None,
+                },
+                MountItem::Frame {
+                    id,
+                    frame: frame(x, 0.0, 40.0, 30.0),
+                },
+            ]);
+        }
+        items.extend([MountItem::Events { id: 7, events }, area_text("Selectable")]);
+        batch(surface, &items);
+        let window = show(surface);
+        let area = view(surface, 5);
+        assert!(wait_until(|| area.is_mapped()));
+        batch(
+            surface,
+            &[MountItem::Command {
+                id: 5,
+                command: Command::SelectAll,
+            }],
+        );
+        assert!(area.is_focus());
+        assert!(crate::selectable_view::has_selection(surface, &area));
+        window
+    }
+
+    /// Long enough for GTK to draw a few frames, and move a focus it means
+    /// to.
+    fn frames() {
+        let start = std::time::Instant::now();
+        wait_until(|| start.elapsed() > std::time::Duration::from_millis(300));
+    }
+
+    fn area_text(text: &str) -> MountItem {
+        use nsh_core::{AttributedText, TextLayout};
+        MountItem::Text {
+            id: 6,
+            text: std::sync::Arc::new(AttributedText {
+                text: text.into(),
+                ..Default::default()
+            }),
+            layout: TextLayout(std::sync::Arc::new(())),
+            content: frame(0.0, 0.0, 40.0, 30.0),
+        }
+    }
+
+    /// The focus moving to a stop or a field outside an area ends the area's
+    /// selection, and moving to a stop inside keeps it. Either way the area's
+    /// text changing leaves the focus where it went.
+    #[test]
+    fn a_selection_does_not_take_the_focus_back() {
+        for (target, kept) in [(3, false), (4, false), (7, true)] {
+            run(move || {
+                let surface = surface();
+                let window = selected_area(&surface);
+                let (area, target) = (view(&surface, 5), view(&surface, target));
+                let now = || {
+                    let focus = GtkWindowExt::focus(&window);
+                    (
+                        focus.is_some_and(|f| {
+                            f == *target.upcast_ref::<gtk::Widget>() || f.is_ancestor(&target)
+                        }),
+                        crate::selectable_view::has_selection(&surface, &area),
+                    )
+                };
+                let focus = MountItem::Command {
+                    id: target.id(),
+                    command: Command::Focus,
+                };
+                batch(&surface, &[focus]);
+                let moved = now();
+                batch(&surface, &[area_text("Selectable text")]);
+                let changed = now();
+                window.destroy();
+                assert_eq!(
+                    (moved, changed),
+                    ((true, kept), (true, kept)),
+                    "view {}",
+                    target.id()
+                );
+            });
+        }
+    }
+
+    /// A menu open over an area, its own or the window's, keeps the area's
+    /// selection, which it acts on, and the focus of its item as the area's
+    /// text changes. The area has the focus again as the menu closes, taken
+    /// down before GTK draws a frame or after.
+    #[test]
+    fn a_menu_over_a_selection_keeps_it() {
+        for (on_area, at_once) in [(true, true), (true, false), (false, true), (false, false)] {
+            run(move || {
+                let surface = surface();
+                let window = selected_area(&surface);
+                let area = view(&surface, 5);
+                let selected = || crate::selectable_view::has_selection(&surface, &area);
+                let model = gtk::gio::Menu::new();
+                model.append(Some("Copy"), Some("clipboard.copy"));
+                let menu = gtk::PopoverMenu::from_model(Some(&model));
+                menu.set_parent(if on_area { &area } else { &surface.root });
+                popup_menu(&surface, &menu);
+                let in_menu =
+                    || GtkWindowExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&menu));
+                let opened = wait_until(in_menu);
+                let open = selected();
+                batch(&surface, &[area_text("Selectable text")]);
+                let changed = (in_menu(), selected());
+                menu.popdown();
+                if !at_once {
+                    frames();
+                }
+                menu.unparent();
+                frames();
+                let closed = (area.is_focus(), selected());
+                window.destroy();
+                assert_eq!((opened, open), (true, true), "on the area: {on_area}");
+                assert_eq!(changed, (true, true), "on the area: {on_area}");
+                assert_eq!(
+                    closed,
+                    (true, true),
+                    "on the area: {on_area}, at once: {at_once}"
+                );
+            });
+        }
+    }
+
+    /// A dialog over a selection, with the focus in it, leaves the selection
+    /// and gives the focus back.
+    #[test]
+    fn a_dialog_over_a_selection_keeps_it() {
+        run(|| {
+            let surface = surface();
+            let window = selected_area(&surface);
+            let area = view(&surface, 5);
+            let mut events = EventMask::default();
+            events.set(EventKind::Press, true);
+            let mut items = Vec::new();
+            for (id, parent, kind) in [(20, ROOT_ID, ViewKind::Modal), (21, 20, ViewKind::View)] {
+                items.extend([
+                    MountItem::Create { id, kind },
+                    MountItem::Frame {
+                        id,
+                        frame: frame(0.0, 0.0, 200.0, 200.0),
+                    },
+                    MountItem::Insert {
+                        parent,
+                        child: id,
+                        before: None,
+                    },
+                ]);
+            }
+            items.extend([
+                MountItem::Events { id: 21, events },
+                MountItem::Command {
+                    id: 21,
+                    command: Command::Focus,
+                },
+            ]);
+            batch(&surface, &items);
+            let button = view(&surface, 21);
+            let selected = || crate::selectable_view::has_selection(&surface, &area);
+            // Focused again once the dialog's scope is set.
+            assert!(wait_until(|| button.is_mapped()));
+            focus(&button);
+            batch(&surface, &[area_text("Selectable text")]);
+            let open = (button.is_focus(), selected());
+            batch(&surface, &[MountItem::Remove { id: 20 }]);
+            let back = wait_until(|| area.is_focus());
+            let closed = selected();
+            window.destroy();
+            assert_eq!((open, back, closed), ((true, true), true, true));
+        });
+    }
+
+    /// A menu gives the focus back to the stop or field that had it, not to
+    /// the first in the window, taken down before GTK draws a frame or after.
+    #[test]
+    fn a_menu_gives_the_focus_back() {
+        for (id, at_once) in [(3, true), (3, false), (4, true), (4, false)] {
+            run(move || {
+                let surface = surface();
+                pane(&surface);
+                let window = show(&surface);
+                let target = view(&surface, id);
+                assert!(wait_until(|| target.is_mapped()));
+                let command = Command::Focus;
+                batch(&surface, &[MountItem::Command { id, command }]);
+                let focused = || {
+                    GtkWindowExt::focus(&window).is_some_and(|focus| {
+                        focus == *target.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&target)
+                    })
+                };
+                assert!(focused());
+                let model = gtk::gio::Menu::new();
+                model.append(Some("Copy"), Some("clipboard.copy"));
+                let menu = gtk::PopoverMenu::from_model(Some(&model));
+                menu.set_parent(&surface.root);
+                popup_menu(&surface, &menu);
+                let opened = wait_until(|| {
+                    GtkWindowExt::focus(&window).is_some_and(|focus| focus.is_ancestor(&menu))
+                });
+                menu.popdown();
+                if !at_once {
+                    frames();
+                }
+                menu.unparent();
+                frames();
+                let back = focused();
+                window.destroy();
+                assert_eq!(
+                    (opened, back),
+                    (true, true),
+                    "view {id}, at once: {at_once}"
+                );
+            });
+        }
+    }
+
+    /// The items of an anchored overlay (a menu of `nsh/base`), which the
+    /// pointer focuses, leave a selection outside it.
+    #[test]
+    fn an_overlay_over_a_selection_keeps_it() {
+        run(|| {
+            let surface = surface();
+            let window = selected_area(&surface);
+            let area = view(&surface, 5);
+            let mut events = EventMask::default();
+            events.set(EventKind::Press, true);
+            let props = ViewProps {
+                overlay_anchor: Some(nsh_core::overlay::PlacedAnchor {
+                    bounds: frame(0.0, 0.0, 10.0, 10.0),
+                    node: None,
+                    placement: Default::default(),
+                }),
+                ..Default::default()
+            };
+            let mut items = Vec::new();
+            for (id, parent) in [(20, ROOT_ID), (21, 20)] {
+                items.extend([
+                    MountItem::Create {
+                        id,
+                        kind: ViewKind::View,
+                    },
+                    MountItem::Frame {
+                        id,
+                        frame: frame(0.0, 0.0, 40.0, 40.0),
+                    },
+                    MountItem::Insert {
+                        parent,
+                        child: id,
+                        before: None,
+                    },
+                ]);
+            }
+            items.extend([
+                MountItem::ViewProps {
+                    id: 20,
+                    props: Box::new(props),
+                },
+                MountItem::Events { id: 21, events },
+            ]);
+            batch(&surface, &items);
+            let item = view(&surface, 21);
+            assert!(wait_until(|| item.is_mapped()));
+            focus(&item);
+            batch(&surface, &[area_text("Selectable text")]);
+            let now = (
+                item.is_focus(),
+                crate::selectable_view::has_selection(&surface, &area),
+            );
+            window.destroy();
+            assert_eq!(now, (true, true));
+        });
+    }
+
+    /// An alert has the focus until it closes, then what had it: a stop, or
+    /// an area, which keeps its selection under the alert. One whose
+    /// selection ended meanwhile leaves the focus nowhere, not on the pane's
+    /// field.
+    #[test]
+    fn an_alert_gives_the_focus_back() {
+        use nsh_core::{AlertDialogRequest, DialogButton, DialogButtonStyle};
+        for (stop, cleared) in [(false, false), (false, true), (true, false)] {
+            run(move || {
+                let surface = surface();
+                let window = selected_area(&surface);
+                let area = view(&surface, 5);
+                let selected = || crate::selectable_view::has_selection(&surface, &area);
+                let command = |command| MountItem::Command {
+                    id: ROOT_ID,
+                    command,
+                };
+                if stop {
+                    focus(&view(&surface, 3));
+                }
+                let before = GtkWindowExt::focus(&window);
+                batch(
+                    &surface,
+                    &[command(Command::Dialog(Box::new(AlertDialogRequest {
+                        id: 1,
+                        title: None,
+                        message: None,
+                        buttons: vec![DialogButton {
+                            text: "OK".into(),
+                            style: DialogButtonStyle::Default,
+                        }],
+                        cancelable: false,
+                        sheet: false,
+                        input: None,
+                    })))],
+                );
+                let focused = || GtkWindowExt::focus(&window);
+                assert!(wait_until(
+                    || focused().is_some_and(|f| f.is::<gtk::Button>())
+                ));
+                let open = selected();
+                if cleared {
+                    crate::selectable_view::clear_in(&surface, &area);
+                }
+                batch(&surface, &[command(Command::CloseDialog(1))]);
+                frames();
+                let closed = (focused(), selected());
+                window.destroy();
+                assert_eq!(open, !stop);
+                assert_eq!(
+                    closed,
+                    (before.filter(|_| !cleared), !stop && !cleared),
+                    "a stop: {stop}, cleared: {cleared}"
+                );
+            });
+        }
+    }
+
+    /// Clearing an area's selection, as its pane hides, ends the drag that
+    /// selects in it, and so its scrolling.
+    #[test]
+    fn clearing_a_selection_ends_its_drag() {
+        run(|| {
+            let surface = surface();
+            let window = selected_area(&surface);
+            let area = view(&surface, 5);
+            let none = gtk::gdk::ModifierType::empty();
+            crate::selectable_view::begin(&surface, &area, (1.0, 1.0), 0.0, none, false);
+            let drags = || crate::selectable_view::dragged(&surface, 30.0, 10.0);
+            let before = drags();
+            crate::selectable_view::clear_in(&surface, &area);
+            let after = drags();
+            window.destroy();
+            assert_eq!((before, after), (true, false));
+        });
+    }
+
+    /// The focus moving to a stop ends the selection of a selectable text of
+    /// its own.
+    #[test]
+    fn moving_the_focus_ends_the_selection_of_a_text() {
+        use nsh_core::{AttributedText, TextLayout};
+        run(|| {
+            let surface = surface();
+            pane(&surface);
+            let mut content = AttributedText {
+                selectable: Some(true),
+                ..Default::default()
+            };
+            content.push("Selectable", nsh_core::ResolvedTextStyle::default());
+            batch(
+                &surface,
+                &[
+                    MountItem::Create {
+                        id: 6,
+                        kind: ViewKind::Text,
+                    },
+                    MountItem::Insert {
+                        parent: 2,
+                        child: 6,
+                        before: None,
+                    },
+                    MountItem::Frame {
+                        id: 6,
+                        frame: frame(0.0, 80.0, 100.0, 30.0),
+                    },
+                    MountItem::Text {
+                        id: 6,
+                        text: std::sync::Arc::new(content),
+                        layout: TextLayout(std::sync::Arc::new(())),
+                        content: frame(0.0, 0.0, 100.0, 30.0),
+                    },
+                ],
+            );
+            let window = show(&surface);
+            let (text, stop) = (view(&surface, 6), view(&surface, 3));
+            assert!(wait_until(|| text.is_mapped()));
+            text.activate_action("selection.select-all", None)
+                .expect("the text's own action");
+            let selected = (text.is_focus(), crate::text::has_selection(&text));
+            batch(
+                &surface,
+                &[MountItem::Command {
+                    id: 3,
+                    command: Command::Focus,
+                }],
+            );
+            let moved = (stop.is_focus(), crate::text::has_selection(&text));
+            window.destroy();
+            assert_eq!((selected, moved), ((true, true), (true, false)));
+        });
+    }
+
     /// The edit menu open over a view keeps the focus GTK gave its item,
     /// though a view around is disabled.
     #[test]
@@ -1626,17 +2595,8 @@ mod tests {
                     0,
                 )
             };
-            let flush = || {
-                let (sent, received) = std::sync::mpsc::channel();
-                surface.control(|control| {
-                    control.flush(move |done| {
-                        let _ = sent.send(done);
-                    });
-                });
-                assert!(wait_until(|| received.try_recv() == Ok(true)));
-            };
             down();
-            flush();
+            flush(&surface);
             assert_eq!(*nodes.lock().unwrap(), ["first"]);
             assert!(wait_until(|| {
                 if move_focus {
@@ -1648,7 +2608,7 @@ mod tests {
             // The same physical key goes down again without an intervening
             // release, just as GDK delivers an auto-repeat.
             let consumed = down();
-            flush();
+            flush(&surface);
             assert_eq!(
                 *nodes.lock().unwrap(),
                 ["first"],
@@ -1668,7 +2628,7 @@ mod tests {
             );
             assert!(!crate::keyboard::held_key(&surface, code));
             down();
-            flush();
+            flush(&surface);
             assert_eq!(
                 *nodes.lock().unwrap(),
                 ["first", if move_focus { "second" } else { "first" }]
@@ -2488,6 +3448,395 @@ mod tests {
         });
     }
 
+    /// A trigger (2) with a text (3), a stop below it (4) and a field (8),
+    /// then an overlay (5) with two stops (6, 7), at the end of the root view
+    /// and over the stop below the trigger, that follows the text.
+    fn open_popover(surface: &Rc<Surface>) {
+        let mut items = Vec::new();
+        for (id, parent, rect) in [
+            (2, ROOT_ID, frame(0.0, 0.0, 100.0, 30.0)),
+            (3, 2, frame(0.0, 5.0, 60.0, 20.0)),
+            (4, ROOT_ID, frame(0.0, 40.0, 100.0, 30.0)),
+            (8, ROOT_ID, frame(0.0, 80.0, 100.0, 30.0)),
+            (5, ROOT_ID, frame(0.0, 34.0, 120.0, 80.0)),
+            (6, 5, frame(0.0, 0.0, 100.0, 30.0)),
+            (7, 5, frame(0.0, 40.0, 100.0, 30.0)),
+        ] {
+            items.extend([
+                MountItem::Create {
+                    id,
+                    kind: if id == 8 {
+                        ViewKind::Input
+                    } else {
+                        ViewKind::View
+                    },
+                },
+                MountItem::Insert {
+                    parent,
+                    child: id,
+                    before: None,
+                },
+                MountItem::Frame { id, frame: rect },
+            ]);
+            if matches!(id, 2 | 4 | 6 | 7) {
+                let mut events = EventMask::default();
+                events.set(EventKind::Press, true);
+                items.push(MountItem::Events { id, events });
+            }
+        }
+        apply(surface, &items);
+        view(surface, 8).set_native(&gtk::Entry::new(), frame(0.0, 0.0, 100.0, 30.0));
+        props(surface, 5, |props| {
+            props.tab_after = Some(nsh_core::TabAfter::View(3))
+        });
+    }
+
+    /// The node Tab, or Shift+Tab, moves the focus to.
+    fn tab_to(window: &gtk::Window, direction: gtk::DirectionType) -> Option<NodeId> {
+        tab_with(|| window.child_focus(direction));
+        let focus = GtkWindowExt::focus(window)?;
+        let view = match focus.downcast::<NshView>() {
+            Ok(view) => view,
+            Err(widget) => widget
+                .ancestor(NshView::static_type())
+                .and_downcast::<NshView>()?,
+        };
+        Some(view.id())
+    }
+
+    /// Tab goes through a row the way it is laid out, from its right when
+    /// that is right to left, whatever the desktop's language: the app's
+    /// direction, or one of its own around the row
+    /// (`MountItem::Directions`). Also where the views are walked here, for an
+    /// overlay.
+    #[test]
+    fn tab_goes_through_a_row_as_it_is_laid_out() {
+        run(|| {
+            use gtk::DirectionType::{TabBackward, TabForward};
+            #[derive(Clone, Copy, Debug, PartialEq)]
+            enum Row {
+                View,
+                Scroll,
+                List,
+            }
+            let walk = |row: Row, app_rtl: bool, rtl: bool, overlay: bool| {
+                let surface = surface();
+                apply(&surface, &[MountItem::LayoutDirection { rtl: app_rtl }]);
+                // The first of the three is the leftmost, or the rightmost:
+                // a list's cells count from its start either way.
+                let x = |at: f32| {
+                    if rtl && row != Row::List {
+                        200.0 - at
+                    } else {
+                        at
+                    }
+                };
+                let mut items = Vec::new();
+                for (id, parent, rect) in [
+                    (2, ROOT_ID, frame(0.0, 0.0, 100.0, 30.0)),
+                    (8, ROOT_ID, frame(0.0, 40.0, 300.0, 30.0)),
+                    (3, 8, frame(0.0, 0.0, 300.0, 30.0)),
+                    (4, 3, frame(x(0.0), 0.0, 100.0, 30.0)),
+                    (5, 3, frame(x(100.0), 0.0, 100.0, 30.0)),
+                    (6, 3, frame(x(200.0), 0.0, 100.0, 30.0)),
+                    (7, ROOT_ID, frame(0.0, 80.0, 100.0, 30.0)),
+                ] {
+                    items.extend([
+                        MountItem::Create {
+                            id,
+                            kind: if id == 3 && row != Row::View {
+                                ViewKind::Scroll
+                            } else {
+                                ViewKind::View
+                            },
+                        },
+                        MountItem::Insert {
+                            parent,
+                            child: id,
+                            before: None,
+                        },
+                        MountItem::Frame { id, frame: rect },
+                    ]);
+                    if !matches!(id, 3 | 8) {
+                        let mut events = EventMask::default();
+                        events.set(EventKind::Press, true);
+                        items.push(MountItem::Events { id, events });
+                    }
+                }
+                if row != Row::View {
+                    items.push(MountItem::ScrollConfig {
+                        id: 3,
+                        horizontal: true,
+                        scrollbar_visible: false,
+                        replaced: false,
+                        scroll_value: None,
+                        pull_value: None,
+                        keyboard_dismiss: Default::default(),
+                        mirrored: rtl && row == Row::List,
+                    });
+                }
+                apply(&surface, &items);
+                if rtl != app_rtl {
+                    let directions = vec![(8, Some(rtl), false)];
+                    apply(&surface, &[MountItem::Directions(directions)]);
+                }
+                if overlay {
+                    props(&surface, 7, |props| props.tab_after = Some(2));
+                }
+                let window = show(&surface);
+                let first = view(&surface, 4);
+                assert!(wait_until(|| first.is_mapped() && first.width() > 0));
+                let order = [TabForward, TabBackward].map(|direction| {
+                    (0..5)
+                        .filter_map(|_| tab_to(&window, direction))
+                        .collect::<Vec<_>>()
+                });
+                window.destroy();
+                order
+            };
+            let expected = [
+                [[2, 4, 5, 6, 7], [6, 5, 4, 2, 7]],
+                [[2, 7, 4, 5, 6], [5, 4, 7, 2, 6]],
+            ];
+            let default = gtk::Widget::default_direction();
+            let mut wrong = Vec::new();
+            for desktop in [gtk::TextDirection::Ltr, gtk::TextDirection::Rtl] {
+                gtk::Widget::set_default_direction(desktop);
+                for row in [Row::View, Row::Scroll, Row::List] {
+                    for (app_rtl, rtl) in
+                        [(false, false), (false, true), (true, false), (true, true)]
+                    {
+                        let orders = [false, true].map(|overlay| walk(row, app_rtl, rtl, overlay));
+                        if orders != expected {
+                            wrong.push(format!(
+                                "{row:?}, right to left {rtl} in an app {app_rtl}, \
+                                 a {desktop:?} desktop: {orders:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            gtk::Widget::set_default_direction(default);
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        });
+    }
+
+    /// Rows against the desktop's language are gone through here, those along
+    /// it by GTK ([`super::directed`]): the same page has the same order both
+    /// ways, with stops in stops, more than one line of them, some hidden or
+    /// covered by one another.
+    #[test]
+    fn tab_goes_through_a_page_alike_on_either_desktop() {
+        run(|| {
+            use gtk::DirectionType::{TabBackward, TabForward};
+            let default = gtk::Widget::default_direction();
+            let orders = [gtk::TextDirection::Rtl, gtk::TextDirection::Ltr].map(|desktop| {
+                gtk::Widget::set_default_direction(desktop);
+                let surface = surface();
+                apply(&surface, &[MountItem::LayoutDirection { rtl: true }]);
+                let mut items = Vec::new();
+                for (id, parent, rect, stop) in [
+                    (2, ROOT_ID, frame(200.0, 0.0, 200.0, 60.0), true),
+                    (3, 2, frame(100.0, 0.0, 100.0, 30.0), true),
+                    (4, 2, frame(0.0, 0.0, 100.0, 30.0), false),
+                    (5, 4, frame(50.0, 0.0, 50.0, 30.0), true),
+                    (6, 4, frame(0.0, 0.0, 50.0, 30.0), true),
+                    (7, 2, frame(100.0, 30.0, 100.0, 30.0), true),
+                    (8, ROOT_ID, frame(0.0, 0.0, 200.0, 60.0), true),
+                    (9, 8, frame(100.0, 0.0, 50.0, 30.0), true),
+                    (10, 8, frame(100.0, 0.0, 50.0, 30.0), true),
+                    (11, 8, frame(0.0, 0.0, 50.0, 30.0), true),
+                    (12, ROOT_ID, frame(0.0, 60.0, 400.0, 30.0), false),
+                    (13, 12, frame(300.0, 0.0, 100.0, 30.0), true),
+                    (14, 12, frame(0.0, 0.0, 100.0, 30.0), true),
+                ] {
+                    items.extend([
+                        MountItem::Create {
+                            id,
+                            kind: ViewKind::View,
+                        },
+                        MountItem::Insert {
+                            parent,
+                            child: id,
+                            before: None,
+                        },
+                        MountItem::Frame { id, frame: rect },
+                    ]);
+                    if stop {
+                        let mut events = EventMask::default();
+                        events.set(EventKind::Press, true);
+                        items.push(MountItem::Events { id, events });
+                    }
+                }
+                items.push(MountItem::ViewStyle {
+                    id: 11,
+                    style: Box::new(ViewStyle {
+                        hidden: true,
+                        ..Default::default()
+                    }),
+                });
+                apply(&surface, &items);
+                let window = show(&surface);
+                let last = view(&surface, 14);
+                assert!(wait_until(|| last.is_mapped() && last.width() > 0));
+                let order = [TabForward, TabBackward].map(|direction| {
+                    (0..12)
+                        .map(|_| tab_to(&window, direction))
+                        .collect::<Vec<_>>()
+                });
+                window.destroy();
+                order
+            });
+            gtk::Widget::set_default_direction(default);
+            let forward = [2, 3, 5, 6, 7, 8, 9, 10, 13, 14, 2, 3].map(Some);
+            let backward = [2, 14, 13, 10, 9, 8, 7, 6, 5, 3, 2, 14].map(Some);
+            assert_eq!(orders, [[forward, backward], [forward, backward]]);
+        });
+    }
+
+    /// A right-to-left list that is not mirrored (one of several columns, and
+    /// a horizontal one that scrolls with the view around it) places its
+    /// cells from the left, and what they hold from the right: Tab goes
+    /// through both as they are placed, whatever the desktop's language, as
+    /// screen readers do.
+    #[test]
+    fn tab_goes_through_a_right_to_left_list_as_it_is_placed() {
+        use nsh_core::prelude::*;
+        static ORDER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn stop(name: String) -> impl IntoElement {
+            view()
+                .w(px(40.0))
+                .h(px(30.0))
+                .on_press(|| {})
+                .on_focus(move || ORDER.lock().unwrap().push(name.clone()))
+        }
+        #[component]
+        fn Page() -> impl IntoElement {
+            let cell = |name: String| {
+                view()
+                    .flex_row()
+                    .w(px(100.0))
+                    .child(stop(format!("{name}a")))
+                    .child(stop(format!("{name}b")))
+            };
+            view()
+                .size_full()
+                .direction(nsh_core::element::LayoutDirection::Rtl)
+                .child(
+                    list(6, move |at| cell(format!("G{}", at.index() + 1)))
+                        .columns(3)
+                        .w(px(300.0))
+                        .h(px(100.0)),
+                )
+                .child(
+                    scroll().horizontal().w(px(300.0)).h(px(40.0)).child(
+                        list(3, move |at| cell(format!("H{}", at.index() + 1)))
+                            .horizontal()
+                            .viewport(nsh_core::ListViewport::Parent)
+                            .estimated_item_size(px(100.0))
+                            .h(px(40.0)),
+                    ),
+                )
+        }
+        run(|| {
+            let expected = [
+                "G1a", "G1b", "G2a", "G2b", "G3a", "G3b", "G4a", "G4b", "G5a", "G5b", "G6a", "G6b",
+                "H1a", "H1b", "H2a", "H2b", "H3a", "H3b",
+            ];
+            let default = gtk::Widget::default_direction();
+            let mut orders = Vec::new();
+            for desktop in [gtk::TextDirection::Ltr, gtk::TextDirection::Rtl] {
+                gtk::Widget::set_default_direction(desktop);
+                let app = crate::AppView::new(crate::AppOptions {
+                    size: (400, 300),
+                    ..Default::default()
+                });
+                let window = gtk::Window::new();
+                window.set_default_size(400, 300);
+                window.set_child(Some(&app.widget()));
+                window.present();
+                app.load(nsh_engine::App::Rust(nsh_engine::Root::of::<Page>()));
+                // The last stop shows once the lists have their cells.
+                ORDER.lock().unwrap().clear();
+                assert!(wait_until(|| {
+                    tab_with(|| window.child_focus(gtk::DirectionType::TabBackward));
+                    ORDER.lock().unwrap().iter().any(|name| name == "H3b")
+                }));
+                GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+                let settled = std::time::Instant::now() + std::time::Duration::from_millis(200);
+                wait_until(|| std::time::Instant::now() >= settled);
+                ORDER.lock().unwrap().clear();
+                for at in 1..=expected.len() {
+                    tab_with(|| window.child_focus(gtk::DirectionType::TabForward));
+                    wait_until(|| ORDER.lock().unwrap().len() >= at);
+                }
+                orders.push(std::mem::take(&mut *ORDER.lock().unwrap()));
+                app.stop();
+                window.destroy();
+            }
+            gtk::Widget::set_default_direction(default);
+            assert_eq!(orders, [expected, expected]);
+        });
+    }
+
+    #[test]
+    fn an_overlay_follows_its_trigger_in_the_tab_order() {
+        run(|| {
+            use gtk::DirectionType::{TabBackward, TabForward};
+            let surface = surface();
+            open_popover(&surface);
+            let window = show(&surface);
+            let last = view(&surface, 7);
+            assert!(wait_until(|| last.is_mapped()));
+            let forward: Vec<_> = (0..6).map(|_| tab_to(&window, TabForward)).collect();
+            let left = view(&surface, 6).is_focusable();
+            let backward: Vec<_> = (0..6).map(|_| tab_to(&window, TabBackward)).collect();
+            // Closed, it is no part of the order.
+            apply(
+                &surface,
+                &[MountItem::ViewStyle {
+                    id: 5,
+                    style: Box::new(ViewStyle {
+                        hidden: true,
+                        ..Default::default()
+                    }),
+                }],
+            );
+            let closed: Vec<_> = (0..3).map(|_| tab_to(&window, TabForward)).collect();
+            window.destroy();
+            assert_eq!(forward, [2, 6, 7, 4, 8, 2].map(Some));
+            assert!(!left, "a stop Tab left is unfocusable again");
+            assert_eq!(backward, [8, 4, 7, 6, 2, 8].map(Some));
+            assert_eq!(closed, [2, 4, 8].map(Some));
+        });
+    }
+
+    /// A trigger that went disabled under its open overlay is passed by, but
+    /// keeps its place, and so does the focus a selection has in it.
+    #[test]
+    fn an_overlay_follows_a_disabled_trigger() {
+        run(|| {
+            use gtk::DirectionType::{TabBackward, TabForward};
+            let surface = surface();
+            open_popover(&surface);
+            props(&surface, 2, |props| {
+                props.accessibility.state.disabled = true
+            });
+            let window = show(&surface);
+            let last = view(&surface, 7);
+            assert!(wait_until(|| last.is_mapped()));
+            let forward: Vec<_> = (0..5).map(|_| tab_to(&window, TabForward)).collect();
+            let from_trigger = [TabForward, TabBackward].map(|direction| {
+                view(&surface, 2).set_focusable(true);
+                assert!(view(&surface, 2).grab_focus());
+                tab_to(&window, direction)
+            });
+            window.destroy();
+            assert_eq!(forward, [6, 7, 4, 8, 6].map(Some));
+            assert_eq!(from_trigger, [6, 8].map(Some));
+        });
+    }
+
     #[cfg(feature = "dev")]
     mod menus {
         use nsh_core::{
@@ -2693,17 +4042,71 @@ mod tests {
             });
         }
 
+        /// #7571: the surface's windows share one input method context, which
+        /// a window in the background neither ends nor takes.
+        #[test]
+        fn a_background_window_leaves_the_input_method_alone() {
+            run(|| {
+                if !x11() {
+                    return;
+                }
+                let surface = surface();
+                views(&surface);
+                let window = show(&surface);
+                let first = view(&surface, 2);
+                assert!(wait_until(|| first.is_mapped()));
+                let mut events = EventMask::default();
+                events.set(EventKind::Press, true);
+                events.set(EventKind::TextInput, true);
+                apply(&surface, &[MountItem::Events { id: 2, events }]);
+                let other = gtk::Window::new();
+                watch(&surface, &other);
+                other.present();
+                assert!(wait_until(|| other.is_mapped()));
+                crate::xtest::Xtest::with(|x| {
+                    x.focus(&window);
+                    assert!(wait_until(|| window.is_active() && !other.is_active()));
+                    focus(&first);
+                    let held = || crate::keyboard::ime_view(&surface).as_ref() == Some(&first);
+                    assert!(wait_until(held), "the focused view takes the context");
+                    crate::keyboard::sync_ime(&surface, &other);
+                    assert!(held(), "the other window has no say in the background");
+                    x.focus(&other);
+                    assert!(wait_until(|| other.is_active() && !window.is_active()));
+                    assert!(
+                        wait_until(|| crate::keyboard::ime_view(&surface).is_none()),
+                        "the window left in the background gives the context up"
+                    );
+                    crate::keyboard::sync_ime(&surface, &window);
+                    assert!(
+                        crate::keyboard::ime_view(&surface).is_none(),
+                        "its focused view does not take the context back there"
+                    );
+                    x.focus(&window);
+                    assert!(wait_until(|| window.is_active()));
+                    assert!(wait_until(held), "it does as the window is active again");
+                })
+                .expect("real XTest is required");
+                other.destroy();
+                window.destroy();
+            });
+        }
+
         /// An input method that composes in a window of its own: it takes
         /// Backspace and sends the field no preedit (Fcitx 5 with its
-        /// preedit off), counting the presses it sees.
+        /// preedit off), counting the presses it sees. [`Im::compose`] has it
+        /// compose letters too; it types the others itself, as GTK's own does.
         mod hidden_preedit {
-            use std::cell::Cell;
+            use std::cell::{Cell, RefCell};
 
-            use gtk4::{gdk, glib, subclass::prelude::*};
+            use gtk4::{gdk, glib, prelude::*, subclass::prelude::*};
 
             #[derive(Default)]
             pub(super) struct Imp {
                 pub(super) backspaces: Cell<u32>,
+                pub(super) letters: Cell<u32>,
+                /// The letters still to come of the composition, and its text.
+                composes: RefCell<(String, String)>,
             }
 
             #[glib::object_subclass]
@@ -2726,7 +4129,27 @@ mod tests {
                         self.backspaces.set(self.backspaces.get() + 1);
                         return true;
                     }
-                    false
+                    let (mut letters, text) = self.composes.borrow().clone();
+                    let letter = key.keyval().to_unicode().filter(|c| c.is_alphabetic());
+                    let Some(letter) = letter.filter(|_| {
+                        event.event_type() == gdk::EventType::KeyPress && !text.is_empty()
+                    }) else {
+                        return false;
+                    };
+                    self.letters.set(self.letters.get() + 1);
+                    let commit = |text: &str| {
+                        self.obj().emit_by_name::<()>("commit", &[&text]);
+                    };
+                    if letters.starts_with(letter) {
+                        letters.remove(0);
+                        if letters.is_empty() {
+                            commit(&text);
+                        }
+                        self.composes.borrow_mut().0 = letters;
+                    } else {
+                        commit(&letter.to_string());
+                    }
+                    true
                 }
             }
 
@@ -2738,7 +4161,130 @@ mod tests {
                 pub(super) fn backspaces(&self) -> u32 {
                     self.imp().backspaces.get()
                 }
+
+                pub(super) fn letters(&self) -> u32 {
+                    self.imp().letters.get()
+                }
+
+                /// Composes `text` from `letters`, once.
+                pub(super) fn compose(&self, letters: &str, text: &str) {
+                    *self.imp().composes.borrow_mut() = (letters.into(), text.into());
+                }
             }
+        }
+
+        /// A window whose field, set up by `edit`, has the focus, and its
+        /// editor: `keys` are bound in every focus, their bindings numbered
+        /// from 1.
+        fn bound_field(
+            surface: &Rc<Surface>,
+            edit: impl FnOnce(&mut nsh_core::InputConfig),
+            keys: &[&str],
+        ) -> (gtk::Window, gtk::Widget) {
+            let mut config = Box::<nsh_core::InputConfig>::default();
+            edit(&mut config);
+            apply(
+                surface,
+                &[
+                    MountItem::Create {
+                        id: 2,
+                        kind: ViewKind::Input,
+                    },
+                    MountItem::Insert {
+                        parent: ROOT_ID,
+                        child: 2,
+                        before: None,
+                    },
+                    MountItem::Frame {
+                        id: 2,
+                        frame: frame(0.0, 0.0, 100.0, 30.0),
+                    },
+                    MountItem::Input { id: 2, config },
+                ],
+            );
+            let bindings = keys.iter().zip(1..).map(|(keys, id)| {
+                let stroke =
+                    nsh_core::keymap::Keystroke::parse(keys, nsh_core::platform::Os::Linux)
+                        .expect("a stroke");
+                nsh_core::keymap::KeyBinding::new(id, stroke, When::Always, false)
+            });
+            crate::keymap::set(
+                surface,
+                std::sync::Arc::new(nsh_core::keymap::Keymap::new(bindings.collect())),
+            );
+            let window = show(surface);
+            let field = view(surface, 2);
+            assert!(wait_until(|| field.is_mapped()));
+            crate::text_input::focus(&field);
+            let editor = crate::text_input::editor(&field).expect("an editor");
+            (window, editor)
+        }
+
+        /// Waits until the keys of `x` go to `editor`.
+        fn type_in(x: &crate::xtest::Xtest, window: &gtk::Window, editor: &gtk::Widget) {
+            x.focus(window);
+            assert!(wait_until(|| window.is_active()));
+            assert!(wait_until(|| GtkWindowExt::focus(window)
+                .is_some_and(|f| f == *editor || f.is_ancestor(editor))));
+        }
+
+        /// Has `editor` type through GTK's own input method, whichever one the
+        /// desktop runs.
+        fn type_plainly(editor: &gtk::Widget) {
+            crate::text_input::im_context(editor)
+                .and_downcast::<gtk::IMMulticontext>()
+                .expect("GTK's choice of an input method")
+                .set_context_id(Some("gtk-im-context-simple"));
+        }
+
+        /// Has `editor` type through `im`.
+        fn set_im_context(editor: &gtk::Widget, im: &hidden_preedit::Im) {
+            for item in editor.observe_controllers().into_iter().flatten() {
+                if let Ok(keys) = item.downcast::<gtk::EventControllerKey>()
+                    && keys.im_context().is_some()
+                {
+                    keys.set_im_context(Some(im));
+                }
+            }
+        }
+
+        /// The text of a field's editor.
+        fn text(editor: &gtk::Widget) -> String {
+            if let Some(line) = editor.downcast_ref::<gtk::Text>() {
+                return line.text().into();
+            }
+            let area = editor.downcast_ref::<gtk::TextView>().expect("an area");
+            let buffer = area.buffer();
+            let (start, end) = buffer.bounds();
+            buffer.text(&start, &end, true).into()
+        }
+
+        /// Presses `key` with `modifiers` held and lets it go: the binding
+        /// that ran, `None` when the key went to the field.
+        fn runs(
+            surface: &Rc<Surface>,
+            x: &crate::xtest::Xtest,
+            modifiers: &[std::ffi::c_ulong],
+            key: char,
+        ) -> Option<u32> {
+            let keysym = crate::xtest::char_keysym(key);
+            let code = keycode(gdk::Key::from_name(key.to_string()).expect("a letter's key"));
+            for &modifier in modifiers {
+                assert!(x.key(modifier, true));
+            }
+            assert!(x.key(keysym, true));
+            let held = || crate::keyboard::held_key(surface, code);
+            assert!(wait_until(held), "the window hears the press of {key}");
+            let ran = crate::keymap::held_binding(surface);
+            assert!(x.key(keysym, false));
+            for &modifier in modifiers.iter().rev() {
+                assert!(x.key(modifier, false));
+            }
+            assert!(
+                wait_until(|| !held()),
+                "the window hears the release of {key}"
+            );
+            ran
         }
 
         /// #7330: the field's input method sees a key the app binds before
@@ -2750,63 +4296,13 @@ mod tests {
                     return;
                 }
                 let surface = surface();
-                apply(
-                    &surface,
-                    &[
-                        MountItem::Create {
-                            id: 2,
-                            kind: ViewKind::Input,
-                        },
-                        MountItem::Insert {
-                            parent: ROOT_ID,
-                            child: 2,
-                            before: None,
-                        },
-                        MountItem::Frame {
-                            id: 2,
-                            frame: frame(0.0, 0.0, 100.0, 30.0),
-                        },
-                        MountItem::Input {
-                            id: 2,
-                            config: Box::default(),
-                        },
-                    ],
-                );
                 // A binding of Backspace for every focus, as a `RichEditor`'s
                 // own keys are.
-                crate::keymap::set(
-                    &surface,
-                    std::sync::Arc::new(nsh_core::keymap::Keymap::new(vec![
-                        nsh_core::keymap::KeyBinding::new(
-                            1,
-                            nsh_core::keymap::Keystroke::parse(
-                                "backspace",
-                                nsh_core::platform::Os::Linux,
-                            )
-                            .expect("a stroke"),
-                            When::Always,
-                            false,
-                        ),
-                    ])),
-                );
-                let window = show(&surface);
-                let field = view(&surface, 2);
-                assert!(wait_until(|| field.is_mapped()));
-                crate::text_input::focus(&field);
-                let editor = crate::text_input::editor(&field).expect("an editor");
+                let (window, editor) = bound_field(&surface, |_| {}, &["backspace"]);
                 let im: hidden_preedit::Im = glib::Object::new();
-                for item in editor.observe_controllers().into_iter().flatten() {
-                    if let Ok(keys) = item.downcast::<gtk::EventControllerKey>()
-                        && keys.im_context().is_some()
-                    {
-                        keys.set_im_context(Some(&im));
-                    }
-                }
+                set_im_context(&editor, &im);
                 crate::xtest::Xtest::with(|x| {
-                    x.focus(&window);
-                    assert!(wait_until(|| window.is_active()));
-                    assert!(wait_until(|| GtkWindowExt::focus(&window)
-                        .is_some_and(|f| f == editor || f.is_ancestor(&editor))));
+                    type_in(x, &window, &editor);
                     let backspace = crate::xtest::key_keysym(nsh_core::keymap::Key::Backspace);
                     for n in 1..=2 {
                         assert!(x.stroke(&[], backspace));
@@ -2816,8 +4312,123 @@ mod tests {
                         );
                     }
                     // Settle, then check no press was offered twice.
-                    wait_until(|| false);
+                    frames();
                     assert_eq!(im.backspaces(), 2, "once per press");
+                })
+                .expect("real XTest is required");
+                window.destroy();
+            });
+        }
+
+        /// A letter the app binds runs its binding and types nothing, though
+        /// GTK's own input method takes every key that types: the letters no
+        /// binding takes are typed, and a dead key composes with a bound one.
+        #[test]
+        fn a_bound_letter_runs_instead_of_being_typed() {
+            run(|| {
+                if !x11() {
+                    return;
+                }
+                for multiline in [false, true] {
+                    let surface = surface();
+                    let (window, editor) = bound_field(
+                        &surface,
+                        |config| config.multiline = multiline,
+                        &["k", "shift+k", "e"],
+                    );
+                    type_plainly(&editor);
+                    crate::xtest::Xtest::with(|x| {
+                        type_in(x, &window, &editor);
+                        let shift = crate::xtest::SHIFT_L;
+                        assert_eq!(runs(&surface, x, &[], 'a'), None);
+                        assert!(wait_until(|| text(&editor) == "a"), "a letter is typed");
+                        assert_eq!(runs(&surface, x, &[], 'k'), Some(1));
+                        assert_eq!(runs(&surface, x, &[shift], 'k'), Some(2));
+                        assert_eq!(runs(&surface, x, &[], 'k'), Some(1));
+                        assert_eq!(text(&editor), "a", "a bound letter is not");
+                        assert_eq!(runs(&surface, x, &[], 'b'), None);
+                        assert!(wait_until(|| text(&editor) == "ab"), "the next one is");
+                        // `dead_acute`, on a spare key where the layout has none.
+                        assert!(x.stroke(&[], 0xfe51));
+                        assert!(wait_until(|| crate::text_input::is_composing(&view(
+                            &surface, 2
+                        ))));
+                        x.restore_mapping();
+                        assert_eq!(runs(&surface, x, &[], 'e'), None, "it composes");
+                        assert!(wait_until(|| text(&editor) == "ab\u{e9}"));
+                        assert_eq!(runs(&surface, x, &[], 'e'), Some(3));
+                        frames();
+                        assert_eq!(text(&editor), "ab\u{e9}");
+                    })
+                    .expect("real XTest is required");
+                    window.destroy();
+                }
+            });
+        }
+
+        /// What is typed in a masked field is a password's: a letter the app
+        /// binds is typed there, and the app does not hear of it.
+        #[test]
+        fn a_bound_letter_is_typed_in_a_masked_field() {
+            run(|| {
+                if !x11() {
+                    return;
+                }
+                let surface = surface();
+                let (window, editor) = bound_field(
+                    &surface,
+                    |config| config.secure = true,
+                    &["k", "shift+k", "f5"],
+                );
+                type_plainly(&editor);
+                crate::xtest::Xtest::with(|x| {
+                    type_in(x, &window, &editor);
+                    let shift = crate::xtest::SHIFT_L;
+                    assert_eq!(runs(&surface, x, &[], 'a'), None);
+                    assert_eq!(runs(&surface, x, &[], 'k'), None);
+                    assert_eq!(runs(&surface, x, &[shift], 'k'), None);
+                    frames();
+                    let typed = crate::text_input::current_text(&view(&surface, 2));
+                    assert_eq!(typed.as_deref(), Some("akK"));
+                    // A key that types nothing keeps its binding.
+                    let f5 = crate::xtest::key_keysym(nsh_core::keymap::Key::F(5));
+                    assert!(x.key(f5, true));
+                    assert!(wait_until(
+                        || crate::keymap::held_binding(&surface) == Some(3)
+                    ));
+                    assert!(x.key(f5, false));
+                })
+                .expect("real XTest is required");
+                window.destroy();
+            });
+        }
+
+        /// A bound letter stays with an input method that composes from it
+        /// in a window of its own (#7330), and what it commits then is typed.
+        #[test]
+        fn a_bound_letter_joins_a_composition_the_field_does_not_show() {
+            run(|| {
+                if !x11() {
+                    return;
+                }
+                let surface = surface();
+                let (window, editor) = bound_field(&surface, |_| {}, &["n", "i"]);
+                let field = crate::text_input::im_context(&editor).expect("an input method");
+                let im: hidden_preedit::Im = glib::Object::new();
+                im.compose("ni", "\u{4f60}");
+                // Its commits reach the field as those of the field's own do.
+                im.connect_commit(move |_, text| field.emit_by_name::<()>("commit", &[&text]));
+                set_im_context(&editor, &im);
+                crate::xtest::Xtest::with(|x| {
+                    type_in(x, &window, &editor);
+                    assert_eq!(runs(&surface, x, &[], 'n'), None, "the composition starts");
+                    assert_eq!(text(&editor), "");
+                    assert_eq!(runs(&surface, x, &[], 'i'), None, "and ends");
+                    assert_eq!(text(&editor), "\u{4f60}", "typed once");
+                    assert_eq!(runs(&surface, x, &[], 'i'), Some(2), "typed as it is");
+                    frames();
+                    assert_eq!(text(&editor), "\u{4f60}");
+                    assert_eq!(im.letters(), 3, "once per press");
                 })
                 .expect("real XTest is required");
                 window.destroy();

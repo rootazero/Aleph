@@ -30,13 +30,16 @@
 //! press handlers, `Image` for labelled images, `Group` for other labelled
 //! views), its `testID` as the automation id, its `accessibilityHint` as
 //! help text, its `accessibilityDescription` as its full description
-//! (ARIA's `aria-description`, as browsers expose it), and the patterns
+//! (ARIA's `aria-description`, as browsers expose it), its
+//! `accessibilityControls` and `accessibilityDescribedBy` as UIA relation
+//! properties, and the patterns
 //! its role and state call for: Invoke
 //! (presses; [`activate`] sends the press as a tap would, or the
 //! `activate` action), Toggle (`accessibilityState.checked`),
 //! ExpandCollapse (`expanded`), SelectionItem (tabs, radios, options,
 //! `selected`), RangeValue (the `accessibilityValue` of sliders, progress
-//! bars, ...), Value (inputs) and Scroll (scroll views).
+//! bars, ...), Value (inputs), Scroll (scroll views), and Grid / GridItem /
+//! Table / TableItem (tables, grids, rows, cells, and column headers).
 //!
 //! Events are raised only while a client listens (`UiaClientsAreListening`,
 //! checked once per batch): the mount hooks queue the views a batch
@@ -47,6 +50,8 @@
 //! notification for changed labels and texts in live regions
 //! (`accessibilityLiveRegion`; UIA's equivalent of announcements).
 
+mod table;
+mod text_spans;
 mod uia;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -56,7 +61,7 @@ use nsh_core::{
     EventKind, EventMask, LiveRegion, MountBatch, MountItem, NodeId, ROOT_ID, ViewKind, ViewStyle,
     desktop::WindowControl,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use crate::{
@@ -71,6 +76,10 @@ pub(crate) struct Applied {
     spec: Option<Box<Spec>>,
     /// The text a text view's name was taken from.
     text: Option<Arc<AttributedText>>,
+    /// Cached split of `text` into inline links and plain stretches.
+    text_spans: Option<Rc<text_spans::Snapshot>>,
+    /// The inline spans last exposed (identity and spoken label).
+    spans: Vec<(text_spans::SpanId, String)>,
     /// The document, its UTF-16 length, and selection an editor's keyboard sink stood for.
     editor: Option<(Arc<str>, u32, (u32, u32))>,
     /// The alert text last resolved for this view (cleared when hidden or empty).
@@ -178,8 +187,16 @@ pub(crate) enum Control {
     List,
     /// `UIA_ListItemControlTypeId`.
     ListItem,
-    /// A group read as "grid" (UIA's data grids need the Grid pattern).
+    /// `UIA_DataGridControlTypeId`.
     Grid,
+    /// `UIA_TableControlTypeId`.
+    Table,
+    /// A data item read as "row".
+    Row,
+    /// `UIA_DataItemControlTypeId` (a table or grid cell).
+    Cell,
+    /// `UIA_HeaderItemControlTypeId`.
+    ColumnHeader,
     /// `UIA_GroupControlTypeId`.
     Group,
     /// `UIA_PaneControlTypeId` (scroll views).
@@ -201,6 +218,9 @@ pub(crate) enum Control {
     /// A pane read as "tab panel" (ARIA's `tabpanel`, a pane in browsers
     /// and AccessKit).
     TabPanel,
+    /// `UIA_ThumbControlTypeId` read as "splitter" (W3C Core-AAM 1.2 for
+    /// focusable ARIA `separator`).
+    Splitter,
 }
 
 impl Control {
@@ -238,7 +258,11 @@ impl Control {
     fn is_range(self) -> bool {
         matches!(
             self,
-            Control::Slider | Control::ProgressBar | Control::Spinner | Control::ScrollBar
+            Control::Slider
+                | Control::ProgressBar
+                | Control::Spinner
+                | Control::ScrollBar
+                | Control::Splitter
         )
     }
 
@@ -251,6 +275,7 @@ impl Control {
                 | Control::Edit
                 | Control::SearchBox
                 | Control::Slider
+                | Control::Splitter
                 | Control::CheckBox
                 | Control::ComboBox
                 | Control::MenuItem
@@ -273,10 +298,11 @@ impl Control {
             Control::RadioGroup => "radio group",
             Control::Switch => "toggle switch",
             Control::Timer => "timer",
-            Control::Grid => "grid",
+            Control::Row => "row",
             Control::Dialog => "dialog",
             Control::AlertDialog => "alert dialog",
             Control::TabPanel => "tab panel",
+            Control::Splitter => "splitter",
             _ => return None,
         })
     }
@@ -315,6 +341,12 @@ struct Spec {
     range: Option<(f64, f64, f64)>,
     /// Controlled elements (`accessibilityControls`).
     controls: Vec<NodeId>,
+    /// Describing element (`accessibilityDescribedBy`).
+    described_by: Option<NodeId>,
+    /// The describing element the app names, exposed or not.
+    named_described_by: Option<NodeId>,
+    /// True when the element folds its content into its name.
+    groups: bool,
     live: LiveRegion,
 }
 
@@ -367,10 +399,12 @@ pub(crate) fn control_for(a: &Accessibility, kind: ViewKind, pressable: bool) ->
         // A listbox is UIA's list, as browsers map ARIA's `listbox`.
         Role::List | Role::Listbox => Control::List,
         Role::Option => Control::ListItem,
-        Role::Grid | Role::Table => Control::Grid,
-        Role::Row | Role::Cell | Role::ColumnHeader | Role::RowGroup | Role::Group => {
-            Control::Group
-        }
+        Role::Grid => Control::Grid,
+        Role::Table => Control::Table,
+        Role::Row => Control::Row,
+        Role::Cell => Control::Cell,
+        Role::ColumnHeader => Control::ColumnHeader,
+        Role::RowGroup | Role::Group => Control::Group,
         Role::Region => Control::Region,
         Role::Navigation => Control::Navigation,
         Role::Tree => Control::Tree,
@@ -378,6 +412,7 @@ pub(crate) fn control_for(a: &Accessibility, kind: ViewKind, pressable: bool) ->
         Role::Dialog => Control::Dialog,
         Role::AlertDialog => Control::AlertDialog,
         Role::TabPanel => Control::TabPanel,
+        Role::Splitter => Control::Splitter,
     })
 }
 
@@ -412,6 +447,9 @@ pub(crate) fn part(s: &ViewState) -> Part {
     // is not drawn is not read either.
     if s.concealed || s.style.hidden || a.hidden {
         return Part::Hidden;
+    }
+    if text_spans::separate_text(s) {
+        return Part::Element(Control::Group);
     }
     match control_for(
         a,
@@ -520,6 +558,9 @@ pub(crate) fn parent_element(view: &NshView) -> Option<NshView> {
 /// inside it.
 pub(crate) fn name_of(view: &NshView) -> Option<String> {
     let s = view.try_state()?;
+    if text_spans::separate_text(&s) {
+        return None;
+    }
     if let Some(label) = &s.props.accessibility.label {
         return Some(label.to_string());
     }
@@ -527,12 +568,14 @@ pub(crate) fn name_of(view: &NshView) -> Option<String> {
         // Hidden runs are not read.
         return Some(t.text.visible_text().into_owned());
     }
-    let grouping = match part(&s) {
-        Part::Element(c) => groups(&s, c),
+    let gather = match part(&s) {
+        // Column headers gather fallback text for UIA header-item queries
+        // without folding their children out of the accessibility tree.
+        Part::Element(c) => groups(&s, c) || c == Control::ColumnHeader,
         _ => false,
     };
     drop(s);
-    if !grouping {
+    if !gather {
         return None;
     }
     let mut name = String::new();
@@ -628,12 +671,16 @@ fn spec_of(s: &ViewState) -> Spec {
         Part::Element(c) => Some(c),
         _ => None,
     };
+    let name = if text_spans::separate_text(s) {
+        None
+    } else {
+        a.label
+            .clone()
+            .or_else(|| s.text.as_ref().map(|t| Arc::from(&*t.text.visible_text())))
+    };
     Spec {
         part,
-        name: a
-            .label
-            .clone()
-            .or_else(|| s.text.as_ref().map(|t| Arc::from(&*t.text.visible_text()))),
+        name,
         help: help_of(a, control),
         description: a.description.clone(),
         disabled: a.state.disabled,
@@ -646,6 +693,9 @@ fn spec_of(s: &ViewState) -> Spec {
         level: a.level,
         range: control.and_then(|c| range_of(a, c)),
         controls: a.controls.clone(),
+        described_by: a.described_by,
+        named_described_by: a.described_by,
+        groups: control.is_some_and(|c| groups(s, c)),
         live: live_of(a),
     }
 }
@@ -771,6 +821,14 @@ struct Pending {
     listening: bool,
     /// Views came, went or moved.
     structure: bool,
+    /// Described-by targets need re-checking when the batch finishes
+    /// (for example when `Command::CloseDialog` uncovers a window while
+    /// `mounter` is borrowed).
+    sync_described_by: bool,
+    /// Most recently seeded surface key (fast path before `seeded_more`).
+    seeded_key: Option<u64>,
+    /// Additional surface keys seeded since clients started listening.
+    seeded_more: FxHashSet<u64>,
     /// Views whose exposed state may have changed.
     dirty: Vec<NshView>,
     /// Texts announced directly in this batch (`Command::Announce`).
@@ -779,23 +837,102 @@ struct Pending {
     gone: Vec<String>,
 }
 
+impl Pending {
+    fn is_seeded(&self, key: u64) -> bool {
+        self.seeded_key == Some(key) || self.seeded_more.contains(&key)
+    }
+
+    /// Marks `key` as seeded, returning `true` when it was already seeded.
+    fn mark_seeded(&mut self, key: u64) -> bool {
+        if self.is_seeded(key) {
+            return true;
+        }
+        if let Some(prev) = self.seeded_key
+            && Surface::by_key(prev).is_some()
+        {
+            self.seeded_more.insert(prev);
+        }
+        self.seeded_more.retain(|&k| Surface::by_key(k).is_some());
+        self.seeded_key = Some(key);
+        false
+    }
+
+    fn clear_seeded(&mut self) {
+        self.seeded_key = None;
+        self.seeded_more.clear();
+    }
+}
+
 /// Notifications collected while comparing a batch's dirty views.
 #[derive(Default)]
 struct BatchEvents {
     structure: bool,
+    sync_described_by: bool,
     alerts: Vec<NshView>,
     live: Vec<(NshView, Option<NshView>, String, bool)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focused {
+    View(NodeId),
+    TextSpan(NodeId, text_spans::SpanId),
+}
+
+/// Who gives an element the accessibility focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusedBy {
+    /// The app (`AccessibilityFocus`), as it does for the current row of a
+    /// tree that keeps the keyboard itself.
+    App,
+    /// An assistive technology (UIA's `SetFocus`).
+    Client,
+}
+
+/// The currently focused accessibility target (a view or an inline text span).
+pub(crate) enum FocusedItem {
+    View(NshView),
+    TextSpan(NshView, text_spans::SpanId),
 }
 
 thread_local! {
     static PENDING: RefCell<Pending> = RefCell::default();
     /// The element given the accessibility focus (`AccessibilityFocus`,
-    /// UIA's `SetFocus`), by `(surface key, window root id)`.
-    static FOCUS: RefCell<FxHashMap<(u64, NodeId), NodeId>> = RefCell::default();
+    /// UIA's `SetFocus`) since the keyboard focus last moved in its window, by
+    /// `(surface key, window root id)`: it comes before the keyboard focus,
+    /// and goes when that moves ([`focus_changed`]), is asked for again
+    /// ([`keyboard_focus_kept`]) or gets a key ([`key_pressed`]). What the app
+    /// marks inside the control with the keyboard stays through the last two.
+    static FOCUS: RefCell<FxHashMap<(u64, NodeId), (Focused, FocusedBy)>> = RefCell::default();
+    /// What `GetFocus` answered when a focus event was last raised, by
+    /// `(surface key, window root id)`: the end of a batch raises
+    /// `UIA_AutomationFocusChangedEventId` when a focused element's resolved
+    /// `accessibilityActiveDescendant` differs from it. An element the app
+    /// marks inside the control with the keyboard is not on record here, though
+    /// its event names it ([`focus`]).
+    static REPORTED_FOCUS: RefCell<FxHashMap<(u64, NodeId), NodeId>> = RefCell::default();
+    /// Views that currently have `accessibilityDescribedBy` set (or last
+    /// exposed one while a UIA client listened), by surface key, so target
+    /// visibility, role, or tree changes still notify referrers whose own
+    /// props did not change. Cleared when no client listens.
+    static DESCRIBED_BY: RefCell<FxHashMap<u64, FxHashSet<NodeId>>> = RefCell::default();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Overrides `UiaClientsAreListening` in tests (`Some(true)` / `Some(false)`).
+    static LISTENING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Number of [`sync_described_by`] passes executed on this thread.
+    static DESCRIBED_BY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Number of [`resolved_described_by`] target lookups executed on this thread.
+    static DESCRIBED_BY_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// True when an assistive technology listens to UIA events.
 fn clients_listening() -> bool {
+    #[cfg(test)]
+    if let Some(listening) = LISTENING.get() {
+        return listening;
+    }
     // SAFETY: plain call.
     unsafe { windows::Win32::UI::Accessibility::UiaClientsAreListening() }.as_bool()
 }
@@ -826,9 +963,13 @@ pub(crate) fn prepare(batch: &MountBatch) {
         p.listening = listening;
         p.structure |= structure;
         if !listening {
+            p.sync_described_by = false;
+            p.clear_seeded();
             p.dirty.clear();
             p.said.clear();
             p.gone.clear();
+            REPORTED_FOCUS.with_borrow_mut(FxHashMap::clear);
+            DESCRIBED_BY.with_borrow_mut(FxHashMap::clear);
         }
     });
 }
@@ -909,28 +1050,36 @@ fn resolve_alerts(
 /// A batch was applied: raises the events for what it changed.
 pub(crate) fn batch_applied(surface: &Rc<Surface>) {
     uia::clear_sibling_cache();
-    let (structure, mut dirty, said, gone) = PENDING.with_borrow_mut(|p| {
-        if !p.listening {
-            return (false, Vec::new(), Vec::new(), Vec::new());
-        }
-        (
-            std::mem::take(&mut p.structure),
-            std::mem::take(&mut p.dirty),
-            std::mem::take(&mut p.said),
-            std::mem::take(&mut p.gone),
-        )
-    });
-    if dirty.is_empty() && !structure {
+    let key = surface.key();
+    let (structure, sync_described_by, seeded, mut dirty, said, gone) =
+        PENDING.with_borrow_mut(|p| {
+            if !p.listening {
+                return (false, false, true, Vec::new(), Vec::new(), Vec::new());
+            }
+            (
+                std::mem::take(&mut p.structure),
+                std::mem::take(&mut p.sync_described_by),
+                p.is_seeded(key),
+                std::mem::take(&mut p.dirty),
+                std::mem::take(&mut p.said),
+                std::mem::take(&mut p.gone),
+            )
+        });
+    if dirty.is_empty() && !structure && !sync_described_by {
         return;
     }
     dirty.sort_by_key(|v| v.try_state().map_or(0, |s| s.id));
     dirty.dedup();
     let mut events = BatchEvents {
         structure,
+        sync_described_by,
         ..Default::default()
     };
     for view in &dirty {
         update(Some(surface), view, &mut events);
+    }
+    if events.structure || events.sync_described_by || !seeded {
+        self::sync_described_by(surface);
     }
     for (alert, text, assertive) in resolve_alerts(&events.alerts, &said, &gone) {
         uia::live_region_changed(surface, &alert);
@@ -945,15 +1094,228 @@ pub(crate) fn batch_applied(surface: &Rc<Surface>) {
     if events.structure {
         uia::structure_changed(surface);
     }
+    for view in collect_active_descendant_focus_changes(surface) {
+        uia::focus_changed(surface, &view);
+    }
+}
+
+/// The exposed UIA element currently referenced by `view`'s
+/// `accessibilityDescribedBy`, if any.
+fn resolved_described_by(surface: &Surface, view: &NshView) -> Option<NodeId> {
+    let id = view.try_state()?.props.accessibility.described_by?;
+    #[cfg(test)]
+    DESCRIBED_BY_RESOLVES.set(DESCRIBED_BY_RESOLVES.get() + 1);
+    uia::has_target(surface.key(), id).then_some(id)
+}
+
+/// Records or removes `id` in [`DESCRIBED_BY`] for surface `key`.
+fn track_described_by(key: u64, id: NodeId, track: bool) {
+    DESCRIBED_BY.with_borrow_mut(|map| {
+        if track {
+            map.entry(key).or_default().insert(id);
+        } else if let Some(ids) = map.get_mut(&key) {
+            ids.remove(&id);
+            if ids.is_empty() {
+                map.remove(&key);
+            }
+        }
+    });
+}
+
+/// Collects mounted views under `view` that declare `accessibilityDescribedBy`
+/// or retain a recorded one from an earlier listener session.
+fn collect_described_by_views(view: &NshView, out: &mut Vec<NshView>) {
+    if view.try_state().is_some_and(|s| {
+        s.props.accessibility.described_by.is_some()
+            || s.access
+                .spec
+                .as_deref()
+                .is_some_and(|old| old.named_described_by.is_some() || old.described_by.is_some())
+    }) {
+        out.push(view.clone());
+    }
+    view.with_children(|kids| {
+        for child in kids {
+            collect_described_by_views(child, out);
+        }
+    });
+}
+
+/// Seeds [`DESCRIBED_BY`] once per surface after clients start listening, so
+/// referrers mounted while no client listened are tracked for later target
+/// visibility, role, or tree changes.
+fn seed_described_by(surface: &Surface) {
+    let key = surface.key();
+    if PENDING.with_borrow_mut(|p| p.mark_seeded(key)) {
+        return;
+    }
+    let mut found = Vec::new();
+    collect_described_by_views(&surface.root, &mut found);
+    for id in crate::app_window::ids(surface) {
+        if let Some(root) = crate::app_window::root_view(surface, id) {
+            collect_described_by_views(&root, &mut found);
+        }
+    }
+    for view in found {
+        let id = view.id();
+        let already_tracked =
+            DESCRIBED_BY.with_borrow(|map| map.get(&key).is_some_and(|ids| ids.contains(&id)));
+        if already_tracked {
+            continue;
+        }
+        let window = crate::app_window::window_of(surface, &view);
+        let mut keep = true;
+        if !crate::system::dialog_shown_in(surface, window) {
+            let now = resolved_described_by(surface, &view);
+            if let Some(mut s) = view.try_state_mut() {
+                let named = s.props.accessibility.described_by;
+                match s.access.spec.as_deref_mut() {
+                    Some(spec) => {
+                        spec.named_described_by = named;
+                        spec.described_by = now;
+                    }
+                    None => {
+                        let mut spec = spec_of(&s);
+                        spec.described_by = now;
+                        s.access.spec = Some(Box::new(spec));
+                    }
+                }
+                keep = named.is_some() || now.is_some();
+            }
+        }
+        if keep {
+            track_described_by(key, id, true);
+        }
+    }
+}
+
+/// Re-checks tracked `accessibilityDescribedBy` referrers on `surface` and
+/// raises `UIA_DescribedByPropertyId` when a target's UIA exposure changed
+/// without the referrer's own props changing.
+fn sync_described_by(surface: &Rc<Surface>) {
+    #[cfg(test)]
+    DESCRIBED_BY_SYNCS.set(DESCRIBED_BY_SYNCS.get() + 1);
+    seed_described_by(surface);
+    let key = surface.key();
+    let ids: Vec<NodeId> = DESCRIBED_BY.with_borrow_mut(|map| {
+        if map.is_empty() {
+            return Vec::new();
+        }
+        map.retain(|&k, set| !set.is_empty() && Surface::by_key(k).is_some());
+        map.get(&key)
+            .map(|set| {
+                let mut ids: Vec<NodeId> = set.iter().copied().collect();
+                ids.sort_unstable();
+                ids
+            })
+            .unwrap_or_default()
+    });
+    for id in ids {
+        let Some(view) = surface.try_view(id) else {
+            track_described_by(key, id, false);
+            continue;
+        };
+        let window = crate::app_window::window_of(surface, &view);
+        if crate::system::dialog_shown_in(surface, window) {
+            continue;
+        }
+        let now = resolved_described_by(surface, &view);
+        let (notify, keep) = {
+            let Some(mut s) = view.try_state_mut() else {
+                continue;
+            };
+            let named = s.props.accessibility.described_by;
+            let notify = match s.access.spec.as_deref_mut() {
+                Some(spec) => {
+                    spec.named_described_by = named;
+                    if spec.described_by != now {
+                        spec.described_by = now;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => {
+                    let mut spec = spec_of(&s);
+                    spec.described_by = now;
+                    s.access.spec = Some(Box::new(spec));
+                    false
+                }
+            };
+            (notify, named.is_some() || now.is_some())
+        };
+        if !keep {
+            track_described_by(key, id, false);
+        }
+        if notify && matches!(exposed(&view), Ok(Some(ref e)) if *e == view) {
+            uia::described_by_changed(surface, &view, now);
+        }
+    }
+}
+
+#[cfg(test)]
+fn reset_tracking_for_test() {
+    PENDING.with_borrow_mut(|p| {
+        p.listening = false;
+        p.structure = false;
+        p.sync_described_by = false;
+        p.clear_seeded();
+        p.dirty.clear();
+        p.said.clear();
+        p.gone.clear();
+    });
+    REPORTED_FOCUS.with_borrow_mut(FxHashMap::clear);
+    DESCRIBED_BY.with_borrow_mut(FxHashMap::clear);
+    DESCRIBED_BY_SYNCS.set(0);
+    DESCRIBED_BY_RESOLVES.set(0);
+}
+
+#[cfg(test)]
+fn tracked_described_by_count(key: u64) -> usize {
+    DESCRIBED_BY.with_borrow(|map| map.get(&key).map_or(0, FxHashSet::len))
+}
+
+#[cfg(test)]
+fn take_described_by_sync_count() -> usize {
+    DESCRIBED_BY_SYNCS.replace(0)
+}
+
+#[cfg(test)]
+fn take_described_by_resolve_count() -> usize {
+    DESCRIBED_BY_RESOLVES.replace(0)
 }
 
 /// Compares what `view` exposes with what it exposed last, raises immediate
 /// UIA property changes when `surface` is given, and records batch-level
 /// structure, alert, and live-region events in `out`.
 fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) {
-    let (editor, rest) = {
-        let mut s = view.state_mut();
-        let s = &mut *s;
+    let (editor, relation, track_desc, sync_desc, rest) = {
+        let mut s_guard = view.state_mut();
+        // Only a view that names another element than before looks it up:
+        // [`sync_described_by`] follows what happens to the element itself.
+        let named = s_guard.props.accessibility.described_by;
+        let (was_named, was_described_by) =
+            s_guard.access.spec.as_deref().map_or((None, None), |old| {
+                (old.named_described_by, old.described_by)
+            });
+        let relation = named != was_named;
+        let described_by = if relation && let Some(surface) = surface {
+            drop(s_guard);
+            let dialog_shown = crate::system::dialog_shown_in(
+                surface,
+                crate::app_window::window_of(surface, view),
+            );
+            let described_by = if dialog_shown {
+                was_described_by
+            } else {
+                resolved_described_by(surface, view)
+            };
+            s_guard = view.state_mut();
+            described_by
+        } else {
+            was_described_by
+        };
+        let s = &mut *s_guard;
         let doc = editor_raw_text(s).map(|(text, (a, b))| {
             let len = match &s.access.editor {
                 Some((was, was_len, _)) if Arc::ptr_eq(was, &text) => *was_len,
@@ -974,7 +1336,14 @@ fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) 
             _ => None,
         };
         s.access.editor = doc;
-        let spec = spec_of(s);
+        let mut spec = spec_of(s);
+        spec.described_by = described_by;
+        let track_desc = named.is_some() || described_by.is_some();
+        let sync_desc = s
+            .access
+            .spec
+            .as_deref()
+            .is_none_or(|old| old.part != spec.part || old.groups != spec.groups);
         if spec.part != Part::Element(Control::Alert) {
             s.access.alert_said = None;
         }
@@ -983,6 +1352,12 @@ fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) 
         let mut text = None;
         if let Some(drawn) = &s.text {
             let old = s.access.text.replace(drawn.text.clone());
+            if old
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &drawn.text))
+            {
+                s.access.text_spans = None;
+            }
             match old {
                 Some(old) => {
                     if !Arc::ptr_eq(&old, &drawn.text)
@@ -1001,13 +1376,66 @@ fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) 
                 }
             }
         }
-        if s.access.spec.as_deref() == Some(&spec) && !text_changed && !text_appeared {
-            (editor, None)
+        let spec_changed = s.access.spec.as_deref() != Some(&spec);
+        if spec_changed {
+            s.access.text_spans = None;
+        }
+        let now_spans = if text_spans::has_spans(s)
+            && let Some(drawn) = &s.text
+        {
+            text_spans::build_parts(&drawn.text, text_spans::separate_text(s))
+                .into_iter()
+                .map(|part| (part.id, part.label))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let span_structure_changed = s.access.spans.len() != now_spans.len()
+            || s.access
+                .spans
+                .iter()
+                .zip(&now_spans)
+                .any(|((old_id, _), (new_id, _))| old_id != new_id);
+        let span_name_changes = if !span_structure_changed {
+            s.access
+                .spans
+                .iter()
+                .zip(&now_spans)
+                .filter(|((_, old_label), (_, new_label))| old_label != new_label)
+                .map(|((id, old_label), (_, new_label))| {
+                    (*id, old_label.clone(), new_label.clone())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let spans_changed = span_structure_changed || !span_name_changes.is_empty();
+        s.access.spans = now_spans;
+        if !spec_changed && !text_changed && !text_appeared && !spans_changed {
+            (editor, relation, track_desc, sync_desc, None)
         } else {
             let old = s.access.spec.replace(Box::new(spec.clone()));
-            (editor, Some((spec, old, text_changed, text_appeared, text)))
+            (
+                editor,
+                relation,
+                track_desc,
+                sync_desc,
+                Some((
+                    spec,
+                    old,
+                    text_changed,
+                    text_appeared,
+                    text,
+                    span_structure_changed,
+                    span_name_changes,
+                )),
+            )
         }
     };
+    out.sync_described_by |= sync_desc;
+    if relation && let Some(surface) = surface {
+        track_described_by(surface.key(), view.id(), track_desc);
+    }
     // An editor's document or selection moved: the sink's Text pattern
     // reads them, so it reports the change (the sink's own edits do not).
     if let Some(surface) = surface
@@ -1020,7 +1448,16 @@ fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) 
             uia::field_selection_changed(surface, view);
         }
     }
-    let Some((spec, old, text_changed, text_appeared, text)) = rest else {
+    let Some((
+        spec,
+        old,
+        text_changed,
+        text_appeared,
+        text,
+        span_structure_changed,
+        span_name_changes,
+    )) = rest
+    else {
         return;
     };
     let Some(old) = old else {
@@ -1033,26 +1470,46 @@ fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) 
         }
         return;
     };
+    let old_part = old.part;
+    let new_part = spec.part;
+    let label_changed = old.name != spec.name;
+    out.structure |= old_part != new_part || span_structure_changed;
     let Ok(element) = exposed(view) else {
-        out.structure |= old.part != spec.part;
         return;
     };
-    out.structure |= old.part != spec.part;
-    if let Some(surface) = surface {
+    let spec_name = if let Some(surface) = surface {
         match element {
             Some(e) if e == *view => {
-                uia::changed(surface, view, &exposed_of(&old), &exposed_of(&spec))
+                let new = exposed_of(spec);
+                uia::changed(surface, view, &exposed_of(*old), &new);
+                if !span_structure_changed {
+                    for (span_id, old_name, new_name) in span_name_changes {
+                        uia::span_name_changed(surface, view, span_id, &old_name, &new_name);
+                    }
+                }
+                if (label_changed || text_changed)
+                    && let Some(parent) = parent_element(view)
+                    && part_of(&parent) == Part::Element(Control::ColumnHeader)
+                    && parent.try_state().is_some_and(|ps| !has_own_name(&ps))
+                {
+                    uia::name_changed(surface, &parent);
+                }
+                new.name
             }
             // Folded into an element: its name follows this one's text.
-            Some(e) if old.name != spec.name => uia::name_changed(surface, &e),
-            _ => {}
+            Some(e) if label_changed || text_changed => {
+                uia::name_changed(surface, &e);
+                spec.name
+            }
+            _ => spec.name,
         }
-    }
-    let label_changed = old.name != spec.name;
+    } else {
+        spec.name
+    };
     // An alert that appears or changes content is read whole after the
     // batch finishes, using its label or aggregated child text. Labelled
     // alerts keep per-child live updates for descendant text or label changes.
-    if spec.part == Part::Element(Control::Alert) && old.part != Part::Element(Control::Alert) {
+    if new_part == Part::Element(Control::Alert) && old_part != Part::Element(Control::Alert) {
         out.alerts.push(view.clone());
     } else if label_changed || text_changed {
         if let Some(alert) = alert_for(view) {
@@ -1060,7 +1517,7 @@ fn update(surface: Option<&Rc<Surface>>, view: &NshView, out: &mut BatchEvents) 
         } else {
             let live = live_region(view);
             if live != LiveRegion::None {
-                let said = text.or_else(|| spec.name.as_deref().map(str::to_owned));
+                let said = text.or_else(|| spec_name.as_deref().map(str::to_owned));
                 if let Some(said) = said.filter(|s| !s.is_empty()) {
                     // UIA's own live region event, which Narrator and NVDA
                     // read from the element, and the notification for clients
@@ -1108,17 +1565,19 @@ pub(crate) struct Exposed {
     pub(crate) range: Option<(f64, f64, f64)>,
     /// Controlled elements (`accessibilityControls`).
     pub(crate) controls: Vec<NodeId>,
+    /// Describing element (`accessibilityDescribedBy`).
+    pub(crate) described_by: Option<NodeId>,
 }
 
-fn exposed_of(s: &Spec) -> Exposed {
+fn exposed_of(s: Spec) -> Exposed {
     Exposed {
         control: match s.part {
             Part::Element(c) => Some(c),
             _ => None,
         },
-        name: s.name.clone(),
-        help: s.help.clone(),
-        description: s.description.clone(),
+        name: s.name,
+        help: s.help,
+        description: s.description,
         enabled: !s.disabled,
         selected: s.selected,
         checked: s.checked,
@@ -1128,7 +1587,8 @@ fn exposed_of(s: &Spec) -> Exposed {
         current: s.current,
         level: s.level,
         range: s.range,
-        controls: s.controls.clone(),
+        controls: s.controls,
+        described_by: s.described_by,
     }
 }
 
@@ -1187,17 +1647,198 @@ pub(crate) fn field_selection_changed(surface: &Rc<Surface>, view: &NshView) {
     }
 }
 
-/// `AccessibilityFocus`: the view gets the accessibility focus.
-pub(crate) fn focus(surface: &Rc<Surface>, view: &NshView) {
+fn record_reported_focus(surface: &Surface, window: NodeId, id: NodeId) {
+    REPORTED_FOCUS.with_borrow_mut(|r| {
+        r.insert((surface.key(), window), id);
+    });
+}
+
+fn link_focus_item(view: &NshView, link_node: NodeId) -> FocusedItem {
+    let span = text_spans::SpanId {
+        node: Some(link_node),
+        ordinal: 0,
+    };
+    if view.try_state().is_some_and(|s| text_spans::has_spans(&s))
+        && text_spans::resolve(view, span).is_some()
+    {
+        FocusedItem::TextSpan(view.clone(), span)
+    } else {
+        FocusedItem::View(view.clone())
+    }
+}
+
+fn keyboard_focus_owner_in(surface: &Surface, window: NodeId) -> Option<NshView> {
+    crate::text_input::focused_in(surface, window)
+        .or_else(|| crate::keyboard::focused_in(surface, window))
+}
+
+/// The element or inline text span holding keyboard focus in `window` (before
+/// any `accessibilityActiveDescendant` redirect or explicit UIA focus).
+pub(crate) fn keyboard_focus_item_in(surface: &Surface, window: NodeId) -> Option<FocusedItem> {
+    if let Some(field) = crate::text_input::focused_in(surface, window) {
+        return Some(FocusedItem::View(field));
+    }
+    let stop = crate::keyboard::focused_stop_in(surface, window)?;
+    Some(match stop.link {
+        Some(link_node) => link_focus_item(&stop.view, link_node),
+        None => FocusedItem::View(stop.view),
+    })
+}
+
+/// The element or inline text span holding the accessibility focus in
+/// `window`, before any `accessibilityActiveDescendant` redirect: the one that
+/// got it last. The keyboard focus stays where it is while the accessibility
+/// focus is on an element the keyboard cannot reach. What the app marks inside
+/// the control with the keyboard (a tree's current row) leaves it on that
+/// control: a list reuses its rows' nodes, so the mark may be another row's by
+/// now.
+fn focus_owner_in(surface: &Surface, window: NodeId) -> Option<FocusedItem> {
+    let keyboard = keyboard_focus_item_in(surface, window);
+    match (explicit_focus_in(surface, window), keyboard) {
+        (Some((FocusedItem::View(view), by)), Some(FocusedItem::View(owner)))
+            if is_mark_inside(&owner, &view, by) =>
+        {
+            Some(FocusedItem::View(owner))
+        }
+        (Some((item, _)), _) => Some(item),
+        (None, keyboard) => keyboard,
+    }
+}
+
+/// Whether `view`, focused `by` the app, only marks a part of `owner`, the
+/// control with the keyboard.
+fn is_mark_inside(owner: &NshView, view: &NshView, by: FocusedBy) -> bool {
+    by == FocusedBy::App && uia::is_within(owner, view)
+}
+
+/// The element or inline text span of [`FOCUS`] in `window`, while it is
+/// exposed there and no modal covers it.
+fn explicit_focus_in(surface: &Surface, window: NodeId) -> Option<(FocusedItem, FocusedBy)> {
+    let (target, by) = FOCUS.with_borrow(|f| f.get(&(surface.key(), window)).copied())?;
+    let (Focused::View(id) | Focused::TextSpan(id, _)) = target;
+    let view = surface.try_view(id)?;
+    let element = match exposed(&view) {
+        Ok(Some(e)) => e,
+        _ => return None,
+    };
+    if crate::app_window::window_of(surface, &element) != window
+        || uia::is_behind_modal(surface, &element)
+    {
+        return None;
+    }
+    let item = match target {
+        Focused::View(_) => FocusedItem::View(element),
+        Focused::TextSpan(_, span) => {
+            if element != view || text_spans::resolve(&view, span).is_none() {
+                return None;
+            }
+            FocusedItem::TextSpan(view, span)
+        }
+    };
+    Some((item, by))
+}
+
+/// The exposed active descendant named by `view`, when valid and visible in
+/// `view`'s window outside any covering modal or system dialog.
+pub(crate) fn active_descendant(surface: &Surface, view: &NshView) -> Option<NshView> {
+    let id = view.try_state()?.props.accessibility.active_descendant?;
+    if id == view.id() {
+        return None;
+    }
+    let target = surface.try_view(id)?;
+    let element = match exposed(&target) {
+        Ok(Some(e)) => e,
+        _ => return None,
+    };
+    if element == *view {
+        return None;
+    }
+    let window = crate::app_window::window_of(surface, view);
+    if crate::app_window::window_of(surface, &element) != window {
+        return None;
+    }
+    if crate::system::dialog_shown_in(surface, window) {
+        return None;
+    }
+    if uia::is_behind_modal(surface, &element) {
+        return None;
+    }
+    Some(element)
+}
+
+/// The element UIA treats as focused for `owner`: its valid active
+/// descendant when present, else `owner` itself.
+pub(crate) fn effective_focus(surface: &Surface, owner: &NshView) -> NshView {
+    active_descendant(surface, owner).unwrap_or_else(|| owner.clone())
+}
+
+/// Returns focused elements whose resolved active-descendant target changed
+/// in this batch and updates `REPORTED_FOCUS`.
+fn collect_active_descendant_focus_changes(surface: &Surface) -> Vec<NshView> {
+    let mut out = Vec::new();
+    for window in std::iter::once(ROOT_ID).chain(crate::app_window::ids(surface)) {
+        if crate::system::dialog_shown_in(surface, window)
+            || crate::keyboard::is_activation_deferred(surface, window)
+            || uia::is_prompt_focused(surface, window)
+        {
+            continue;
+        }
+        // An inline text span has no active descendant.
+        let Some(FocusedItem::View(owner)) = focus_owner_in(surface, window) else {
+            REPORTED_FOCUS.with_borrow_mut(|r| {
+                r.remove(&(surface.key(), window));
+            });
+            continue;
+        };
+        let now = effective_focus(surface, &owner);
+        let now_id = now.id();
+        let prev = REPORTED_FOCUS.with_borrow_mut(|r| r.insert((surface.key(), window), now_id));
+        let should_notify = match prev {
+            Some(prev_id) => prev_id != now_id,
+            None => now_id != owner.id(),
+        };
+        if should_notify {
+            out.push(now);
+        }
+    }
+    out
+}
+
+/// `AccessibilityFocus` or a client's `SetFocus`: the view gets the
+/// accessibility focus. A mark inside the control with the keyboard is
+/// announced too, but that control stays on record as the focus: with the mark
+/// there, the end of the batch would announce the whole control over it.
+pub(crate) fn focus(surface: &Rc<Surface>, view: &NshView, by: FocusedBy) {
     let element = match exposed(view) {
         Ok(Some(e)) => e,
         _ => return,
     };
     let id = element.id();
     let window = crate::app_window::window_of(surface, &element);
-    FOCUS.with_borrow_mut(|f| f.insert((surface.key(), window), id));
+    FOCUS.with_borrow_mut(|f| f.insert((surface.key(), window), (Focused::View(id), by)));
+    if clients_listening() && !uia::is_behind_modal(surface, &element) {
+        let owner = keyboard_focus_owner_in(surface, window)
+            .filter(|owner| is_mark_inside(owner, &element, by));
+        let now = effective_focus(surface, owner.as_ref().unwrap_or(&element));
+        record_reported_focus(surface, window, now.id());
+        uia::focus_changed(surface, &effective_focus(surface, &element));
+    }
+}
+
+/// Gives UI Automation's accessibility focus to inline `span` inside `view`.
+pub(crate) fn focus_span(surface: &Rc<Surface>, view: &NshView, span: text_spans::SpanId) {
+    let Ok(Some(element)) = exposed(view) else {
+        return;
+    };
+    if element != *view || text_spans::resolve(view, span).is_none() {
+        return;
+    }
+    let window = crate::app_window::window_of(surface, view);
+    let target = Focused::TextSpan(view.id(), span);
+    FOCUS.with_borrow_mut(|f| f.insert((surface.key(), window), (target, FocusedBy::Client)));
+    REPORTED_FOCUS.with_borrow_mut(|r| r.remove(&(surface.key(), window)));
     if clients_listening() {
-        uia::focus_changed(surface, &element);
+        uia::span_focus_changed(surface, view, span);
     }
 }
 
@@ -1205,6 +1846,7 @@ pub(crate) fn focus(surface: &Rc<Surface>, view: &NshView) {
 /// raising a UIA focus event (used when restoring focus in an inactive window).
 pub(crate) fn clear_focus(surface: &Surface, window: NodeId) {
     FOCUS.with_borrow_mut(|f| f.remove(&(surface.key(), window)));
+    REPORTED_FOCUS.with_borrow_mut(|r| r.remove(&(surface.key(), window)));
 }
 
 /// The keyboard focus moved to `view` (a text field or custom control): tells
@@ -1215,54 +1857,136 @@ pub(crate) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
     if clients_listening()
         && let Ok(Some(element)) = exposed(view)
     {
-        uia::focus_changed(surface, &element);
+        let target = effective_focus(surface, &element);
+        record_reported_focus(surface, window, target.id());
+        uia::focus_changed(surface, &target);
+    } else {
+        REPORTED_FOCUS.with_borrow_mut(|r| r.remove(&(surface.key(), window)));
     }
 }
 
-/// The element with the accessibility focus in `window` (`ROOT_ID` for the
-/// main window, or an app window's root id).
-pub(crate) fn focused_in(surface: &Surface, window: NodeId) -> Option<NshView> {
-    if let Some(field) = crate::text_input::focused_in(surface, window) {
-        return Some(field);
+/// The keyboard focus moved to inline link `link_node` inside `view`: tells
+/// assistive technologies.
+pub(crate) fn link_focus_changed(surface: &Rc<Surface>, view: &NshView, link_node: NodeId) {
+    let window = crate::app_window::window_of(surface, view);
+    FOCUS.with_borrow_mut(|f| f.remove(&(surface.key(), window)));
+    REPORTED_FOCUS.with_borrow_mut(|r| r.remove(&(surface.key(), window)));
+    if !clients_listening() {
+        return;
     }
-    // A focusable custom view with the keyboard focus is the focused
-    // element too, in its own window.
-    if let Some(view) = crate::keyboard::focused_in(surface, window) {
-        return Some(view);
-    }
-    let id = FOCUS.with_borrow(|f| f.get(&(surface.key(), window)).copied())?;
-    let view = surface.view(id)?;
-    let element = match exposed(&view) {
-        Ok(Some(e)) => e,
-        _ => return None,
+    let Ok(Some(element)) = exposed(view) else {
+        return;
     };
-    (crate::app_window::window_of(surface, &element) == window).then_some(element)
+    if element == *view
+        && let FocusedItem::TextSpan(_, span) = link_focus_item(view, link_node)
+    {
+        uia::span_focus_changed(surface, view, span);
+    } else {
+        let target = effective_focus(surface, &element);
+        record_reported_focus(surface, window, target.id());
+        uia::focus_changed(surface, &target);
+    }
+}
+
+/// Inline link `link_node` inside `view` was given the keyboard focus it
+/// already has: returns accessibility focus to it if explicit UIA focus had
+/// moved elsewhere.
+pub(crate) fn keyboard_link_focus_kept(surface: &Rc<Surface>, view: &NshView, link_node: NodeId) {
+    let window = crate::app_window::window_of(surface, view);
+    if FOCUS.with_borrow(|f| !f.contains_key(&(surface.key(), window))) {
+        return;
+    }
+    link_focus_changed(surface, view, link_node);
+}
+
+/// `view` was given the keyboard focus it already has (a press, `focus()`): the
+/// accessibility focus comes back to it, unless it is there already, as while
+/// the app marks an element inside `view` (a tree's current row), which keeps
+/// its mark. An element that got the focus and shows no more loses it for good.
+pub(crate) fn keyboard_focus_kept(surface: &Rc<Surface>, view: &NshView) {
+    let window = crate::app_window::window_of(surface, view);
+    if FOCUS.with_borrow(|f| !f.contains_key(&(surface.key(), window)))
+        || explicit_focus_in(surface, window).is_some()
+            && matches!(focus_owner_in(surface, window), Some(FocusedItem::View(v)) if v == *view)
+    {
+        return;
+    }
+    focus_changed(surface, view);
+}
+
+/// A key other than a modifier went to the window with the input: the control
+/// that has the keyboard there uses it, so the accessibility focus comes back
+/// to that control, and follows its active descendant from then on.
+pub(crate) fn key_pressed(surface: &Rc<Surface>) {
+    let window = surface.input_root().id();
+    if FOCUS.with_borrow(|f| !f.contains_key(&(surface.key(), window)))
+        || crate::system::dialog_shown_in(surface, window)
+    {
+        return;
+    }
+    match keyboard_focus_item_in(surface, window) {
+        Some(FocusedItem::View(owner))
+            if !uia::is_behind_modal(surface, &owner)
+                && !matches!(focus_owner_in(surface, window), Some(FocusedItem::View(v)) if v == owner) =>
+        {
+            focus_changed(surface, &owner);
+        }
+        Some(FocusedItem::TextSpan(owner, span)) if !uia::is_behind_modal(surface, &owner) => {
+            if let Some(link_node) = span.node {
+                link_focus_changed(surface, &owner, link_node);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The element with keyboard focus in `window`, redirected to its valid
+/// `accessibilityActiveDescendant`.
+pub(crate) fn keyboard_focused_in(surface: &Surface, window: NodeId) -> Option<NshView> {
+    match keyboard_focus_item_in(surface, window)? {
+        FocusedItem::View(owner) => Some(effective_focus(surface, &owner)),
+        FocusedItem::TextSpan(..) => None,
+    }
+}
+
+/// The element or inline text span with the accessibility focus in `window`
+/// (`ROOT_ID` for the main window, or an app window's root id), an element
+/// redirected to its valid `accessibilityActiveDescendant`.
+pub(crate) fn focused_item_in(surface: &Surface, window: NodeId) -> Option<FocusedItem> {
+    Some(match focus_owner_in(surface, window)? {
+        FocusedItem::View(owner) => FocusedItem::View(effective_focus(surface, &owner)),
+        span => span,
+    })
 }
 
 /// The element with the accessibility focus (the input window's first, else
 /// any window's).
 #[cfg(feature = "dev")]
 pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
-    if let Some(view) = focused_in(surface, surface.input_root().id()) {
-        return Some(view);
+    if let Some(item) = focused_item_in(surface, surface.input_root().id()) {
+        return Some(match item {
+            FocusedItem::View(view) | FocusedItem::TextSpan(view, _) => view,
+        });
     }
     if let Some(field) = crate::text_input::focused(surface) {
-        return Some(field);
+        return Some(effective_focus(surface, &field));
     }
     if let Some(view) = crate::keyboard::focused_any(surface) {
-        return Some(view);
+        return Some(effective_focus(surface, &view));
     }
     let ids: Vec<NodeId> = FOCUS.with_borrow(|f| {
         f.iter()
             .filter(|((k, _), _)| *k == surface.key())
-            .map(|(_, &id)| id)
+            .map(|(_, (target, _))| match *target {
+                Focused::View(id) | Focused::TextSpan(id, _) => id,
+            })
             .collect()
     });
     for id in ids {
         if let Some(view) = surface.view(id)
             && let Ok(Some(element)) = exposed(&view)
         {
-            return Some(element);
+            return Some(effective_focus(surface, &element));
         }
     }
     None
@@ -1287,8 +2011,12 @@ pub(crate) fn clear_sibling_cache() {
 }
 
 /// A drawn alert dialog or action sheet opened over `surface`: updates UIA
-/// structure and moves focus to its default button (or dialog).
-pub(crate) fn system_dialog_shown(surface: &Rc<Surface>, serial: u64, focus: Option<usize>) {
+/// structure and moves focus to its input field or default button (or dialog).
+pub(crate) fn system_dialog_shown(
+    surface: &Rc<Surface>,
+    serial: u64,
+    focus: Option<crate::system::DialogFocus>,
+) {
     uia::clear_sibling_cache();
     if !clients_listening() {
         return;
@@ -1301,10 +2029,30 @@ pub(crate) fn system_dialog_shown(surface: &Rc<Surface>, serial: u64, focus: Opt
 pub(crate) fn system_dialog_focus_changed(
     surface: &Rc<Surface>,
     serial: u64,
-    focus: Option<usize>,
+    focus: Option<crate::system::DialogFocus>,
 ) {
     if clients_listening() {
         uia::system_dialog_focus_changed(surface, serial, focus);
+    }
+}
+
+/// The text, selection, or required-button enabled state of an active drawn
+/// dialog's input changed.
+pub(crate) fn system_dialog_input_changed(
+    surface: &Rc<Surface>,
+    serial: u64,
+    value: Option<&str>,
+    selection_changed: bool,
+    enabled_changes: &[(usize, bool)],
+) {
+    if clients_listening() {
+        uia::system_dialog_input_changed(
+            surface,
+            serial,
+            value,
+            selection_changed,
+            enabled_changes,
+        );
     }
 }
 
@@ -1316,10 +2064,25 @@ pub(crate) fn system_dialog_closed(surface: &Rc<Surface>, window: NodeId) {
         return;
     }
     uia::structure_changed(surface);
+    if !crate::system::dialog_shown_in(surface, window) {
+        if surface.mounter.try_borrow().is_err() {
+            // Closed by `Command::CloseDialog` while a batch is being applied
+            // and `mounter` is borrowed: defer target lookup to `batch_applied`.
+            PENDING.with_borrow_mut(|p| p.sync_described_by |= p.listening);
+        } else {
+            sync_described_by(surface);
+        }
+    }
     if let Some(next) = crate::system::active_dialog(surface, window) {
         uia::system_dialog_focus_changed(surface, next.serial, next.focus);
-    } else if let Some(view) = focused_in(surface, window) {
-        uia::focus_changed(surface, &view);
+    } else if let Some(item) = focused_item_in(surface, window) {
+        match item {
+            FocusedItem::View(view) => {
+                record_reported_focus(surface, window, view.id());
+                uia::focus_changed(surface, &view);
+            }
+            FocusedItem::TextSpan(view, span) => uia::span_focus_changed(surface, &view, span),
+        }
     }
 }
 
@@ -1331,6 +2094,11 @@ pub(crate) fn system_dialog_cleared(surface: &Surface) {
     }
     if let Some(surface) = Surface::by_key(surface.key()) {
         uia::structure_changed(&surface);
+        if surface.mounter.try_borrow().is_err() {
+            PENDING.with_borrow_mut(|p| p.sync_described_by |= p.listening);
+        } else {
+            sync_described_by(&surface);
+        }
     }
 }
 
@@ -1365,7 +2133,22 @@ pub(crate) fn dev_prompt_focus(surface: &Rc<Surface>, focused: bool) {
     }
     if focused {
         uia::prompt_focused(surface);
+    } else if let Some(item) = focused_item_in(surface, surface.input_root().id()) {
+        match item {
+            FocusedItem::View(view) => {
+                if let Ok(Some(view)) = exposed(&view) {
+                    let window = crate::app_window::window_of(surface, &view);
+                    record_reported_focus(surface, window, view.id());
+                    uia::focus_changed(surface, &view);
+                }
+            }
+            FocusedItem::TextSpan(view, span) => {
+                uia::span_focus_changed(surface, &view, span);
+            }
+        }
     } else if let Some(view) = focused_view(surface) {
+        let window = crate::app_window::window_of(surface, &view);
+        record_reported_focus(surface, window, view.id());
         uia::focus_changed(surface, &view);
     }
 }
@@ -1380,6 +2163,37 @@ fn focused_view(surface: &Surface) -> Option<NshView> {
 /// declares one, else a press. False when it has neither.
 pub(crate) fn activate(surface: &Surface, view: &NshView) -> bool {
     action_or_press(surface, view, "activate", true)
+}
+
+/// Activates an inline link span inside `view` as a tap would, emitting
+/// `onPressDown`, `onPressUp`, and `onPress` on `node` when subscribed.
+pub(crate) fn activate_span(surface: &Surface, view: &NshView, node: NodeId) -> bool {
+    let events = {
+        let Some(s) = view.try_state() else {
+            return false;
+        };
+        if s.props.accessibility.state.disabled {
+            return false;
+        }
+        let Some(drawn) = &s.text else {
+            return false;
+        };
+        let Some(link) = drawn
+            .text
+            .links
+            .iter()
+            .find(|link| link.node == node && link.events.contains(EventKind::Press))
+        else {
+            return false;
+        };
+        link.events
+    };
+    for kind in [EventKind::PressDown, EventKind::PressUp, EventKind::Press] {
+        if events.contains(kind) {
+            surface.event(node, kind, nsh_core::EventPayload::None);
+        }
+    }
+    true
 }
 
 /// Carries out the owning window's caption control action for a
@@ -1693,6 +2507,55 @@ mod tests {
     }
 
     #[test]
+    fn table_and_grid_roles_and_header_names() {
+        let root = view(0, ViewKind::View, Accessibility::default());
+        root.set_invalidate(Rc::new(|_| {}));
+
+        for (role, control) in [
+            (Role::Table, Control::Table),
+            (Role::Grid, Control::Grid),
+            (Role::Row, Control::Row),
+            (Role::Cell, Control::Cell),
+            (Role::ColumnHeader, Control::ColumnHeader),
+            (Role::RowGroup, Control::Group),
+        ] {
+            assert_eq!(
+                control_for(&with_role(role), ViewKind::View, false),
+                Some(control),
+                "{role:?}"
+            );
+            // Declared table roles win over press handlers.
+            assert_eq!(
+                control_for(&with_role(role), ViewKind::View, true),
+                Some(control),
+                "{role:?} pressable"
+            );
+        }
+        assert_eq!(Control::Row.localized(), Some("row"));
+        assert_eq!(Control::Grid.localized(), None);
+        assert_eq!(Control::Table.localized(), None);
+        assert_eq!(Control::ColumnHeader.localized(), None);
+
+        // An unlabelled column header gathers its text name while keeping
+        // the child text reachable; an unlabelled cell leaves its name empty.
+        let header = view(2, ViewKind::View, with_role(Role::ColumnHeader));
+        let header_text = text(4, "Price");
+        header.insert_before(&root, None);
+        header_text.insert_before(&header, None);
+        assert_eq!(name_of(&header).as_deref(), Some("Price"));
+        assert_eq!(ids(&element_children(&header, false)), [4]);
+        assert_eq!(exposed(&header_text), Ok(Some(header_text.clone())));
+
+        let cell = view(6, ViewKind::View, with_role(Role::Cell));
+        let cell_text = text(8, "42");
+        cell.insert_before(&root, None);
+        cell_text.insert_before(&cell, None);
+        assert_eq!(name_of(&cell), None);
+        assert_eq!(ids(&element_children(&cell, false)), [8]);
+        assert_eq!(exposed(&cell_text), Ok(Some(cell_text)));
+    }
+
+    #[test]
     fn elements() {
         let (root, all) = tree();
         // Plain containers are flattened, hidden subtrees skipped.
@@ -1759,6 +2622,32 @@ mod tests {
             cell.insert_before(&page, None);
         }
         assert_eq!(ids(&element_children(&root, true)), [8, 10, 4, 6]);
+    }
+
+    /// A horizontal scroll view laid out right to left
+    /// (`ViewProps::right_to_left`) is read from its right.
+    #[test]
+    fn a_right_to_left_scroll_view_is_read_from_its_right() {
+        let root = view(0, ViewKind::View, Accessibility::default());
+        root.set_invalidate(Rc::new(|_| {}));
+        let row = view(2, ViewKind::Scroll, Accessibility::default());
+        row.state_mut().scroll.as_mut().unwrap().horizontal = true;
+        row.insert_before(&root, None);
+        // The first two are one above the other: their right edges are the
+        // same but for rounding.
+        for (id, x, y, width) in [
+            (4, 220.33333, 0.0, 79.66668),
+            (6, 200.66667, 40.0, 99.333336),
+            (8, 100.0, 0.0, 60.0),
+            (10, 80.0, 40.0, 40.0),
+        ] {
+            let cell = pressable(id, Accessibility::default());
+            cell.state_mut().frame = crate::geom::rect(x, y, width, 40.0);
+            cell.insert_before(&row, None);
+        }
+        assert_eq!(ids(&element_children(&row, false)), [10, 8, 6, 4]);
+        row.state_mut().props.right_to_left = true;
+        assert_eq!(ids(&element_children(&row, false)), [4, 6, 8, 10]);
     }
 
     #[test]
@@ -1928,12 +2817,16 @@ mod tests {
             (Role::Dialog, Control::Dialog),
             (Role::AlertDialog, Control::AlertDialog),
             (Role::TabPanel, Control::TabPanel),
+            (Role::Splitter, Control::Splitter),
         ] {
             assert_eq!(
                 control_for(&with_role(role), ViewKind::View, false),
                 Some(control)
             );
         }
+        assert!(Control::Splitter.is_range());
+        assert!(Control::Splitter.focusable());
+        assert_eq!(Control::Splitter.localized(), Some("splitter"));
         let toggle = Accessibility {
             role: Role::Button,
             state: AccessibilityState {
@@ -2405,5 +3298,196 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.range, Some((0.0, 100.0, 50.0)));
         assert_eq!(b.range, Some((10.0, 200.0, 50.0)));
+
+        let field = view(
+            8,
+            ViewKind::Input,
+            Accessibility {
+                description: Some("Enter email".into()),
+                described_by: Some(10),
+                ..Default::default()
+            },
+        );
+        let a = spec_of(&field.state());
+        field.state_mut().props.accessibility.described_by = Some(12);
+        let b = spec_of(&field.state());
+        assert_ne!(a, b);
+        assert_eq!(a.described_by, Some(10));
+        assert_eq!(b.described_by, Some(12));
+        assert_eq!(b.description.as_deref(), Some("Enter email"));
+    }
+
+    fn set_linked_text(v: &NshView, s: &str, links: Vec<nsh_core::TextLink>) {
+        let mut attr = AttributedText::default();
+        attr.push(s, nsh_core::ResolvedTextStyle::default());
+        attr.links = links;
+        crate::text::set(
+            v,
+            &Arc::new(attr),
+            &nsh_core::TextLayout(Arc::new(())),
+            Default::default(),
+        );
+    }
+
+    fn press_link(start: u32, end: u32, node: NodeId) -> nsh_core::TextLink {
+        let mut events = EventMask::default();
+        events.set(EventKind::Press, true);
+        nsh_core::TextLink {
+            start,
+            end,
+            node,
+            events,
+            focus_stop: true,
+        }
+    }
+
+    #[test]
+    fn inline_links_rules_for_body_heading_labelled_pressable_button_and_alert() {
+        let root = view(0, ViewKind::View, Accessibility::default());
+        root.set_invalidate(Rc::new(|_| {}));
+
+        // Unlabelled plain body text becomes a nameless Group.
+        let body = view(2, ViewKind::Text, Accessibility::default());
+        set_linked_text(&body, "See docs now", vec![press_link(4, 8, 10)]);
+        assert_eq!(part(&body.state()), Part::Element(Control::Group));
+        assert_eq!(name_of(&body), None);
+        assert!(text_spans::separate_text(&body.state()));
+        assert!(text_spans::has_spans(&body.state()));
+
+        // Heading keeps its role and full text name, exposing only links.
+        let heading = view(4, ViewKind::Text, with_role(Role::Header));
+        set_linked_text(&heading, "Heading Guide", vec![press_link(8, 13, 11)]);
+        assert_eq!(part(&heading.state()), Part::Element(Control::Heading));
+        assert_eq!(name_of(&heading).as_deref(), Some("Heading Guide"));
+        assert!(!text_spans::separate_text(&heading.state()));
+        assert!(text_spans::has_spans(&heading.state()));
+
+        // App-labelled text keeps its label and Text role, exposing only links.
+        let labelled_text = view(6, ViewKind::Text, labelled("Summary"));
+        set_linked_text(&labelled_text, "Shown Guide", vec![press_link(6, 11, 12)]);
+        assert_eq!(part(&labelled_text.state()), Part::Element(Control::Text));
+        assert_eq!(name_of(&labelled_text).as_deref(), Some("Summary"));
+        assert!(!text_spans::separate_text(&labelled_text.state()));
+        assert!(text_spans::has_spans(&labelled_text.state()));
+
+        // Pressable text view stays one element without child spans.
+        let press_text = pressable(8, Accessibility::default());
+        press_text.state_mut().kind = ViewKind::Text;
+        set_linked_text(&press_text, "Open Guide", vec![press_link(5, 10, 13)]);
+        assert_eq!(part(&press_text.state()), Part::Element(Control::Text));
+        assert_eq!(name_of(&press_text).as_deref(), Some("Open Guide"));
+        assert!(!text_spans::separate_text(&press_text.state()));
+        assert!(!text_spans::has_spans(&press_text.state()));
+
+        // accessible={true} groups the text and disables child spans.
+        let grouped = view(
+            10,
+            ViewKind::Text,
+            Accessibility {
+                accessible: Some(true),
+                ..Default::default()
+            },
+        );
+        set_linked_text(&grouped, "Read Guide", vec![press_link(5, 10, 14)]);
+        assert_eq!(part(&grouped.state()), Part::Element(Control::Text));
+        assert_eq!(name_of(&grouped).as_deref(), Some("Read Guide"));
+        assert!(!text_spans::has_spans(&grouped.state()));
+
+        // Inside a Button, a linked Text folds into the button's name.
+        let button = pressable(12, Accessibility::default());
+        let btn_text = view(14, ViewKind::Text, Accessibility::default());
+        set_linked_text(&btn_text, "See docs", vec![press_link(4, 8, 15)]);
+        button.insert_before(&root, None);
+        btn_text.insert_before(&button, None);
+        assert_eq!(name_of(&button).as_deref(), Some("See docs"));
+        assert!(element_children(&button, false).is_empty());
+
+        // An unlabelled column header is named by its linked Text, which stays
+        // an element with its links.
+        let header = view(20, ViewKind::View, with_role(Role::ColumnHeader));
+        let header_text = view(22, ViewKind::Text, Accessibility::default());
+        set_linked_text(&header_text, "Price help", vec![press_link(6, 10, 17)]);
+        header.insert_before(&root, None);
+        header_text.insert_before(&header, None);
+        assert_eq!(name_of(&header).as_deref(), Some("Price help"));
+        assert_eq!(ids(&element_children(&header, false)), [22]);
+        assert_eq!(part(&header_text.state()), Part::Element(Control::Group));
+
+        // Inside an unlabelled Alert, a linked Text still announces whole text.
+        let alert = view(16, ViewKind::View, with_role(Role::Alert));
+        let alert_msg = view(18, ViewKind::Text, Accessibility::default());
+        set_linked_text(
+            &alert_msg,
+            "Upload failed: Retry",
+            vec![press_link(15, 20, 19)],
+        );
+        alert.insert_before(&root, None);
+        alert_msg.insert_before(&alert, None);
+        let (alerts, _) = run_batch(&[alert.clone(), alert_msg.clone()], &[], &[]);
+        assert_eq!(
+            alerts,
+            vec![(alert.clone(), "Upload failed: Retry".to_owned(), true)]
+        );
+        set_linked_text(
+            &alert_msg,
+            "Upload failed: Retry now",
+            vec![press_link(15, 24, 19)],
+        );
+        let (alerts, _) = run_batch(std::slice::from_ref(&alert_msg), &[], &[]);
+        assert_eq!(
+            alerts,
+            vec![(alert, "Upload failed: Retry now".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn inline_link_updates_distinguish_structure_and_in_place_label_changes() {
+        let root = view(0, ViewKind::View, Accessibility::default());
+        root.set_invalidate(Rc::new(|_| {}));
+
+        let body = view(2, ViewKind::Text, Accessibility::default());
+        body.insert_before(&root, None);
+        set_linked_text(&body, "Read Guide", vec![]);
+        let mut events = BatchEvents::default();
+        update(None, &body, &mut events);
+        assert!(!events.structure);
+
+        // Adding a link with identical visible text triggers a structure update.
+        set_linked_text(&body, "Read Guide", vec![press_link(5, 10, 20)]);
+        let mut events = BatchEvents::default();
+        update(None, &body, &mut events);
+        assert!(events.structure);
+
+        // Renaming a link while keeping the same SpanId avoids a structure update.
+        set_linked_text(&body, "Read Docs", vec![press_link(5, 9, 20)]);
+        let mut events = BatchEvents::default();
+        update(None, &body, &mut events);
+        assert!(!events.structure);
+        assert_eq!(
+            body.state().access.spans,
+            vec![
+                (
+                    text_spans::SpanId {
+                        node: None,
+                        ordinal: 0,
+                    },
+                    "Read ".to_owned()
+                ),
+                (
+                    text_spans::SpanId {
+                        node: Some(20),
+                        ordinal: 0,
+                    },
+                    "Docs".to_owned()
+                ),
+            ]
+        );
+
+        // Removing the link triggers a structure update again.
+        set_linked_text(&body, "Read Docs", vec![]);
+        let mut events = BatchEvents::default();
+        update(None, &body, &mut events);
+        assert!(events.structure);
+        assert!(body.state().access.spans.is_empty());
     }
 }
