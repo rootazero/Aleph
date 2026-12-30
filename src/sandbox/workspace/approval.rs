@@ -95,15 +95,36 @@ impl WorkspaceSandbox {
         // From here the call is parked on a person: the card can sit on
         // a screen for minutes, and everything the earlier cwd check
         // observed goes stale the moment we yield.
-        let mut just_paused = false;
         let response = self
             .approval_gate
-            .request_approval_at(&action, None, || {
-                just_paused = denial_ledger::global().record_denial(
+            .request_approval_at(&action, None, |outcome| async move {
+                // A yes ends the shared refusal streak even if the command
+                // later times out. The elevation grant still needs a live source
+                // and remaining budget below.
+                if outcome.is_approved() {
+                    denial_ledger::global().record_approval(&led_key);
+                } else if denial_ledger::global().record_denial(
                     &led_key,
                     &fingerprint,
                     DenialReason::UserRejected,
-                );
+                ) {
+                    // Only the trip edge can purge this session's cached results.
+                    // On its first poll purge_all submits blocking work which
+                    // continues even if the command drops the audit wait.
+                    if let Some(store) = crate::tools::result_store::global_tool_result_store() {
+                        crate::tools::result_store::ToolResultStore::for_session(
+                            &store,
+                            led_key.as_str(),
+                        )
+                        .purge_all()
+                        .await;
+                        tracing::warn!(
+                            session = %led_key,
+                            "denial circuit-breaker tripped at elevation gate — \
+                             purged offloaded tool-result cache (anti-reference-bypass)"
+                        );
+                    }
+                }
             })
             .await;
         // The approval ledger and the grant lock may both suspend. Never
@@ -136,13 +157,6 @@ impl WorkspaceSandbox {
             ApprovalOutcome::Approved
             | ApprovalOutcome::ApprovedForSession
             | ApprovalOutcome::ApprovedAlways => {
-                // A yes ends the run of consecutive refusals the
-                // brute-force breaker counts. Both gates share one
-                // session bucket (`led_key`), so the reset belongs at
-                // both — omitting it here would leave the breaker
-                // counting refusals across an approval, which is the
-                // cumulative behaviour that made "consecutive" a lie.
-                denial_ledger::global().record_approval(&led_key);
                 // §6.1, the release. The park above told the log
                 // "this call never ran"; from here the command is
                 // about to be spawned, so a crash after this point is
@@ -174,33 +188,6 @@ impl WorkspaceSandbox {
                 // Keep transport failures distinct in the user-facing reason.
                 let reason_kind =
                     DenialReason::for_refusal(outcome).unwrap_or(DenialReason::UserRejected);
-                // Capture the circuit-breaker trip edge and mirror the
-                // tool-confirm gate's anti-reference-bypass purge: when
-                // this refusal is the one that crosses the brute-force
-                // denial threshold, wipe THIS session's offloaded
-                // tool-result cache so a now-paused adversarial session
-                // cannot mine results cached under an earlier, more
-                // permissive moment via `ctx_search` / `read_file`. Both
-                // gates share one session bucket (same `led_key`), so the
-                // breaker can trip here too; the sandbox layer holds no
-                // injected `result_store`, so it purges via the
-                // process-global one — `led_key` is the read path's scope
-                // string byte-for-byte.
-                if just_paused {
-                    if let Some(store) = crate::tools::result_store::global_tool_result_store() {
-                        crate::tools::result_store::ToolResultStore::for_session(
-                            &store,
-                            led_key.as_str(),
-                        )
-                        .purge_all()
-                        .await;
-                        tracing::warn!(
-                            session = %led_key,
-                            "denial circuit-breaker tripped at elevation gate — \
-                             purged offloaded tool-result cache (anti-reference-bypass)"
-                        );
-                    }
-                }
                 // Relay the human's stated reason (if any) so the model
                 // re-plans on it instead of a bare "denied".
                 let user_reason = response
@@ -283,7 +270,7 @@ pub(super) async fn confirm_command(
     )
     .await;
     let outcome = gate
-        .request_approval_at(&action, publication, || {})
+        .request_approval_at(&action, publication, |_| async {})
         .await
         .outcome;
     emit_for_ambient_call(

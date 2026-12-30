@@ -3,6 +3,7 @@ use crate::approval::{guardian_requester::GuardianApprovalRequester, OperatorApp
 use crate::exec::{ApprovalDecisionType, ExecApprovalManager};
 use crate::gateway::{event_bus::GatewayEventBus, events::GatewayEventFrame};
 use crate::providers::MockProvider;
+use crate::sandbox::exec_approval::denial_ledger::{self, DenialReason};
 use crate::sandbox::hooks::{SandboxBeforeHook, SandboxHookContext, SandboxHookResult};
 use tokio::sync::broadcast::{error::TryRecvError, Receiver};
 
@@ -318,6 +319,18 @@ async fn approval_budget_cached_session_cannot_publish_after_non_yielding_prepar
     chain.assert_no_dispatch();
 }
 
+fn seed_two_refusals(command: &SandboxCommand) -> String {
+    let key = denial_ledger::ledger_key(&command.session_id);
+    for fingerprint in ["first", "second"] {
+        assert!(!denial_ledger::global().record_denial(
+            &key,
+            fingerprint,
+            DenialReason::UserRejected
+        ));
+    }
+    key
+}
+
 #[tokio::test]
 async fn approval_budget_does_not_exempt_scheduling_after_a_queued_answer() {
     for decision in [ApprovalDecisionType::AllowOnce, ApprovalDecisionType::Deny] {
@@ -330,6 +343,8 @@ async fn approval_budget_does_not_exempt_scheduling_after_a_queued_answer() {
             },
         );
         let command = request(&chain.f).command;
+        let key =
+            (decision == ApprovalDecisionType::AllowOnce).then(|| seed_two_refusals(&command));
         let run = chain.execute(command.clone(), Duration::from_secs(3));
         tokio::pin!(run);
         let id = tokio::select! {
@@ -359,6 +374,17 @@ async fn approval_budget_does_not_exempt_scheduling_after_a_queued_answer() {
         assert!(
             matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalResolved { approval_id, decision: actual, .. }) if approval_id == id && actual == decision)
         );
+        if let Some(key) = key {
+            assert!(!denial_ledger::global().record_denial(
+                &key,
+                "next",
+                DenialReason::UserRejected
+            ));
+            assert_eq!(
+                denial_ledger::global().is_blocked(&key, "first"),
+                Some(DenialReason::RepeatedSameIntent)
+            );
+        }
         if decision == ApprovalDecisionType::Deny {
             let retry = timeout(
                 Duration::from_secs(3),
@@ -374,6 +400,110 @@ async fn approval_budget_does_not_exempt_scheduling_after_a_queued_answer() {
         assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
         chain.assert_no_dispatch();
     }
+}
+
+#[test]
+fn approval_budget_purges_on_third_refusal_despite_audit_backpressure() {
+    use crate::gateway::security::{shared_token::SharedTokenManager, store::SecurityStore};
+    use crate::identity;
+    use crate::sandbox::exec_approval::gate::record_gate_decision;
+    use crate::tools::result_store::{set_global_tool_result_store, ToolResultStore};
+    use futures::FutureExt;
+
+    // Both stores are process-wide, install-once slots. Keep the stalled writer local to this test.
+    const CHILD: &str = "ALEPH_TEST_STALLED_APPROVAL_AUDIT";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    "sandbox::community::tests::process::workspace_dispatch::approval_budget::",
+                    "approval_budget_purges_on_third_refusal_despite_audit_backpressure"
+                ),
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
+        return;
+    }
+
+    // Never drive the writer's runtime. Fill its bounded queue before starting the command.
+    let writer = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (chain, mut events) = Chain::new(
+            HUMAN,
+            0,
+            Confirm {
+                elevation_only: true,
+                ..Default::default()
+            },
+        );
+        let command = request(&chain.f).command;
+        let key = seed_two_refusals(&command);
+        let root = chain.f._temp.path();
+        let store = Arc::new(ToolResultStore::with_dir_for_tests(root.join("cache")));
+        let cache = ToolResultStore::for_session(&store, key.as_str());
+        set_global_tool_result_store(store);
+        let content = "cached result ".repeat(200);
+        cache.persist("call", "bash", &content).unwrap();
+        let blob = cache.blob_path("call", "bash");
+        assert!(blob.is_file());
+        cache.index_output("call", "bash", &content).unwrap();
+        assert!(cache.indexed_sections() > 0);
+        let security = Arc::new(SecurityStore::in_memory().unwrap());
+        let vault = Arc::new(SharedTokenManager::new(
+            security.clone(),
+            root.join("test.vault"),
+        ));
+        {
+            let _entered = writer.enter();
+            let _writer = identity::install_from(security, vault).unwrap();
+        }
+        let action = ApprovalAction::for_command("echo", &[], None, "fill queue");
+        let response = ApprovalOutcome::Approved.into();
+        assert!((0..4096).any(|_| {
+            tokio::task::unconstrained(identity::as_actor(
+                "test",
+                record_gate_decision(&action, &response),
+            ))
+            .now_or_never()
+            .is_none()
+        }));
+        let run = identity::as_actor("test", chain.execute(command, Duration::from_secs(3)));
+        tokio::pin!(run);
+        let id = tokio::select! {
+            id = requested(&mut events) => id,
+            output = &mut run => panic!("finished before approval: {output:?}"),
+        };
+        assert!(chain
+            .manager
+            .resolve_with_reason(&id, ApprovalDecisionType::Deny, None, None));
+        assert!(futures::poll!(&mut run).is_pending());
+        assert_eq!(
+            denial_ledger::global().is_blocked(&key, "other"),
+            Some(DenialReason::ThresholdExceeded)
+        );
+        advance(4).await;
+        assert!(matches!(run.await, Err(SandboxError::Timeout { .. })));
+        chain.assert_no_dispatch();
+        timeout(Duration::from_secs(3), async {
+            while blob.exists() || cache.indexed_sections() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cache purge must outlive the interrupted audit");
+    });
 }
 
 #[tokio::test]
