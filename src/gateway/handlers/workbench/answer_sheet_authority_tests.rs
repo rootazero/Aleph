@@ -6,7 +6,12 @@ use crate::{
         session_manager::SessionState,
         session_store::file_backend::{FileSessionStore, FileSessionStoreConfig},
     },
-    session::store::SessionEventStore,
+    session::{
+        events::SessionEvent,
+        service::{AnswerAuthority, AnswerGuard, AnswerStamp},
+        store::SessionEventStore,
+        InProcessActorSessionService, SessionError, SessionService,
+    },
 };
 use answer_sheet::{
     tests::{events, params},
@@ -18,6 +23,28 @@ use std::{
     time::Duration,
 };
 use tokio::time::timeout;
+
+struct SeedAuthority(WorkbenchSession);
+
+#[async_trait::async_trait]
+impl AnswerAuthority for SeedAuthority {
+    async fn try_enter(
+        &self,
+        key: &SessionKey,
+        run_id: &str,
+    ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+        if self.0.meta.key != key.to_key_string() || run_id != "r" {
+            return None;
+        }
+        Arc::new(tokio::sync::RwLock::new(())).try_read_owned().ok()
+    }
+
+    async fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>> {
+        struct Pinned<T>(T);
+        impl<T> AnswerGuard for Pinned<T> {}
+        Some(Box::new(Pinned(self.0.try_pin_for_panel("alice")?)))
+    }
+}
 
 #[tokio::test]
 async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_and_replay() {
@@ -45,11 +72,41 @@ async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_a
         .unwrap();
         let access = authorize(&meta, "alice".into(), session.clone()).unwrap();
         let instance = sessions.workbench_instance(&key).await.unwrap();
-        for row in events(&session, &instance) {
+        let mut rows = events(&session, &instance);
+        let mut meta_row = rows.pop().unwrap();
+        for row in rows {
             log.append(&key, row.seq, &row.event, row.created_at_ms)
                 .await
                 .unwrap();
         }
+        let rejected = log
+            .append(&key, meta_row.seq, &meta_row.event, meta_row.created_at_ms)
+            .await
+            .unwrap_err();
+        assert!(matches!(rejected, SessionError::Other(_)));
+        assert_eq!(log.load_head_seq(&key).await.unwrap(), 3);
+
+        let expected = json!(meta_row.event);
+        let SessionEvent::AssistantRunMeta { answer, .. } = &mut meta_row.event else {
+            panic!("expected run metadata");
+        };
+        let stamp = AnswerStamp {
+            value: answer.take().unwrap(),
+            authority: Box::new(SeedAuthority(
+                sessions
+                    .capture_workbench_session(&key, &instance)
+                    .await
+                    .unwrap(),
+            )),
+        };
+        let service = InProcessActorSessionService::new(log.clone());
+        assert_eq!(
+            service
+                .emit_answer_stamp(&key, meta_row.event, stamp)
+                .await
+                .unwrap(),
+            4
+        );
         let path = dir.path().join("workbench.db");
         let mut db = Store::open(&path).unwrap();
         let mut p = params();
@@ -62,6 +119,8 @@ async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_a
         p["request_id"] = json!("second");
         let second = Request::parse("workbench.create", p).unwrap();
         let snapshot = log.load_recovery_events(&key).await.unwrap();
+        assert_eq!(snapshot.events.len(), 4);
+        assert_eq!(json!(snapshot.events[3].event), expected);
         let source = first.source(&db, &access).unwrap().unwrap();
         let verified = first
             .verify(&source, &snapshot.events, &access)
