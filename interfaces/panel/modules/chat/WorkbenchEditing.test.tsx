@@ -168,6 +168,30 @@ test("sheet selection keeps a confirmed single cell and drops a discarded range"
   expect(draft.selectionNote()).toBe("");
 });
 
+for (const latest of ["2", "3"]) test(`sheet selection range saved at v2 with readback v${latest}`, async () => {
+  let revision = "1";
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.get") return presentation(revision);
+    revision = latest;
+    return { key, revision: "2", request_id: params.edit.request_id };
+  });
+  const memory: SheetMemory = { staged: [] };
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key);
+  await draft.recover(); draft.select("r", "c");
+  draft.setAnchor(draft.selected());
+  draft.setSelectionNote("Review");
+  draft.stage([op("first")]); await draft.flush();
+  expect(draft.document()?.revision).toBe(latest);
+  expect(draft.anchor()).toBe(undefined);
+  expect(draft.selectionNote()).toBe("");
+  expect(draft.selectionRevision()).toBe(latest === "2" ? "2" : undefined);
+  const reopened = createDraft(sdk, key);
+  await reopened.recover();
+  expect(reopened.anchor()).toBe(undefined);
+  expect(reopened.selectionNote()).toBe("");
+});
+
 test("same sheet reopen ignores a replacement memory and preserves its pending recovery", async () => {
   const original: SheetMemory = { staged: [] };
   let memory = original, reads = 0;

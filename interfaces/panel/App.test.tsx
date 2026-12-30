@@ -29282,6 +29282,80 @@ for (const action of ["switch", "close", "preedit", "late", "revision", "anchor"
   }
 });
 
+for (const action of ["Bold", "Italic", "revoke", "grant", "read only", "no apply", "late failure"]) test(`sheet selection feedback and toolbar · ${action}`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "weekly" };
+  const unchanged = action === "read only" || action === "no apply";
+  const pending = deferredReply<void>();
+  let canEdit = action !== "grant" && action !== "read only", revision = "1", reads = 0, delay = false;
+  let ops: unknown;
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": async () => {
+      ++reads;
+      if (delay) { await pending.wait(); throw new Error("Late read failure"); }
+      return { session_instance: "one", can_edit: canEdit, document: { key, revision,
+        body: { kind: "sheet", rows: ["r", "r2"], columns: ["c", "c2"], cells: { r: { c: "A" } } } } };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string; ops: unknown } };
+      ops = edit.ops;
+      revision = "2";
+      return { key, revision, request_id: edit.request_id };
+    },
+  }, action === "no apply" ? [] : ["workbench.apply", "workbench.create"]), { platform: "web", width: 1320, reducedMotion: true });
+  async function openWeekly() {
+    await openChatView(app, "Sheets");
+    await app.press("weekly");
+    await app.waitFor("label:B 2");
+  }
+  await app.type("label:Message", "Unsent");
+  await openWeekly();
+  await app.compose("label:A 1", "");
+  const format = action === "Bold" || action === "Italic";
+  if (!format) {
+    await app.press("Extend selection");
+    await app.compose("label:B 2", "");
+    await app.waitFor("A1:B2");
+  }
+  await app.compose("label:Selection note", "Review");
+  await app.submit("label:Selection note");
+  const before = reads;
+  if (format) {
+    await app.press(action);
+    await app.waitFor("Saved v2");
+    expect(ops).toEqual([{ op: "set_style", row_id: "r", column_id: "c", style: { bold: action === "Bold", italic: action === "Italic" } }]);
+    await app.press("label:Close workspace");
+    await openWeekly();
+    expect(app.value("label:Selection note")).toBe("Review");
+  } else {
+    if (action === "grant" || action === "revoke") canEdit = !canEdit;
+    delay = action === "late failure";
+    await app.press("Return selection to chat");
+    if (delay) {
+      await app.waitUntil(() => pending.hasStarted());
+      await app.press("End selection");
+      await app.compose("label:Selection note", "New note");
+      await app.submit("label:Selection note");
+      delay = false;
+      pending.resolve();
+      await app.wait(150);
+      expect(app.shows("Read failed")).toBe(false);
+      expect(app.value("label:Selection note")).toBe("New note");
+    } else if (unchanged) {
+      await app.waitFor("Sheet · weekly · A1:B2 · v1");
+    } else {
+      await app.waitFor("This selection is no longer available. Select it again.");
+      expect(app.shows("label:Selection note")).toBe(false);
+      expect(app.shows("End selection")).toBe(false);
+      expect(app.shows("Read only")).toBe(!canEdit);
+    }
+    expect(reads).toBe(before + 1);
+  }
+  expect(app.value("label:Message")).toBe(unchanged ? "Unsent\nReview" : "Unsent");
+  expect(rpcCalls(app, "workbench.apply")).toBe(format ? 1 : 0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("sheet selection keeps the linked sheet ID out of the label and sends only the edited note", async () => {
   const key = { ...answerSheetKey, id: "answer-" + "0123456789abcdef".repeat(4) };
   const app = await openChat(answerWorkspace({

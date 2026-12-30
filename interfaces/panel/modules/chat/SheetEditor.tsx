@@ -321,12 +321,13 @@ export function SheetPane(props: Props) {
     const description = note();
     if (mode === "feedback" && (!range || composingNote())) return;
     if (!ready() || !revision || !draft.current()) return;
+    const stillCurrent = () => active() && draft.current() && (mode !== "feedback" ||
+      (token === update && selection === draft.selected() && anchor === draft.anchor() && description === note() && !composingNote()));
     const feedback = mode === "feedback" ? props.beginFeedback?.() : undefined;
     busy.set(true);
     try {
       const result = await readSheet(sdk, draft.key, mode === "preview" ? mode : "editor");
-      if (!active() || !draft.current()) return;
-      if (mode === "feedback" && (selection !== draft.selected() || anchor !== draft.anchor() || description !== note() || composingNote())) return;
+      if (!stillCurrent()) return;
       if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
         message.set({ key: "chat.panel.sheet_editor_sheet_changed_refresh_selection", args: undefined });
         await draft.recover(false); return;
@@ -336,7 +337,7 @@ export function SheetPane(props: Props) {
       if (mode === "preview" && result.preview_html) preview.set({ html: result.preview_html, revision });
       if (mode === "feedback" && range && description.trim()) {
         const grid = result.document.body;
-        if (grid.kind !== "sheet" || !includesRange(grid, range) || range.rows.length * range.columns.length > 256) {
+        if (!draft.checkSelectionAccess(result) || grid.kind !== "sheet" || !includesRange(grid, range) || range.rows.length * range.columns.length > 256) {
           message.set({ key: "workbench.panel.selection_unavailable", args: undefined });
           return;
         }
@@ -347,7 +348,11 @@ export function SheetPane(props: Props) {
         feedback?.({ ref: { key: draft.key, revision, selection: range }, instance: result.session_instance,
           note: description.trim(), summary: t("workbench.panel.sheet_reference", { id, revision, cell }) });
       }
-    } catch { if (active()) { message.set({ key: "chat.panel.sheet_editor_read_failed", args: undefined }); await draft.recover(false); } }
+    } catch {
+      if (!stillCurrent()) return;
+      message.set({ key: "chat.panel.sheet_editor_read_failed", args: undefined });
+      await draft.recover(false);
+    }
     finally { busy.set(false); }
   }
   cleanup(sdk.on("workbench.changed", ({ topic, data }) => {

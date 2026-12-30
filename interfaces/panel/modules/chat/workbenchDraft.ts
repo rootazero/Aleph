@@ -396,6 +396,16 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   async function refresh(receipt?: Receipt) {
     return accept(await readSheet(sdk, key, "editor"), receipt);
   }
+  function selectionAccess(next: Presentation) {
+    if (next.can_edit !== true) return "readOnly";
+    return sheetPermission(sdk, key.session, "workbench.apply", key.kind) ? "editable" : "noApply";
+  }
+  function checkSelectionAccess(next: Presentation) {
+    if (!currentSelection() || next.session_instance !== instance || next.document.revision !== memory.selectionRevision) return false;
+    if (selectionAccess(next) === memory.selectionAccess) return true;
+    accept(next);
+    return false;
+  }
   function accept(next: Presentation, receipt?: Receipt) {
     if (!current()) return;
     const revision = next.document.revision;
@@ -412,8 +422,8 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       document.set(null); editable.set(false); status.set("unknown");
       return;
     }
-    const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply", key.kind);
-    const access = allowed ? "editable" : next.can_edit === true ? "noApply" : "readOnly";
+    const access = selectionAccess(next);
+    const allowed = access === "editable";
     const sameAccess = key.kind === "sheet" && memory.instance === instance && memory.selectionAccess === access;
     if (!allowed || memory.instance !== instance) clearLocal(sameAccess);
     else if (key.kind === "sheet" && !sameAccess) clearSelection();
@@ -580,14 +590,14 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   return { key, document, selected, anchor, blocked, reopen, ownsMemory, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
     onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
-    selectionNote,
+    selectionNote, checkSelectionAccess,
     setSelectionNote(value: string) {
       if (!current() || !memory.selected || !document()) return;
       if (memory.selectionRevision === document()?.revision) memory.selectionNote = value;
       selectionNote.set(value);
     },
     setAnchor(cell: [string, string] | undefined) {
-      if (!currentSelection()) return;
+      if (!currentSelection() || (!cell && !memory.anchor)) return;
       clearRange();
       if (cell) { memory.anchor = cell; anchor.set(cell); }
     },
