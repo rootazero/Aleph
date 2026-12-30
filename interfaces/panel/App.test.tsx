@@ -27892,6 +27892,42 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
+test("structured chat answer keeps focus through tool history and final Markdown", async () => {
+  const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
+  const answer = { block, revision, session_instance, run_id };
+  const messages: object[] = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: messages.length }) });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  messages.push({ role: "user", content: "Estimate", timestamp: "t1" });
+  for (let i = 1; i <= 3; i++) {
+    const call_id = `call-${i}`;
+    const tool_call = { run_id, call_id, name: "canvas", status: "succeeded", delivery_missing: false, observed_through: i * 6 };
+    messages.push({ role: "assistant", content: "", run_id, source_seq: i * 6 },
+      { role: "tool", message_id: `request-${i}`, run_id, tool_call, content: "{}" },
+      { role: "tool", message_id: `delivery-${i}`, run_id, tool_call, content: "{}" });
+    await app.host.send("aleph.event", toolEvent({ ...toolStart, tool_call_id: call_id }, i * 2 - 1));
+    await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: call_id }, i * 2));
+    if (i === 1) {
+      await app.host.send("aleph.event", chatAnswerEvent("1", false));
+      await app.waitFor("label:Quantity");
+      await app.clear("label:Quantity");
+      await app.type("label:Quantity", "32");
+    }
+  }
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.host.send("aleph.event", chunk("Plain Markdown", 7));
+  messages.push({ role: "assistant", run_id, content: "Plain Markdown", source_seq: 24, answer });
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 8 } });
+  await app.waitFor("Stop", { state: "gone" });
+  await app.waitFor("Plain Markdown");
+  expect(app.value("label:Quantity")).toBe("32");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("3");
+});
+
 test("structured chat answer ignores ordinary Markdown and removes failed live controls", async () => {
   const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" },
     { role: "assistant", content: '```json\n{"type":"input","label":"Untrusted"}\n```', timestamp: "t1" }];

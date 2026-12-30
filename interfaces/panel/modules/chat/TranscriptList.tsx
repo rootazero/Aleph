@@ -1,6 +1,6 @@
 import { messageSignal, type Translator } from "../../i18n";
 import {
-  Canvas, cleanup, Clipboard, effect, keymap, lifecycle, List, Path2D, reduceMotion, signal, Text, token, untracked, View,
+  Canvas, cleanup, Clipboard, computed, effect, keymap, lifecycle, List, Path2D, reduceMotion, signal, Text, token, untracked, View,
   type ClipboardWrite, type ListRef, type ScrollEvent, type Signal, type ViewRef,
 } from "nsh";
 import { defaultKey } from "../../shell/commands";
@@ -18,7 +18,7 @@ import { outputReader } from "./output";
 import { ChatAnswer, type AnswerRow } from "./ChatAnswer";
 import { ToolCard } from "./ToolCard";
 import { readThoughtBlocks } from "./ThoughtReader";
-import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
+import { answerCommitKeys, createTranscriptFollow, jumpToPrompt, type AnswerOrder } from "./transcriptFollow";
 
 type Reader = ReturnType<typeof outputReader>;
 
@@ -368,6 +368,26 @@ export function TranscriptList(props: {
   let dragStart: number | undefined;
   let jumpPending = false;
   const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
+  let previous: AnswerOrder = { keys: [] };
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+  const finishCommit = signal(0);
+  const listKeys = computed(() => {
+    finishCommit();
+    const keys = props.keys();
+    const key = keys.findLast(item => item.startsWith("answer/"));
+    const row = key && untracked(() => props.row(key)?.());
+    const next = row && row.kind === "answer" ? { keys, key, edits: row.edits, source_seq: row.source_seq } : { keys };
+    const step = answerCommitKeys(previous, next);
+    previous = next;
+    if (step !== keys) {
+      // Re-read the current projection before paint. Never publish a queued snapshot.
+      void Promise.resolve().then(() => {
+        if (!disposed && previous === next) finishCommit.update(value => value + 1);
+      });
+    }
+    return step;
+  });
   const tail = () => props.keys().at(-1);
   const paused = () => lifecycle() === "background" || !!props.fullscreen() || props.recovering();
   const animate = () => {
@@ -626,7 +646,7 @@ export function TranscriptList(props: {
       <If when={!props.dockHeight}>{historyControls()}</If>
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
-      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
+      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={listKeys()} keyExtractor={(key) => key}
         style={props.bottomFade > 0 ? { maskImage: `linear-gradient(0deg, transparent, black ${props.bottomFade}px)` } : undefined}
         contentStyle={{ paddingHorizontal: props.columnInset, paddingTop: props.topInset,
           paddingBottom: props.dockHeight ? props.dockHeight + 40 : 0 }}

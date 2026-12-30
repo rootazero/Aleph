@@ -127,3 +127,19 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     reset() { resume(0); },
   };
 }
+
+export type AnswerOrder = { keys: string[]; key?: string; edits?: object; source_seq?: string };
+export function answerCommitKeys(previous: AnswerOrder, next: AnswerOrder) {
+  const { keys, key, edits } = next;
+  if (!key || key !== previous.key || !edits || edits !== previous.edits ||
+      previous.source_seq !== undefined || next.source_seq === undefined) return keys;
+  const from = previous.keys.indexOf(key), to = keys.indexOf(key);
+  if (from < 0 || to < 0 || from === to) return keys;
+  const prefix = previous.keys.slice(0, from);
+  const suffix = keys.slice(to);
+  const incoming = new Set(suffix);
+  if (prefix.some(item => incoming.has(item))) return keys;
+  // Web List 0.11 applies one splice per snapshot. Change the suffix first,
+  // keeping the editor in the shared prefix, then in the shared suffix.
+  return prefix.concat(suffix);
+}

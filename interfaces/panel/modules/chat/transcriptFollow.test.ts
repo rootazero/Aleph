@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
+import { answerCommitKeys, createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
 
 test("a removed pinned source leaves the scroll position and follow state alone", () => {
   let offset = 230, interrupted = false;
@@ -364,4 +364,20 @@ test("a tool remeasurement cannot resume following within the tail distance", ()
   expect(follow.following()).toBe(false);
   follow.observe(scroll(290, 330), true);
   expect(follow.following()).toBe(true);
+});
+
+test("Web List retains the same answer cell when tool rows and Markdown both change on commit", () => {
+  const live = ["older", "local", "tool/1", "answer", "tool/2", "tool/3", "text"];
+  const saved = ["older", "user", "tool/1", "tool/2", "tool/3", "intermediate", "answer", "history"];
+  const edits = {};
+  const prior = { keys: live, key: "answer", edits };
+  const next = { keys: saved, key: "answer", edits, source_seq: "24" };
+  const step = answerCommitKeys(prior, next);
+  // Web List v0.11 keeps only the common prefix and suffix of each splice.
+  expect(step.slice(0, 4)).toEqual(live.slice(0, 4));
+  expect(step.slice(3)).toEqual(saved.slice(6));
+  expect(answerCommitKeys(prior, { ...next, edits: {} })).toBe(saved);
+  expect(answerCommitKeys({ ...prior, source_seq: "18" }, next)).toBe(saved);
+  expect(answerCommitKeys(prior, { ...next, key: "another" })).toBe(saved);
+  expect(answerCommitKeys(prior, { keys: [] })).toEqual([]);
 });
