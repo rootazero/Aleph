@@ -200,3 +200,32 @@ python3 qa/workbench/macos_drag_probe.py target/qa/m0/candidate
 两组各启动独立宿主，跳过冷启动、热启动和表格批次，保留工作区准备与原有 100 次拖拽。`control` 沿用原采样。`serialized` 在每次拖拽取得初始位置帧后暂停条带截图，直到按住鼠标的首次移动成功返回，等待超过 2 秒即中止。两组使用同一个助手，失焦检查和输入路径保持原样。
 
 新建的 `target/qa/drag-diagnostic-*` 保留构建身份、日志、逐次截图和帧时间。`summary.json` 中的 `press`、`move`、`visible`、`total` 分别给出起点至按下确认、确认至移动返回、移动返回至首个正确像素、起点至首个正确像素的 p50 和 p95（毫秒），`wrong` 和 `dropped` 按原规则累计错帧和丢帧。总耗时包含等待，是首次可见时延的观测上界。串行采样可能跳过中间画面，只能辅助判断共享锁争用，不能用两组差值或推算下界声称渲染改善。诊断不生成 `run.json`，不参与性能验收。
+
+## Windows-test 预检与测试
+
+2026 年 12 月 30 日通过 SSH 在 Windows-test 虚拟机用 Git bundle 对齐独立的 `.worktrees/intelligent-ui-macos`。从当前工作树根目录运行，先用 `git rev-parse HEAD` 核对提交。复现当次 Python 测试使用 `134e803fc6`，换提交后另存结果。环境为 Python 3.14.7、pywin32、Node 26.13.1、NSH 0.11.0、WinRT OCR `zh-Hans-CN`、Noto Sans SC、Python Playwright 1.58、`target/task20/node_modules` 下的 playwright-core 1.56.1 和 Chrome for Testing 145.0.7632.6。
+
+仅在专用 QA PowerShell 进程中将 `LOCALAPPDATA` 指向独立目录，事先将同一受信测试版的完整浏览器文件放在该目录的 `Google\Chrome\Application` 下，供 Chrome 通道发现。本次未全局安装。下例使用工作树内的 `target\qa\windows-local`，若实际目录不同须对应修改。`--chrome` 只接受本机固定磁盘上的绝对路径，路径各级不得含重解析点。预检核对 Google Chrome 或 Google Chrome for Testing 的版本资源，不验证签名，也不能防止并发替换。只用来源可信、受控的文件。
+
+```powershell
+git rev-parse HEAD
+$env:LOCALAPPDATA = Join-Path $PWD 'target\qa\windows-local'
+$chrome = Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'
+python -B qa/workbench/windows_preflight.py --chrome $chrome
+$preflightCode = $LASTEXITCODE
+Write-Output "preflight=$preflightCode"
+```
+
+[预检脚本](windows_preflight.py)向标准输出写 JSON。每次调用后立即保存 `$LASTEXITCODE`，独立运行的 PowerShell 脚本可用 `exit $preflightCode` 回传。退出码 1 表示未就绪。0 仅表示活动会话的可见默认输入桌面和 DXGI 硬件适配器满足初筛，仍需检查 `errors`。可省略 `--chrome`，无头诊断不参与 `ready` 判定，`performance_verified` 始终为假。SSH 会话 0 或仅有软件渲染时停止性能采集。改在已解锁的交互桌面复查窗口归属、权限、宿主与有界面 Chrome 的实际加速，再分别采集，不能与 macOS 拼接计算倍率。
+
+自动化测试可独立复现。PowerShell 可能把 unittest 的标准错误流显示为错误记录，逐条核对退出码和测试汇总。
+
+```powershell
+python -B -m unittest discover -s qa -p 'test_workbench*.py' -v
+$unitCode = $LASTEXITCODE
+python -B -m unittest discover -s qa/workbench -p 'test_*.py' -v
+$workbenchCode = $LASTEXITCODE
+node --test interfaces/panel/web/host.test.mjs
+$hostCode = $LASTEXITCODE
+Write-Output "unit=$unitCode workbench=$workbenchCode host=$hostCode"
+```
