@@ -27958,21 +27958,57 @@ test("structured chat answer explicitly saves the trial once and returns from it
   expect(rpcParams(app, "chat.send")).toEqual([]);
 });
 
-test("structured chat answer opens a read-only linked sheet without copying or jumping to a different source", async () => {
-  let changed = false;
-  const app = await openChat(answerWorkspace({ "workbench.list": () => ({ session_instance: "one", sheets: [
-    { key: answerSheetKey, source: changed ? { ...answerSource, source_seq: "41" } : answerSource, factor: 2 }] }) }, false),
-    { platform: "web", width: 1320, reducedMotion: true });
-  await app.press("Continue analysis");
-  await app.waitFor("Open latest sheet");
-  expect(app.shows("Save as new sheet")).toBe(false);
-  await app.press("Open latest sheet");
+for (const writable of [true, false]) {
+  test(`structured chat answer revokes the title for a ${writable ? "missing" : "replaced"} source and retries only the original`, async () => {
+    let result: "original" | "invalid" | "unconfirmed" = "original";
+    const app = await openChat(answerWorkspace({ "workbench.list": () => ({
+      session_instance: result === "unconfirmed" ? "other" : "one",
+      sheets: result === "invalid" && writable ? [] : [{ key: answerSheetKey,
+        source: result === "invalid" ? { ...answerSource, source_seq: "41" } : answerSource, factor: 2 }],
+    }) }, writable), { platform: "web", width: 1320, reducedMotion: true });
+    await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    if (!writable) expect(app.shows("Save as new sheet")).toBe(false);
+    await app.press("Open latest sheet");
+    await app.waitFor("Back to original message");
+    const title = "id:workspace-title >> role:header[Answer sheet · ed-sheet]";
+    expect(app.shows(title)).toBe(true);
+    result = "unconfirmed";
+    await app.press("Back to original message");
+    await app.waitFor("Original message unavailable");
+    expect(app.shows(title)).toBe(true);
+    result = "invalid";
+    await app.press("Back to original message");
+    await app.waitFor("id:workspace-title >> role:header[linked-sheet]");
+    expect(app.shows("Original message unavailable")).toBe(true);
+    expect(app.shows("label:A 1")).toBe(true);
+    result = "original";
+    await app.press("Back to original message");
+    await app.waitFor("label:A 1", { state: "gone" });
+    expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(4);
+    expect(rpcParams(app, "workbench.create")).toEqual([]);
+  });
+}
+
+test("structured chat answer restores the title only for the original source even if a replacement is visible", async () => {
+  const original = { ...answerSource, source_seq: "41" };
+  let source = original;
+  const app = await openChat(answerWorkspace({ "workbench.list": p => (p as { key?: unknown }).key ?
+    { session_instance: "one", sheets: [{ key: answerSheetKey, source, factor: 1 }] } :
+    { session_instance: "one", keys: [answerSheetKey] } }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("label:Quantity");
+  await openChatView(app, "Sheets");
+  await app.press("linked-sheet");
   await app.waitFor("Back to original message");
-  changed = true;
+  source = answerSource;
   await app.press("Back to original message");
   await app.waitFor("Original message unavailable");
-  expect(app.shows("label:A 1")).toBe(true);
-  expect(rpcParams(app, "workbench.create")).toEqual([]);
+  expect(app.shows("id:workspace-title >> role:header[linked-sheet]")).toBe(true);
+  source = original;
+  await app.press("Back to original message");
+  await app.waitFor("id:workspace-title >> role:header[Answer sheet · ed-sheet]");
+  expect(app.shows("Original message unavailable")).toBe(true);
+  expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(3);
 });
 
 test("structured chat answer clear cancels a pending return but allows a new return", async () => {
@@ -27980,7 +28016,10 @@ test("structured chat answer clear cancels a pending return but allows a new ret
   let checks = 0;
   const app = await openChat(answerWorkspace({
     "workbench.list": async p => {
-      if ((p as { key?: unknown }).key && ++checks === 2) await back.wait();
+      if ((p as { key?: unknown }).key && ++checks === 2) {
+        await back.wait();
+        return { session_instance: "one", sheets: [] };
+      }
       return { session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] };
     },
   }), { platform: "web", width: 1760, reducedMotion: true });
@@ -27995,6 +28034,8 @@ test("structured chat answer clear cancels a pending return but allows a new ret
   await app.wait(150);
   expect(app.shows("label:A 1")).toBe(true);
   expect(app.shows("label:Quantity")).toBe(false);
+  expect(app.shows("id:workspace-title >> role:header[Answer sheet · ed-sheet]")).toBe(true);
+  expect(app.shows("Original message unavailable")).toBe(false);
   await app.press("Back to original message");
   await app.waitFor("label:Quantity");
   expect(app.shows("label:A 1")).toBe(false);

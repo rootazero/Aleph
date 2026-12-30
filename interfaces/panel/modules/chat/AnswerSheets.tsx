@@ -131,11 +131,12 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
 export function OriginalMessage(props: { actions: AnswerSheets; draft: Draft; t: Translator }) {
   const { actions, draft, t } = props;
   const key = draft.key, instance = draft.instance(), owner = actions.owner();
-  const origin = signal<Source | null>(null), failed = signal(false), busy = signal(false);
+  const origin = signal<Source | null>(null), revoked = signal(false);
+  const failed = signal(false), busy = signal(false);
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && !!owner && owner === actions.owner() && draft.current() && draft.instance() === instance;
-  actions.setTitle(() => origin() && active() ? t("chat.panel.answer_sheet_title", { id: key.id.slice(-8) }) : undefined);
+  actions.setTitle(() => origin() && !revoked() && active() ? t("chat.panel.answer_sheet_title", { id: key.id.slice(-8) }) : undefined);
   async function check(jump: boolean) {
     if (!instance || !active() || busy()) return;
     const navigation = actions.navigation(jump);
@@ -146,7 +147,10 @@ export function OriginalMessage(props: { actions: AnswerSheets; draft: Draft; t:
       const source = sheets.length === 1 ? sheets[0].source : null;
       if (!jump) origin.set(source);
       else if (navigation === actions.navigation() && draft.status() === "saved") {
-        failed.set(!source || !origin() || !sameSource(source, origin()!) || !actions.back(instance, source));
+        const original = origin();
+        const matches = source && original && sameSource(source, original);
+        if (sheets.length <= 1) revoked.set(!matches);
+        failed.set(!matches || !actions.back(instance, original));
       }
     } catch { if (jump && active()) failed.set(true); }
     finally { if (mounted) busy.set(false); }
