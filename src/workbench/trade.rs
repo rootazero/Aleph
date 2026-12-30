@@ -130,7 +130,7 @@ pub fn simulation(
     })
 }
 
-fn product(price: Units, quantity: Units) -> Result<Amount, TradeError> {
+pub(super) fn product(price: Units, quantity: Units) -> Result<Amount, TradeError> {
     price
         .units()
         .checked_mul(quantity.units())
@@ -143,7 +143,7 @@ fn add<const N: u32>(a: Fixed<N>, b: Fixed<N>) -> Result<Fixed<N>, TradeError> {
         .and_then(Fixed::from_units)
         .ok_or(Overflow)
 }
-fn subtract<const N: u32>(a: Fixed<N>, b: Fixed<N>) -> Result<Fixed<N>, TradeError> {
+pub(super) fn subtract<const N: u32>(a: Fixed<N>, b: Fixed<N>) -> Result<Fixed<N>, TradeError> {
     a.units()
         .checked_sub(b.units())
         .and_then(Fixed::from_units)
