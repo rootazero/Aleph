@@ -29219,6 +29219,69 @@ for (const scenario of [
   expect(app.value("label:Message")).toBe("Unsent\nReview");
 });
 
+for (const action of ["switch", "close", "preedit", "late", "revision", "anchor", "endpoint", "instance", "denied", "end"]) test(`sheet selection returns to its resource · ${action}`, async () => {
+  const keys = ["weekly", "budget"].map(id => ({ session: "s-1", kind: "sheet", id }));
+  let changed = false, delay = false;
+  const pending = deferredReply<void>();
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys }),
+    "workbench.get": async params => {
+      if (delay) await pending.wait();
+      const { key } = params as { key: { id: string } };
+      const invalid = (reason: string) => changed && key.id === "weekly" && action === reason;
+      return { session_instance: invalid("instance") ? "two" : "one", can_edit: !invalid("denied"),
+        document: { key, revision: invalid("revision") ? "2" : "1", body: { kind: "sheet",
+          rows: [invalid("anchor") ? "new" : "r", "r2"], columns: ["c", invalid("endpoint") ? "new" : "c2"], cells: { r: { c: key.id } } } } };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  async function open(id: string) {
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitFor("label:B 2");
+  }
+  await app.type("label:Message", "Unsent");
+  await open("weekly");
+  await app.compose("label:A 1", "");
+  await app.press("Extend selection");
+  await app.compose("label:B 2", "");
+  await app.waitFor("A1:B2");
+  await app.compose("label:Selection note", "核对合计");
+  await app.submit("label:Selection note");
+  expect(app.value("label:Selection note")).toBe("核对合计");
+  if (action === "preedit") await app.compose("label:Selection note", "zhong");
+  if (action === "late") {
+    delay = true;
+    await app.press("Return selection to chat");
+    await app.waitUntil(() => pending.hasStarted());
+    delay = false;
+  }
+  if (action === "end") await app.press("End selection");
+  if (action === "close" || action === "late") {
+    await app.press("label:Close workspace");
+    if (action === "late") { pending.resolve(); await app.wait(150); }
+  } else {
+    await open("budget");
+    expect(app.shows("A1:B2")).toBe(false);
+    expect(app.shows("label:Selection note")).toBe(false);
+  }
+  changed = true;
+  await open("weekly");
+  expect(app.value("label:Message")).toBe("Unsent");
+  expect(rpcParams(app, "workbench.apply")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  if (["switch", "close", "preedit", "late"].includes(action)) {
+    expect(app.shows("A1:B2")).toBe(true);
+    expect(app.value("label:Selection note")).toBe("核对合计");
+    await app.press("Return selection to chat");
+    await app.waitFor("Sheet · weekly · A1:B2 · v1");
+    expect(app.value("label:Message")).toBe("Unsent\n核对合计");
+    expect(rpcParams(app, "chat.send")).toEqual([]);
+  } else {
+    expect(app.shows("End selection")).toBe(false);
+    if (app.shows("label:Selection note")) expect(app.value("label:Selection note")).toBe("");
+  }
+});
+
 test("sheet selection keeps the linked sheet ID out of the label and sends only the edited note", async () => {
   const key = { ...answerSheetKey, id: "answer-" + "0123456789abcdef".repeat(4) };
   const app = await openChat(answerWorkspace({

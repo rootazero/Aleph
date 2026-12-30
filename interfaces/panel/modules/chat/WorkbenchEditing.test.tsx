@@ -80,6 +80,94 @@ function fake(invokeOnConnection: (method: string, params: any) => Promise<unkno
     connection: () => ({ subject: "a", endpoint: "ipc", state: "connected", workspace_v1: true }) } as unknown as PanelSdk;
 }
 
+test("sheet selection retains only committed input for its current owner", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async () => presentation("1"));
+  sdk.sheetMemory = () => memory;
+  const first = createDraft(sdk, key);
+  await first.recover(); first.select("r", "c");
+  const input = cellInput("", first.setSelectionNote);
+  input.change("Review");
+  input.composition(true); input.change("Reviewzhong");
+  const second = createDraft(sdk, key);
+  await second.recover();
+  expect(second.selectionNote()).toBe("Review");
+  input.composition(false);
+  first.select("other", "c");
+  first.setAnchor(["r", "c"]);
+  const third = createDraft(sdk, key);
+  await third.recover();
+  expect(third.selected()).toEqual(["r", "c"]);
+  expect(third.anchor()).toBe(undefined);
+  expect(third.selectionNote()).toBe("Review");
+  third.setSelectionNote("");
+  const last = createDraft(sdk, key);
+  await last.recover();
+  expect(last.selectionNote()).toBe("");
+});
+
+test("sheet selection never restores an unconfirmed single cell on a new revision", async () => {
+  const memory: SheetMemory = { staged: [] };
+  let revision = "1";
+  const sdk = fake(async () => presentation(revision));
+  sdk.sheetMemory = () => memory;
+  const first = createDraft(sdk, key);
+  await first.recover(); first.select("r", "c");
+  first.setSelectionNote("Review");
+  revision = "2";
+  await first.recover();
+  expect(first.selectionRevision()).toBe("1");
+  first.setSelectionNote("Edited before confirmation");
+  const reopened = createDraft(sdk, key);
+  await reopened.recover();
+  expect(reopened.selected()).toBe(undefined);
+  expect(reopened.selectionNote()).toBe("");
+});
+
+test("sheet selection clears on loss of apply and cannot be revived by a later grant", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async () => presentation("1"));
+  sdk.sheetMemory = () => memory;
+  const editableViews = sdk.workspaceViews;
+  const first = createDraft(sdk, key);
+  await first.recover(); first.select("r", "c");
+  first.setAnchor(first.selected()); first.setSelectionNote("Review");
+  sdk.workspaceViews = () => editableViews().map(view => ({ ...view, permissions: [] }));
+  const readOnly = createDraft(sdk, key);
+  await readOnly.recover();
+  expect(readOnly.selected()).toBe(undefined);
+  expect(readOnly.selectionNote()).toBe("");
+  sdk.workspaceViews = editableViews;
+  const restored = createDraft(sdk, key);
+  await restored.recover();
+  expect(restored.anchor()).toBe(undefined);
+  expect(restored.selectionNote()).toBe("");
+});
+
+test("sheet selection keeps a confirmed single cell and drops a discarded range", async () => {
+  let revision = "1";
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.get") return presentation(revision);
+    if (revision === "2") throw { code: -32602 };
+    revision = "2";
+    return { key, revision, request_id: params.edit.request_id };
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover(); draft.select("r", "c");
+  draft.setSelectionNote("Review");
+  draft.stage([op("first")]); await draft.flush();
+  expect(draft.selectionRevision()).toBe("2");
+  expect(draft.selected()).toEqual(["r", "c"]);
+  expect(draft.selectionNote()).toBe("Review");
+  draft.setAnchor(draft.selected());
+  draft.setSelectionNote("Check");
+  draft.stage([op("next")]); await draft.flush();
+  expect(draft.status()).toBe("rejected");
+  draft.resolve(false);
+  expect(draft.anchor()).toBe(undefined);
+  expect(draft.selectionNote()).toBe("");
+});
+
 test("same sheet reopen ignores a replacement memory and preserves its pending recovery", async () => {
   const original: SheetMemory = { staged: [] };
   let memory = original, reads = 0;

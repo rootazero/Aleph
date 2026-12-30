@@ -178,6 +178,7 @@ export type SheetMemory = {
   answerRequest?: string;
   creation?: { session_instance: string; request_id: string; document: Document };
   instance?: string; rejected?: boolean; pending?: Pending; staged: Mutation[]; selectedBlock?: string; base?: string;
+  anchor?: [string, string]; selectionNote?: string; selectionAccess?: "editable" | "readOnly" | "noApply";
   selected?: [string, string]; selectionRevision?: string; owner?: object;
 };
 // Scope recovery to one principal and session incarnation, even after a pane remount.
@@ -235,7 +236,19 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const undo = signal<Change[]>([]);
   const redo = signal<Change[]>([]);
   const selected = signal(memory.selected);
-  const anchor = signal<[string, string] | undefined>(undefined);
+  const anchor = signal(memory.anchor);
+  const selectionNote = signal(memory.selectionNote ?? "");
+  function clearRange() {
+    memory.anchor = undefined; anchor.set(undefined);
+    memory.selectionNote = undefined; selectionNote.set("");
+  }
+  function clearSelection() {
+    clearRange();
+    memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
+  }
+  function currentSelection() {
+    return current() && !!memory.selected && memory.selectionRevision === document()?.revision;
+  }
   const selectedBlock = signal(memory.selectedBlock);
   const changed = signal(0);
   const inputs = () => Array.from(memory.inputs?.values() ?? []);
@@ -362,11 +375,10 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     return staged;
   }
   function forgetHistory() { undo.set([]); redo.set([]); }
-  function clearLocal() {
+  function clearLocal(keepSelection = false) {
     blocked.set(undefined);
     memory.inputs = undefined; memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
-    anchor.set(undefined);
-    memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
+    if (!keepSelection) clearSelection();
     memory.selectedBlock = undefined; selectedBlock.set(undefined);
     forgetHistory();
   }
@@ -401,17 +413,30 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       return;
     }
     const allowed = next.can_edit === true && sheetPermission(sdk, key.session, "workbench.apply", key.kind);
-    if (!allowed || memory.instance !== instance) clearLocal();
+    const access = allowed ? "editable" : next.can_edit === true ? "noApply" : "readOnly";
+    const sameAccess = key.kind === "sheet" && memory.instance === instance && memory.selectionAccess === access;
+    if (!allowed || memory.instance !== instance) clearLocal(sameAccess);
+    else if (key.kind === "sheet" && !sameAccess) clearSelection();
+    memory.selectionAccess = access;
     memory.instance = instance;
-    if (revision !== memory.selectionRevision) anchor.set(undefined);
     const selectionGrid = findGrid(next.document.body, memory.selectedBlock);
-    if (memory.selected && (!selectionGrid?.rows.includes(memory.selected[0]) || !selectionGrid.columns.includes(memory.selected[1]))) {
-      memory.selected = undefined; memory.selectionRevision = undefined; selected.set(undefined);
+    const validCell = ([row, column]: [string, string]) => selectionGrid?.rows.includes(row) && selectionGrid.columns.includes(column);
+    const confirmed = receipt && revision === receipt.revision && memory.pending;
+    if (memory.selected && (!validCell(memory.selected) || (memory.anchor && !validCell(memory.anchor)))) clearSelection();
+    if (key.kind === "sheet" && memory.selected && revision !== memory.selectionRevision) {
+      if (confirmed && memory.selectionRevision === confirmed.edit.base_revision) {
+        // Only a matching save can advance the active cell. A range belongs to its original revision.
+        if (memory.anchor) clearRange();
+        memory.selectionRevision = revision;
+      } else if (document() && !memory.anchor) {
+        // Keep the mounted single-cell prompt stale until explicit reselection, never across a reopen.
+        memory.selectionNote = undefined;
+      } else clearSelection();
     }
-    if (receipt && revision === receipt.revision && memory.pending) {
-      const { change, direction } = memory.pending;
+    if (confirmed) {
+      const { change, direction } = confirmed;
       const axis = change.forward[0];
-      if (direction === "edit" && change.forward.length === 1 && "id" in axis && document()?.revision === memory.pending.edit.base_revision) {
+      if (direction === "edit" && change.forward.length === 1 && "id" in axis && document()?.revision === confirmed.edit.base_revision) {
         const before = document()!.body;
         const compact = before.kind === "sheet" && next.document.body.kind === "sheet" ? axisInverse(before, axis, next.document.body) : change.inverse;
         if (fits(compact, key, instance!, limit())) change.inverse = compact;
@@ -429,7 +454,6 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       } else {
         undo.set([...undo(), change]); redo.set(direction === "redo" ? redo().slice(0, -1) : []);
       }
-      if (memory.selectionRevision === memory.pending.edit.base_revision) memory.selectionRevision = revision;
     } else if (document()?.revision !== revision) forgetHistory();
     if (receipt) {
       for (const cell of inputs()) {
@@ -502,7 +526,8 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     let readRevision: string | undefined;
     while (running) await running;
     if (!current()) return;
-    if (!sheetPermission(sdk, key.session, "workbench.apply", key.kind)) clearLocal();
+    // A read-only sheet can still have a selection, but may never recover edits.
+    if (!sheetPermission(sdk, key.session, "workbench.apply", key.kind)) clearLocal(key.kind === "sheet" && memory.selectionAccess !== "editable");
     running = (async () => {
       try {
         const pending = memory.pending;
@@ -534,6 +559,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     if (status() === "unknown") {
       clearLocal(); status.set("loading"); void recover(false); return;
     }
+    if (!reapply && key.kind === "sheet") clearSelection();
     if (status() !== "rejected") forgetHistory();
     blocked.set(undefined); status.set("saved");
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
@@ -554,7 +580,23 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   return { key, document, selected, anchor, blocked, reopen, ownsMemory, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
     onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
+    selectionNote,
+    setSelectionNote(value: string) {
+      if (!current() || !memory.selected || !document()) return;
+      if (memory.selectionRevision === document()?.revision) memory.selectionNote = value;
+      selectionNote.set(value);
+    },
+    setAnchor(cell: [string, string] | undefined) {
+      if (!currentSelection()) return;
+      clearRange();
+      if (cell) { memory.anchor = cell; anchor.set(cell); }
+    },
     select(row: string, column: string) {
+      if (!current() || !document()) return;
+      if (memory.selected && (memory.selected[0] !== row || memory.selected[1] !== column)) {
+        selectionNote.set("");
+      }
+      memory.selectionNote = selectionNote();
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);
     },
     local,
