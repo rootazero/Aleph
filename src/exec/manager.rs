@@ -292,6 +292,7 @@ struct PendingEntry {
     sender: Option<oneshot::Sender<Option<ApprovalDecisionType>>>,
     /// Preserve insertion order even when the Tokio clock is paused.
     created_at: Instant,
+    delivery_deadline: Option<tokio::time::Instant>,
     deadline: Option<tokio::time::Instant>,
     /// Independent operator approvals reject unoffered decisions instead of
     /// downgrading them. Ordinary approvals retain their scope-clamping rule.
@@ -367,6 +368,9 @@ impl PendingEntry {
 
     fn is_expired(&self, now: tokio::time::Instant) -> bool {
         self.deadline.is_some_and(|deadline| now >= deadline)
+            || self
+                .delivery_deadline
+                .is_some_and(|deadline| now >= deadline)
     }
 
     /// Whether a waiter is still parked on this entry.
@@ -573,7 +577,7 @@ impl ExecApprovalManager {
         &self,
         record: ExecApprovalRecord,
     ) -> (String, RegisteredApprovalReceiver, Option<Duration>) {
-        let (id, rx, timeout, _) = self.register_pending_inner(record, false);
+        let (id, rx, timeout, _) = self.register_pending_inner(record, false, None);
         (id, rx, timeout)
     }
 
@@ -595,7 +599,7 @@ impl ExecApprovalManager {
         record.operator_only = true;
         record.allowed_decisions = crate::exec::allowed_decisions::once_only();
         record.grant_key = None;
-        let (id, rx, timeout, generation) = self.register_pending_inner(record, true);
+        let (id, rx, timeout, generation) = self.register_pending_inner(record, true, None);
         let guard = OperatorApprovalRegistration {
             manager: self,
             id: id.clone(),
@@ -604,10 +608,46 @@ impl ExecApprovalManager {
         Some((id, rx, timeout, guard))
     }
 
+    pub(super) fn register_channel(
+        &self,
+        record: ExecApprovalRecord,
+    ) -> (String, RegisteredApprovalReceiver, Option<Duration>) {
+        let (id, rx, timeout, _) = self.register_pending_inner(record, false, budget::deadline());
+        (id, rx, timeout)
+    }
+
+    // Serialize a transport result against resolution. A failed send can only
+    // withdraw an unanswered generation. An accepted answer always wins.
+    pub(super) fn finish_delivery(
+        &self,
+        id: &str,
+        generation: &Arc<ReplyTime>,
+        sent: bool,
+    ) -> bool {
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
+        if generation.get().is_some() {
+            return true;
+        }
+        let Some(entry) = pending
+            .get_mut(id)
+            .filter(|e| Arc::ptr_eq(&e.generation, generation))
+        else {
+            return false;
+        };
+        if sent && entry.is_live() {
+            entry.delivery_deadline = None;
+            true
+        } else {
+            pending.remove(id);
+            false
+        }
+    }
+
     fn register_pending_inner(
         &self,
         record: ExecApprovalRecord,
         operator_once: bool,
+        delivery_deadline: Option<tokio::time::Instant>,
     ) -> (
         String,
         RegisteredApprovalReceiver,
@@ -669,6 +709,7 @@ impl ExecApprovalManager {
                     record,
                     sender: Some(tx),
                     created_at: Instant::now(),
+                    delivery_deadline,
                     deadline,
                     operator_once,
                     generation: generation.clone(),
@@ -1507,7 +1548,7 @@ impl ExecApprovalManager {
         let now = tokio::time::Instant::now();
 
         pending.retain(|id, entry| {
-            if entry.deadline.is_none() {
+            if entry.deadline.is_none() && entry.delivery_deadline.is_none() {
                 return entry.sender.as_ref().is_some_and(|s| !s.is_closed());
             }
             // A timely response owns its reason until the waiter consumes
@@ -1550,6 +1591,32 @@ mod tests {
     fn cleanup_expired(manager: &ExecApprovalManager) {
         let mut pending = manager.pending.write().unwrap_or_else(|e| e.into_inner());
         ExecApprovalManager::cleanup_expired_locked(&mut pending, &manager.session_listings);
+    }
+
+    #[tokio::test]
+    async fn failed_delivery_cannot_discard_an_answer_or_accept_a_late_one() {
+        let manager = ExecApprovalManager::new();
+        for early in [true, false] {
+            let (id, rx, timeout) =
+                manager.register_channel(manager.create(&mock_request(), 10_000));
+            let (generation, _) = rx.reply_timing().unwrap();
+            if early {
+                assert!(manager.resolve_with_reason(
+                    &id,
+                    ApprovalDecisionType::Deny,
+                    None,
+                    Some("declined".into())
+                ));
+            }
+            assert_eq!(manager.finish_delivery(&id, &generation, false), early);
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+            let response = manager.await_registered(id, rx, timeout).await;
+            assert_eq!(
+                response.decision,
+                early.then_some(ApprovalDecisionType::Deny)
+            );
+            assert_eq!(response.deny_reason.as_deref(), early.then_some("declined"));
+        }
     }
 
     #[tokio::test(start_paused = true)]

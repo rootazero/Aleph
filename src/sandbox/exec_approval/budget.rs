@@ -28,6 +28,10 @@ tokio::task_local! {
     static CLOCK: RefCell<Clock>;
 }
 
+pub(crate) fn deadline() -> Option<Instant> {
+    CLOCK.try_with(|cell| cell.borrow().end).ok()
+}
+
 pub(crate) fn expired() -> bool {
     expired_elapsed().is_some()
 }

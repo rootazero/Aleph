@@ -164,6 +164,7 @@ pub struct SendReport {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundSendMode {
     Ordinary,
+    TransientApproval,
     Settlement,
 }
 
@@ -3088,7 +3089,18 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
     ) -> SendReport {
-        self.send_reported_inner(channel_id, message, false).await
+        self.send_reported_inner(channel_id, message, false, BoundSendMode::Ordinary)
+            .await
+    }
+
+    /// Retry inline only. A queued `/approve` prompt could outlive its pending request.
+    pub(crate) async fn send_transient_approval(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+    ) -> SendReport {
+        self.send_reported_inner(channel_id, message, false, BoundSendMode::TransientApproval)
+            .await
     }
 
     /// Submit an outbound message from a live Shell source without putting it in durable custody.
@@ -3160,7 +3172,8 @@ impl ChannelRegistry {
                 .send_receipt_reported(channel_id, message, receipt, BoundSendMode::Ordinary)
                 .await;
         }
-        self.send_reported_inner(channel_id, message, true).await
+        self.send_reported_inner(channel_id, message, true, BoundSendMode::Ordinary)
+            .await
     }
 
     async fn send_reported_inner(
@@ -3168,18 +3181,24 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
         derived_origin: bool,
+        mode: BoundSendMode,
     ) -> SendReport {
         let capture = match self.registered_channel(channel_id).await {
             Ok(capture) => capture,
             Err(error) => {
                 return SendReport {
-                    queue: self.maybe_enqueue(channel_id, &message, &error, None).await,
+                    queue: if mode == BoundSendMode::Ordinary {
+                        self.maybe_enqueue(channel_id, &message, &error, None).await
+                    } else {
+                        QueueDisposition::NotQueueable
+                    },
                     result: Err(error),
                     policy: None,
                 }
             }
         };
-        self.send_captured(capture, message, derived_origin).await
+        self.send_captured(capture, message, derived_origin, mode)
+            .await
     }
 
     async fn send_captured(
@@ -3187,6 +3206,7 @@ impl ChannelRegistry {
         capture: ChannelCapture,
         message: OutboundMessage,
         derived_origin: bool,
+        mode: BoundSendMode,
     ) -> SendReport {
         let channel_id = &capture.channel_id;
         if !self
@@ -3235,7 +3255,7 @@ impl ChannelRegistry {
 
         if let Some(bound) = capture.bound {
             return self
-                .send_bound_reported(channel_id, *bound, message, BoundSendMode::Ordinary)
+                .send_bound_reported(channel_id, *bound, message, mode)
                 .await;
         }
 
@@ -3259,7 +3279,7 @@ impl ChannelRegistry {
                 queue: QueueDisposition::Delivered,
             },
             Err(e) => {
-                let queue = if attempt.replay_refused {
+                let queue = if attempt.replay_refused || mode != BoundSendMode::Ordinary {
                     QueueDisposition::NotQueueable
                 } else {
                     self.maybe_enqueue(channel_id, &message, &e, attempt.policy)
@@ -3465,8 +3485,10 @@ impl ChannelRegistry {
             match completion {
                 Ok(binding::BoundCompletion::Accepted(Err(ChannelError::RateLimited {
                     retry_after_secs,
-                }))) if mode == BoundSendMode::Ordinary
-                    && policy == OutboundDeliveryPolicy::Automatic
+                }))) if matches!(
+                    mode,
+                    BoundSendMode::Ordinary | BoundSendMode::TransientApproval
+                ) && policy == OutboundDeliveryPolicy::Automatic
                     && retries < self.send_retry.max_rate_limit_retries =>
                 {
                     retries += 1;
@@ -7068,6 +7090,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_channel_queues_only_the_ordinary_message() {
+        use crate::gateway::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
+
+        let store =
+            Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+        let registry = ChannelRegistry::new().with_delivery_store(store.clone());
+        let id = ChannelId::new("missing");
+        let approval = registry
+            .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+            .await;
+        assert!(matches!(
+            approval.result,
+            Err(ChannelError::NotConnected(_))
+        ));
+        assert_eq!(approval.queue, QueueDisposition::NotQueueable);
+        assert_eq!(store.len().unwrap(), 0);
+
+        let ordinary = registry
+            .send_reported(&id, OutboundMessage::text("c", "ordinary"))
+            .await;
+        assert_eq!(ordinary.queue, QueueDisposition::Queued);
+        assert_eq!(store.len().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn transient_approval_retries_inline_without_durable_custody() {
+        use super::binding::{BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute};
+        use crate::gateway::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
+
+        for bound in [false, true] {
+            let store =
+                Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+            let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
+            let attempts = Arc::new(AtomicU32::new(0));
+            // Exhaust the first send's two retries, then succeed on the next send's first retry.
+            let channel = Box::new(FlakyChannel::new(4, false, attempts.clone()));
+            let id = if bound {
+                let authority = BoundDeliveryAuthority::from_resolved(
+                    BoundDeliveryAccount {
+                        selected_account: "account".into(),
+                        region: "feishu".into(),
+                        app_id: "app".into(),
+                    },
+                    [BoundDeliveryRoute {
+                        conversation: "c".into(),
+                        reply_to: None,
+                        tenant: Some("tenant".into()),
+                    }],
+                )
+                .unwrap();
+                let id = registry
+                    .publish_bound_channel(
+                        channel,
+                        lifecycle_contract().with_delivery_authority(authority),
+                        Arc::new(OwnershipTree::new()),
+                        ChannelInitialState::Cold,
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                let cold = registry
+                    .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+                    .await;
+                assert!(matches!(cold.result, Err(ChannelError::NotConnected(_))));
+                assert_eq!(cold.queue, QueueDisposition::NotQueueable);
+                assert_eq!(attempts.load(Ordering::SeqCst), 0);
+                registry.start_channel(&id).await.unwrap();
+                id
+            } else {
+                registry.register(channel).await
+            };
+
+            let failed = registry
+                .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+                .await;
+            assert!(matches!(
+                failed.result,
+                Err(ChannelError::RateLimited { .. })
+            ));
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert_eq!(failed.queue, QueueDisposition::NotQueueable);
+            assert_eq!(store.len().unwrap(), 0);
+            assert!(store.recent_dead_letters(10).unwrap().is_empty());
+
+            let sent = registry
+                .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+                .await;
+            assert!(sent.result.is_ok());
+            assert_eq!(attempts.load(Ordering::SeqCst), 5);
+            assert_eq!(sent.queue, QueueDisposition::Delivered);
+            assert_eq!(store.len().unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn ordinary_send_still_retries_and_enqueues_transient_failure() {
         use super::super::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
         let temp = tempfile::tempdir().unwrap();
@@ -7774,7 +7891,12 @@ mod tests {
         assert!(registry.start_captured(&captured).await.is_err());
         assert!(registry.stop_captured(&captured).await.is_err());
         let stale = registry
-            .send_captured(captured, OutboundMessage::text("c", "stale"), false)
+            .send_captured(
+                captured,
+                OutboundMessage::text("c", "stale"),
+                false,
+                BoundSendMode::Ordinary,
+            )
             .await;
         assert!(stale.result.is_err());
         assert_eq!(stale.queue, QueueDisposition::NotQueueable);
