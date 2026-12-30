@@ -881,6 +881,8 @@ fn chat_answer_has_one_key_across_tool_text_revision_and_history() {
     for (seq, token) in [(2, "a"), (3, "b")] {
         let patch = model.accept(text("r", seq, token));
         assert_eq!(patch["upsert"][0]["kind"], "text");
+        assert_eq!(patch["upsert"][0]["assistant_run_id"], "r");
+        assert!(patch["upsert"][0].get("settled_run_id").is_none());
         assert!(!patch.to_string().contains("estimate"));
     }
     let next = model.accept(answer_event("2", true));
@@ -900,6 +902,13 @@ fn chat_answer_has_one_key_across_tool_text_revision_and_history() {
             .collect();
         assert_eq!(answers.len(), 1);
         assert_eq!(answers[0]["key"], *key);
+        let prose = snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == "assistant")
+            .unwrap();
+        assert_eq!(prose["assistant_run_id"], "r");
         assert_eq!(answers[0]["source_seq"], "42");
     }
 }

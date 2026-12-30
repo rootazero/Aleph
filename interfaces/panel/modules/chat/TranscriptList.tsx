@@ -189,6 +189,7 @@ export function TranscriptList(props: {
   columnInset: number;
   dockHeight: number;
   bottomFade: number;
+  rendered: WeakSet<ChatRow>;
   keys: () => string[];
   callKeys: () => string[];
   group: (key: string) => string[] | undefined;
@@ -557,6 +558,7 @@ export function TranscriptList(props: {
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
   const renderItem = (key: () => string) => <TranscriptItem t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
     const row = props.row(key())?.();
+    if (row?.kind === "answer" || (row?.kind === "text" && row.role === "assistant")) props.rendered.add(row);
     return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
   }}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}

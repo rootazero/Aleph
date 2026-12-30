@@ -4,13 +4,14 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, pixelRatio, platform, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, pixelRatio, platform, Scroll, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { draftAttachmentName, type DraftFile } from "../modules/chat/draftAttachments";
 import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { Chat } from "../modules/Chat";
+import { ChatAnswer, type OfflineAnswer } from "../modules/chat/ChatAnswer";
 import { SidebarFocus } from "../modules/Sessions";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
@@ -32,7 +33,7 @@ import { isNativeDesktop } from "./windowBackground";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type OfflineReader, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
@@ -486,10 +487,18 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     if (projected && projected.stored !== stored) saveLayout(key, projected.stored);
   };
 
+  let offlineReader: OfflineReader | null = null;
+  const offlineAnswer = signal<OfflineAnswer | null>(null);
   const applyConnection = (state: unknown) => {
     const next = readConnection(state) ?? { ...INITIAL, state: "unavailable" } as const;
-    const changed = connectionChanged(connection(), next);
+    const previous = connection();
+    const changed = connectionChanged(previous, next);
     batch(() => {
+      if (changed || next.pairing) {
+        const interrupted = previous.state === "connected" && !previous.pairing && next.transportInterrupted && !next.pairing &&
+          previous.endpoint === next.endpoint && previous.subject === next.subject && view()?.layout.active === CHAT;
+        offlineAnswer.set(interrupted ? offlineReader?.() ?? null : null);
+      }
       if (changed) {
         if (identity) reembed.interrupt();
         const sameTarget = identity !== null
@@ -582,6 +591,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const access: ShellAccess = {
+    registerOfflineReader(read) {
+      offlineReader = read;
+      return () => { if (offlineReader === read) offlineReader = null; };
+    },
     quitClient: async () => {
       if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
         throw new MessageError(i18n.t, { key: "shell.panel.save_or_clear_drafts_before_disconnecting", args: undefined });
@@ -1429,7 +1442,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                       {i18n.t("pr_delegations.panel.stale", { time: utc(delegations.asOf) })}
                     </Text>
                   </If>
-                  <Offline connection={connection} t={i18n.t} />
+                  <Offline connection={connection} answer={offlineAnswer} t={i18n.t} />
                 </View>}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
@@ -1687,8 +1700,9 @@ function Unavailable(props: { title: string; detail: string }) {
   );
 }
 
-function Offline(props: { connection: () => ConnectionState; t: import("../i18n").Translator }) {
+function Offline(props: { answer: Signal<OfflineAnswer | null>; connection: () => ConnectionState; t: import("../i18n").Translator }) {
   const { connection, t } = props;
+  cleanup(() => props.answer.set(null));
   const status = () => {
     switch (connection().state) {
       case "connecting": return t("startup.connecting");
@@ -1701,6 +1715,7 @@ function Offline(props: { connection: () => ConnectionState; t: import("../i18n"
   const reconnecting = signal(false);
   const reconnect = async () => {
     if (reconnecting()) return;
+    props.answer.set(null);
     reconnecting.set(true);
     try {
       if (connection().token_authorization) {
@@ -1717,7 +1732,7 @@ function Offline(props: { connection: () => ConnectionState; t: import("../i18n"
   };
   return (
     <If when={!connection().pairing && !pairManually()} else={<PairingForm t={t} remote={connection().token_authorization === true} skipStored={pairManually} />}>
-      <View class="flex-1 items-center justify-center gap-3 p-6">
+      <View class={props.answer() ? "items-center gap-3 p-3" : "flex-1 items-center justify-center gap-3 p-6"}>
         <Text class="text-foreground">{status()}</Text>
         <If when={connection().state === "disconnected" && host.available()}>
           <Button accessibilityLabel={t("common.reconnect")} onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
@@ -1725,6 +1740,15 @@ function Offline(props: { connection: () => ConnectionState; t: import("../i18n"
           </Button>
         </If>
       </View>
+      <If when={props.answer()}>{answer =>
+        <Scroll class="min-h-0 flex-1 px-4">
+          <View class="min-w-0 gap-3 pb-6">
+            <Text class="text-sm text-muted-foreground">{answer().incomplete ? t("chat.panel.answer_offline_partial") : t("chat.panel.answer_offline")}</Text>
+            <If when={answer().block}>{block => <ChatAnswer readOnly t={t} row={() => ({ answer: { block: block() } })} />}</If>
+            <If when={answer().text}>{text => <Text class="text-foreground">{text()}</Text>}</If>
+          </View>
+        </Scroll>
+      }</If>
     </If>
   );
 }

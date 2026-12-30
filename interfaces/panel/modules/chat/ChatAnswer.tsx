@@ -83,7 +83,17 @@ function AnswerValues(props: { rows: ValueRow[]; t: Translator }) {
   </View>;
 }
 
-export function ChatAnswer(props: { row: () => AnswerRow; t: Translator }) {
+export type OfflineAnswer = { block?: Block; text?: string; incomplete: boolean };
+
+export function offlineBlock(row: AnswerRow) {
+  const block = row.answer.block;
+  const inputs = { ...block.inputs };
+  for (const [id, trial] of row.edits?.() ?? []) inputs[id] = trial.accepted;
+  return { ...block, inputs };
+}
+
+type DisplayRow = Pick<AnswerRow, "generation" | "edits"> & { answer: { block: Block } };
+export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOnly?: boolean }) {
   const block = () => props.row().answer.block;
   const initial = (id: string) => Object.hasOwn(block().inputs, id) ? block().inputs[id] : "1";
   const input = (id: string) => props.row().edits?.().get(id)?.text ?? initial(id);
@@ -107,6 +117,10 @@ export function ChatAnswer(props: { row: () => AnswerRow; t: Translator }) {
     switch (c.type) {
       case "text": return <Text class="text-foreground">{p.component.type === "text" ? p.component.text : ""}</Text>;
       case "input": {
+        if (props.readOnly) return <View class="gap-1">
+          <Text class="text-xs text-muted-foreground">{c.label}</Text>
+          <Text class="text-foreground">{initial(c.id)}</Text>
+        </View>;
         const trial = () => props.row().edits?.().get(c.id);
         const change = (text: string) => {
           const accepted = answerFactor(text) === null ? trial()?.accepted ?? initial(c.id) : text;

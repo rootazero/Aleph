@@ -1,3 +1,4 @@
+import type { OfflineAnswer } from "../modules/chat/ChatAnswer";
 import type { AppearanceReceipt } from "./appearance";
 import type { TradeMemory } from "../modules/chat/TradePanel";
 import type { SheetMemory } from "../modules/chat/workbenchDraft";
@@ -233,7 +234,9 @@ export type CommandSpec = {
 };
 
 /** What the shell lends a module's SDK; read at call time, never cached. */
+export type OfflineReader = () => OfflineAnswer | null;
 export type ShellAccess = {
+  registerOfflineReader?(read: OfflineReader): () => void;
   quitClient?(): Promise<void>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   teamCommands: Map<string, TeamCommand>;
@@ -353,6 +356,7 @@ export type PanelSdk = {
   quitClient?(): Promise<void>;
   readonly key: string;
   readonly generation: number;
+  registerOfflineReader?(read: OfflineReader): () => void;
   chatForeground(): boolean;
   hasBoundChatCommands(): boolean;
   revokeViewerGrant(id: string): Promise<void>;
@@ -470,6 +474,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         roomGeneration: room.roomGeneration, connectionGeneration: generation };
       return views.map(view => ({ ...view, room: scope }));
     },
+    registerOfflineReader: read => ownsChat() && !room && shell.registerOfflineReader
+      ? hold(shell.registerOfflineReader(() => ownsChat() && shell.chatForeground?.() ? read() : null))
+      : () => {},
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
     hasBoundChatCommands: () => current() && !!shell.hasBoundChatCommands?.(),
     async revokeViewerGrant(grant_id) {

@@ -1140,6 +1140,8 @@
     "chat.panel.ai_connected": {},
     "chat.panel.answer_factor": {},
     "chat.panel.answer_next": {},
+    "chat.panel.answer_offline": {},
+    "chat.panel.answer_offline_partial": {},
     "chat.panel.answer_previous": {},
     "chat.panel.answer_rows": {
       "end": "string",

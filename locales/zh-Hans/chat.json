@@ -855,6 +855,8 @@
     "answer_previous": "上一页数据",
     "answer_next": "下一页数据",
     "answer_rows": "第 {start}–{end} 行，共 {total} 行",
+    "answer_offline": "离线时仅供查看",
+    "answer_offline_partial": "回答尚未完成 · 离线时仅供查看",
     "answer_factor": "请输入 0 到 10000 之间的整数。",
     "catalog_no_data": "暂无可见数据",
     "catalog_limit": "预览最多 50 行、8 列，每格 128 字",

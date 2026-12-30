@@ -72,7 +72,7 @@ import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand
 import { useClarification } from "./chat/clarification";
 import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
 import { Diff, type Change, type DiffSource } from "./chat/Diff";
-import { withAnswerEdits, type AnswerRow } from "./chat/ChatAnswer";
+import { offlineBlock, withAnswerEdits, type AnswerRow } from "./chat/ChatAnswer";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -127,7 +127,7 @@ type History = {
 
 type Occupancy = { used?: number; window: number };
 
-type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean; author_agent_id?: string; settled_run_id?: string };
+type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean; author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string };
 export type ToolRow = {
   kind: "tool";
   key: string;
@@ -2568,6 +2568,39 @@ export function Chat(props: {
       if (current()) report(failure);
     }
   };
+  // A virtualized list can contain authorized rows it has never mounted. Track row identities, not keys reused on refresh.
+  const rendered = new WeakSet<ChatRow>();
+  if (!props.projectRoom && sdk.registerOfflineReader) cleanup(sdk.registerOfflineReader(() => {
+    if (!sessionKey() || projectConversation() || team() || !historyReady() || historyFailed() || loading() ||
+        recovering() || waitingForAdmission() || fullscreen() || thoughtTarget() || showContext() || voiceOpen() || visibleWorkspace()) return null;
+    let answer: AnswerRow | undefined;
+    let prose: TextRow | undefined;
+    const order = visibleKeys();
+    for (let i = order.length - 1; i >= 0; i--) {
+      const key = order[i];
+      if (cleared().has(key)) continue;
+      const row = rows.get(key)?.();
+      if (!row || row.kind === "tool") continue;
+      if (row.kind === "text" && row.role === "user") break;
+      if (row.kind === "text" && (row.role !== "assistant" || !row.text.trim())) continue;
+      if (!rendered.has(row)) break;
+      if (row.kind === "answer") {
+        if (answer || (prose && prose.assistant_run_id !== row.answer.run_id)) break;
+        answer = row;
+      } else {
+        if (answer && row.assistant_run_id !== answer.answer.run_id) break;
+        prose ??= row;
+        if (!prose.assistant_run_id) break;
+      }
+      if (answer && prose) break;
+    }
+    if (!answer && !prose) return null;
+    const run = answer?.answer.run_id ?? prose?.assistant_run_id;
+    if (activeRun() && run !== activeRun()) return null;
+    return { block: answer && offlineBlock(answer), text: prose?.text,
+      incomplete: !!activeRun() || !!prose?.streaming || answer?.answer.block.complete === false };
+  }));
+
   const canShortcut = () => sdk.chatForeground() && !composing() && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
   sdk.commands.register({ id: "stop", label: props.t("chat.panel.stop_reply"), run: () => { if (canShortcut()) void stop(); } });
   for (const action of deviceActions) {
@@ -3487,7 +3520,7 @@ export function Chat(props: {
         </If>
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
+            else={<TranscriptList rendered={rendered} topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
             bottomFade={panelGround() === "altitude" ? 0 : bottomFade()}
             dockHeight={dockInset()} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}

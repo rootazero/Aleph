@@ -27747,6 +27747,11 @@ for (const mode of ["pending", "visible", "failed", "text only", -32000, -32001,
       }
     } else if (mode !== "text only") await app.waitFor("-7");
     expect(rpcParams(app, "chat.history").length).toBe(mode === "text only" ? 2 : 3);
+    if (typeof mode === "number") {
+      await app.host.send("aleph.connection", interruptedChat);
+      await app.waitFor("Reconnect");
+      for (const hidden of ["Checking prices", "Earlier answer", "Quantity"]) expect(app.shows(hidden)).toBe(false);
+    }
     expect(rpcParams(app, "chat.send").length).toBe(0);
   });
 }
@@ -27862,6 +27867,14 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   expect(app.shows("28")).toBe(true);
   await app.press("Previous rows");
   await app.waitFor("-28");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  await app.waitFor("Read-only while offline");
+  expect(app.shows("-28")).toBe(true);
+  expect(app.count("Estimate summary")).toBe(1);
+  expect(app.shows("Earlier answer")).toBe(false);
+  await app.press("Next rows");
+  await app.waitFor("Cost 7");
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
@@ -27881,4 +27894,122 @@ test("structured chat answer ignores ordinary Markdown and removes failed live c
   await app.host.send("aleph.event", chatAnswerEvent("2", true));
   expect(app.shows("label:Quantity")).toBe(false);
   expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+const interruptedChat = { ...CONNECTED, state: "disconnected", transportInterrupted: true };
+
+test("structured chat answer survives transport interruption as a single read-only response", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Private estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk("Plain Markdown", 1));
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.waitFor("-21");
+  await app.keyboard.press("backspace");
+  expect(app.shows("-21")).toBe(false);
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("-21")).toBe(true);
+  expect(app.shows("Plain Markdown")).toBe(true);
+  expect(app.shows("Incomplete response · Read-only while offline")).toBe(true);
+  expect(app.shows("label:Value chart")).toBe(true);
+  expect(app.shows("Quantity")).toBe(true);
+  for (const hidden of ["label:Quantity", "label:Message", "Private estimate", "Earlier answer"]) expect(app.shows(hidden)).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+  await app.press("Reconnect");
+  await app.waitFor("-21", { state: "gone" });
+  expect(app.shows("Plain Markdown")).toBe(false);
+});
+
+for (const change of ["manual", "subject", "endpoint", "module", "session", "pairing"] as const) {
+  test(`structured chat answer offline scope clears on ${change}`, async () => {
+    const { handlers } = chatGateway({
+      "sessions.list": () => ({ sessions: [
+        { key: "s-1", label: "Release notes", message_count: 1 },
+        { key: "s-2", label: "Beta notes", message_count: 1 },
+      ], count: 2 }),
+      "chat.history": params => {
+        const { session_key } = params as { session_key: string };
+        return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+      },
+    });
+    const app = await openChat(handlers);
+    if (change === "module") await openModuleTab(app, "Sessions");
+    if (change === "session") {
+      await app.press("label:Open chat Beta notes");
+      await app.waitFor("Beta answer");
+    }
+    const next = change === "manual" ? { ...CONNECTED, state: "disconnected" }
+      : change === "subject" ? { ...interruptedChat, subject: "other" }
+      : change === "endpoint" ? { ...interruptedChat, endpoint: "other" } : interruptedChat;
+    await app.host.send("aleph.connection", next);
+    await app.waitFor("Reconnect");
+    if (change === "pairing") {
+      await app.waitFor("Earlier answer");
+      await app.host.send("aleph.connection", { ...next, pairing: true });
+      await app.waitFor("Earlier answer", { state: "gone" });
+      await app.host.send("aleph.connection", next);
+      await app.waitFor("Reconnect");
+    }
+    expect(app.shows("Earlier answer")).toBe(false);
+    expect(app.shows("Beta answer")).toBe(change === "session");
+  });
+}
+
+test("structured chat answer offline prose never borrows a prior run's table", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  const messages = [
+    { role: "assistant", content: "Earlier answer", run_id, source_seq: 42, answer: { block, session_instance, run_id, revision } },
+    { role: "assistant", content: "Latest answer", run_id: "r-2", source_seq: 43 },
+  ];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: 2 }) });
+  const app = await openChat(handlers);
+  await app.waitFor("-7");
+  await app.waitFor("Latest answer");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Latest answer")).toBe(true);
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("-7")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected" });
+  await app.waitFor("Latest answer", { state: "gone" });
+});
+
+test("structured chat answer offline view yields to Desktop Remote pairing on interruption", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.host.send("aleph.connection", { ...interruptedChat, pairing: true, token_authorization: true });
+  await app.waitFor("Authorize this device");
+  expect(app.shows("Earlier answer")).toBe(false);
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("structured chat answer offline view excludes a background chat", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.host.send("aleph.chat.foreground", false);
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("structured chat answer offline view never substitutes an earlier response for an empty current run", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: "r-2",
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1", source_seq: 42 }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Stop");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
 });

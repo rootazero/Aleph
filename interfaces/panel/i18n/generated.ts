@@ -934,6 +934,8 @@ export type Args = {
   "chat.panel.ai_connected": undefined;
   "chat.panel.answer_factor": undefined;
   "chat.panel.answer_next": undefined;
+  "chat.panel.answer_offline": undefined;
+  "chat.panel.answer_offline_partial": undefined;
   "chat.panel.answer_previous": undefined;
   "chat.panel.answer_rows": { "end": string, "start": string, "total": string };
   "chat.panel.appearance_appearance_commands_are_unavailable": undefined;
@@ -11731,6 +11733,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Next rows";
           case "zh-Hans": return "下一页数据";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_offline":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read-only while offline";
+          case "zh-Hans": return "离线时仅供查看";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_offline_partial":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Incomplete response · Read-only while offline";
+          case "zh-Hans": return "回答尚未完成 · 离线时仅供查看";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.answer_previous":
