@@ -91,6 +91,37 @@ pub(crate) struct PendingOperatorApproval<'a> {
     registration: crate::exec::manager::OperatorApprovalRegistration<'a>,
 }
 
+// Use exactly the same audience as the request, including the empty
+// session key for operator-only cards. Cancellation closes the card too.
+struct OperatorCard<'a> {
+    bus: &'a GatewayEventBus,
+    approval_id: String,
+    session_key: String,
+    decision: Option<ApprovalDecisionType>,
+}
+
+impl Drop for OperatorCard<'_> {
+    fn drop(&mut self) {
+        let approval_id = std::mem::take(&mut self.approval_id);
+        let session_key = std::mem::take(&mut self.session_key);
+        let frame = match self.decision {
+            Some(decision) => GatewayEventFrame::ApprovalResolved {
+                approval_id,
+                session_key,
+                decision,
+                resolved_by: None,
+            },
+            None => GatewayEventFrame::ApprovalExpired {
+                approval_id,
+                session_key,
+            },
+        };
+        if let Err(e) = self.bus.publish_frame(&frame) {
+            tracing::warn!(error = %e, "failed to publish final approval event for config approval");
+        }
+    }
+}
+
 impl PendingOperatorApproval<'_> {
     pub(crate) fn guided_registration(
         &self,
@@ -553,12 +584,19 @@ impl OperatorApprovalRequester {
             session_key_str.clone()
         };
         let register = || {
+            if crate::sandbox::exec_approval::budget::expired() {
+                return Err(ApprovalOutcome::Unavailable.into());
+            }
             // Register the pending entry BEFORE publishing the event, so an operator
             // who resolves the instant they see it cannot race ahead of
             // registration (resolve-before-register would otherwise be lost and the
             // approval would spuriously time out). The entry is resolvable the
             // moment `register_pending` returns.
             let (approval_id, rx, timeout) = self.manager.register_pending(record);
+            // Registration can block on the manager's write lock.
+            if crate::sandbox::exec_approval::budget::expired() {
+                return Err(ApprovalOutcome::Unavailable.into());
+            }
 
             // Initial publish failure is fatal for this approval: the operator
             // was never notified, so a "waiting" card never appeared in their
@@ -594,7 +632,16 @@ impl OperatorApprovalRequester {
                     return Err(self.deny_unavailable(&approval_id));
                 }
             }
-            Ok((approval_id, rx, timeout))
+            Ok((
+                OperatorCard {
+                    bus: &self.event_bus,
+                    approval_id,
+                    session_key: frame_session_key,
+                    decision: None,
+                },
+                rx,
+                timeout,
+            ))
         };
         let registration = if let Some(guard) = publication {
             let mut result = None;
@@ -606,7 +653,7 @@ impl OperatorApprovalRequester {
         } else {
             register()
         };
-        let (approval_id, rx, timeout) = match registration {
+        let (mut card, rx, timeout) = match registration {
             Ok(registered) => registered,
             Err(response) => return response,
         };
@@ -647,16 +694,17 @@ impl OperatorApprovalRequester {
         // ago is exactly the "notification about something that already
         // happened" this whole ruling exists to stop.
         let resolved = {
-            let wait = self
-                .manager
-                .await_registered(approval_id.clone(), rx, timeout);
+            let wait = crate::sandbox::exec_approval::budget::human_reply(
+                self.manager
+                    .await_registered(card.approval_id.clone(), rx, timeout),
+            );
             match crate::approval::reminder_schedule(timeout).filter(|_| publication.is_none()) {
                 None => wait.await,
                 Some(schedule) => {
                     let remind = Self::remind_until_answered(
                         &self.event_bus,
-                        &approval_id,
-                        &frame_session_key,
+                        &card.approval_id,
+                        &card.session_key,
                         schedule,
                     );
                     tokio::select! {
@@ -667,27 +715,8 @@ impl OperatorApprovalRequester {
             }
         };
         let decision = resolved.decision;
-
-        // Same scoping as the request frame: an escalation the member could not
-        // be told about must not be closed out to them either — the resolved
-        // frame carries the approval id, which is the addressing capability the
-        // request frame was withheld to deny. They still learn their call
-        // un-parked, from its result.
-        let frame = match decision {
-            Some(d) => GatewayEventFrame::ApprovalResolved {
-                approval_id,
-                session_key: frame_session_key,
-                decision: d,
-                resolved_by: None,
-            },
-            None => GatewayEventFrame::ApprovalExpired {
-                approval_id,
-                session_key: frame_session_key,
-            },
-        };
-        if let Err(e) = self.event_bus.publish_frame(&frame) {
-            tracing::warn!(error = %e, "failed to publish final approval event for config approval");
-        }
+        card.decision = decision;
+        drop(card);
 
         ApprovalResponse {
             // Against the set this card was raised with (see

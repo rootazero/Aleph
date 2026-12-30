@@ -103,6 +103,7 @@ impl WorkspaceSandbox {
         // publish a session elevation using an earlier admission check.
         let outcome = if response.outcome.is_approved() {
             let mut granted = ws.granted_elevations.write().await;
+            super::prepare::check_budget()?;
             crate::sandbox::context::with_shell_submission(|| {
                 granted.insert((authorization, normalized_caps));
                 response.outcome

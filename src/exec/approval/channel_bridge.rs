@@ -258,6 +258,9 @@ impl ChannelApprovalBridge {
         // resolver (instant button tap / "/approve" reply) cannot race ahead
         // of registration (resolve-before-register → spurious timeout); see
         // `ExecApprovalManager::register_pending`.
+        if crate::sandbox::exec_approval::budget::expired() {
+            return ApprovalOutcome::Unavailable.into();
+        }
         let register = || approval_manager.register_pending(record);
         let (record_id, rx, wait_timeout) = match &delivery {
             Some(delivery) => match delivery.commit(register) {
@@ -267,6 +270,9 @@ impl ChannelApprovalBridge {
             None => register(),
         };
 
+        if crate::sandbox::exec_approval::budget::expired() {
+            return ApprovalOutcome::Unavailable.into();
+        }
         // The receiver owns registration cleanup by generation. Only a published
         // mirror needs a terminal event, even when this future is dropped.
         let mut mirror = ApprovalMirror {
@@ -323,9 +329,10 @@ impl ChannelApprovalBridge {
         }
 
         let rx = mirror.pending.take().expect("registered before delivery");
-        let resolved = approval_manager
-            .await_registered(record_id.clone(), rx, wait_timeout)
-            .await;
+        let resolved = crate::sandbox::exec_approval::budget::human_reply(
+            approval_manager.await_registered(record_id.clone(), rx, wait_timeout),
+        )
+        .await;
         let mut publish = || {
             if let Some(decision) = resolved.decision {
                 self.publish_mirror(

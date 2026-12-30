@@ -13,6 +13,22 @@ use super::{
     DispatchPaths, PreparedCommand, SessionWorkspace, WorkspaceSandbox,
 };
 
+pub(super) fn timed_out(elapsed: Duration) -> SandboxError {
+    SandboxError::Timeout {
+        elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
+        partial_stdout: Vec::new(),
+        partial_stderr: Vec::new(),
+        drain_incomplete: false,
+    }
+}
+
+pub(super) fn check_budget() -> Result<(), SandboxError> {
+    match crate::sandbox::exec_approval::budget::expired_elapsed() {
+        Some(elapsed) => Err(timed_out(elapsed)),
+        None => Ok(()),
+    }
+}
+
 impl WorkspaceSandbox {
     pub(super) async fn prepare_workspace(
         &self,
@@ -34,6 +50,7 @@ impl WorkspaceSandbox {
             }
         };
 
+        check_budget()?;
         let jail_root = owned_root
             .clone()
             .unwrap_or_else(|| self.jail_root_for(&cmd.session_id, workspace.as_ref()));
@@ -134,12 +151,7 @@ impl WorkspaceSandbox {
         })?;
         let deadline =
             startup_deadline.map_or(command_deadline, |fixed| fixed.min(command_deadline));
-        let timed_out = || SandboxError::Timeout {
-            elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-            partial_stdout: Vec::new(),
-            partial_stderr: Vec::new(),
-            drain_incomplete: false,
-        };
+        let timed_out = || timed_out(started.elapsed());
         let provider_generation =
             tokio::time::timeout_at(deadline, self.os_driver.prepare_execution())
                 .await

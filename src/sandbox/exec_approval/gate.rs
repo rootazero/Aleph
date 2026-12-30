@@ -1,6 +1,5 @@
 use crate::sync_primitives::RwLock;
-use std::{cell::Cell, sync::Arc, time::Duration};
-use tokio::time::Instant;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
@@ -34,12 +33,6 @@ pub trait ApprovalRequester: Send + Sync {
 }
 
 pub use aleph_slot_api::approval::{ApprovalOutcome, ApprovalResponse};
-
-// Only the requester parks on a human. Event storage, grant locks and the
-// decision ledger remain on the execution clock. None means currently parked.
-tokio::task_local! {
-    pub(in crate::sandbox) static APPROVAL_WAIT: Cell<Option<Duration>>;
-}
 
 pub struct ApprovalGate {
     /// Swappable so boot can construct the gate before the channel registry
@@ -119,24 +112,14 @@ impl ApprovalGate {
             .clone();
         // A parked call can lose its source before the requester is polled.
         use crate::sandbox::context::with_shell_submission;
-        if with_shell_submission(|| ()).is_none() {
+        if with_shell_submission(|| ()).is_none() || super::budget::expired() {
             return ApprovalOutcome::Unavailable.into();
         }
         let response = match requester {
-            Some(requester) => {
-                let parked = APPROVAL_WAIT
-                    .try_with(|wait| wait.take().map(|prior| (prior, Instant::now())))
-                    .ok()
-                    .flatten();
-                let response = match publication {
-                    Some(guard) => requester.request_guarded(action, guard).await,
-                    None => requester.request_approval(action).await,
-                };
-                if let Some((prior, since)) = parked {
-                    APPROVAL_WAIT.with(|wait| wait.set(Some(prior + since.elapsed())));
-                }
-                response
-            }
+            Some(requester) => match publication {
+                Some(guard) => requester.request_guarded(action, guard).await,
+                None => requester.request_approval(action).await,
+            },
             None => {
                 tracing::warn!(
                     tool = %action.tool_name,

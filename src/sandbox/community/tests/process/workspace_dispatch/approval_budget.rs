@@ -167,6 +167,27 @@ async fn answer(
 }
 
 #[tokio::test]
+async fn approval_budget_unrepresentable_or_empty_cannot_start_work() {
+    let (chain, mut events) = Chain::new(AUTO, 0, Confirm::default());
+    for duration in [Duration::ZERO, Duration::from_nanos(1), Duration::MAX] {
+        let error = chain
+            .execute(request(&chain.f).command, duration)
+            .await
+            .unwrap_err();
+        if duration == Duration::MAX {
+            assert!(
+                matches!(&error, SandboxError::UnsupportedPolicy { feature, .. } if feature == "deadline"),
+                "{error:?}"
+            );
+        } else {
+            assert!(matches!(error, SandboxError::Timeout { .. }), "{error:?}");
+        }
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        chain.assert_no_dispatch();
+    }
+}
+
+#[tokio::test]
 async fn approval_budget_slow_auto_review_expires_before_dispatch() {
     let (chain, mut events) = Chain::new(
         AUTO,
@@ -318,6 +339,10 @@ async fn approval_budget_drop_and_shutdown_retire_operator_requests_and_reject_l
         .await
         .unwrap();
         chain.assert_no_dispatch();
+        assert!(
+            matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalExpired { approval_id, .. }) if approval_id == id)
+        );
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
         assert!(!chain
             .manager
             .resolve(&id, ApprovalDecisionType::AllowOnce, None));
