@@ -54,6 +54,37 @@ async fn queued_answer_is_consumed_even_when_no_execution_budget_remains() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_previous_answer_cannot_consume_the_next_cards_final_poll() {
+    let first = Arc::new(ReplyTime::new());
+    let second = Arc::new(ReplyTime::new());
+    let start = Instant::now();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let polls = std::cell::Cell::new(0);
+    let mut call = std::pin::pin!(measure(start, start + SECOND, async {
+        wait_for_reply(&first, None, rx).await.unwrap();
+        during_delivery(
+            &second,
+            poll_fn::<(), _>(|cx| {
+                if polls.get() == 0 {
+                    second.set((Instant::now(), None)).unwrap();
+                    let _ = std::pin::pin!(advance(SECOND)).as_mut().poll(cx);
+                }
+                polls.set(polls.get() + 1);
+                Poll::Pending
+            }),
+        )
+        .await
+    }));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(call.as_mut().poll(&mut cx).is_pending());
+    advance(SECOND).await;
+    first.set((Instant::now(), None)).unwrap();
+    tx.send(()).unwrap();
+    assert_eq!(call.await.unwrap_err(), Failure::Timeout(SECOND));
+    assert_eq!(polls.get(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn answer_accepted_during_last_delivery_poll_gets_exactly_one_drain() {
     let start = Instant::now();
     let stamp = Arc::new(ReplyTime::new());

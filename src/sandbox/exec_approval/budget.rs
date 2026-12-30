@@ -94,7 +94,7 @@ pub(crate) enum Failure {
 }
 
 impl Clock {
-    fn resume(&mut self, since: Instant) -> Result<bool, Failure> {
+    fn resume(&mut self, since: Instant) -> Result<(), Failure> {
         let now = Instant::now();
         // Overlapping waits exclude their union, never the sum. A reply
         // already in the queue when delivery finished excludes nothing.
@@ -119,7 +119,7 @@ impl Clock {
         let wait = until.saturating_duration_since(since);
         self.end = self.end.checked_add(wait).ok_or(Failure::Overflow)?;
         self.start = self.start.checked_add(wait).ok_or(Failure::Overflow)?;
-        Ok(self.waiting.iter().any(|(reply, _)| reply.get().is_some()))
+        Ok(())
     }
 }
 
@@ -139,25 +139,41 @@ pub(crate) async fn measure<T>(
             let timer = tokio::time::sleep_until(end);
             tokio::pin!(action, timer);
             poll_fn(|cx| {
-                // A decision already delivered belongs to the card even if
-                // scheduling exhausted the command. Allow one poll to consume
-                // it. Grant and publication checks still see the expired clock.
-                let delivered = match parked.take() {
-                    Some(since) => CLOCK.with(|cell| cell.borrow_mut().resume(since))?,
-                    None => false,
-                };
-                if !delivered {
-                    if let Some(elapsed) = expired_elapsed() {
-                        return Poll::Ready(Err(Failure::Timeout(elapsed)));
-                    }
+                if let Some(since) = parked.take() {
+                    CLOCK.with(|cell| cell.borrow_mut().resume(since))?;
                 }
-                let result = action.as_mut().poll(cx);
-                // A transport can accept a concurrent answer and cross the
-                // deadline in the same poll. Drain at most once, outside the
-                // RefCell borrow, with all authorization checks still expired.
+                let result = if expired() {
+                    Poll::Pending
+                } else {
+                    action.as_mut().poll(cx)
+                };
+                let (start, end, human) = CLOCK.with(|cell| {
+                    let clock = cell.borrow();
+                    if result.is_pending() && !clock.waiting.is_empty() {
+                        parked = Some(Instant::now());
+                    }
+                    let human = clock
+                        .waiting
+                        .iter()
+                        .any(|(_, phase)| matches!(phase, Phase::Human(_)));
+                    (clock.start, clock.end, human)
+                });
+                if result.is_pending() && !human {
+                    if timer.deadline() != end {
+                        timer.as_mut().reset(end);
+                    }
+                    // The timer only schedules a wake. Use the same absolute
+                    // deadline for entry, completion and timer races.
+                    let _ = timer.as_mut().poll(cx);
+                }
+                let now = Instant::now();
+                if now < end {
+                    return result.map(|output| Ok((output, start, end)));
+                }
+                // Check the *current* registration after observing expiry.
+                // An accepted reply gets one poll to record the decision.
+                // All publication and dispatch checks remain expired.
                 if result.is_pending()
-                    && !delivered
-                    && expired()
                     && CLOCK.with(|cell| {
                         cell.borrow()
                             .waiting
@@ -167,31 +183,7 @@ pub(crate) async fn measure<T>(
                 {
                     let _ = action.as_mut().poll(cx);
                 }
-                CLOCK.with(|cell| {
-                    let clock = cell.borrow();
-                    let now = Instant::now();
-                    if now >= clock.end {
-                        return Poll::Ready(Err(Failure::Timeout(now - clock.start)));
-                    }
-                    if result.is_pending() {
-                        if !clock.waiting.is_empty() {
-                            parked = Some(now);
-                        }
-                        if !clock
-                            .waiting
-                            .iter()
-                            .any(|(_, phase)| matches!(phase, Phase::Human(_)))
-                        {
-                            if timer.deadline() != clock.end {
-                                timer.as_mut().reset(clock.end);
-                            }
-                            if timer.as_mut().poll(cx).is_ready() {
-                                return Poll::Ready(Err(Failure::Timeout(now - clock.start)));
-                            }
-                        }
-                    }
-                    result.map(|output| Ok((output, clock.start, clock.end)))
-                })
+                Poll::Ready(Err(Failure::Timeout(now - start)))
             })
             .await
         })
