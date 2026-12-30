@@ -121,6 +121,17 @@ struct Socket {
     stop_io: watch::Sender<bool>,
 }
 
+fn transport_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::TimedOut
+            | ErrorKind::BrokenPipe
+    )
+}
+
 impl Socket {
     fn split(stream: WsStream) -> (Arc<Self>, SocketReader) {
         let peer = stream.get_ref().get_ref().peer_addr().ok();
@@ -967,7 +978,16 @@ impl AlephClient {
             } => {
                 let mut received_response = false;
                 let mut chat_allowed = None;
-                while let Ok(Some(text)) = local_ipc::read_frame(&mut read).await {
+                loop {
+                    let text = match local_ipc::read_frame(&mut read).await {
+                        Ok(Some(text)) => text,
+                        // A clean IPC EOF has no close code and cannot prove network loss.
+                        Ok(None) => break,
+                        Err(error) => {
+                            socket.requests.retire(transport_error(&error));
+                            break;
+                        }
+                    };
                     let Ok(value) = parse_desktop_reply(&text, &socket.requests) else {
                         break;
                     };
@@ -1038,6 +1058,13 @@ impl AlephClient {
                     break;
                 }
                 Err(error) => {
+                    use tokio_tungstenite::tungstenite::{error::ProtocolError, Error};
+                    let interrupted = match &error {
+                        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+                        Error::Io(error) => transport_error(error),
+                        _ => false,
+                    };
+                    socket.requests.retire(interrupted);
                     error!("WebSocket error: {error}");
                     break;
                 }
@@ -1434,6 +1461,11 @@ impl AlephClient {
     /// Whether the current socket is live and has completed its handshake.
     pub fn is_connected(&self) -> bool {
         self.socket().requests.is_ready()
+    }
+
+    /// True only for an unexpected transport loss of this socket after handshake.
+    pub fn transport_interrupted(&self) -> bool {
+        self.socket().requests.transport_interrupted()
     }
 
     /// Run a short, synchronous side effect only while this Desktop IPC

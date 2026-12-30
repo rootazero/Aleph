@@ -1000,3 +1000,13 @@ test("i18n_capability_receipt_switch follows the runtime state even without memb
     outcome: "applied", message: "External <detail>" })).toBe("External <detail>");
   expect(capabilityReceiptMessage({ item, outcome: "apply_failed", message: "Remote refusal" })).toBe("Remote refusal");
 });
+
+test("transportInterrupted requires a disconnected host with a subject and endpoint", () => {
+  const loss = { ...CONNECTED, state: "disconnected", subject: "device", transportInterrupted: true };
+  const accepted = readConnection(loss)!;
+  expect(accepted.transportInterrupted).toBe(true);
+  expect(connectionChanged(accepted, readConnection({ ...loss, transportInterrupted: false })!)).toBe(true);
+  for (const patch of [{ subject: " " }, { endpoint: "" }, { state: "connected" }, { transportInterrupted: 1 }]) {
+    expect(readConnection({ ...loss, ...patch })?.transportInterrupted).toBe(undefined);
+  }
+});

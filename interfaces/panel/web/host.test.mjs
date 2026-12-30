@@ -1901,3 +1901,69 @@ test("only a composing chat input blocks workspace pointerdown before NSH and br
   fire("compositionstart", env.document.activeElement);
   assert.equal(fire("pointerdown", toggle), false);
 });
+
+test("transportInterrupted belongs only to the authenticated socket on abnormal loss", async () => {
+  const { player, env, socket } = harness({ fetch: async () => ({ status: 403 }) });
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  const start = async (subject = "device") => {
+    await host.call("aleph.connect", null);
+    assert.equal((await state()).transportInterrupted, undefined);
+    socket().open();
+    const greeting = hello();
+    greeting.result.subject = subject;
+    socket().reply(greeting);
+    return socket();
+  };
+  socket().open();
+  socket().drop();
+  assert.equal((await state()).transportInterrupted, undefined);
+  for (const greeting of [{ ...hello(), jsonrpc: "1.0" }, { ...hello(), method: "event" }]) {
+    await host.call("aleph.connect", null);
+    socket().open();
+    socket().reply(greeting);
+    socket().drop();
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  await host.call("aleph.connect", null);
+  socket().open();
+  await host.call("aleph.pair", { device_token: "invalid" });
+  socket().reply(hello());
+  socket().drop();
+  assert.equal((await state()).transportInterrupted, undefined);
+  for (const code of [1000, 1008, 4001, 4999, undefined]) {
+    (await start()).onclose({ code });
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  for (const subject of [null, " ", 1]) {
+    (await start(subject)).drop();
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  for (const code of [-32000, -32001, -32008]) {
+    const peer = await start();
+    const rpc = host.call("aleph.rpc", { method: "chat.history", params: {} });
+    peer.reply({ jsonrpc: "2.0", id: 2, error: { code, message: "denied" } });
+    assert.equal((await rpc).error.code, code);
+    peer.drop();
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  const old = await start();
+  const before = await state();
+  old.drop();
+  assert.equal((await state()).transportInterrupted, true);
+  assert.equal((await state()).subject, before.subject);
+  assert.equal((await state()).endpoint, before.endpoint);
+  await host.call("aleph.pair", { device_token: "invalid" });
+  assert.equal((await state()).transportInterrupted, undefined);
+  const current = await start("another");
+  old.drop();
+  assert.equal((await state()).state, "connected");
+  current.drop();
+  assert.equal((await state()).transportInterrupted, true);
+  await host.call("aleph.disconnect", null);
+  assert.equal((await state()).transportInterrupted, undefined);
+  (await start()).drop();
+  await host.call("aleph.connect", null);
+  socket().drop();
+  assert.equal((await state()).transportInterrupted, undefined);
+});

@@ -220,6 +220,7 @@ struct Link {
     /// Bumped when ownership changes, so an older attempt's late outcome is ignored.
     attempt: u64,
     manually_disconnected: bool,
+    transport_interrupted: bool,
     closed: bool,
     capture: Option<CaptureOwner>,
     last_capture: u64,
@@ -241,6 +242,7 @@ impl Link {
     ) {
         self.state = "connected";
         self.manually_disconnected = false;
+        self.transport_interrupted = false;
         self.subject = subject;
         self.client = Some(client);
         self.voice_binding = voice_available.then(Uuid::new_v4);
@@ -282,6 +284,7 @@ impl Handle {
                 live_events: false,
                 attempt: 0,
                 manually_disconnected: false,
+                transport_interrupted: false,
                 closed: false,
                 capture: None,
                 voice_binding: None,
@@ -737,6 +740,9 @@ impl Shared {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
         state["durable_layout_storage"] = json!(true);
+        if link.transport_interrupted {
+            state["transportInterrupted"] = json!(true);
+        }
         if !link.closed && link.client.is_some() {
             state["can_disconnect"] = json!(true);
             state["live_events"] = json!(link.live_events);
@@ -807,12 +813,16 @@ impl Shared {
     fn disconnect(&self) {
         let client = {
             let mut link = self.link();
-            if link.closed || !matches!(link.state, "connected" | "connecting") {
+            if link.closed
+                || (!link.transport_interrupted
+                    && !matches!(link.state, "connected" | "connecting"))
+            {
                 return;
             }
             link.attempt += 1;
             link.state = "disconnected";
             link.manually_disconnected = true;
+            link.transport_interrupted = false;
             link.subject = None;
             link.capture = None;
             link.voice_binding = None;
@@ -833,7 +843,7 @@ impl Shared {
             self.publish();
             return;
         }
-        let attempt = {
+        let (attempt, was_interrupted) = {
             let mut link = self.link();
             let pending = link.state == "connecting" && link.attempt > 0;
             if link.closed || pending || link.state == "connected" {
@@ -848,13 +858,14 @@ impl Shared {
             }
             link.attempt += 1;
             link.state = "connecting";
+            let was_interrupted = std::mem::take(&mut link.transport_interrupted);
             link.subject = None;
             link.client = None;
-            link.attempt
+            (link.attempt, was_interrupted)
         };
         // Keep the pairing form mounted while its request is pending so that
         // a rejected credential can be reported in the same form.
-        if reply.is_none() {
+        if reply.is_none() || was_interrupted {
             self.publish();
         }
         let shared = self.clone();
@@ -987,6 +998,11 @@ impl Shared {
         // Invalidate ingress synchronously and enqueue teardown before a
         // newer connection can take ownership.
         self.playback_admission.disconnected();
+        link.transport_interrupted = client.transport_interrupted()
+            && link
+                .subject
+                .as_deref()
+                .is_some_and(|subject| !subject.trim().is_empty());
         link.client = None;
         link.capture = None;
         link.voice_binding = None;

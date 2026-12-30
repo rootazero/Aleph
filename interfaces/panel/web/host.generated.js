@@ -331,6 +331,8 @@ const DEFAULT_MAX_PAYLOAD = 1024 * 1024;
 // `aleph_protocol::panel::PANEL_HOST_UNAVAILABLE`: produced here, never by the Gateway.
 const HOST_UNAVAILABLE = -32090;
 const AUTH_REQUIRED = -32000;
+const AUTH_FAILED = -32001;
+const PERMISSION_DENIED = -32008;
 const INVALID_PARAMS = -32602;
 const INVALID_REQUEST = -32600;
 const HELLO_ID = 1;
@@ -736,6 +738,7 @@ async function initializeHost(player, env) {
 
   const publish = (next) => {
     state = { ...state, ...next };
+    if (next.transportInterrupted !== true) delete state.transportInterrupted;
     if (state.state !== "connected") {
       delete state.voice_binding;
       delete state.workspace_tray;
@@ -816,6 +819,7 @@ async function initializeHost(player, env) {
   // topic is unreadable and ends the connection, like any other bad frame.
   let toolPresentationGranted = false;
   let chatAnswerGranted = false;
+  let interruptionBlocked = false;
   const deliver = (message) => {
     const params = message.params;
     const event =
@@ -854,6 +858,8 @@ async function initializeHost(player, env) {
       toolPresentationGranted = live_events && features.includes("chat_transcript");
       chatAnswerGranted = toolPresentationGranted && features.includes("workspace_v1") &&
         features.includes("workspace_catalog_v1") && features.includes("workspace_catalog_v2");
+      if (message.jsonrpc !== "2.0" || "method" in message || "error" in message ||
+          typeof message.result.subject !== "string" || !message.result.subject.trim()) interruptionBlocked = true;
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
@@ -865,6 +871,7 @@ async function initializeHost(player, env) {
     const control = cancelling?.id === message.id;
     const call = control ? cancelling : inflight.get(message.id);
     if (!call) throw new Error(`answer to unknown request ${message.id}`);
+    if ([AUTH_REQUIRED, AUTH_FAILED, PERMISSION_DENIED].includes(message.error?.code)) interruptionBlocked = true;
     if (control) cancelling = null;
     else inflight.delete(message.id);
     call.resolve(message.error ? failure(message.error.code, message.error.message, message.error.data) : { result: message.result });
@@ -893,6 +900,7 @@ async function initializeHost(player, env) {
   };
 
   const retireSocket = (message) => {
+    interruptionBlocked = false;
     const retired = socket;
     socket = null;
     if (retired) {
@@ -906,7 +914,7 @@ async function initializeHost(player, env) {
   };
 
   const disconnect = () => {
-    if (state.state === "disconnected" && !socket) return;
+    if (state.state === "disconnected" && !socket && !state.transportInterrupted) return;
     retireSocket(t("web.user_disconnect"));
     publish({ state: "disconnected", subject: null, pairing: false });
   };
@@ -935,11 +943,13 @@ async function initializeHost(player, env) {
       } catch {
         // A frame this client cannot read ends the connection, as the Gateway does.
         voice.close("voice disconnected");
+        interruptionBlocked = true;
         current.close();
       }
     };
-    current.onclose = () => {
+    current.onclose = (event) => {
       if (socket !== current) return;
+      const interrupted = event?.code === 1006 && state.state === "connected" && !interruptionBlocked;
       socket = null;
       toolPresentationGranted = false;
       chatAnswerGranted = false;
@@ -954,7 +964,8 @@ async function initializeHost(player, env) {
           return;
         }
       }
-      publish(opened ? { state: "disconnected" } : { state: "unavailable", subject: null, pairing: true });
+      if (interrupted) publish({ state: "disconnected", transportInterrupted: true });
+      else publish(opened ? { state: "disconnected" } : { state: "unavailable", subject: null, pairing: true });
     };
     socket = current;
   };
@@ -1052,6 +1063,8 @@ async function initializeHost(player, env) {
     if ((kind !== "bootstrap_ticket" && kind !== "device_token") || typeof data[kind] !== "string") {
       return failure(INVALID_PARAMS, t("web.pair_params"), { key: "web.pair_params" });
     }
+    interruptionBlocked = true;
+    if (state.transportInterrupted) publish({ state: "disconnected", subject: null });
     const pairingState = state;
     let response;
     try {

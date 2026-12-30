@@ -188,6 +188,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
             assert_local_start_is_ordered_with_retirement(client.clone()).await
         });
         closed.unwrap();
+        assert!(!client.transport_interrupted());
         assert!(matches!(unanswered, Err(CliError::Disconnected(_))));
     };
     timeout(HELLO_TIMEOUT, async {
@@ -363,7 +364,12 @@ async fn local_client_delivers_live_events_only_when_requested() {
             let topic = topics.recv().await.unwrap();
             assert_eq!(topic.topic, "connection.warning");
             assert_eq!(client.stream_continuity().dropped_events, 0);
-            drop(client);
+            assert!(matches!(
+                client.call::<(), serde_json::Value>("fixture", None).await,
+                Err(crate::CliError::Disconnected(_))
+            ));
+            // IPC EOF alone is ambiguous, even following valid events.
+            assert!(!client.transport_interrupted());
         }
     };
     timeout(Duration::from_secs(5), async { tokio::join!(peer, caller) })

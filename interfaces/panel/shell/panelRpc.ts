@@ -19,6 +19,9 @@ export function readConnection(value: unknown): ConnectionState | null {
       typeof raw.endpoint !== "string" || (raw.subject !== null && typeof raw.subject !== "string") || typeof raw.pairing !== "boolean") return null;
   const { state, endpoint, subject, pairing, voice_binding, token_authorization, browser_origin } = raw;
   const connection: ConnectionState = { state, endpoint, subject, pairing };
+  if (state === "disconnected" && raw.transportInterrupted === true && endpoint.trim() && subject?.trim()) {
+    connection.transportInterrupted = true;
+  }
   if (token_authorization === true) connection.token_authorization = true;
   if (state === "connected" && typeof raw.live_events === "boolean") connection.live_events = raw.live_events;
   if (state === "connected" && raw.can_disconnect === true) connection.can_disconnect = true;
@@ -36,6 +39,7 @@ export function readConnection(value: unknown): ConnectionState | null {
 
 export function connectionChanged(previous: ConnectionState, next: ConnectionState): boolean {
   return next.state !== previous.state || next.endpoint !== previous.endpoint ||
+    next.transportInterrupted !== previous.transportInterrupted ||
     next.subject !== previous.subject || next.voice_binding !== previous.voice_binding ||
     next.live_events !== previous.live_events || next.native_browser_workspace !== previous.native_browser_workspace ||
     next.max_message_bytes !== previous.max_message_bytes || next.workspace_v1 !== previous.workspace_v1 || next.workspace_tray !== previous.workspace_tray;
