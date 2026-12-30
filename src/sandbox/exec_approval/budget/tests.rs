@@ -54,6 +54,26 @@ async fn queued_answer_is_consumed_even_when_no_execution_budget_remains() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn answer_accepted_during_last_delivery_poll_gets_exactly_one_drain() {
+    let start = Instant::now();
+    let stamp = Arc::new(ReplyTime::new());
+    let polls = std::cell::Cell::new(0);
+    let delivery = poll_fn::<(), _>(|_| {
+        if polls.get() == 0 {
+            stamp.set(Instant::now()).unwrap();
+            let _ = std::pin::pin!(advance(SECOND))
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        }
+        polls.set(polls.get() + 1);
+        Poll::Pending
+    });
+    let result = measure(start, start + SECOND, during_delivery(&stamp, delivery)).await;
+    assert_eq!(result.unwrap_err(), Failure::Timeout(SECOND));
+    assert_eq!(polls.get(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn delivery_observes_the_reply_without_pausing_the_timer() {
     let stamp = Arc::new(ReplyTime::new());
     let start = Instant::now();

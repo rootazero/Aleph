@@ -572,6 +572,37 @@ async fn approval_budget_final_source_check_cannot_cache_an_expired_elevation() 
 }
 
 #[tokio::test]
+async fn approval_budget_accepted_denial_survives_immediate_shutdown_or_drop() {
+    for shutdown in [false, true] {
+        let (chain, mut events) = Chain::new(HUMAN, 0, Confirm::default());
+        let id = timeout(Duration::from_secs(5), async {
+            let run = chain.execute(request(&chain.f).command, Duration::from_secs(10));
+            tokio::pin!(run);
+            let id = tokio::select! {
+                id = requested(&mut events) => id,
+                result = &mut run => panic!("finished before operator input: {result:?}"),
+            };
+            assert!(chain.manager.resolve(&id, ApprovalDecisionType::Deny, None));
+            if shutdown {
+                chain.provider.seal_admission();
+                assert!(matches!(run.await, Err(SandboxError::Disabled)));
+            }
+            id
+        })
+        .await
+        .unwrap();
+        chain.assert_no_dispatch();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(GatewayEventFrame::ApprovalResolved {
+                approval_id, decision: ApprovalDecisionType::Deny, ..
+            }) if approval_id == id
+        ));
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    }
+}
+
+#[tokio::test]
 async fn approval_budget_drop_and_shutdown_retire_operator_requests_and_reject_late_replies() {
     for shutdown in [false, true] {
         let (chain, mut events) = Chain::new(HUMAN, 0, Confirm::default());
