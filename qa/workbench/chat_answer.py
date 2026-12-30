@@ -134,13 +134,29 @@ def verify_frames(frames, marker):
             'Web 发送次数、目标或内容不符，或有额外写入')
 
 
+def web_send(panel, zh, marker):
+    page = panel.page
+    web_edit(panel, page.get_by_role('textbox', name='消息' if zh else 'Message', exact=True), '', marker)
+    panel.click_locator(page.get_by_role('button', name='发送' if zh else 'Send', exact=True))
+
+
 def web_edit(panel, field, before, text):
     panel.click_locator(field)
     panel.check_input()
     require(field.evaluate('''(el, before) => {
         if (document.activeElement !== el || el.value !== before) return false;
-        window.qaFocus = el; el.select(); return true;
+        window.qaFocus = el; window.qaList = el.closest('[data-testid="chat-transcript"]'); return true;
     }''', before), '输入前目标已改变')
+    web_replace(panel, field, before, text)
+
+
+def web_replace(panel, field, before, text):
+    web_focus(panel, field, before)
+    panel.check_input()
+    require(field.evaluate("""el => {
+        if (el !== window.qaFocus || el !== document.activeElement) return false;
+        el.select(); return true;
+    }"""), '选择失败')
     web_focus(panel, field, before)
     panel.page.keyboard.insert_text(text)
     web_focus(panel, field, text)
@@ -149,12 +165,13 @@ def web_edit(panel, field, before, text):
 def web_focus(panel, field, value):
     panel.check()
     require(field.is_visible() and field.evaluate('''(el, value) => el === window.qaFocus &&
-            el === document.activeElement && el.value === value''', value), 'Web 焦点或可见值不符')
+            el === document.activeElement && el.value === value &&
+            (el.getAttribute("aria-label") !== "Quantity" || window.qaList?.contains(el))''', value), 'Web 焦点或可见值不符')
     panel.check()
 
 
 def native_edit(panel, helper, host, label, before, text):
-    if text:
+    if text and before in ('', '2'):
         field, = [r for r in panel.tree() if r['role'] == 'Edit' and r['name'] == label]
         x, y, width, height = field['bounds']
         require(0 <= x < x + width <= panel.size[0] and 0 <= y < y + height <= panel.size[1], '原生输入框不可见')
@@ -186,58 +203,131 @@ def verify_stream(events, version, run_id, instance):
 
 CHART_NAMES = ('数值图', 'Value chart')
 TABLE = ('A', '60', 'B', '120', 'C', '90')
+ZERO = ('A', '0', 'B', '0', 'C', '0')
 
 
-def answer_chart(rows, web):
+def answer_chart(rows, web, value='3'):
     text_role, chart_role = ('Group', 'Group') if web else ('AXStaticText', 'AXGroup')
     fields = [i for i, r in enumerate(rows) if r['role'] == 'Edit' and r['name'] == 'Quantity']
     charts = [i for i, r in enumerate(rows) if r['role'] == chart_role and r['name'] in CHART_NAMES]
     require(len(fields) == len(charts) == 1, '缺少唯一的倍率控件或图表')
     table = rows[fields[0] + 1:charts[0]]
-    require([(r['role'], r['name']) for r in table] == [(text_role, name) for name in TABLE],
+    require([(r['role'], r['name']) for r in table] == [(text_role, name) for name in (ZERO if value == '0' else TABLE)],
             '回答表格数值或图表位置不符')
     return rows[charts[0]]
 
 
-def verify_chart_pixels(frame, bounds):
-    # drawSeries pads the range by 1/8 on both sides and centers each point in its bin.
+def verify_chart_pixels(frame, bounds, value='3'):
+    # drawSeries uses a 2px foreground stroke and 4px square markers in a padded range.
     x, y, w, h = bounds
     require(0 <= x < x + w <= frame.width and 0 <= y < y + h <= frame.height and w >= 60 and h == 144,
             '图表未完整显示')
-    chart = frame.crop((x, y, x + w, y + h)).convert('L')
-    background = chart.getpixel((5, 5))
-    for segment, (start, end) in enumerate(((.9, .1), (.1, .5))):
-        for step in range(11):
-            t = step / 10
-            px = round(w * (segment + .5 + t) / 3)
-            py = round(h * (start + (end - start) * t))
-            low, high = chart.crop((px - 2, py - 2, px + 3, py + 3)).getextrema()
-            require(max(background - low, high - background) > 45, '图表空白或折线形状不符')
-            require(abs(chart.getpixel((px, 5)) - background) < 30, '图表背景异常')
+    chart = frame.crop((x, y, x + w, y + h)).convert('RGB')
+    heights = (72, 72, 72) if value == '0' else (129.6, 14.4, 72)
+    pixels = chart.load()
+    for col in range(w):
+        segment = int(col >= w / 2)
+        start, end = heights[segment:segment + 2]
+        slope = (end - start) * 3 / w
+        t = (col + .5) * 3 / w - .5
+        center = start + (end - start) * (min(2, max(0, t)) - segment)
+        marker = abs(t - round(t)) * w / 3 <= 2.6
+        dark = []
+        for row in range(h):
+            r, g, b = pixels[col, row]
+            if min(r, g, b) < 200:
+                require(max(r, g, b) - min(r, g, b) <= 20, '回答折线颜色异常')
+                dark.append(row)
+        scale = (1 + slope**2)**.5
+        for row in dark:
+            on_line = 0 <= t <= 2 and abs(row + .5 - center) <= 1.6 * scale + .5
+            on_marker = marker and 0 <= round(t) <= 2 and abs(row + .5 - heights[round(t)]) <= 3
+            require(on_line or on_marker, '图表存在折线外像素')
+        if 0 <= t <= 2:
+            require(dark and 10 <= min(pixels[col, row][0] for row in dark) <= 65, '图表空白或折线不连续')
+            if not marker:
+                # Integrate antialias coverage across a column, correcting for the slope.
+                width = sum((255 - pixels[col, row][0]) / 233 for row in dark) / scale
+                require(1.2 <= width <= 2.8, '图表线宽不符')
+    return chart.tobytes()
 
 
-def verify_native(rows, version):
+def verify_markdown(paragraphs):
+    bodies = [text for text in map(''.join, paragraphs) if 'Plain Markdown' in text]
+    require(bodies == ['Plain Markdown fixture ' + FAKE], '回答正文字面值不符')
+
+
+def verify_native(rows, version, value='3'):
     names = [r['name'] for r in rows]
     fields = [r['name'] for r in rows if r['role'] == 'Edit']
-    require(sum('Plain Markdown' in name for name in names) == 1 and any(FAKE in name for name in names)
-            and 'FakePrice' not in fields and fields.count('Quantity') == int(version == 2)
-            and names.count('60') == int(version == 2), 'AX 正文、倍率控件或表格结果不符')
+    verify_markdown([[name] for name in names])
+    require('FakePrice' not in names and fields.count('Quantity') == int(version == 2)
+            and names.count('60') == int(version == 2 and value == '3'), 'AX 正文、倍率控件或表格结果不符')
     if version == 2:
-        return answer_chart(rows, False)['bounds']
+        return answer_chart(rows, False, value)['bounds']
     require(not any(name in CHART_NAMES for name in names), '旧版意外显示图表')
 
 
-def web_chart_bounds(page, rows):
-    label = answer_chart(rows, True)['name']
-    for value in TABLE[1::2]:
-        text = page.locator('span.nsh-run').and_(page.get_by_text(value, exact=True))
-        require(text.count() == 1 and text.is_visible(), 'Web 表格数值不可见或重复')
+def web_chart_bounds(page, rows, value='3'):
+    label = answer_chart(rows, True, value)['name']
+    for number in set((ZERO if value == '0' else TABLE)[1::2]):
+        text = page.locator('span.nsh-run').and_(page.get_by_text(number, exact=True))
+        count = 3 if value == '0' else 1
+        require(text.count() == count and all(text.nth(i).is_visible() for i in range(count)), 'Web 表格数值不可见或重复')
     chart = page.locator(f'[aria-label="{label}"]:visible')
     require(chart.count() == 1, 'Web 缺少唯一可见的回答图表')
     box = chart.bounding_box()
     canvas = chart.locator('canvas:visible')
     require(box is not None and canvas.count() == 1 and canvas.bounding_box() == box, 'Web 回答图表画布缺失或位置不符')
     return [round(box[k]) for k in ('x', 'y', 'width', 'height')]
+
+
+def web_body(page, rows, version):
+    transcript = page.get_by_test_id('chat-transcript')
+    runs = transcript.locator('span.nsh-run:visible').evaluate_all("""nodes => {
+        const paragraphs = new Map();
+        for (const n of nodes) {
+            if (!n.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+                n.closest('.nsh-probe,.nsh-offscreen,[aria-hidden=true]')) continue;
+            const parent = n.parentElement;
+            if (!paragraphs.has(parent)) paragraphs.set(parent, []);
+            paragraphs.get(parent).push(n.textContent);
+        }
+        return [...paragraphs.values()];
+    }""")
+    verify_markdown(runs)
+    text = page.locator('body').inner_text()
+    require(text.count('Plain Markdown') == 1 and 'Some turns are not yet confirmed' not in text
+            and '部分对话轮次尚未在历史记录中确认' not in text
+            and not page.get_by_role('textbox', name='FakePrice').count()
+            and not any(r['name'] == 'FakePrice' for r in rows)
+            and page.get_by_role('textbox', name='Quantity', exact=True).count() == int(version == 2),
+            'Web 正文或控件不符')
+
+
+def reveal(panel, field, value, target):
+    web_focus(panel, field, value)
+    panel.check_input()
+    moved = target.evaluate("""el => {
+        const list = window.qaList;
+        if (!list?.contains(el) || !list.contains(window.qaFocus) || window.qaFocus !== document.activeElement ||
+            el.closest('[data-testid="chat-transcript"]') !== list) return null;
+        const r = el.getBoundingClientRect(), b = list.getBoundingClientRect();
+        const top = Math.max(b.top, 0), bottom = Math.min(b.bottom, innerHeight);
+        if (r.height > bottom - top || r.left < 0 || r.right > innerWidth) return null;
+        if (r.top >= top && r.bottom <= bottom) return false;
+        list.scrollTop += (r.top + r.bottom - top - bottom) / 2;
+        return true;
+    }""")
+    require(moved is not None, '无法在原会话内查看目标')
+    # The overlay scrollbar can cover the right edge even after automatic scrolling.
+    if target is not field or moved:
+        panel.page.wait_for_timeout(1800)
+    web_focus(panel, field, value)
+    require(target.evaluate("""el => {
+        const r = el.getBoundingClientRect(), b = window.qaList.getBoundingClientRect();
+        return window.qaList.contains(el) && r.top >= Math.max(b.top, 0) && r.bottom <= Math.min(b.bottom, innerHeight);
+    }"""), '目标未完整显示在原会话内')
 
 
 def scenario(panel, rpc, turn, args, folder, run, host, package):
@@ -270,7 +360,9 @@ def scenario(panel, rpc, turn, args, folder, run, host, package):
 
     if web:
         page.set_default_timeout(16000)
-        open_sample(panel, False)
+        zh = args.locale == 'zh-Hans'
+        chart_label = '数值图' if zh else 'Value chart'
+        open_sample(panel, zh)
         run['app'] = loaded_bundle(page, package)
         run['width'] = args.width
         field = page.get_by_role('textbox', name='Quantity', exact=True)
@@ -285,8 +377,7 @@ def scenario(panel, rpc, turn, args, folder, run, host, package):
     instance = rpc('workbench.list', dict(session=SESSION, presentation='editor'))['session_instance']
     require(rpc('workbench.list', dict(session=SESSION)) == [], '初始工作空间非空')
     if web:
-        web_edit(panel, page.get_by_role('textbox', name='Message', exact=True), '', turn.marker)
-        panel.click_locator(page.get_by_role('button', name='Send', exact=True))
+        web_send(panel, zh, turn.marker)
     else:
         message, = [r['name'] for r in panel.tree() if r['role'] == 'Edit' and r['name'] in ('消息', 'Message')]
         native_edit(panel, helper, host, message, '', turn.marker)
@@ -319,26 +410,48 @@ def scenario(panel, rpc, turn, args, folder, run, host, package):
         page.wait_for_timeout(1300)
     else:
         time.sleep(2)
-    rows, frame = capture('final')
-    if web:
-        text = page.locator('body').inner_text()
-        require(text.count('Plain Markdown') == 1 and FAKE in text and 'Some turns are not yet confirmed' not in text
-                and not page.get_by_role('textbox', name='FakePrice').count() and field.count() == int(version == 2),
-                'Web 正文或控件不符')
-        if version == 2:
-            web_focus(panel, field, '3')
-            bounds = web_chart_bounds(page, rows)
-            frame = panel.analysis_frame(frame)
-            web_focus(panel, field, '3')
+
+    def check_focus(value):
+        if web:
+            web_focus(panel, field, value)
         else:
-            require(not any(r['name'] in CHART_NAMES for r in rows), '旧版意外显示图表')
-    else:
-        bounds = verify_native(rows, version)
+            native_edit(panel, helper, host, 'Quantity', value, '')
+
+    def inspect(stage, value):
         if version == 2:
-            native_edit(panel, helper, host, 'Quantity', '3', '')
+            check_focus(value)
+            if web and args.width == 390:
+                reveal(panel, field, value, page.locator(f'[aria-label="{chart_label}"]:visible'))
+        rows, frame = capture(stage)
+        if web:
+            web_body(page, rows, version)
+            if version == 1:
+                require(not any(r['name'] in CHART_NAMES for r in rows), '旧版意外显示图表')
+                return
+            require(answer_chart(rows, True, value)['name'] == chart_label, '图表语言不符')
+            bounds = web_chart_bounds(page, rows, value)
+            frame = panel.analysis_frame(frame)
+        else:
+            bounds = verify_native(rows, version, value)
+            if version == 1:
+                return
+        check_focus(value)
+        return bounds, verify_chart_pixels(frame, bounds, value)
+
+    original = inspect('final', '3')
     if version == 2:
-        verify_chart_pixels(frame, bounds)
+        for before, value in [('3', '0'), ('0', '3')]:
+            if web:
+                if args.width == 390:
+                    reveal(panel, field, before, field)
+                web_replace(panel, field, before, value)
+                page.wait_for_timeout(750)
+            else:
+                native_edit(panel, helper, host, 'Quantity', before, value)
+            bounds, pixels = inspect('trial-' + value, value)
+            require((pixels == original[1]) == (value == '3'), '图表未随输入变更或未恢复')
         run['chart'] = dict(bounds=bounds, shape_verified=True, table_values=TABLE[1::2],
+                            inputs=['3', '0', '3'], restored=True,
                             absolute_scale='pending', reason='图表按自身数据范围缩放，等比例旧值与新值像素相同')
     turn.verify(version)
     for index in range(2):
@@ -383,7 +496,13 @@ def exercise(args, folder, run):
         port = shell.fixture_port()
         env = a.profile_for_capture(root, port, package)
         config = root / 'profile/config.toml'
-        config.write_text(config.read_text() + '\n[tools]\ncore = ["workspace_document"]\n')
+        settings = config.read_text()
+        if web:
+            run['conditions']['locale'] = args.locale
+            require('[general]\nlanguage = "en"' in settings, '隔离语言配置不符')
+            if args.locale == 'zh-Hans':
+                settings = settings.replace('[general]\nlanguage = "en"', '[general]\nlanguage = "zh-Hans"')
+        config.write_text(settings + '\n[tools]\ncore = ["workspace_document"]\n')
         ready = root / 'release'
         ready.touch()
         provider = install(root / 'profile', root / 'ready', ready, ready, folder / 'provider.log',
@@ -408,7 +527,7 @@ def exercise(args, folder, run):
                                                     expected=build['server_sha256'], features=features))
         require(set(features) <= set(rpc.hello['features']), '缺少所需协议')
         client = (a.web_client(gateway, server, root, env, port, folder, run, 'composition',
-                               viewport=dict(width=args.width, height=844), observe_sent=sent) if web else
+                               viewport=dict(width=args.width, height=844), locale=args.locale, observe_sent=sent) if web else
                   a.mac_client(gateway, host, build, root, env, pipe, log, folder, run))
         with client as panel:
             try:
@@ -430,7 +549,10 @@ def main():
     parser.add_argument('--version', type=int, choices=(1, 2), required=True)
     parser.add_argument('--host', choices=('macos', 'web'), required=True)
     parser.add_argument('--width', type=int, choices=(390, 1320))
+    parser.add_argument('--locale', choices=('en-US', 'zh-Hans'))
     args = parser.parse_args()
+    require(args.locale is None or args.host == 'web', '语言仅限 Web')
+    args.locale = args.locale or 'en-US'
     require(sys.platform == 'darwin' and (args.width is None or args.host == 'web'), '仅 macOS，宽度仅限 Web')
     args.width = args.width or 1320
     root = QA / 'm1'

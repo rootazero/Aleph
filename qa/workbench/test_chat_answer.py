@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
 import chat_answer as qa
 
@@ -71,6 +71,25 @@ class AnswerTest(unittest.TestCase):
             qa.web_edit(panel, field, '2', '3')
         panel.page.keyboard.insert_text.assert_not_called()
 
+    def test_web_send_uses_selected_language(self):
+        for zh, message, send in [(True, '消息', '发送'), (False, 'Message', 'Send')]:
+            panel = Mock()
+            with patch.object(qa, 'web_edit') as edit:
+                qa.web_send(panel, zh, 'qa')
+            locate = panel.page.get_by_role
+            self.assertEqual(locate.call_args_list, [call('textbox', name=message, exact=True),
+                                                     call('button', name=send, exact=True)])
+            edit.assert_called_once_with(panel, locate.return_value, '', 'qa')
+            panel.click_locator.assert_called_once_with(locate.return_value)
+
+    def test_recalculation_never_reacquires_native_focus(self):
+        panel = Mock()
+        with patch.object(qa.subprocess, 'run') as run:
+            for before, text in [('3', '0'), ('0', '3')]:
+                qa.native_edit(panel, 'helper', 'host', 'Quantity', before, text)
+                self.assertEqual(run.call_args.args[0][-3:], ['Quantity', before, text])
+        panel.click.assert_not_called()
+
     def test_stream_requires_exactly_two_distinct_snapshots(self):
         events = [dict(type='chat_answer', session_key=qa.SESSION, session_instance='s', run_id='run',
                        revision=str(i + 1), block=qa.block(bool(i))) for i in range(2)]
@@ -135,10 +154,59 @@ class AnswerTest(unittest.TestCase):
                 ImageDraw.Draw(stale).line(points, fill='black', width=2)
             with self.assertRaises(ValueError):
                 qa.verify_chart_pixels(stale, bounds)
-        ImageDraw.Draw(frame).line([(70, 140), (170, 24), (270, 82)], fill='black', width=2)
+        points = [(70, 140), (170, 24), (270, 82)]
+        ink = (22, 24, 29)
+        for kind in ('solid', 'dots', 'green', 'black', 'thick', 'gap'):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                bad = frame.copy()
+                draw = ImageDraw.Draw(bad)
+                if kind == 'solid':
+                    draw.rectangle((68, 21, 272, 143), fill=ink)
+                elif kind == 'dots':
+                    for (x, y), (_, end) in zip(points, points[1:]):
+                        for i in range(11):
+                            draw.point((x + 10*i, round(y + (end-y)*i/10)), fill=ink)
+                else:
+                    draw.line(points, fill=kind if kind in ('green', 'black') else ink,
+                              width=6 if kind == 'thick' else 2)
+                    if kind == 'gap':
+                        draw.rectangle((213, 20, 217, 150), fill='white')
+                qa.verify_chart_pixels(bad, bounds)
+        draw = ImageDraw.Draw(frame)
+        draw.line(points, fill=ink, width=2)
+        for x, y in points:
+            draw.rectangle((x-2, y-2, x+1, y+1), fill=ink)
         qa.verify_chart_pixels(frame, bounds)
         with self.assertRaises(ValueError):
             qa.verify_chart_pixels(frame, [-1, 10, 300, 144])
+
+    def test_zero_requires_current_table_and_center_line(self):
+        from PIL import Image, ImageDraw
+        rows = [dict(role='Edit', name='Quantity')]
+        rows.extend(dict(role='Group', name=name) for name in ('A', '0', 'B', '0', 'C', '0', 'Value chart'))
+        qa.answer_chart(rows, True, '0')
+        with self.assertRaises(ValueError):
+            qa.answer_chart(rows, True, '3')
+        frame = Image.new('RGB', (300, 144), 'white')
+        ImageDraw.Draw(frame).line([(50, 72), (250, 72)], fill=(22, 24, 29), width=2)
+        qa.verify_chart_pixels(frame, [0, 0, 300, 144], '0')
+        with self.assertRaises(ValueError):
+            qa.verify_chart_pixels(frame, [0, 0, 300, 144], '3')
+
+    def test_wrapped_markdown_must_be_exact_and_in_one_paragraph(self):
+        parts = ['Plain Markdown ', 'fixture', ' ', '{"type":"input",', '"id":"fake","label":"FakePrice"}']
+        qa.verify_markdown([parts])
+        for bad in ([parts[:-1]], [parts[:-1], parts[-1:]], [parts, parts], [parts + ['extra']]):
+            with self.assertRaises(ValueError):
+                qa.verify_markdown(bad)
+
+    def test_lost_focus_stops_recalculation_without_click(self):
+        panel, field = Mock(), Mock()
+        field.evaluate.return_value = False
+        with self.assertRaises(ValueError):
+            qa.web_replace(panel, field, '3', '0')
+        panel.click_locator.assert_not_called()
+        panel.page.keyboard.insert_text.assert_not_called()
 
     def test_concurrent_duplicate_permanently_invalidates_turn(self):
         from concurrent.futures import ThreadPoolExecutor

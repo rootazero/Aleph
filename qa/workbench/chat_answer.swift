@@ -12,7 +12,8 @@ import Cocoa
         guard (["消息", "Message"].contains(label) && before.isEmpty && text.count == 12 &&
                text.range(of: "^qa[0-9a-f]{10}$", options: .regularExpression) != nil)
             || (label == "Quantity" && before == "2" && text == "3")
-            || (label == "Quantity" && before == "3" && text.isEmpty) else { fail("fixture") }
+            || (label == "Quantity" && before == "3" && (text.isEmpty || text == "0"))
+            || (label == "Quantity" && before == "0" && (text.isEmpty || text == "3")) else { fail("fixture") }
         let app = AXUIElementCreateApplication(pid)
         func field(_ expected: String) -> AXUIElement {
             guard let process = NSWorkspace.shared.frontmostApplication, process.processIdentifier == pid,
