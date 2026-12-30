@@ -285,7 +285,7 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_trade_v1", "workspace_trade_time_v1");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
@@ -471,6 +471,49 @@ test("pushed_frames_reach_the_panel_as_aleph_event", async () => {
   // A notification without a topic is unreadable and ends the connection.
   socket().reply({ jsonrpc: "2.0", method: "event", params: {} });
   assert.equal(socket().closed, true);
+});
+
+test("chat_answer requires every grant on the current socket and a direct typed notification", async () => {
+  const { player, env, events, socket } = harness();
+  const host = await createHost(player, env);
+  const grants = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2"];
+  const params = {
+    type: "chat_answer", session_key: "agent:main:main", run_id: "r-1", session_instance: "s", revision: "1",
+    block: { catalog_version: 2, id: "a", fallback: "text", complete: true, layout: [{ id: "t" }],
+      components: [{ type: "text", id: "t", text: "text" }], inputs: {}, series: [] },
+  };
+  const method = "stream.chat_answer";
+  const direct = { jsonrpc: "2.0", method, params };
+  const delivered = () => events.filter(({ name }) => name === "aleph.event").map(({ data }) => data);
+  const old = socket();
+  old.open();
+  old.reply(hello(1, grants));
+  old.reply({ ...direct, method: "event", params: { topic: method, data: params } });
+  old.reply({ ...direct, method: "event", params: { topic: "stream.response_chunk", data: params } });
+  old.reply({ ...direct, method: "stream.response_chunk" });
+  old.reply({ ...direct, params: { ...params, type: "response_chunk" } });
+  old.reply({ ...direct, params: { ...params, topic: "stream.response_chunk" } });
+  old.reply(direct);
+  assert.deepEqual(delivered(), [{ topic: method, data: params }]);
+  old.drop();
+  for (const missing of grants) {
+    await host.call("aleph.connect", null);
+    socket().open();
+    const greeting = hello(1, grants.filter(feature => feature !== missing));
+    greeting.result.subject = "another-device";
+    socket().reply(greeting);
+    old.reply(direct);
+    socket().reply(direct);
+    assert.equal(delivered().length, 1, missing);
+    socket().drop();
+  }
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "revoked" } });
+  old.reply(direct);
+  socket().reply(direct);
+  assert.equal((await host.call("aleph.connection")).pairing, true);
+  assert.equal(delivered().length, 1);
 });
 
 test("live_events_only_does_not_deliver_rich_tool_frames", async () => {

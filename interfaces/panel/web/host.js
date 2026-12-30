@@ -122,7 +122,7 @@ export function helloPayload(id) {
     params: {
       protocol: { major: 1, minor: 0 },
       client: { name: "aleph-panel", version: "0.1.0", platform: "web", ui_runtime: "nsh" },
-      features: ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_trade_v1", "workspace_trade_time_v1"],
+      features: ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_trade_v1", "workspace_trade_time_v1"],
     },
   });
 }
@@ -566,6 +566,7 @@ async function initializeHost(player, env) {
   // A pushed frame: a notification (no id) after hello. Anything without a
   // topic is unreadable and ends the connection, like any other bad frame.
   let toolPresentationGranted = false;
+  let chatAnswerGranted = false;
   const deliver = (message) => {
     const params = message.params;
     const event =
@@ -573,6 +574,12 @@ async function initializeHost(player, env) {
         ? { topic: params?.topic, data: params?.data ?? null }
         : { topic: message.method, data: params ?? null };
     if (typeof event.topic !== "string") throw new Error("event without a topic");
+    if (message.method === "stream.chat_answer") {
+      if (!chatAnswerGranted || params?.type !== "chat_answer" || "topic" in params) return;
+    } else if (params?.topic === "stream.chat_answer" || params?.type === "chat_answer" ||
+               event.data?.type === "chat_answer") {
+      return;
+    }
     if (event.topic === "stream.chat_tool" && !toolPresentationGranted) return;
     player.hostEvent("aleph.event", event);
   };
@@ -596,6 +603,8 @@ async function initializeHost(player, env) {
       if (!Array.isArray(features) || !features.every(feature => typeof feature === "string")) throw new Error("invalid hello features");
       const live_events = features.includes("live_events");
       toolPresentationGranted = live_events && features.includes("chat_transcript");
+      chatAnswerGranted = toolPresentationGranted && features.includes("workspace_v1") &&
+        features.includes("workspace_catalog_v1") && features.includes("workspace_catalog_v2");
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
@@ -644,6 +653,7 @@ async function initializeHost(player, env) {
     voice.close(message);
     failAll(message);
     toolPresentationGranted = false;
+    chatAnswerGranted = false;
   };
 
   const disconnect = () => {
@@ -682,6 +692,8 @@ async function initializeHost(player, env) {
     current.onclose = () => {
       if (socket !== current) return;
       socket = null;
+      toolPresentationGranted = false;
+      chatAnswerGranted = false;
       voice.close("voice disconnected");
       failAll(t("web.disconnected"));
       if (state.state === "unavailable") return;

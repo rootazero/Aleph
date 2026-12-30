@@ -14,7 +14,7 @@ test("composition validates current role, version and source before rendering", 
     expect(indexComposition(surface, sources).canMove("p")).toBe(false);
     expect(indexComposition(surface, sources).items.get("p")?.source).toBe(undefined);
   }
-  for (const change of [{ catalog_version: 1 }, { references: [{ ...ref, available: false }] }, ...["grid", "unknown", "price_chart"].map(role => ({ components: [{ ...surface.components[0], role }] }))]) {
+  for (const change of [{ catalog_version: 1 }, { references: [{ ...ref, available: false }] }, ...["grid", "unknown", "price_chart", "diagnostic", "diff", "verification", "design"].map(role => ({ components: [{ ...surface.components[0], role }] }))]) {
     const index = indexComposition({ ...surface, ...change } as Surface, [source]);
     expect(index.items.get("p")?.source).toBe(undefined);
     expect(index.blocked).toBe(true);

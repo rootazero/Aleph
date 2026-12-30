@@ -1211,6 +1211,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceDesignV1,
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceCatalogV1,
+            Feature::WorkspaceCatalogV2,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1503,6 +1504,21 @@ mod tests {
             topic_event_payload(warning),
             json!({ "topic": "connection.warning", "data": { "reason": "events_overflow" } })
         );
+        let params = json!({
+            "type":"chat_answer","session_key":"agent:main:main","run_id":"r-1",
+            "session_instance":"s","revision":"1",
+            "block":{"catalog_version":2,"id":"a","fallback":"text","complete":true,
+                "layout":[{"id":"t"}],"components":[{"type":"text","id":"t","text":"text"}],
+                "inputs":{},"series":[]}
+        });
+        let answer: StreamEvent = serde_json::from_value(params.clone()).unwrap();
+        assert_eq!(
+            stream_event_payload(&answer).unwrap(),
+            json!({ "topic": "stream.chat_answer", "data": params })
+        );
+        assert!(hello().features.contains(&Feature::ChatTranscript));
+        assert!(hello().features.contains(&Feature::WorkspaceV1));
+        assert!(hello().features.contains(&Feature::WorkspaceCatalogV2));
         assert!(hello().features.contains(&Feature::LiveEvents));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV1));
         assert!(hello().features.contains(&Feature::WorkspaceTradeV1));
