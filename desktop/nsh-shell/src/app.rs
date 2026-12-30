@@ -20,7 +20,7 @@ use nsh_core::element::desktop::{
     window as app_window, WindowRef,
 };
 use nsh_core::geometry::Size;
-use nsh_core::notifications::Notification;
+use nsh_core::notifications::{Notification, NotificationPress};
 #[cfg(feature = "embedded-core")]
 use nsh_core::prelude::Signal;
 use nsh_core::prelude::{
@@ -533,6 +533,11 @@ fn quit_and_stop(switch: &Switch, qa: bool) {
     });
 }
 
+fn notification_body_id(press: NotificationPress) -> Option<String> {
+    // No Aleph notification declares buttons. Only a body press may install an update.
+    press.action.is_none().then_some(press.id)
+}
+
 /// The links and notification presses the app receives. nsh holds one
 /// waiter for each, so this is the app's only listener; it routes each to
 /// the Panel shown now or to the updater.
@@ -552,16 +557,19 @@ fn listen_for_intents(show: impl Fn() + 'static, updates: Option<Updates>) {
                     next_url = next_url_scheme_open();
                 }
                 press = &mut next_press => {
-                    if press == panel_bridge::CHAT_NOTIFICATION {
+                    next_press = next_notification_press();
+                    let Some(id) = notification_body_id(press) else {
+                        continue;
+                    };
+                    if id == panel_bridge::CHAT_NOTIFICATION {
                         show();
                         panel_bridge::open_chat_in_current_panel();
                     } else if let Some(updates) = &updates {
-                        let revision = updates.offers.borrow().notification_revision(&press);
+                        let revision = updates.offers.borrow().notification_revision(&id);
                         if let Some(revision) = revision {
                             updates.install(revision);
                         }
                     }
-                    next_press = next_notification_press();
                 }
             }
         }
@@ -985,6 +993,29 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
             }
         });
     panel.into_element()
+}
+
+#[test]
+fn notification_body_routes_by_id_and_buttons_are_ignored() {
+    let chat = NotificationPress::new(panel_bridge::CHAT_NOTIFICATION, None);
+    assert_eq!(
+        notification_body_id(chat).as_deref(),
+        Some(panel_bridge::CHAT_NOTIFICATION)
+    );
+
+    let mut offers = Offers::default();
+    assert!(offers.begin_check(false));
+    let Some(Notice::Offer { id, .. }) =
+        offers.checked(Ok(Some(nsh_updater::Available::default())))
+    else {
+        panic!("expected an update notification")
+    };
+    let revision =
+        |press| notification_body_id(press).and_then(|id| offers.notification_revision(&id));
+    let button = NotificationPress::new(&id, Some("unknown".into()));
+    assert_eq!(revision(button), None);
+    assert_eq!(revision(NotificationPress::new("stale", None)), None);
+    assert!(revision(NotificationPress::new(id, None)).is_some());
 }
 
 #[test]

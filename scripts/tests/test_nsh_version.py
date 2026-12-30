@@ -26,6 +26,16 @@ class NshVersionTests(unittest.TestCase):
                 self.assertIn(f"Rust {rust}]", text)
                 self.assertIn(f"NSH CLI {nsh}]", text)
 
+    def test_patched_platforms_are_transitive_for_the_nsh_runner(self):
+        packages = read_toml(ROOT / "Cargo.lock")["package"]
+        shell = next(p for p in packages if p["name"] == "aleph-nsh-shell")
+        for name in ("nsh-platform-linux", "nsh-platform-windows"):
+            with self.subTest(platform=name):
+                self.assertNotIn(name, shell["dependencies"])
+                platforms = [p for p in packages if p["name"] == name]
+                self.assertEqual(len(platforms), 1)
+                self.assertNotIn("source", platforms[0])
+
     def test_platforms_panel_and_workflows_share_the_toolchain(self):
         lock = read_toml(ROOT / "Cargo.lock")
         packages = [p for p in lock["package"] if p["name"].startswith("nsh-")]
@@ -37,9 +47,11 @@ class NshVersionTests(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 text = (ROOT / ".github/workflows" / workflow).read_text()
                 self.assertEqual(re.findall(r"^\s*NSH_VERSION:\s*v(\S+)", text, re.M), [version])
-        for folder in ("desktop/nsh-shell", "desktop/nsh-shell/packaged-panel", "interfaces/panel"):
+        apps = ("desktop/nsh-shell", "desktop/nsh-shell/packaged-panel", "interfaces/panel")
+        for folder in (*apps, "desktop/nsh-platform"):
             manifest = read_toml(ROOT / folder / "Cargo.toml")
-            self.assertIn("nsh-core", manifest["dependencies"], folder)
+            if folder in apps:
+                self.assertIn("nsh-core", manifest["dependencies"], folder)
             for section in (manifest, *manifest.get("target", {}).values()):
                 for group in ("dependencies", "dev-dependencies", "build-dependencies"):
                     for name, spec in section.get(group, {}).items():
