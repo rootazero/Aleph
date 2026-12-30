@@ -335,6 +335,10 @@ done
 
 [探针](chat_answer.py)每次打印独立的 `target/qa/m1/answer-*`。对照 `report.json`、两次 `history-*.json`、终态及截图。旧版须三次明确拒绝未知 `present_answer`，无回答块。新版回执修订应为 1、1、2，仅两次有效快照。核对输入节点与焦点、表值、折线归零和恢复、历史同一轮及伪控件文字。Web 要求一次发送，桌面 `send_attempts=null` 表示未观测。两版均需检查退出码、`errors` 和 `automated_checks_passed`。新版完成自动检查仍为 `diagnostic=true`、`passed=false`，需人工复核。此探针不覆盖独立无工具回答、系统输入法候选窗或性能验收。
 
+当前分支的原生 v2 另有离线检查 `python3 -m unittest discover -s qa/workbench -p test_chat_answer_macos.py`。在 macOS 上会编译并执行 Swift 拒绝用例，不启动应用。实测时仅允许在观察器登记的前台窗口内按下可用且中心直接命中的 `chat-bottom`。探针通过系统私有符号 `_AXUIElementGetWindow` 核对 AX 焦点窗口，符号不可用、窗口跨屏、图表越界、与 AX 行不符或未对齐物理像素时停止，不回退到键鼠操作。
+
+原生 v2 的 `final`、`trial-0`、`trial-3` 各有一份 `<阶段>-chart.json`。按 `frames` 顺序读取三张原始 PNG，转为 RGB，用 `crop` 的物理像素左、上、右、下边界裁切（右、下不包含），按 `scale` 用 BOX 缩至 `bounds` 的宽高。逐帧以 `value` 调用 `verify_chart_pixels`，后两帧返回值必须相同。对照各阶段末帧，归零应改变像素，恢复后应与 `final` 一致。`<阶段>.png` 是另采的整窗概览，不参与这些断言。
+
 另行串行运行跨版本目录检查。它另建调试 Core，交叉两版生产宿主并单测显式授权，未启动 GUI。核对 `matrix.json` 中两组服务端、各两组客户端、两通道实际协商及协议结果。必须退出 0 且 `status=passed`，退出 2 的 `pending-production-v2` 仍待补证。
 
 ```bash

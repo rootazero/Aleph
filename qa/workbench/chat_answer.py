@@ -1,5 +1,6 @@
 """Run an isolated structured answer and optional Web sheet round trip against a packaged macOS or paired Web release."""
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -208,15 +209,23 @@ def needs_bottom(rows, bounds, size):
     return bottom > dock or (left < r and right > x and top < b and bottom > y)
 
 
-def native_chart_action(panel, helper, host, value, action):
+def native_chart_request(panel, rows, bounds):
+    geometry = panel.run['conditions']['mac_window']
+    controls = {row['id']: row['bounds'] for row in rows if row.get('id') in ('chat-glass-attach', 'chat-bottom')}
+    registered = panel.observer('native-window')
+    return dict(window=registered['window'], origin=registered['origin'], scale=a.mac.native_scale(geometry),
+                size=geometry['size'], chart=bounds, dock=controls['chat-glass-attach'], button=controls.get('chat-bottom'))
+
+
+def native_chart_action(panel, helper, host, value, action, request):
     panel.check()
-    result = subprocess.run([helper, str(panel.pid), host, 'Quantity', value, action], cwd=a.ROOT,
+    result = subprocess.run([helper, str(panel.pid), host, 'Quantity', value, action, json.dumps(request)], cwd=a.ROOT,
                             check=True, timeout=8, stdout=subprocess.PIPE, text=True)
     panel.check()
     return result.stdout
 
 
-def native_chart_pixels(panel, helper, host, bounds, value):
+def native_chart_pixels(panel, helper, host, request, value, folder, stage):
     import base64
     import io
     import math
@@ -224,10 +233,10 @@ def native_chart_pixels(panel, helper, host, bounds, value):
 
     geometry = panel.run['conditions']['mac_window']
     scale = a.mac.native_scale(geometry)
-    x, y, w, h = bounds
+    x, y, w, h = request['chart']
 
     def position():
-        output = native_chart_action(panel, helper, host, value, 'chart')
+        output = native_chart_action(panel, helper, host, value, 'chart', request)
         left, top, width, height = map(float, output.split())
         # AX rows round positive offsets to nearest, ties away from zero.
         require(0 <= left <= geometry['size'][0] - w and 0 <= top <= geometry['size'][1] - h
@@ -237,13 +246,18 @@ def native_chart_pixels(panel, helper, host, bounds, value):
 
     origin = position()
     left, top = origin
+    crop_box = [left, top, left + w * scale, top + h * scale]
+    frames = []
 
     def capture():
         result = panel.observer('screen')
         require(position() == origin, '截图期间图表移动')
-        raw = Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))).convert('RGB')
+        png = base64.b64decode(result['png'], validate=True)
+        raw = Image.open(io.BytesIO(png)).convert('RGB')
         require(list(raw.size) == geometry['pixel_size'], '原始截图尺寸不符')
-        crop = raw.crop((left, top, left + w * scale, top + h * scale))
+        frames.append(f'{stage}-chart-{len(frames)}.png')
+        (folder / frames[-1]).write_bytes(png)
+        crop = raw.crop(crop_box)
         frame = crop.resize((w, h), Image.Resampling.BOX)
         return verify_chart_pixels(frame, (0, 0, w, h), value)
 
@@ -255,6 +269,8 @@ def native_chart_pixels(panel, helper, host, bounds, value):
         require(position() == origin, '截图前图表移动')
         still.append(capture())
     require(still[0] == still[1], '图表连续两帧不一致')
+    a.save(folder / f'{stage}-chart.json', dict(stage=stage, value=value, frames=frames, crop=crop_box,
+                                               bounds=request['chart'], scale=scale, resampling=geometry['resampling']))
     return still[1]
 
 
@@ -677,8 +693,10 @@ def scenario(panel, rpc, turn, args, folder, run, host, package, sends):
                 reveal(panel, field, value, page.locator(f'[aria-label="{chart_label}"]:visible'))
             elif stage == 'final':
                 rows = panel.tree()
-                if needs_bottom(rows, verify_native(rows, version, value), panel.size):
-                    native_chart_action(panel, helper, host, value, 'bottom')
+                bounds = verify_native(rows, version, value)
+                if needs_bottom(rows, bounds, panel.size):
+                    request = native_chart_request(panel, rows, bounds)
+                    native_chart_action(panel, helper, host, value, 'bottom', request)
         rows, frame = capture(stage)
         if web:
             web_body(page, rows, version)
@@ -693,7 +711,8 @@ def scenario(panel, rpc, turn, args, folder, run, host, package, sends):
             if version == 1:
                 return
             require(not needs_bottom(rows, bounds, panel.size), '图表仍被遮挡')
-            return bounds, native_chart_pixels(panel, helper, host, bounds, value)
+            request = native_chart_request(panel, rows, bounds)
+            return bounds, native_chart_pixels(panel, helper, host, request, value, folder, stage)
         check_focus(value)
         return bounds, verify_chart_pixels(frame, bounds, value)
 

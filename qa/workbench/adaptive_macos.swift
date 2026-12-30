@@ -225,6 +225,11 @@ import Vision
             }
             switch action {
             case "check": break
+            case "native-window":
+                guard let scale = nativeScale, SCContentFilter(desktopIndependentWindow: w).pointPixelScale == Float(scale)
+                else { fail("window pixel scale changed") }
+                write(["window": w.windowID, "origin": [w.frame.minX, w.frame.minY]])
+                continue
             case "screen":
                 let config = SCStreamConfiguration()
                 let filter = SCContentFilter(desktopIndependentWindow: w)
