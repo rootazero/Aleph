@@ -1297,7 +1297,7 @@ where
                 // run_id join lands — the arms are in `stamp_run_meta`'s doc.
                 let svc = crate::session::service::global_session_service();
                 let answer = crate::gateway::handlers::workbench::answer_stamp(
-                    self.session_manager.as_deref(),
+                    self.session_manager.as_ref(),
                     &request,
                     _user_turn.as_ref(),
                 )

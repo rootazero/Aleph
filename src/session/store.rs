@@ -196,6 +196,10 @@ pub trait SessionEventStore: Send + Sync + 'static {
     ) -> Result<(), SessionError> {
         let retire = match effect {
             Some(BatchEffect::CommitFolds(_)) => return Err(rejected()),
+            Some(BatchEffect::Answer(_)) => {
+                base_stamp(events)?;
+                None
+            }
             Some(BatchEffect::SplitClose) => {
                 return Err(SessionError::Storage(
                     "atomic split close unavailable".into(),
@@ -1177,8 +1181,47 @@ pub struct SqliteEventStore {
         std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
+pub struct AnswerWrite {
+    stamp: super::service::AnswerStamp,
+    included: std::sync::OnceLock<()>,
+}
+
+fn base_stamp(events: &[(SessionEvent, i64)]) -> Result<&str, SessionError> {
+    match events {
+        [(
+            SessionEvent::AssistantRunMeta {
+                run_id,
+                answer: None,
+                ..
+            },
+            _,
+        )] => Ok(run_id),
+        _ => Err(SessionError::Other("invalid answer stamp".into())),
+    }
+}
+
+impl BatchEffect {
+    pub(super) fn answer(stamp: super::service::AnswerStamp) -> Self {
+        Self::Answer(Arc::new(AnswerWrite {
+            stamp,
+            included: Default::default(),
+        }))
+    }
+}
+
+impl AnswerWrite {
+    pub(super) fn apply(&self, events: &mut [(SessionEvent, i64)]) {
+        if self.included.get().is_some() {
+            if let [(SessionEvent::AssistantRunMeta { answer, .. }, _)] = events {
+                *answer = Some(self.stamp.value.clone());
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum BatchEffect {
+    Answer(Arc<AnswerWrite>),
     CommitFolds(Arc<FoldWrite>),
     Retire(Retire),
     SplitClose,
@@ -1300,6 +1343,11 @@ impl SqliteEventStore {
         let page = continuity::page(&tx, after, limit).map_err(recovery_sql_error)?;
         tx.commit().map_err(recovery_sql_error)?;
         Ok(page)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn block_answer_commit(&self) -> tokio::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().await
     }
 
     /// Wrap an already-migrated `Connection`. Callers must invoke
@@ -3435,10 +3483,16 @@ impl SessionEventStore for SqliteEventStore {
             }
             return Ok(());
         }
-        if events
-            .iter()
-            .any(|(e, _)| matches!(e, SessionEvent::ViewFoldsCommitted { .. }))
-        {
+        if events.iter().any(|(e, _)| {
+            matches!(
+                e,
+                SessionEvent::ViewFoldsCommitted { .. }
+                    | SessionEvent::AssistantRunMeta {
+                        answer: Some(_),
+                        ..
+                    }
+            )
+        }) {
             return Err(rejected());
         }
         let tracked = tool_execution::validate_batch(events)?;
@@ -3452,9 +3506,35 @@ impl SessionEventStore for SqliteEventStore {
         }
         let at = crate::session::events::now_ms();
 
-        let mut conn = self.conn.lock().await;
         // Direct store callers must also persist the tracking fence at FULL.
-        if durability == Durability::Barrier
+        let mut conn = self.conn.lock().await;
+        if let Some(BatchEffect::Answer(write)) = &effect {
+            let run_id = base_stamp(events)?;
+            let permit = write.stamp.authority.try_enter(session_id, run_id).await;
+            // No suspension between the final account check and transaction completion.
+            let guard = permit
+                .as_ref()
+                .and_then(|_| write.stamp.authority.try_guard());
+            if guard.is_some() {
+                let (mut event, at) = events[0].clone();
+                if let SessionEvent::AssistantRunMeta { answer, .. } = &mut event {
+                    *answer = Some(write.stamp.value.clone());
+                }
+                rows[0] = encode_event_row(first_seq, &event, at)?;
+            }
+            let result = with_synchronous_full(&mut conn, |c| {
+                write_batch(c, session_id, &session_key, &rows, None, at, &tracked)
+            })
+            .and_then(|result| result);
+            // Preserve the attempted row for unknown-outcome reconciliation. A
+            // definite refusal leaves the candidate unconsumed for a fresh check.
+            if guard.is_some()
+                && matches!(&result, Ok(()) | Err(SessionError::AppendOutcomeUnknown(_)))
+            {
+                let _ = write.included.set(());
+            }
+            result?;
+        } else if durability == Durability::Barrier
             || effect.is_some()
             || !tracked.is_empty()
             || events

@@ -141,7 +141,7 @@ impl SessionActor {
     /// `finish_emitted` advances the head for acknowledged rows.
     async fn write_batch(
         &mut self,
-        events: &[(SessionEvent, i64)],
+        events: &mut [(SessionEvent, i64)],
         effect: Option<BatchEffect>,
     ) -> Result<EventSeq, SessionError> {
         let durability = batch_durability(events.iter().map(|(e, _)| e));
@@ -174,10 +174,19 @@ impl SessionActor {
                     first = stored_head + 1;
                     result = self
                         .store
-                        .append_batch_with_effect(&self.id, first, events, effect, durability)
+                        .append_batch_with_effect(
+                            &self.id,
+                            first,
+                            events,
+                            effect.clone(),
+                            durability,
+                        )
                         .await;
                 }
             }
+        }
+        if let Some(BatchEffect::Answer(write)) = effect {
+            write.apply(events);
         }
         // Visibility after an I/O error is not proof of stable storage. Reconcile
         // only this exact append, without retrying it or notifying observers.
@@ -188,7 +197,7 @@ impl SessionActor {
                 .load_events_range(&self.id, Some(first), end)
                 .await
             {
-                let matches = rows.len() == events.len() && rows.iter().zip(events).enumerate().all(
+                let matches = rows.len() == events.len() && rows.iter().zip(events.iter()).enumerate().all(
                     |(i, (row, (event, at)))| {
                         row.seq == first + i as u64 && row.created_at_ms == *at
                             && matches!((serde_json::to_value(&row.event), serde_json::to_value(event)),
@@ -216,6 +225,18 @@ impl SessionActor {
         effect: Option<BatchEffect>,
         reply: oneshot::Sender<Result<Vec<EventSeq>, SessionError>>,
     ) -> bool {
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::AssistantRunMeta {
+                    answer: Some(_),
+                    ..
+                }
+            )
+        }) {
+            let _ = reply.send(Err(SessionError::Other("unverified answer stamp".into())));
+            return false;
+        }
         if events.is_empty() && effect.is_none() {
             let _ = reply.send(Err(SessionError::Other(
                 "emit_batch: empty batch with nothing to retire".into(),
@@ -223,8 +244,8 @@ impl SessionActor {
             return false;
         }
         let at = now_ms();
-        let pairs: Vec<(SessionEvent, i64)> = events.into_iter().map(|e| (e, at)).collect();
-        match self.write_batch(&pairs, effect.clone()).await {
+        let mut pairs: Vec<(SessionEvent, i64)> = events.into_iter().map(|e| (e, at)).collect();
+        match self.write_batch(&mut pairs, effect.clone()).await {
             Ok(first) => {
                 if let Some(BatchEffect::CommitFolds(write)) = effect {
                     if write.outcome.get().is_some_and(|outcome| outcome.replayed) {

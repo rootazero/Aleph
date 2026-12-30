@@ -193,7 +193,6 @@ impl CompactionTarget {
 pub(super) fn run_meta_event(
     run_id: &str,
     occupancy: Option<RunContextOccupancy>,
-    answer: Option<serde_json::Value>,
     at: crate::session::events::Timestamp,
 ) -> crate::session::events::SessionEvent {
     let (gauge, cost_usd, cost_coverage, model, model_provider) = match occupancy {
@@ -211,7 +210,7 @@ pub(super) fn run_meta_event(
         None => ((None, None, None), None, None, None, None),
     };
     crate::session::events::SessionEvent::AssistantRunMeta {
-        answer,
+        answer: None,
         turn_id: uuid::Uuid::new_v4(),
         run_id: run_id.to_string(),
         author_agent_id: crate::gateway::handoff::AdmittedTurn::author(run_id),
@@ -250,7 +249,7 @@ pub(super) async fn stamp_run_meta(
     session_key: &crate::routing::session_key::SessionKey,
     run_id: &str,
     occupancy: Option<RunContextOccupancy>,
-    answer: Option<serde_json::Value>,
+    answer: Option<crate::session::service::AnswerStamp>,
 ) {
     let Some(svc) = svc else {
         // Degraded, not missing: the harness holds its own service handle and
@@ -265,13 +264,12 @@ pub(super) async fn stamp_run_meta(
         );
         return;
     };
-    if let Err(e) = svc
-        .emit_event(
-            session_key,
-            run_meta_event(run_id, occupancy, answer, crate::session::events::now_ms()),
-        )
-        .await
-    {
+    let event = run_meta_event(run_id, occupancy, crate::session::events::now_ms());
+    let result = match answer {
+        Some(stamp) => svc.emit_answer_stamp(session_key, event, stamp).await,
+        None => svc.emit_event(session_key, event).await,
+    };
+    if let Err(e) = result {
         warn!(
             session_key = %session_key.to_key_string(),
             run_id,

@@ -178,13 +178,6 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         return;
                     }
                     assert_eq!(versions().await, json!([1, 2]));
-                    if matches!(case, Case::Disconnect) {
-                        origin.disconnected.cancel();
-                        assert!(tool.call(command(list.clone())).await.is_err());
-                        assert!(tool.call(command(create.clone())).await.is_err());
-                        assert!(tool.call(command(answer.clone())).await.is_err());
-                        return;
-                    }
                     for other in [
                         TurnContext {
                             unattended: true,
@@ -233,7 +226,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         .is_none());
                     let stamp = || {
                         crate::gateway::handlers::workbench::answer_stamp(
-                            Some(owners.sessions.as_ref()),
+                            Some(&owners.sessions),
                             &request,
                             Some(&live),
                         )
@@ -263,6 +256,21 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                             .block
                             .complete
                     );
+                    if matches!(case, Case::Disconnect) {
+                        queued_meta(&request, stamp().await.unwrap(), false, async {
+                            origin.disconnected.cancel();
+                        })
+                        .await;
+                        assert!(tool.call(command(list.clone())).await.is_err());
+                        assert!(tool.call(command(create.clone())).await.is_err());
+                        assert!(tool.call(command(answer.clone())).await.is_err());
+                        return;
+                    }
+                    queued_meta(&request, stamp().await.unwrap(), true, async {}).await;
+                    let busy_stamp = stamp().await.unwrap();
+                    let busy = permit.lock().await;
+                    queued_meta(&request, busy_stamp, false, async {}).await;
+                    drop(busy);
                     check_answer_history(&owners.sessions, &request, stamp().await.unwrap()).await;
                     assert!(
                         events.try_recv().is_err(),
@@ -303,10 +311,13 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     let saved = tool.call(command(get.clone())).await.unwrap();
                     assert_eq!(saved["body"]["complete"], true);
                     assert_eq!(saved["body"]["layout"][1]["id"], "body");
-                    let old = owners.sessions.workbench_instance(&key).await.unwrap();
-                    assert!(owners.sessions.delete_session(&key).await.unwrap().deleted);
-                    owners.sessions.get_or_create(&key).await.unwrap();
-                    assert_ne!(owners.sessions.workbench_instance(&key).await.unwrap(), old);
+                    queued_meta(&request, stamp().await.unwrap(), false, async {
+                        let old = owners.sessions.workbench_instance(&key).await.unwrap();
+                        assert!(owners.sessions.delete_session(&key).await.unwrap().deleted);
+                        owners.sessions.get_or_create(&key).await.unwrap();
+                        assert_ne!(owners.sessions.workbench_instance(&key).await.unwrap(), old);
+                    })
+                    .await;
                     assert!(tool.call(command(list.clone())).await.is_err());
                     assert!(tool.call(command(get)).await.is_err());
                     assert!(tool.call(command(answer.clone())).await.is_err());
@@ -344,7 +355,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
 async fn check_answer_history(
     store: &Arc<dyn crate::gateway::session_store::SessionStore>,
     request: &RunRequest,
-    stamp: Value,
+    stamp: crate::session::service::AnswerStamp,
 ) {
     use crate::gateway::{
         handlers::chat::handle_history, protocol::JsonRpcRequest,
@@ -362,18 +373,23 @@ async fn check_answer_history(
             json!({"type":"assistant_message","turn_id":uuid::Uuid::new_v4(),"content":{"text":"inline"},"at":2}),
         ),
         event(json!({"type":"run_finished","run_id":request.run_id,"outcome":"completed","at":3})),
-        crate::gateway::execution_engine::helpers::run_meta_event(
-            &request.run_id,
-            None,
-            Some(stamp.clone()),
-            4,
-        ),
     ];
     for (index, record) in records.iter().enumerate() {
         log.append(key, start + index as u64, record, index as i64 + 1)
             .await
             .unwrap();
     }
+    let svc = crate::session::InProcessActorSessionService::new(log.clone());
+    let expected = stamp.value.clone();
+    crate::gateway::execution_engine::helpers::stamp_run_meta(
+        Some(&svc),
+        key,
+        &request.run_id,
+        None,
+        Some(stamp),
+    )
+    .await;
+    assert_eq!(log.load_head_seq(key).await.unwrap(), start + 3);
     store
         .append_message(
             key,
@@ -420,9 +436,9 @@ async fn check_answer_history(
         let page = read(params.clone()).await.result.unwrap();
         assert_eq!(
             page["session_instance"],
-            stamp["answer"]["session_instance"]
+            expected["answer"]["session_instance"]
         );
-        assert_eq!(page["messages"][0]["answer"], stamp["answer"]);
+        assert_eq!(page["messages"][0]["answer"], expected["answer"]);
         let legacy = PANEL_SHELL_ORIGIN
             .scope(None, read(params))
             .await
@@ -432,4 +448,70 @@ async fn check_answer_history(
         assert!(legacy["messages"][0].get("answer").is_none());
         assert_eq!(legacy["messages"][0]["content"], "inline");
     }
+}
+
+async fn queued_meta(
+    request: &RunRequest,
+    stamp: crate::session::service::AnswerStamp,
+    expect_answer: bool,
+    change: impl std::future::Future<Output = ()>,
+) {
+    use crate::gateway::execution_engine::helpers::{stamp_run_meta, RunContextOccupancy};
+    use crate::session::{events::SessionEvent, service::SessionService, store::SessionEventStore};
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::session::store::migrate_add_session_events(&conn).unwrap();
+    let log = Arc::new(crate::session::store::SqliteEventStore::new(conn));
+    let svc = crate::session::InProcessActorSessionService::new(log.clone());
+    let key = &request.session_key;
+    svc.attach(key.clone()).await.unwrap();
+    let mut rx = svc.subscribe(key).await.unwrap();
+    let mut forged =
+        crate::gateway::execution_engine::helpers::run_meta_event(&request.run_id, None, 4);
+    if let SessionEvent::AssistantRunMeta { answer, .. } = &mut forged {
+        *answer = Some(stamp.value.clone());
+    }
+    assert!(svc.emit_event(key, forged).await.is_err());
+    let blocked = log.block_answer_commit().await;
+    let occupancy = RunContextOccupancy {
+        context_tokens: 11,
+        context_window: 128,
+        total_tokens: 19,
+        cost_usd: Some(0.25),
+        cost_coverage: None,
+        model: None,
+        model_provider: None,
+    };
+    // Cancel the caller after enqueue. Only the actor owns the pending write.
+    {
+        let mut send = Box::pin(stamp_run_meta(
+            Some(&svc),
+            key,
+            &request.run_id,
+            Some(occupancy),
+            Some(stamp),
+        ));
+        assert!(futures::poll!(&mut send).is_pending());
+    }
+    change.await;
+    drop(blocked);
+    let record = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = log.load_events_range(key, None, None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(json!(record.event), json!(rows[0].event));
+    let SessionEvent::AssistantRunMeta {
+        answer,
+        run_id,
+        cost_usd,
+        total_tokens,
+        ..
+    } = &rows[0].event
+    else {
+        panic!()
+    };
+    assert_eq!(run_id, &request.run_id);
+    assert_eq!((*cost_usd, *total_tokens), (Some(0.25), Some(19)));
+    assert_eq!(answer.is_some(), expect_answer);
 }

@@ -824,6 +824,15 @@ async fn answer_instance(
         return None;
     }
     let _permit = lease.enter().await;
+    answer_instance_under_permit(store, key, origin, lease).await
+}
+
+async fn answer_instance_under_permit(
+    store: &dyn SessionStore,
+    key: &SessionKey,
+    origin: &PanelShellOrigin,
+    lease: &workbench::Lease,
+) -> Option<String> {
     let meta = store.get_metadata(key).await.ok()??;
     if meta.key != key.to_key_string()
         || matches!(
@@ -879,11 +888,57 @@ impl TurnCatalog {
     }
 }
 
+struct AnswerCommit {
+    store: Arc<dyn SessionStore>,
+    catalog: Arc<TurnCatalog>,
+    lease: workbench::Lease,
+    key: SessionKey,
+    run_id: String,
+}
+
+impl crate::session::service::AnswerGuard
+    for crate::gateway::server::connection::dispatch::PanelShellGuard<'_>
+{
+}
+
+#[async_trait::async_trait]
+impl crate::session::service::AnswerAuthority for AnswerCommit {
+    async fn try_enter(
+        &self,
+        key: &SessionKey,
+        run_id: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if key != &self.key
+            || self.run_id != run_id
+            || !self.catalog.origin.admits_chat_answer()
+            || !key.is_interactive()
+            || key.is_tool_operation()
+        {
+            return None;
+        }
+        // A deletion may already be waiting for this actor to drain.
+        let permit = self.lease.host.workbench.clone().try_lock_owned().ok()?;
+        let current = answer_instance_under_permit(
+            self.store.as_ref(),
+            key,
+            &self.catalog.origin,
+            &self.lease,
+        )
+        .await?;
+        (current == self.catalog.instance).then_some(permit)
+    }
+
+    fn try_guard(&self) -> Option<Box<dyn crate::session::service::AnswerGuard + '_>> {
+        self.lease.validate().ok()?;
+        Some(Box::new(self.catalog.origin.try_effect_guard().ok()?))
+    }
+}
+
 pub(in crate::gateway) async fn answer_stamp(
-    store: Option<&dyn SessionStore>,
+    store: Option<&Arc<dyn SessionStore>>,
     request: &crate::gateway::execution_engine::RunRequest,
     live: Option<&crate::gateway::execution_engine::LiveUserTurn>,
-) -> Option<Value> {
+) -> Option<crate::session::service::AnswerStamp> {
     use crate::gateway::execution_engine::LiveUserTurn;
     let live = live?;
     let turn = LiveUserTurn::lookup(&request.run_id, &request.session_key)?;
@@ -892,12 +947,24 @@ pub(in crate::gateway) async fn answer_stamp(
     let answer = live
         .final_answer(request, owner, &catalog.instance)
         .ok()??;
-    if !answer.is_valid_for(turn.root())
-        || !catalog.answer_current(store?, &request.session_key).await
-    {
+    let lease = workbench::acquire().ok()?;
+    if !answer.is_valid_for(turn.root()) || lease.lease != catalog.lease {
         return None;
     }
-    Some(json!({"owner":owner,"session":turn.root(),"answer":answer}))
+    let value = json!({"owner":owner,"session":turn.root(),"answer":answer});
+    let authority: Box<dyn crate::session::service::AnswerAuthority> = Box::new(AnswerCommit {
+        store: store?.clone(),
+        catalog,
+        lease,
+        key: request.session_key.clone(),
+        run_id: request.run_id.clone(),
+    });
+    drop(
+        authority
+            .try_enter(&request.session_key, &request.run_id)
+            .await?,
+    );
+    Some(crate::session::service::AnswerStamp { value, authority })
 }
 
 pub(crate) async fn present_answer(

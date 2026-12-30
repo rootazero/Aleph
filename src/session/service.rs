@@ -10,6 +10,25 @@ use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::tool_execution::ToolExecutionCommit;
 
+/// Only the session writer can attach this candidate to a single run stamp.
+pub struct AnswerStamp {
+    pub(crate) value: serde_json::Value,
+    pub(crate) authority: Box<dyn AnswerAuthority>,
+}
+
+pub(crate) trait AnswerGuard {}
+
+#[async_trait]
+pub(crate) trait AnswerAuthority: Send + Sync {
+    // Metadata only. Never wait for an actor or a contended deletion permit.
+    async fn try_enter(
+        &self,
+        id: &SessionId,
+        run_id: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>>;
+    fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>>;
+}
+
 /// Only Core may obtain the store backing an authenticated request.
 pub struct RawStoreAccess(pub(crate) ());
 
@@ -118,6 +137,19 @@ pub trait SessionService: Send + Sync + 'static {
         id: &SessionId,
         event: SessionEvent,
     ) -> Result<EventSeq, SessionError>;
+
+    /// Writers without commit-time authorization persist only the base stamp.
+    async fn emit_answer_stamp(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+        _stamp: AnswerStamp,
+    ) -> Result<EventSeq, SessionError> {
+        if !matches!(event, SessionEvent::AssistantRunMeta { answer: None, .. }) {
+            return Err(SessionError::Other("invalid answer stamp".into()));
+        }
+        self.emit_event(id, event).await
+    }
 
     /// Append `events` and apply `retire` in ONE store transaction (§4.1).
     /// Returns every seq allocated, in batch order. `RetirementCommitted` means

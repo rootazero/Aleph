@@ -470,6 +470,21 @@ impl SessionService for InProcessActorSessionService {
     }
 
     /// A batch of one through `emit_batch`, so the service has one write path.
+    async fn emit_answer_stamp(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+        stamp: super::service::AnswerStamp,
+    ) -> Result<EventSeq, SessionError> {
+        let effect = BatchEffect::answer(stamp);
+        let seqs = self
+            .emit_batch_with_effect(id, vec![event], Some(effect))
+            .await?;
+        seqs.first().copied().ok_or_else(|| {
+            SessionError::AppendOutcomeUnknown("missing answer stamp sequence".into())
+        })
+    }
+
     async fn emit_event(
         &self,
         id: &SessionId,
@@ -1065,6 +1080,66 @@ mod tests {
                 panic!("matched SessionWoken but destructure failed");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn answer_stamp_rechecks_after_sequence_collision_and_bills_once() {
+        use crate::session::service::{AnswerAuthority, AnswerGuard, AnswerStamp};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct FirstAttempt(Arc<AtomicUsize>);
+        impl AnswerGuard for FirstAttempt {}
+        #[async_trait]
+        impl AnswerAuthority for FirstAttempt {
+            async fn try_enter(
+                &self,
+                _: &SessionId,
+                _: &str,
+            ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+                Arc::new(Mutex::new(())).try_lock_owned().ok()
+            }
+            fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Some(Box::new(FirstAttempt(self.0.clone())))
+                } else {
+                    None
+                }
+            }
+        }
+        let store = test_store().await;
+        let svc = InProcessActorSessionService::new(store.clone());
+        let id = sample_id("answer-retry");
+        svc.emit_event(&id, turn_started(uuid::Uuid::new_v4()))
+            .await
+            .unwrap();
+        let mut rx = svc.subscribe(&id).await.unwrap();
+        // Advance storage behind the actor so only the first attempt collides.
+        store
+            .append(&id, 2, &turn_started(uuid::Uuid::new_v4()), 1)
+            .await
+            .unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let stamp = AnswerStamp {
+            value: serde_json::json!({"answer":"stale"}),
+            authority: Box::new(FirstAttempt(attempts.clone())),
+        };
+        let meta: SessionEvent = serde_json::from_value(serde_json::json!({
+            "type":"assistant_run_meta", "turn_id":uuid::Uuid::new_v4(), "run_id":"r", "cost_usd":0.25, "at":2
+        })).unwrap();
+        assert_eq!(
+            svc.emit_answer_stamp(&id, meta.clone(), stamp)
+                .await
+                .unwrap(),
+            3
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let rows = svc.get_events(&id, None, None).await.unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(serde_json::json!(rows[2].event), serde_json::json!(meta));
+        assert_eq!(
+            serde_json::json!(rx.try_recv().unwrap().event),
+            serde_json::json!(meta)
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
