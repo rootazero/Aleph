@@ -1454,6 +1454,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chat_model_binds_flat_answer_frames_and_keeps_text_patches_small() {
+        let mut model = ChatModel::new();
+        model.reset("s".into());
+        model.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[],"active_run":"r"}),
+            JsonValue::Null,
+        );
+        let event = json!({"topic":"stream.chat_answer","data":{
+            "type":"chat_answer","session_key":"s","session_instance":"one","run_id":"r",
+            "revision":"1","block":{"catalog_version":2,"id":"estimate","fallback":"total",
+                "complete":true,"layout":[{"id":"count"}],"inputs":{},"series":[],
+                "components":[{"type":"input","id":"count","label":"Quantity"}]}}});
+        let patch = model.accept(event.clone());
+        let row = &patch["upsert"][0];
+        assert_eq!(row["kind"], "answer");
+        assert_eq!(row["answer"]["block"], event["data"]["block"]);
+        assert_eq!(patch["appendOrder"], json!([row["key"]]));
+        assert_eq!(model.accept(event)["upsert"], json!([]));
+        let text = model.accept(json!({"topic":"stream.response_chunk",
+            "data":{"run_id":"r","seq":1,"content":"total"}}));
+        assert_eq!(text["upsert"][0]["kind"], "text");
+        assert!(!text.to_string().contains("estimate"));
+    }
+
+    #[test]
     fn pr_delegation_requires_explicit_published_capability_on_valid_snapshot() {
         let published = |snapshot| {
             PanelModel::view(snapshot, None, JsonValue::Null)["prDelegationAvailable"] == true

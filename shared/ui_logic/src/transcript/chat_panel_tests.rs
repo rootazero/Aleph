@@ -843,3 +843,304 @@ fn an_early_handoff_survives_a_full_or_expired_buffer() {
     assert_eq!(patch["activeRun"], "r-live");
     assert_eq!(patch["reconcile"], true);
 }
+
+fn presented(rev: &str, complete: bool) -> Value {
+    json!({"session_instance":"one","run_id":"r","revision":rev,"block":{
+        "catalog_version":2,"id":"estimate","fallback":"fallback","complete":complete,
+        "layout":[{"id":"count"}],"components":[{"type":"input","id":"count","label":"Quantity"}],
+        "inputs":{"count":"2"},"series":[]}})
+}
+
+fn answer_event(rev: &str, complete: bool) -> Value {
+    let mut data = presented(rev, complete);
+    data["type"] = json!("chat_answer");
+    data["session_key"] = json!("s-1");
+    json!({"topic":"stream.chat_answer","data":data})
+}
+
+fn answer_history(active: Option<&str>, messages: Value) -> Value {
+    let mut page = history(active, messages);
+    page["session_instance"] = json!("one");
+    page
+}
+
+fn stamped() -> Value {
+    json!({"role":"assistant","content":"fallback","run_id":"r","source_seq":42,"answer":presented("2",true)})
+}
+
+#[test]
+fn chat_answer_has_one_key_across_tool_text_revision_and_history() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+    model.accept(tool("r", 1, start_tool()));
+    let first = model.accept(answer_event("1", false));
+    let key = &first["upsert"][0]["key"];
+    assert_eq!(first["upsert"][0]["kind"], "answer");
+    assert_eq!(first["appendOrder"], json!([key]));
+    for (seq, token) in [(2, "a"), (3, "b")] {
+        let patch = model.accept(text("r", seq, token));
+        assert_eq!(patch["upsert"][0]["kind"], "text");
+        assert!(!patch.to_string().contains("estimate"));
+    }
+    let next = model.accept(answer_event("2", true));
+    assert_eq!(next["upsert"][0]["key"], *key);
+    assert_eq!(next["appendOrder"], json!([]));
+    for rev in ["2", "1", "3"] {
+        assert_eq!(model.accept(answer_event(rev, true))["upsert"], json!([]));
+    }
+    model.accept(end("r", 4));
+    for _ in 0..2 {
+        let snapshot = model.replace_history(answer_history(None, json!([stamped()])), Value::Null);
+        let answers: Vec<_> = snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "answer")
+            .collect();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0]["key"], *key);
+        assert_eq!(answers[0]["source_seq"], "42");
+    }
+}
+
+#[test]
+fn chat_answer_waits_for_first_authorized_active_history_once() {
+    let mut model = ChatState::default();
+    model.begin_send("q".into(), 0);
+    model.accept(answer_event("1", false));
+    let ack = model.resolve_send("s-1".into(), Some("r".into()), 1);
+    assert_eq!(ack["requestAnswerHistory"], true);
+    assert_eq!(ack["upsert"], json!([]));
+    let newer = model.accept(answer_event("2", true));
+    assert!(newer["requestAnswerHistory"].is_null());
+    assert_eq!(newer["upsert"], json!([]));
+    let snapshot = model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+    assert_eq!(snapshot["rows"][1]["answer"], presented("2", true));
+    let empty = model.replace_history(history(None, json!([])), Value::Null);
+    assert!(!empty.to_string().contains("estimate"));
+    assert_eq!(model.accept(answer_event("3", true))["upsert"], json!([]));
+}
+
+#[test]
+fn chat_answer_checks_topic_type_scope_run_and_block_before_folding() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+    for (at, value) in [
+        ("/topic", json!("stream.unknown")),
+        ("/data/type", json!("response_chunk")),
+        ("/data/session_key", json!("other")),
+        ("/data/run_id", json!("other")),
+        ("/data/session_instance", json!("other")),
+        ("/data/block/catalog_version", json!(5)),
+        ("/data/revision", json!("0")),
+        ("/data/block/components", json!([])),
+    ] {
+        let mut event = answer_event("1", false);
+        *event.pointer_mut(at).unwrap() = value;
+        let patch = model.accept(event);
+        assert_eq!(patch["upsert"], json!([]), "{at}");
+        assert!(patch["requestAnswerHistory"].is_null());
+    }
+    let first = model.accept(answer_event("1", false));
+    assert_eq!(first["upsert"][0]["kind"], "answer");
+    let mut renamed = answer_event("2", true);
+    renamed["data"]["block"]["id"] = json!("other");
+    assert_eq!(model.accept(renamed)["upsert"], json!([]));
+    let mut next = answer_history(Some("r"), json!([]));
+    next["session_instance"] = json!("other");
+    let snapshot = model.replace_history(next, Value::Null);
+    assert!(!snapshot.to_string().contains("estimate"));
+    assert_eq!(model.accept(answer_event("2", true))["upsert"], json!([]));
+}
+
+#[test]
+fn chat_answer_history_requires_a_complete_final_assistant_stamp_and_falls_back_per_row() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    for (at, value) in [
+        ("/role", json!("user")),
+        ("/role", json!("tool")),
+        ("/source_seq", Value::Null),
+        ("/source_seq", json!("42")),
+        ("/run_id", json!("another")),
+        ("/answer/session_instance", json!("other")),
+        ("/answer/block/complete", json!(false)),
+        ("/answer/block/catalog_version", json!(1)),
+        ("/answer/block/components", json!([{"type":"unknown"}])),
+    ] {
+        let mut message = stamped();
+        *message.pointer_mut(at).unwrap() = value;
+        let snapshot = model.replace_history(
+            answer_history(None, json!([{"role":"user","content":"q"},message])),
+            Value::Null,
+        );
+        assert_eq!(snapshot["rows"][0]["text"], "q", "{at}");
+        assert!(!snapshot.to_string().contains("estimate"), "{at}");
+        if message["role"] != "tool" {
+            assert_eq!(snapshot["rows"][1]["text"], "fallback");
+        }
+    }
+    let snapshot = model.replace_history(
+        answer_history(
+            None,
+            json!([stamped(),{"role":"assistant","run_id":"r","content":"last"}]),
+        ),
+        Value::Null,
+    );
+    assert!(!snapshot.to_string().contains("estimate"));
+    let snapshot = model.replace_history(history(None, json!([stamped()])), Value::Null);
+    assert_eq!(snapshot["rows"][0]["text"], "fallback");
+    assert!(!snapshot.to_string().contains("estimate"));
+}
+
+#[test]
+fn chat_answer_prepend_keeps_the_original_sequence_and_rejects_a_foreign_instance() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let mut tail = paged_history(
+        None,
+        json!([{"message_id":"50","role":"user","content":"q"}]),
+        None,
+        Some("b"),
+        "ready",
+    );
+    tail["session_instance"] = json!("one");
+    model.replace_history(tail.clone(), Value::Null);
+    let mut message = stamped();
+    message["message_id"] = json!("42");
+    let mut page = paged_history(None, json!([message]), Some("b"), None, "ready");
+    page["session_instance"] = json!("other");
+    assert!(model.prepend_history(page.clone(), "b".into()).is_null());
+    page["session_instance"] = json!("one");
+    let mut foreign = page.clone();
+    foreign["session_key"] = json!("other");
+    assert!(model.prepend_history(foreign, "b".into()).is_null());
+    let older = model.prepend_history(page, "b".into());
+    assert_eq!(older["rows"][0]["source_seq"], "42");
+    let replay = model.replace_history(tail, Value::Null);
+    assert_eq!(replay["rows"], older["rows"]);
+    let lost = model.interrupt();
+    assert_eq!(lost["remove"], json!([older["rows"][0]["key"]]));
+}
+
+#[test]
+fn chat_answer_error_cancel_and_disconnect_remove_unconfirmed_blocks() {
+    for terminal in [
+        json!({"topic":"stream.run_error","data":{"run_id":"r","seq":1}}),
+        json!({"topic":"stream.run_complete","data":{"run_id":"r","seq":1,"summary":{"terminate_reason":"cancelled"}}}),
+        Value::Null,
+    ] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+        let first = model.accept(answer_event("1", true));
+        let patch = if terminal.is_null() {
+            model.interrupt()
+        } else {
+            model.accept(terminal)
+        };
+        assert_eq!(patch["remove"], first["appendOrder"]);
+        let snapshot = model.replace_history(answer_history(None, json!([])), Value::Null);
+        assert!(!snapshot.to_string().contains("estimate"));
+        assert_eq!(model.accept(answer_event("2", true))["upsert"], json!([]));
+    }
+}
+
+#[test]
+fn chat_answer_handoff_uses_only_the_joined_run_and_rejects_late_detached_frames() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.replace_history(answer_history(None, json!([])), Value::Null);
+    model.begin_send("question".into(), 0);
+    let mut own = answer_event("1", true);
+    own["data"]["run_id"] = json!("own");
+    model.accept(own);
+    model.accept(joined("own", "r"));
+    model.accept(answer_event("1", false));
+    let ack = model.resolve_send("s-1".into(), Some("own".into()), 1);
+    assert_eq!(ack["upsert"].as_array().unwrap().len(), 1);
+    assert_eq!(ack["upsert"][0]["answer"]["run_id"], "r");
+    let admitted = model
+        .accept(json!({"topic":"stream.run_accepted","data":{"run_id":"new","session_key":"s-1"}}));
+    assert_eq!(admitted["remove"], ack["appendOrder"]);
+    assert_eq!(model.accept(answer_event("2", true))["upsert"], json!([]));
+}
+
+#[test]
+fn chat_answer_same_live_run_survives_tokens_during_authorization_and_refresh() {
+    let mut model = ChatState::default();
+    model.begin_send("q".into(), 0);
+    let ack = model.resolve_send("s-1".into(), Some("r".into()), 1);
+    assert!(ack["requestAnswerHistory"].is_null());
+    assert_eq!(
+        model.accept(answer_event("1", false))["requestAnswerHistory"],
+        true
+    );
+    let mut page = answer_history(Some("r"), json!([]));
+    page["live_status_stale"] = json!(true);
+    for seq in [1, 2] {
+        model.accept(text("r", seq, "a"));
+        let snapshot = model.replace_history(page.clone(), Value::Null);
+        assert_eq!(snapshot["rows"][1]["kind"], "answer");
+        assert_eq!(snapshot["rows"][2]["kind"], "text");
+    }
+    page["active_run"] = json!("next");
+    let snapshot = model.replace_history(page, Value::Null);
+    assert!(!snapshot.to_string().contains("estimate"));
+    assert_eq!(model.accept(answer_event("2", true))["upsert"], json!([]));
+}
+
+#[test]
+fn chat_answer_stale_authorization_cannot_revive_an_ended_or_interrupted_run() {
+    for finish in [
+        end("r", 1),
+        json!({"topic":"stream.run_error","data":{"run_id":"r","seq":1}}),
+        Value::Null,
+    ] {
+        let mut model = ChatState::default();
+        model.begin_send("q".into(), 0);
+        model.resolve_send("s-1".into(), Some("r".into()), 1);
+        model.accept(answer_event("1", true));
+        if finish.is_null() {
+            model.interrupt();
+        } else {
+            model.accept(finish);
+        }
+        let mut page = answer_history(Some("r"), json!([]));
+        page["live_status_stale"] = json!(true);
+        let snapshot = model.replace_history(page, Value::Null);
+        assert!(!snapshot.to_string().contains("estimate"));
+        assert_eq!(model.accept(answer_event("2", true))["upsert"], json!([]));
+    }
+}
+
+#[test]
+fn chat_answer_first_read_without_active_run_uses_only_the_committed_stamp() {
+    for messages in [json!([]), json!([stamped()])] {
+        let mut model = ChatState::default();
+        model.begin_send("q".into(), 0);
+        model.accept(answer_event("1", false));
+        model.resolve_send("s-1".into(), Some("r".into()), 1);
+        let snapshot = model.replace_history(answer_history(None, messages.clone()), Value::Null);
+        if messages == json!([]) {
+            assert!(!snapshot.to_string().contains("estimate"));
+        } else {
+            assert_eq!(snapshot["rows"][0]["answer"], presented("2", true));
+            assert_eq!(snapshot["rows"][0]["source_seq"], "42");
+        }
+        assert_eq!(model.accept(answer_event("2", true))["upsert"], json!([]));
+    }
+}
+
+#[test]
+fn chat_answer_replayed_admission_cannot_replace_a_committed_answer() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.replace_history(answer_history(None, json!([stamped()])), Value::Null);
+    model.accept(json!({"topic":"stream.run_accepted","data":{"run_id":"r","session_key":"s-1"}}));
+    assert_eq!(model.accept(answer_event("1", false))["upsert"], json!([]));
+    let snapshot = model.apply_history_details(vec![], Value::Null);
+    assert_eq!(snapshot["rows"][0]["answer"], presented("2", true));
+}

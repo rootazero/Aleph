@@ -7,6 +7,7 @@ use aleph_protocol::plan::{snapshot_from_tool_output, PlanSnapshot};
 use aleph_protocol::session_thread::{
     ChatHistoryScrollbackResponse as ScrollbackPage, ScrollbackStatus,
 };
+use aleph_protocol::workbench::answer::{PresentedAnswer, CHAT_ANSWER_TOPIC};
 use aleph_protocol::{AgentTraceEvent, AgentTraceToolResult, StreamEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,6 +16,10 @@ use crate::session_plan::{PlanEffect, PlanInput, PlanView};
 use crate::subagent_tree::SubagentActivity;
 
 use super::{Change, RowBody, RowStatus, StepStatus, Transcript, TranscriptEntry};
+
+#[path = "chat_panel_answers.rs"]
+mod answers;
+use answers::{AnswerScope, LiveAnswer};
 
 #[path = "chat_panel_groups.rs"]
 mod groups;
@@ -28,6 +33,7 @@ const UNCONFIRMED_RUN_LIMIT: usize = 8;
 #[derive(Default)]
 pub struct ChatState {
     session: String,
+    answer_scope: AnswerScope,
     live: Option<LiveRun>,
     sealed: VecDeque<LiveRun>,
     dropped_unconfirmed: bool,
@@ -49,6 +55,7 @@ pub struct ChatState {
 struct LiveRun {
     id: String,
     fold: Transcript,
+    answer: LiveAnswer,
     text_keys: HashMap<String, String>,
     omitted: HashSet<String>,
     last_seq: Option<u64>,
@@ -78,6 +85,8 @@ struct PendingSend {
 #[derive(Deserialize)]
 struct History {
     session_key: String,
+    #[serde(default, deserialize_with = "answers::optional")]
+    session_instance: Option<String>,
     messages: Vec<Message>,
     active_run: Option<String>,
     scrollback: Option<ScrollbackPage>,
@@ -87,6 +96,10 @@ struct History {
 
 #[derive(Deserialize)]
 struct Message {
+    #[serde(default, deserialize_with = "answers::optional")]
+    source_seq: Option<u64>,
+    #[serde(default, deserialize_with = "answers::optional")]
+    answer: Option<Box<PresentedAnswer>>,
     message_id: Option<String>,
     role: String,
     content: String,
@@ -101,6 +114,8 @@ struct ReplayDetail {
 
 #[derive(Deserialize)]
 struct ChatFrame {
+    #[serde(skip)]
+    answer: Option<Box<PresentedAnswer>>,
     topic: String,
     data: FrameData,
 }
@@ -133,6 +148,12 @@ struct FrameData {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Row {
+    Answer {
+        key: String,
+        answer: Box<PresentedAnswer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_seq: Option<String>,
+    },
     Text {
         key: String,
         role: String,
@@ -173,7 +194,7 @@ impl Row {
 
     fn key(&self) -> &str {
         match self {
-            Self::Text { key, .. } | Self::Tool { key, .. } => key,
+            Self::Answer { key, .. } | Self::Text { key, .. } | Self::Tool { key, .. } => key,
         }
     }
 }
@@ -190,6 +211,8 @@ struct Patch {
     insert_after: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     insert_before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_answer_history: Option<bool>,
     reconcile: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_run: Option<String>,
@@ -363,6 +386,7 @@ impl ChatState {
             return self.encode_patch(patch);
         };
         if session != self.session {
+            self.answer_scope = AnswerScope::Unknown;
             self.plan.reset(session.clone(), self.plan_generation);
             self.session = session;
         }
@@ -411,7 +435,8 @@ impl ChatState {
         };
         if !matches!(
             topic,
-            "stream.run_accepted"
+            CHAT_ANSWER_TOPIC
+                | "stream.run_accepted"
                 | "stream.response_chunk"
                 | "stream.chat_tool"
                 | "stream.run_complete"
@@ -429,9 +454,25 @@ impl ChatState {
         } else {
             0
         };
+        let answer = if topic == CHAT_ANSWER_TOPIC {
+            let Ok(StreamEvent::ChatAnswer {
+                session_key,
+                answer,
+            }) = StreamEvent::deserialize(&event["data"])
+            else {
+                return encode(patch);
+            };
+            if !answer.is_valid_for(&session_key) {
+                return encode(patch);
+            }
+            Some(answer)
+        } else {
+            None
+        };
         let Ok(mut frame) = serde_json::from_value::<ChatFrame>(event) else {
             return encode(patch);
         };
+        frame.answer = answer;
         if frame.topic == "stream.run_accepted" {
             if self.pending.is_none()
                 && frame.data.session_key.as_deref() == Some(self.session.as_str())
@@ -440,6 +481,12 @@ impl ChatState {
                     .as_ref()
                     .is_none_or(|run| run.id != frame.data.run_id)
                 && self.last_ended.as_ref() != Some(&frame.data.run_id)
+                && !self.committed.iter().any(|message| {
+                    message.run_id.as_ref() == Some(&frame.data.run_id)
+                        && message
+                            .stamped_answer(&self.session, self.answer_scope.instance())
+                            .is_some()
+                })
                 && !self.sealed.iter().any(|run| run.id == frame.data.run_id)
             {
                 // Core has admitted a successor. Preserve any predecessor rows
@@ -484,6 +531,9 @@ impl ChatState {
             .iter_mut()
             .find(|run| run.detached && run.id == frame.data.run_id)
         {
+            if frame.answer.is_some() {
+                return encode(patch);
+            }
             let anchor = run.last_row_key().map(str::to_owned);
             if Self::fold_frame(run, frame, now_ms, &mut patch) {
                 run.detached = false;
@@ -531,6 +581,19 @@ impl ChatState {
     }
 
     pub fn interrupt(&mut self) -> Value {
+        let mut patch = Patch::default();
+        self.answer_scope = AnswerScope::Unavailable;
+        for run in self.live.iter_mut().chain(&mut self.sealed) {
+            run.answer.close(&mut patch);
+        }
+        for message in &mut self.committed {
+            if let Some(answer) = message.answer.take() {
+                let key = answers::key(&answer);
+                if self.groups.position(&key).is_some() {
+                    patch.remove.push(key);
+                }
+            }
+        }
         if let Some(run) = &mut self.live {
             run.missing_prefix = true;
             run.can_resume = false;
@@ -540,7 +603,8 @@ impl ChatState {
             pending.bytes = 0;
             pending.incomplete = true;
         }
-        encode(self.patch())
+        self.finish_patch(&mut patch);
+        self.encode_patch(patch)
     }
 
     /// Allow composing without losing the interrupted run's live subscription.
@@ -566,6 +630,7 @@ impl ChatState {
         {
             return Value::Null;
         }
+        self.bind_answer_history(&history);
         let assistant_runs: HashSet<_> = history
             .messages
             .iter()
@@ -711,6 +776,7 @@ impl ChatState {
             return Value::Null;
         };
         if self.session != history.session_key
+            || history.session_instance.as_deref() != self.answer_scope.instance()
             || self.needs_latest
             || self
                 .scrollback
@@ -815,6 +881,7 @@ impl ChatState {
             .collect();
         let mut last_stamped_message = HashMap::new();
         let mut first_assistant = HashMap::new();
+        let mut last_assistant = HashMap::new();
         for (index, message) in self.committed.iter().enumerate() {
             if let Some(run) = message
                 .run_id
@@ -823,6 +890,7 @@ impl ChatState {
             {
                 last_stamped_message.insert(run, index);
                 if message.role == "assistant" {
+                    last_assistant.insert(run, index);
                     first_assistant.entry(run).or_insert(index);
                 }
             }
@@ -864,6 +932,11 @@ impl ChatState {
                 *occurrence += 1;
                 key
             };
+            if last_assistant.get(run) == Some(&index) && !provisional.contains(run) {
+                if let Some(row) = message.answer_row(&self.session, self.answer_scope.instance()) {
+                    rows.push(row);
+                }
+            }
             rows.push(Row::Text {
                 key,
                 role: message.role.clone(),
@@ -983,6 +1056,14 @@ impl ChatState {
     }
 
     fn fold_live_frame(&mut self, frame: ChatFrame, now_ms: u64, patch: &mut Patch) {
+        if let Some(answer) = frame.answer {
+            if let Some(run) = self.live.as_mut().filter(|run| {
+                run.id == answer.run_id && frame.data.session_key.as_ref() == Some(&self.session)
+            }) {
+                run.accept_answer(&self.answer_scope, answer, patch);
+            }
+            return;
+        }
         if frame.topic == "stream.run_joined" {
             self.follow_joined_run(frame.data.joined_run_id, now_ms, patch);
             return;
@@ -1068,6 +1149,15 @@ impl ChatState {
         run.project_changes(changes, data.seq, patch);
         if terminal {
             let summary = data.summary.unwrap_or_default();
+            if frame.topic == "stream.run_error"
+                || summary["terminate_reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason != "completed")
+                || !matches!(&run.answer, LiveAnswer::Visible { answer, .. } if answer.block.complete)
+            {
+                run.answer.close(patch);
+                patch.request_answer_history = None;
+            }
             let stamp = data.plan_stamp.as_ref().unwrap_or(&summary["plan_stamp"]);
             patch.plan_input = Some(PlanInput::Terminal {
                 run_id: run.id.clone(),
@@ -1091,9 +1181,11 @@ impl ChatState {
     /// Its earlier frames were not seen here, so it starts with a missing
     /// prefix the reload fills in.
     fn follow_joined_run(&mut self, joined: Option<String>, now_ms: u64, patch: &mut Patch) {
-        let Some(run) = self.live.take() else {
+        let Some(mut run) = self.live.take() else {
             return;
         };
+        run.answer.close(patch);
+        patch.request_answer_history = None;
         patch
             .remove
             .extend(run.rows().map(|row| row.key().to_owned()));
@@ -1114,6 +1206,9 @@ impl ChatState {
         let Some(mut run) = self.live.take() else {
             return;
         };
+        if detached {
+            run.answer.close(patch);
+        }
         run.detached = detached;
         run.can_resume = false;
         if detached {
@@ -1154,6 +1249,7 @@ impl LiveRun {
         Self {
             id,
             fold,
+            answer: LiveAnswer::Empty,
             text_keys: HashMap::new(),
             omitted: HashSet::new(),
             last_seq: None,
@@ -1209,10 +1305,26 @@ impl LiveRun {
     }
 
     fn rows(&self) -> impl Iterator<Item = Row> + '_ {
+        let position = match self.answer {
+            LiveAnswer::Visible { position, .. } => position,
+            _ => 0,
+        };
         self.prompt
             .iter()
             .map(Prompt::row)
-            .chain(self.fold.iter().filter_map(|entry| self.row(entry)))
+            .chain(
+                self.fold
+                    .iter()
+                    .take(position)
+                    .filter_map(|entry| self.row(entry)),
+            )
+            .chain(self.answer.row())
+            .chain(
+                self.fold
+                    .iter()
+                    .skip(position)
+                    .filter_map(|entry| self.row(entry)),
+            )
     }
 
     fn row(&self, entry: &TranscriptEntry) -> Option<Row> {
