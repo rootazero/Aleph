@@ -43,6 +43,7 @@ GROUPS = {
     ('TeamRosterPopover', 'selector'): {'modules/Chat': 'team members'},
     ('ThemePicker', 'selector'): {'shell/ChatSidebar': 'chat', 'shell/Sidebar': 'modules'},
     ('ProviderProtocolPicker', 'selector'): {'shell/GatewayProviders': 'protocol'},
+    ('WorkspacePicker', 'inline'): {'modules/chat/Workbench': 'workspace views'},
     ('ProviderPresetPicker', 'inline'): {'shell/GatewayProviders': 'presets'},
     ('AgentSuggestions', 'inline'): {'modules/Chat': 'mentions', 'modules/chat/TeamConversation': 'team'},
     ('ChatCommands', 'inline'): {'modules/Chat': 'slash commands'},

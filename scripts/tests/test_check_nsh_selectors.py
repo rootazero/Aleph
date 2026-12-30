@@ -18,6 +18,12 @@ class SelectorInventory(unittest.TestCase):
                           if row['path'] == 'modules/AgentSettings.tsx' and row['component'] == 'PanelSelect'],
                          [('selector', 'primary model'), ('selector', 'recovery mode')])
 
+    def test_workspace_picker_is_inline_in_workbench(self):
+        rows = inventory(ROOT / 'interfaces/panel')
+        self.assertEqual([(row['path'], row['kind'], row['purpose']) for row in rows
+                          if row['component'] == 'WorkspacePicker'],
+                         [('modules/chat/Workbench.tsx', 'inline', 'workspace views')])
+
     def test_live_inventory(self):
         rows = inventory(ROOT / "interfaces/panel")
         for component, total in [('PanelSelect', 23), ('PanelDatePicker', 3),
@@ -41,11 +47,18 @@ class SelectorInventory(unittest.TestCase):
                 return subprocess.run([sys.executable, '-B', SCRIPT, '--root', panel],
                                       capture_output=True, text=True)
             self.assertEqual(check().returncode, 0)
+            workbench = panel / 'modules/chat/Workbench.tsx'
+            original = workbench.read_text()
+            workbench.write_text(original + '\n<WorkspacePicker />')
+            result = check()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('WorkspacePicker unknown', result.stderr)
+            workbench.write_text(original)
             source = panel / 'modules/AgentManage.tsx'
             original = source.read_text()
             for extra in ['<PanelSelect />', '<NewCandidates />', '<View role="listbox" />',
                           '<PanelFloat inset />', '<SomePicker />', '<InlineSuggestions />',
-                          '<LanguageChoices />', '<View role={"listbox"} />',
+                          '<WorkspacePicker />', '<LanguageChoices />', '<View role={"listbox"} />',
                           'import { PanelSelect as Region } from "../ui";\n<Region />']:
                 with self.subTest(extra=extra):
                     source.write_text(original + '\n' + extra)
