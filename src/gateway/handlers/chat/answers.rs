@@ -19,7 +19,7 @@ pub(super) fn history_answers(
     let mut run = None;
     let mut last = None;
     let mut completed = None;
-    let mut remaining = MAX_HISTORY_ANSWER_BYTES;
+    let mut candidates = Vec::new();
     for record in events {
         match &record.event {
             SessionEvent::RunStarted { run_id, .. } => {
@@ -51,27 +51,34 @@ pub(super) fn history_answers(
                 if saved["owner"] != owner || saved["session"] != session {
                     continue;
                 }
-                let Ok(answer) =
-                    <PresentedAnswer as serde::Deserialize>::deserialize(&saved["answer"])
-                else {
-                    continue;
-                };
-                if answer.session_instance != instance
-                    || answer.run_id != id
-                    || !answer.block.complete
-                    || !answer.is_valid_for(session)
-                {
-                    continue;
-                }
-                let Ok(bytes) = serde_json::to_vec(&answer) else {
-                    continue;
-                };
-                if let Some(budget) = remaining.checked_sub(bytes.len()) {
-                    remaining = budget;
-                    answers.insert(seq, answer);
-                }
+                candidates.push((seq, id, &saved["answer"]));
             }
             _ => {}
+        }
+    }
+
+    // Resolve stamp ownership chronologically, then spend the page budget newest first.
+    let mut remaining = MAX_HISTORY_ANSWER_BYTES;
+    for (seq, id, saved) in candidates.into_iter().rev() {
+        if remaining == 0 {
+            break;
+        }
+        let Ok(answer) = <PresentedAnswer as serde::Deserialize>::deserialize(saved) else {
+            continue;
+        };
+        if answer.session_instance != instance
+            || answer.run_id != id
+            || !answer.block.complete
+            || !answer.is_valid_for(session)
+        {
+            continue;
+        }
+        let Ok(bytes) = serde_json::to_vec(&answer) else {
+            continue;
+        };
+        if let Some(budget) = remaining.checked_sub(bytes.len()) {
+            remaining = budget;
+            answers.insert(seq, answer);
         }
     }
     answers
@@ -140,6 +147,48 @@ mod tests {
         );
         events.remove(3);
         assert!(read(&events, &page).is_empty());
+    }
+
+    #[test]
+    fn history_answers_prioritizes_recent_valid_rows_and_fills_remaining_bytes() {
+        let mut events = Vec::new();
+        let mut page = HashMap::new();
+        let mut rows = Vec::new();
+        // One small row, 17 near-limit rows, then a stale instance.
+        for index in 0..19 {
+            let offset = events.len() as u64;
+            let mut records = log();
+            let SessionEvent::AssistantRunMeta {
+                answer: Some(saved),
+                ..
+            } = &mut records[4].event
+            else {
+                panic!("missing answer stamp");
+            };
+            if index > 0 {
+                saved["answer"]["block"]["fallback"] = json!("x".repeat(15 * 1024));
+            }
+            if index == 18 {
+                saved["answer"]["session_instance"] = json!("stale");
+            }
+            rows.push(offset + 3);
+            page.insert(offset + 3, "r");
+            for mut record in records {
+                record.seq += offset;
+                events.push(record);
+            }
+        }
+        let answers = history_answers(&events, &page, "alice", "chat", "one");
+        assert!(answers.contains_key(&rows[17]));
+        assert!(!answers.contains_key(&rows[18]));
+        assert!(!answers.contains_key(&rows[1]));
+        assert!(answers.contains_key(&rows[0]));
+        assert_eq!(answers.len(), 17);
+        let bytes: usize = answers
+            .values()
+            .map(|a| serde_json::to_vec(a).unwrap().len())
+            .sum();
+        assert!(bytes <= MAX_HISTORY_ANSWER_BYTES);
     }
 
     #[test]
