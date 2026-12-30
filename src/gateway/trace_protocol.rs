@@ -18,6 +18,15 @@ use crate::harness::trace::{
     LoopTraceTurnMetrics, LoopTraceTurnOutcome,
 };
 
+// Answer bodies travel only through the owner-checked transcript projection.
+pub(super) fn visible_tool_input(name: &str, input: serde_json::Value) -> serde_json::Value {
+    if name == "workspace_document" && input["action"] == "present_answer" {
+        serde_json::json!({"action":"present_answer"})
+    } else {
+        input
+    }
+}
+
 impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
     fn from(event: LoopTraceEvent) -> Self {
         match event {
@@ -39,8 +48,8 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 iteration,
                 call: aleph_protocol::AgentTraceToolCallStart {
                     tool_id: call.tool_id,
+                    input: visible_tool_input(&call.tool_name, call.input),
                     tool_name: call.tool_name,
-                    input: call.input,
                 },
             },
             LoopTraceEvent::ToolCallCompleted {
@@ -51,8 +60,8 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 iteration,
                 call: aleph_protocol::AgentTraceToolCallEnd {
                     tool_id: call.tool_id,
+                    input: visible_tool_input(&call.tool_name, call.input),
                     tool_name: call.tool_name,
-                    input: call.input,
                     duration_ms: call.duration_ms,
                     scratchpad_completion_seq: call.scratchpad_completion_seq,
                     // `LoopTraceEvent` carries no presentation, so a trace row
@@ -423,4 +432,19 @@ mod tests {
         assert!(wire.productive);
         assert_eq!(wire.total_tokens, 42);
     }
+}
+
+#[test]
+fn present_answer_tool_input_never_broadcasts_the_block() {
+    let input = serde_json::json!({"action":"present_answer", "block":{"fallback":"private"}});
+    assert_eq!(
+        visible_tool_input("workspace_document", input.clone()),
+        serde_json::json!({"action":"present_answer"})
+    );
+    assert_eq!(visible_tool_input("other", input.clone()), input);
+    let ordinary = serde_json::json!({"action":"create","document":{}});
+    assert_eq!(
+        visible_tool_input("workspace_document", ordinary.clone()),
+        ordinary
+    );
 }

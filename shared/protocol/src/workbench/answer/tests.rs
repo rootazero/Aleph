@@ -331,3 +331,39 @@ fn omitted_input_default_cannot_be_replaced_later() {
     );
     assert_eq!(stream.revision(), Revision(1));
 }
+
+#[test]
+fn chat_answer_requires_core_coordinates_and_valid_inline_data() {
+    let mut stream = AnswerStream::default();
+    stream
+        .update(Revision(0), example().to_string().as_bytes())
+        .unwrap();
+    let event = ChatAnswer {
+        session_key: "session".into(),
+        answer: stream.present("instance", "run").unwrap(),
+    };
+    assert!(event.is_valid());
+    let wire = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ChatAnswer>(wire.clone()).unwrap(),
+        event
+    );
+    for path in ["/session_key", "/answer/session_instance", "/answer/run_id"] {
+        let mut bad = wire.clone();
+        *bad.pointer_mut(path).unwrap() = json!(" ");
+        assert!(!serde_json::from_value::<ChatAnswer>(bad)
+            .unwrap()
+            .is_valid());
+    }
+    for revision in [0, MAX_ANSWER_SNAPSHOTS + 1] {
+        let mut bad = event.clone();
+        bad.answer.revision = Revision(revision);
+        assert!(!bad.is_valid());
+    }
+    let mut bad = event;
+    bad.answer.block.catalog_version = 3;
+    assert!(!bad.is_valid());
+    let mut forged = wire;
+    forged["user"] = json!("owner");
+    assert!(serde_json::from_value::<ChatAnswer>(forged).is_err());
+}

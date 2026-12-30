@@ -75,6 +75,13 @@ pub enum StreamEvent {
         duration_ms: u64,
     },
 
+    /// Cumulative inline answer, projected only after V1 admission.
+    ChatAnswer {
+        session_key: String,
+        #[serde(flatten)]
+        answer: Box<crate::workbench::answer::PresentedAnswer>,
+    },
+
     /// V1-only tool presentation projected after event admission.
     ChatTool {
         run_id: String,
@@ -759,6 +766,7 @@ impl StreamEvent {
     #[must_use]
     pub fn run_id(&self) -> &str {
         match self {
+            Self::ChatAnswer { answer, .. } => &answer.run_id,
             Self::RunAccepted { run_id, .. }
             | Self::RunQueued { run_id, .. }
             | Self::RunJoined { run_id, .. }

@@ -288,5 +288,30 @@ pub struct PresentedAnswer {
     pub block: AnswerBlock,
 }
 
+pub const CHAT_ANSWER_TOPIC: &str = "stream.chat_answer";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatAnswer {
+    pub session_key: String,
+    pub answer: PresentedAnswer,
+}
+
+impl ChatAnswer {
+    pub fn is_valid(&self) -> bool {
+        self.answer.is_valid_for(&self.session_key)
+    }
+}
+
+impl PresentedAnswer {
+    pub fn is_valid_for(&self, session_key: &str) -> bool {
+        !session_key.trim().is_empty()
+            && !self.session_instance.trim().is_empty()
+            && !self.run_id.trim().is_empty()
+            && (1..=MAX_ANSWER_SNAPSHOTS).contains(&self.revision.0)
+            && self.block.validate().is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests;

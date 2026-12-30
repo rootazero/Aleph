@@ -10,7 +10,10 @@
 //! (`continue` → [`EventVerdict::Skip`], socket writes → returned verdicts).
 
 use aleph_protocol::{
-    chat_transcript::CHAT_TOOL_TOPIC, system_hello::Feature, thought::THOUGHT_TRANSLATION_TOPIC,
+    chat_transcript::CHAT_TOOL_TOPIC,
+    system_hello::Feature,
+    thought::THOUGHT_TRANSLATION_TOPIC,
+    workbench::answer::{ChatAnswer, CHAT_ANSWER_TOPIC},
 };
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -34,7 +37,7 @@ pub(super) enum EventVerdict {
     /// Send these exact wire bytes (projection and wrapping already applied).
     Send(String),
     /// A V1 projection that requires a fresh bound credential at the write edge.
-    ToolPresentation(String),
+    ChatPresentation(String),
     /// Close the connection; the reason is the WebSocket close reason
     /// (`token_rotated` / `device_revoked`, close code 4001 on `/ws`).
     Close(&'static str),
@@ -65,6 +68,38 @@ pub(super) async fn admit_event(
         Default::default(),
     )
     .await
+}
+
+// The wire form is a projection. Only a typed publication may enter this path.
+fn answer_publication(
+    raw: &str,
+    parsed: Option<&Value>,
+    negotiated: bool,
+) -> Result<Option<ChatAnswer>, ()> {
+    let Some(frame) = parsed else {
+        return if raw.starts_with(crate::gateway::event_bus::ANSWER_PREFIX) {
+            Err(())
+        } else {
+            Ok(None)
+        };
+    };
+    let (topic, data) = extract_topic_and_data(frame);
+    if topic == CHAT_ANSWER_TOPIC {
+        if !negotiated || !raw.starts_with(crate::gateway::event_bus::ANSWER_PREFIX) {
+            return Err(());
+        }
+        let payload: ChatAnswer =
+            serde_json::from_value(data.ok_or(())?.clone()).map_err(|_| ())?;
+        return payload.is_valid().then_some(Some(payload)).ok_or(());
+    }
+    if frame["method"] == CHAT_ANSWER_TOPIC
+        || frame["params"]["type"] == "chat_answer"
+        || frame["params"]["topic"] == CHAT_ANSWER_TOPIC
+        || frame["topic"] == CHAT_ANSWER_TOPIC
+    {
+        return Err(());
+    }
+    Ok(None)
 }
 
 async fn admit_with_presentation(
@@ -110,6 +145,14 @@ async fn admit_with_presentation(
     // whether to wrap, which is what paid for the payload
     // projection now folded in here.
     let mut parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
+    let answer = match answer_publication(
+        &event_json,
+        parsed.as_ref(),
+        chat_transcript && catalog.v2 && workspace_v1 && ctx.session_store.is_some(),
+    ) {
+        Ok(value) => value,
+        Err(()) => return EventVerdict::Skip,
+    };
     let catalog_version = parsed
         .as_mut()
         .filter(|frame| {
@@ -154,6 +197,31 @@ async fn admit_with_presentation(
             aleph_protocol::pty::PTY_SCREEN_TOPIC | aleph_protocol::pty::PTY_EXIT_TOPIC
         ) && event_data.is_some_and(|data| data.get("worktree_id").is_some());
         let workspace = topic == crate::gateway::event_emitter::workbench::TOPIC;
+        let admits_answer = |state: &super::ConnectionState| {
+            if answer.is_none() {
+                return true;
+            }
+            let verified = if desktop_ipc {
+                Some(crate::gateway::security::store::OWNER_USER_ID)
+            } else {
+                state.verified_user.as_deref()
+            };
+            !state.first_message
+                && !state.disconnected.is_cancelled()
+                && state.device_id.as_deref() == session_device_id
+                && (desktop_ipc || {
+                    let features = &state.remote_workspace.features;
+                    features.contains(&Feature::ChatTranscript)
+                        && features.contains(&Feature::LiveEvents)
+                        && crate::gateway::panel_project_context::catalog_access(features).v2
+                })
+                && crate::gateway::caller_identity::verified_caller_user(
+                    Some(&state.caller_role),
+                    state.caller_user.as_deref(),
+                    verified,
+                )
+                .is_some_and(|user| event_obj["answer_owner"] == user)
+        };
         let admits_workspace = |state: &super::ConnectionState| {
             use aleph_protocol::system_hello::Feature;
             let remote = &state.remote_workspace.features;
@@ -253,7 +321,8 @@ async fn admit_with_presentation(
                     // an event is never the frame that authorizes a
                     // connection.
                     wall_admits(Some(s.caller_role.as_str()), "")
-                        && (!workspace || admits_workspace(s)),
+                        && (!workspace || admits_workspace(s))
+                        && admits_answer(s),
                     ctx.event_scope_guard.can_receive(topic, &s.permissions),
                     s.channel_kind,
                     s.caller_user.clone(),
@@ -371,8 +440,27 @@ async fn admit_with_presentation(
                         | "capabilities.ui.display"
                 ),
             };
+        if admits {
+            if let Some(payload) = &answer {
+                let Some(key) =
+                    crate::gateway::router::SessionKey::from_key_string(&payload.session_key)
+                else {
+                    return EventVerdict::Skip;
+                };
+                let Some(store) = ctx.session_store.as_ref() else {
+                    return EventVerdict::Skip;
+                };
+                if !key.is_interactive()
+                    || store.workbench_instance(&key).await.ok().as_ref()
+                        != Some(&payload.answer.session_instance)
+                {
+                    return EventVerdict::Skip;
+                }
+            }
+        }
         if admits
-            && (receipt
+            && (answer.is_some()
+                || receipt
                 || worktree
                 || private_pty
                 || delegation
@@ -398,6 +486,7 @@ async fn admit_with_presentation(
                 .get(conn_id)
                 .is_some_and(|state| {
                     !state.first_message
+                        && admits_answer(state)
                         && (!workspace || admits_workspace(state))
                         && (!(worktree || private_pty) || {
                             let verified = if desktop_ipc {
@@ -507,6 +596,20 @@ async fn admit_with_presentation(
     }) {
         return EventVerdict::Skip;
     }
+    if let Some(ChatAnswer {
+        session_key,
+        answer,
+    }) = answer
+    {
+        let params = aleph_protocol::StreamEvent::ChatAnswer {
+            session_key,
+            answer: Box::new(answer),
+        };
+        return EventVerdict::ChatPresentation(
+            serde_json::json!({"jsonrpc":"2.0", "method":CHAT_ANSWER_TOPIC, "params":params})
+                .to_string(),
+        );
+    }
     if chat_transcript {
         if let Some(frame) = parsed.as_ref() {
             let (topic, data) = extract_topic_and_data(frame);
@@ -514,7 +617,7 @@ async fn admit_with_presentation(
                 return data
                     .or_else(|| frame.get("params"))
                     .and_then(|payload| project_live_tool(topic, payload))
-                    .map_or(EventVerdict::Skip, EventVerdict::ToolPresentation);
+                    .map_or(EventVerdict::Skip, EventVerdict::ChatPresentation);
             }
         }
     }
@@ -545,7 +648,7 @@ pub(super) enum V1Event {
     /// Keep the session and subscription payload intact until writer admission.
     Plan(String),
     /// Revalidate bound authority immediately before writing this projection.
-    ToolPresentation(String),
+    ChatPresentation(String),
     /// Write this warning, then end the connection: frames were lost and the
     /// client must resynchronize from a snapshot.
     Lost(String),
@@ -634,11 +737,11 @@ impl V1EventFeed {
             self.catalog,
         )
         .await;
-        let (wire, tool_presentation) = match verdict {
+        let (wire, chat_presentation) = match verdict {
             EventVerdict::Skip => return None,
             EventVerdict::Close(reason) => return Some(V1Event::Close(reason)),
             EventVerdict::Send(wire) => (wire, false),
-            EventVerdict::ToolPresentation(wire) => (wire, true),
+            EventVerdict::ChatPresentation(wire) => (wire, true),
         };
         let wire = v1_event_wire(wire, ctx.session_store.is_some(), &self.conn_id)?;
         // A frame the client cannot accept is one lost frame on a live
@@ -653,8 +756,8 @@ impl V1EventFeed {
         let (topic, _) = extract_topic_and_data(&frame);
         Some(if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
             V1Event::Plan(wire)
-        } else if tool_presentation {
-            V1Event::ToolPresentation(wire)
+        } else if chat_presentation {
+            V1Event::ChatPresentation(wire)
         } else {
             V1Event::Send(wire)
         })
@@ -1212,6 +1315,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chat_answer_requires_trusted_owner_live_v2_transcript_and_same_instance() {
+        use super::{V1Event, V1EventFeed};
+        use crate::gateway::security::store::OWNER_USER_ID;
+        use aleph_protocol::{system_hello::Feature, workbench::answer::ChatAnswer};
+        for desktop in [false, true] {
+            let mut f = fixture(desktop);
+            let owner = if desktop { OWNER_USER_ID } else { "alice" };
+            let key = SessionKey::main("answer-admission");
+            crate::scope::with_scope(
+                Some(crate::scope::ScopeAttribution::personal(owner)),
+                f.store.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            let instance = f.store.workbench_instance(&key).await.unwrap();
+            let mut data: ChatAnswer = serde_json::from_value(json!({
+                "session_key": key.to_key_string(), "answer": {"run_id":"r", "session_instance": instance,"revision":"1",
+                "block":{"catalog_version":2,"id":"answer","fallback":"ok","complete":true,"layout":[{"id":"t"}],
+                "components":[{"type":"text","id":"t","text":"ok"}],"inputs":{},"series":[]}}
+            })).unwrap();
+            let features = [
+                Feature::LiveEvents,
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV1,
+                Feature::WorkspaceCatalogV2,
+                Feature::ChatTranscript,
+            ];
+            let device = (!desktop).then(|| "device-alice".to_owned());
+            {
+                let mut table = f.ctx.connections.write().await;
+                let state = table.get_mut("alice").unwrap();
+                state.caller_user = Some(owner.into());
+                state.caller_role = "operator".into();
+                state.permissions = crate::gateway::event_scope::scope_for_role("operator");
+                state.verified_user = (!desktop).then(|| owner.to_owned());
+                state.device_id.clone_from(&device);
+                if !desktop {
+                    state.replace_remote_workspace(features.to_vec());
+                }
+            }
+            let bus = f.ctx.event_bus.clone();
+            let mut rx = bus.subscribe();
+            let mut publish = |user: &str, payload: &ChatAnswer| {
+                bus.publish_chat_answer(user, payload);
+                rx.try_recv().unwrap()
+            };
+            let raw = publish(owner, &data);
+            assert_eq!(bus.publish(&raw), 0);
+            assert_eq!(
+                admit_event(&f.ctx, "alice", device.as_deref(), raw.clone()).await,
+                EventVerdict::Skip
+            );
+            for missing in &features {
+                let granted: Vec<_> = features.iter().filter(|f| *f != missing).cloned().collect();
+                let mut feed =
+                    V1EventFeed::subscribe(&f.ctx, "alice".into(), device.clone(), 65536, &granted);
+                feed.desktop_ipc = desktop;
+                assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
+            }
+            let mut feed = V1EventFeed::subscribe(&f.ctx, "alice".into(), device, 65536, &features);
+            feed.desktop_ipc = desktop;
+            let Some(V1Event::ChatPresentation(wire)) = feed.admit(&f.ctx, Ok(raw.clone())).await
+            else {
+                panic!("owner missing answer")
+            };
+            assert!(!wire.contains("answer_owner"));
+            let frame: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(frame["method"], "stream.chat_answer");
+            assert_eq!(frame["params"]["session_instance"], instance);
+            assert_eq!(feed.admit(&f.ctx, Ok(wire)).await, None);
+            assert_eq!(feed.admit(&f.ctx, Ok(format!(" {raw}"))).await, None);
+            assert_eq!(feed.admit(&f.ctx, Ok(publish("bob", &data))).await, None);
+            data.answer.block.catalog_version = 3;
+            assert_eq!(feed.admit(&f.ctx, Ok(publish(owner, &data))).await, None);
+            data.answer.block.catalog_version = 2;
+            data.answer.session_instance = "stale".into();
+            assert_eq!(feed.admit(&f.ctx, Ok(publish(owner, &data))).await, None);
+            data.session_key = SessionKey::main("other").to_key_string();
+            assert_eq!(feed.admit(&f.ctx, Ok(publish(owner, &data))).await, None);
+            f.ctx.session_store = None;
+            assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
+            f.ctx.session_store = Some(f.store.clone());
+            f.ctx
+                .connections
+                .write()
+                .await
+                .get_mut("alice")
+                .unwrap()
+                .first_message = true;
+            assert_eq!(feed.admit(&f.ctx, Ok(raw)).await, None);
+        }
+    }
+
+    #[tokio::test]
     async fn workbench_events_require_negotiation_even_for_the_same_owner() {
         use super::{V1Event, V1EventFeed};
         use aleph_protocol::system_hello::Feature;
@@ -1707,7 +1904,7 @@ mod tests {
             owner.admit(&fixture.ctx, Ok(chunk(6))).await,
             Some(super::V1Event::Send(chunk(6)))
         );
-        let Some(super::V1Event::ToolPresentation(wire)) =
+        let Some(super::V1Event::ChatPresentation(wire)) =
             owner.admit(&fixture.ctx, Ok(tool.to_string())).await
         else {
             panic!("the owner should receive a V1 tool presentation");
@@ -1735,7 +1932,7 @@ mod tests {
                 "type": "tool_update", "run_id": "run", "seq": 9, "tool_id": "call", "progress": "raw progress"
             }),
         );
-        let Some(super::V1Event::ToolPresentation(wire)) =
+        let Some(super::V1Event::ChatPresentation(wire)) =
             owner.admit(&fixture.ctx, Ok(progress.to_string())).await
         else {
             panic!("tool progress should disclose only a status");

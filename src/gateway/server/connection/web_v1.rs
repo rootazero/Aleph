@@ -1167,7 +1167,7 @@ async fn serve(
                                 writes.enqueue_plan(wire)?.await.ok()?;
                                 continue;
                             }
-                            Some(V1Event::ToolPresentation(frame)) => {
+                            Some(V1Event::ChatPresentation(frame)) => {
                                 if peer.snapshot().await.is_none() {
                                     break;
                                 }

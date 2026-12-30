@@ -24,6 +24,7 @@ use crate::config::CliConfig;
 use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedIdentity};
 use crate::error::{CliError, CliResult};
 use crate::tls;
+use aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC;
 
 mod local_gateway;
 pub use local_gateway::LocalGatewayProof;
@@ -116,6 +117,7 @@ struct Socket {
     requests: Arc<RequestState>,
     retain_sent_requests: bool,
     hello_workspace_v1: std::sync::OnceLock<bool>,
+    hello_chat_answer: std::sync::OnceLock<bool>,
     stop_io: watch::Sender<bool>,
 }
 
@@ -141,6 +143,7 @@ impl Socket {
             requests: Arc::new(RequestState::new()),
             retain_sent_requests,
             hello_workspace_v1: std::sync::OnceLock::new(),
+            hello_chat_answer: std::sync::OnceLock::new(),
             stop_io: watch::channel(false).0,
         })
     }
@@ -379,6 +382,30 @@ fn classify_value(value: Value) -> Inbound {
                 reason: "notification carried no params".to_string(),
             };
         };
+        if method == CHAT_ANSWER_TOPIC
+            || params["type"] == "chat_answer"
+            || params["topic"] == CHAT_ANSWER_TOPIC
+        {
+            if method == CHAT_ANSWER_TOPIC && params["type"] == "chat_answer" {
+                if let Ok(StreamEvent::ChatAnswer {
+                    session_key,
+                    answer,
+                }) = serde_json::from_value(params.clone())
+                {
+                    if answer.is_valid_for(&session_key) {
+                        return Inbound::Event(Box::new(StreamEvent::ChatAnswer {
+                            session_key,
+                            answer,
+                        }));
+                    }
+                }
+            }
+            return Inbound::UnhandledNotification {
+                method: method.into(),
+                loud: true,
+                reason: "invalid chat answer".into(),
+            };
+        }
         // This connection-scoped snapshot belongs on the Panel topic plane,
         // where it cannot affect run transcript continuity or replay.
         if method == RUNNING_SET_TOPIC {
@@ -721,7 +748,13 @@ impl AlephClient {
         let _ = socket
             .hello_workspace_v1
             .set(result.features.contains(&Feature::WorkspaceV1));
-        let _ = grant_tx.send(live_events && result.features.contains(&Feature::ChatTranscript));
+        let transcript = live_events && result.features.contains(&Feature::ChatTranscript);
+        let _ = socket.hello_chat_answer.set(
+            transcript
+                && result.features.contains(&Feature::WorkspaceV1)
+                && result.features.contains(&Feature::WorkspaceCatalogV2),
+        );
+        let _ = grant_tx.send(transcript);
         let _ = client
             .hello_workspace_tray
             .set(result.features.contains(&Feature::WorkspaceTray));
@@ -950,12 +983,15 @@ impl AlephClient {
                         let params = value.get("params");
                         let tool_type = params.and_then(|p| p.get("type")).and_then(Value::as_str);
                         let topic = params.and_then(|p| p.get("topic")).and_then(Value::as_str);
-                        if method == Some("stream.chat_tool")
+                        let answer = method == Some(CHAT_ANSWER_TOPIC);
+                        if answer
+                            || method == Some("stream.chat_tool")
                             || tool_type == Some("chat_tool")
                             || (method == Some(TOPIC_EVENT_METHOD)
                                 && topic == Some("stream.chat_tool"))
                         {
-                            if method != Some("stream.chat_tool") || !received_response {
+                            if !received_response || (!answer && method != Some("stream.chat_tool"))
+                            {
                                 continue;
                             }
                             // A frame can follow the hello response before the
@@ -1022,6 +1058,12 @@ impl AlephClient {
                 Self::handle_server_request(&method, id, socket).await;
             }
             Inbound::Event(event) => {
+                // Legacy WebSocket never negotiates the V1 transcript feed.
+                if matches!(&*event, StreamEvent::ChatAnswer { .. })
+                    && socket.hello_chat_answer.get() != Some(&true)
+                {
+                    return;
+                }
                 // Backpressure on a UI must not block RPC responses.
                 let dropped = delivery.with_current(socket, |continuity| {
                     let dropped = delivery.stream.try_send(*event).is_err();

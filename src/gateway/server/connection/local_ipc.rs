@@ -394,7 +394,7 @@ async fn serve_requests(
                             pending_event = Some(writes.enqueue_plan(wire).ok_or_else(queue_full)?);
                             continue;
                         }
-                        Some(V1Event::ToolPresentation(text)) => IpcWrite {
+                        Some(V1Event::ChatPresentation(text)) => IpcWrite {
                             text,
                             requires_live_peer: true,
                             _input_permit: None,

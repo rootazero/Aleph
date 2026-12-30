@@ -35,6 +35,8 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
     host.mount_gateway_resources().unwrap();
     let permit = host.workbench.clone();
     set_projection_host(host);
+    let bus = Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+    crate::gateway::event_emitter::team_fanout::set_team_event_bus(bus.clone());
     let temp = tempfile::tempdir().unwrap();
     let owners = panel_test_owners(&temp, Arc::new(AgentRegistry::new()));
     let user = OWNER_USER_ID.to_string();
@@ -75,7 +77,11 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                 "inputs":{}, "references":[], "complete":false
             }}
         });
+        let answer = json!({"action":"present_answer","block":{"catalog_version":2,"id":"a","fallback":"inline","complete":true,
+            "layout":[{"id":"t"}],"components":[{"type":"text","id":"t","text":"answer"}],"inputs":{},"series":[]}});
         let negotiated = vec![
+            Feature::LiveEvents,
+            Feature::ChatTranscript,
             Feature::WorkspaceV1,
             Feature::WorkspaceCatalogV1,
             Feature::WorkspaceCatalogV2,
@@ -156,6 +162,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     if matches!(case, Case::RecreateBeforeBind) {
                         assert!(tool.call(command(list.clone())).await.is_err());
                         assert!(tool.call(command(create.clone())).await.is_err());
+                        assert!(tool.call(command(answer.clone())).await.is_err());
                         return;
                     }
                     assert_eq!(
@@ -167,6 +174,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     if matches!(case, Case::Legacy | Case::Retry) {
                         assert_eq!(versions().await, json!([1]));
                         assert!(tool.call(command(create.clone())).await.is_err());
+                        assert!(tool.call(command(answer.clone())).await.is_err());
                         return;
                     }
                     assert_eq!(versions().await, json!([1, 2]));
@@ -174,6 +182,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         origin.disconnected.cancel();
                         assert!(tool.call(command(list.clone())).await.is_err());
                         assert!(tool.call(command(create.clone())).await.is_err());
+                        assert!(tool.call(command(answer.clone())).await.is_err());
                         return;
                     }
                     for other in [
@@ -190,6 +199,10 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                             ..context.clone()
                         },
                     ] {
+                        assert!(TURN_CONTEXT
+                            .scope(other.clone(), tool.call(command(answer.clone())))
+                            .await
+                            .is_err());
                         assert_eq!(TURN_CONTEXT.scope(other, versions()).await, json!([1]));
                     }
                     let other = TurnContext {
@@ -201,6 +214,47 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         .await
                         .is_err());
                     assert_eq!(USER_GRANT.scope(None, versions()).await, json!([1]));
+                    let instance = owners.sessions.workbench_instance(&key).await.unwrap();
+                    let mut events = bus.subscribe();
+                    let mut partial = answer.clone();
+                    partial["block"]["complete"] = json!(false);
+                    // Both calls capture revision zero before waiting for this permit.
+                    let blocked = permit.lock().await;
+                    let mut first = tool.call(command(partial.clone()));
+                    let mut racing = tool.call(command(answer.clone()));
+                    assert!(futures::poll!(&mut first).is_pending());
+                    assert!(futures::poll!(&mut racing).is_pending());
+                    drop(blocked);
+                    assert_eq!(first.await.unwrap(), json!({"revision":"1"}));
+                    assert!(racing.await.is_err());
+                    assert!(live
+                        .final_answer(&request, OWNER_USER_ID, &instance)
+                        .unwrap()
+                        .is_none());
+                    for _ in 0..2 {
+                        assert_eq!(
+                            tool.call(command(answer.clone())).await.unwrap(),
+                            json!({"revision":"2"})
+                        );
+                    }
+                    for revision in ["1", "2"] {
+                        let frame: Value =
+                            serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+                        assert_eq!(frame["topic"], "stream.chat_answer");
+                        assert_eq!(frame["data"]["answer"]["revision"], revision);
+                        assert_eq!(frame["data"]["answer"]["run_id"], request.run_id);
+                    }
+                    assert!(events.try_recv().is_err());
+                    assert!(tool.call(command(partial)).await.is_err());
+                    assert!(live.final_answer(&request, "other", &instance).is_err());
+                    assert!(live.final_answer(&request, OWNER_USER_ID, "other").is_err());
+                    assert!(
+                        live.final_answer(&request, OWNER_USER_ID, &instance)
+                            .unwrap()
+                            .unwrap()
+                            .block
+                            .complete
+                    );
                     let owned = tool.clone();
                     let args = command(create.clone());
                     tokio::spawn(carry_tool_invocation(async move { owned.call(args).await }))
@@ -242,7 +296,9 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     assert_ne!(owners.sessions.workbench_instance(&key).await.unwrap(), old);
                     assert!(tool.call(command(list.clone())).await.is_err());
                     assert!(tool.call(command(get)).await.is_err());
+                    assert!(tool.call(command(answer.clone())).await.is_err());
                     drop(live);
+                    assert!(tool.call(command(answer.clone())).await.is_err());
                     assert_eq!(versions().await, json!([1]));
                 };
                 TURN_CONTEXT

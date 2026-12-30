@@ -1097,6 +1097,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "pr.delegation.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
+    aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC,
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
     aleph_protocol::pty::PTY_EXIT_TOPIC,
     aleph_protocol::canvas::TOPIC,
@@ -1184,6 +1185,11 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
 
 fn v1_frame_admitted(frame: &serde_json::Value, has_session_store: bool) -> bool {
     let (topic, data) = extract_topic_and_data(frame);
+    if topic == aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC {
+        return has_session_store
+            && frame["method"] == topic
+            && frame["params"]["type"] == "chat_answer";
+    }
     if topic == "tools.changed" {
         return data
             .and_then(|payload| payload.get("scope"))
@@ -2550,7 +2556,7 @@ pub async fn handle_connection(
                         )
                         .await
                         {
-                            EventVerdict::Skip | EventVerdict::ToolPresentation(_) => continue,
+                            EventVerdict::Skip | EventVerdict::ChatPresentation(_) => continue,
                             EventVerdict::Send(wire_json) => {
                                 if let Err(e) = write.send(WsMessage::Text(wire_json.into())).await {
                                     error!("Failed to send event to {}: {}", conn_id, e);

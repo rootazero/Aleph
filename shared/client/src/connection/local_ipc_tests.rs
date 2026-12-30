@@ -273,6 +273,13 @@ async fn local_client_delivers_live_events_only_when_requested() {
             json!(["live_events"]),
             json!(["live_events"]),
             json!(["live_events", "chat_transcript"]),
+            json!([
+                "live_events",
+                "chat_transcript",
+                "workspace_v1",
+                "workspace_catalog_v1",
+                "workspace_catalog_v2"
+            ]),
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
             let hello: JsonRpcRequest =
@@ -293,6 +300,10 @@ async fn local_client_delivers_live_events_only_when_requested() {
                     "type":"chat_tool","run_id":"r-1","seq":1,"tool_call_id":"call-1",
                     "change":{"kind":"started","display_name":"Tool","args_text":""}}})
                 .to_string(),
+                json!({"jsonrpc":"2.0","method":"stream.chat_answer","params":{
+                    "type":"chat_answer","session_key":"agent:main:main","run_id":"r-1","session_instance":"s","revision":"1",
+                    "block":{"catalog_version":2,"id":"a","fallback":"text","complete":true,"layout":[{"id":"t"}],
+                    "components":[{"type":"text","id":"t","text":"text"}],"inputs":{},"series":[]}}}).to_string(),
                 json!({"jsonrpc":"2.0","method":"stream.run_accepted","params":{
                     "type":"run_accepted","run_id":"r-1","session_key":"agent:main:main","accepted_at":"t"}})
                 .to_string(),
@@ -315,10 +326,16 @@ async fn local_client_delivers_live_events_only_when_requested() {
     let caller = async {
         let refused = AlephClient::connect_local(&endpoint, &hello_params(json!([]))).await;
         assert!(refused.is_err(), "unrequested feature granted");
-        for granted in [false, true] {
+        for (granted, answer) in [(false, false), (true, false), (true, true)] {
             let (client, mut events) = AlephClient::connect_local(
                 &endpoint,
-                &hello_params(json!(["live_events", "chat_transcript"])),
+                &hello_params(json!([
+                    "live_events",
+                    "chat_transcript",
+                    "workspace_v1",
+                    "workspace_catalog_v1",
+                    "workspace_catalog_v2"
+                ])),
             )
             .await
             .unwrap();
@@ -329,6 +346,11 @@ async fn local_client_delivers_live_events_only_when_requested() {
                     events.recv().await,
                     Some(StreamEvent::ChatTool { seq: 1, .. })
                 ));
+            }
+            if answer {
+                let event = events.recv().await.unwrap();
+                assert_eq!(event.run_id(), "r-1");
+                assert!(matches!(event, StreamEvent::ChatAnswer { .. }));
             }
             match events.recv().await.unwrap() {
                 StreamEvent::RunAccepted { run_id, .. } => assert_eq!(run_id, "r-1"),

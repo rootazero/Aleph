@@ -486,7 +486,9 @@ impl AppState {
 
             StreamEvent::ToolStart { .. } => Action::None,
 
-            StreamEvent::ToolUpdate { .. } | StreamEvent::ChatTool { .. } => Action::None,
+            StreamEvent::ToolUpdate { .. }
+            | StreamEvent::ChatAnswer { .. }
+            | StreamEvent::ChatTool { .. } => Action::None,
 
             StreamEvent::ToolEnd {
                 run_id,

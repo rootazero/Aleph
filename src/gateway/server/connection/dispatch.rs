@@ -233,6 +233,13 @@ impl PanelShellOrigin {
         crate::gateway::panel_project_context::catalog_access(&self.workspace.features)
     }
 
+    pub(in crate::gateway) fn admits_chat_answer(&self) -> bool {
+        use aleph_protocol::system_hello::Feature;
+        self.catalog_access().v2
+            && self.workspace.features.contains(&Feature::LiveEvents)
+            && self.workspace.features.contains(&Feature::ChatTranscript)
+    }
+
     pub(crate) fn source_access(&self) -> crate::workbench::SourceAccess {
         use aleph_protocol::system_hello::Feature;
         let features = &self.workspace.features;

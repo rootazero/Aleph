@@ -457,10 +457,13 @@ pub struct RunRequest {
 ///    the user changed *after* the crash to tame the run.
 pub const RESUME_TIER_CEILING_KEY: &str = "resume_tier_ceiling";
 
+use aleph_protocol::workbench::answer::{AnswerStream, PresentedAnswer};
+
 // Tool dispatch can spawn tasks. Bridge that hop only for an active engine
 // invocation and require its full session key, including the current epoch.
 type BoundUserTurn = std::sync::Arc<crate::workflow::admission::UserTurn>;
 struct UserTurnBinding {
+    answer: AnswerStream,
     turn: BoundUserTurn,
     catalog: Option<std::sync::Arc<crate::gateway::handlers::workbench::TurnCatalog>>,
 }
@@ -489,7 +492,11 @@ impl LiveUserTurn {
         else {
             return None;
         };
-        slot.insert(UserTurnBinding { turn, catalog });
+        slot.insert(UserTurnBinding {
+            turn,
+            catalog,
+            answer: AnswerStream::default(),
+        });
         Some(Self(request.run_id.clone()))
     }
 
@@ -509,6 +516,45 @@ impl LiveUserTurn {
             return None;
         }
         binding.catalog.clone()
+    }
+
+    // Never carry the bindings lock across store reads or lease acquisition.
+    pub(in crate::gateway) fn with_answer<T>(
+        turn: &BoundUserTurn,
+        apply: impl FnOnce(&mut AnswerStream) -> T,
+    ) -> Option<T> {
+        let mut live = Self::bindings();
+        let binding = live.get_mut(turn.turn_id())?;
+        if !std::sync::Arc::ptr_eq(&binding.turn, turn) || binding.catalog.is_none() {
+            return None;
+        }
+        Some(apply(&mut binding.answer))
+    }
+
+    /// History may read a completed snapshot while the original turn is still bound.
+    pub(in crate::gateway) fn final_answer(
+        &self,
+        request: &RunRequest,
+        principal: &str,
+        instance: &str,
+    ) -> Result<Option<PresentedAnswer>, crate::workbench::WorkbenchError> {
+        use crate::workbench::WorkbenchError::Denied;
+        let live = Self::bindings();
+        let binding = live.get(&self.0).ok_or(Denied)?;
+        if self.0 != request.run_id
+            || binding.turn.principal() != principal
+            || binding.turn.root() != request.session_key.to_key_string()
+            || binding
+                .catalog
+                .as_ref()
+                .is_none_or(|c| c.instance != instance)
+        {
+            return Err(Denied);
+        }
+        Ok(binding
+            .answer
+            .present(instance, &self.0)
+            .filter(|a| a.block.complete))
     }
 
     pub(crate) fn lookup(run_id: &str, session: &SessionKey) -> Option<BoundUserTurn> {

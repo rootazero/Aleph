@@ -140,9 +140,9 @@ pub(crate) async fn emit_flow_event(
                 .emit(StreamEvent::ToolStart {
                     run_id: run_id.to_string(),
                     seq,
+                    params: crate::gateway::trace_protocol::visible_tool_input(&name, args),
                     tool_name: name,
                     tool_id: id,
-                    params: args,
                 })
                 .await?;
         }

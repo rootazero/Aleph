@@ -749,7 +749,7 @@ pub async fn handle_directory(
 pub(in crate::gateway) struct TurnCatalog {
     pub(in crate::gateway) origin: PanelShellOrigin,
     lease: crate::capability::facade::BackendLease,
-    instance: String,
+    pub(in crate::gateway) instance: String,
 }
 
 pub struct CatalogWitness {
@@ -810,6 +810,81 @@ pub async fn prepare_catalog_session<T, E>(
         })
     });
     Ok((prepared, witness))
+}
+
+pub(crate) async fn present_answer(
+    store: Arc<dyn SessionStore>,
+    block: aleph_protocol::workbench::answer::AnswerBlock,
+) -> Result<Value, Error> {
+    use crate::gateway::execution_engine::LiveUserTurn;
+    use crate::tools::turn_context::{current_turn_context, current_user_turn};
+    use aleph_protocol::workbench::answer::{AnswerError, ChatAnswer};
+    let turn = current_user_turn().ok_or(Error::Denied)?;
+    let context = current_turn_context().ok_or(Error::Denied)?;
+    // Capture before any wait. Racing proposals must not silently rebase.
+    let base = LiveUserTurn::with_answer(&turn, |a| a.revision()).ok_or(Error::Denied)?;
+    let catalog = LiveUserTurn::catalog(&turn).ok_or(Error::Denied)?;
+    let key = &context.session_key;
+    if !catalog.origin.admits_chat_answer()
+        || !key.is_interactive()
+        || key.is_tool_operation()
+        || turn.root() != key.to_key_string()
+        || turn.turn_id() != context.run_id
+        || context.run_id.trim().is_empty()
+        || catalog.instance.trim().is_empty()
+        || !matches!(context.caller_role.as_deref(), Some("member" | "operator"))
+        || visibility::ambient_principal().as_deref() != Some(turn.principal())
+        || catalog.origin.user_id() != turn.principal()
+    {
+        return Err(Error::Denied);
+    }
+    let lease = workbench::acquire().map_err(unavailable)?;
+    if lease.lease != catalog.lease {
+        return Err(Error::Denied);
+    }
+    let _permit = lease.enter().await;
+    let meta = store
+        .get_metadata(key)
+        .await
+        .map_err(unavailable)?
+        .ok_or(Error::Denied)?;
+    if meta.key != turn.root()
+        || matches!(
+            meta.state,
+            Some(crate::gateway::session_manager::SessionState::Stopped)
+        )
+    {
+        return Err(Error::Denied);
+    }
+    authorize(&meta, turn.principal().into(), turn.root().into())?;
+    if store.workbench_instance(key).await.map_err(unavailable)? != catalog.instance {
+        return Err(Error::Denied);
+    }
+    let bus = crate::gateway::event_emitter::gateway_event_bus()
+        .ok_or_else(|| Error::Unavailable("event bus".into()))?;
+    lease.validate().map_err(unavailable)?;
+    let _effect = catalog
+        .origin
+        .try_effect_guard()
+        .map_err(|_| Error::Denied)?;
+    LiveUserTurn::with_answer(&turn, |answer| {
+        let current = answer.revision();
+        let revision = answer.update_block(base, block).map_err(|e| match e {
+            AnswerError::StaleRevision => Error::Conflict { current },
+            _ => Error::Invalid,
+        })?;
+        if revision != current {
+            let data = ChatAnswer {
+                session_key: turn.root().into(),
+                answer: answer
+                    .present(&catalog.instance, turn.turn_id())
+                    .ok_or(Error::Invalid)?,
+            };
+            bus.publish_chat_answer(turn.principal(), &data);
+        }
+        Ok(json!({"revision":revision}))
+    })
+    .ok_or(Error::Denied)?
 }
 
 pub(crate) async fn agent(store: Arc<dyn SessionStore>, command: Command) -> Result<Value, Error> {
@@ -2143,4 +2218,17 @@ fn workbench_presentation_is_panel_only_and_inert() {
     assert!(matches!(preview(&oversized), Err(Error::TooLarge)));
     let default = serde_json::to_value(crate::workbench::Reply::Document(doc)).unwrap();
     assert!(serde_json::from_value::<Document>(default).is_ok());
+}
+
+#[test]
+fn present_answer_has_no_panel_or_rpc_route() {
+    for method in [
+        "workbench.present_answer",
+        "workbench.apply",
+        "workbench.list",
+    ] {
+        let params = json!({"block":{}, "session_instance":"i"});
+        assert!(parse_panel(method, params.clone(), true).is_err());
+        assert!(parse(method, params).is_err());
+    }
 }
