@@ -9,7 +9,7 @@ use crate::{
         agent_instance::AgentRegistry,
         busy_queue::with_paired_shell_worker_fixture,
         caller_identity::with_verified_caller_identity,
-        handlers::agent::accept_chat_message,
+        handlers::{agent::accept_chat_message, workbench::prepare_catalog_session},
         security::store::OWNER_USER_ID,
         server::connection::dispatch::{workbench_test_origin_with_features, PANEL_SHELL_ORIGIN},
     },
@@ -33,6 +33,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
         Arc::new(OwnershipTree::new()),
     );
     host.mount_gateway_resources().unwrap();
+    let permit = host.workbench.clone();
     set_projection_host(host);
     let temp = tempfile::tempdir().unwrap();
     let owners = panel_test_owners(&temp, Arc::new(AgentRegistry::new()));
@@ -46,7 +47,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
             .insert("catalog_version".into(), "2".into());
         let accepted = accept_chat_message(&request, &session, None, None).unwrap();
         let id = accepted.message_id().unwrap();
-        let retry = accept_chat_message(&request, &session, Some(&id), None).unwrap();
+
         let context = TurnContext {
             session_key: key.clone(),
             run_id: request.run_id.clone(),
@@ -84,24 +85,79 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
             Retry,
             Disconnect,
             Recreate,
+            RecreateBeforeBind,
         }
-        for (message, features, case) in [
-            (accepted.clone(), vec![], Case::Legacy),
-            (retry, negotiated.clone(), Case::Retry),
-            (accepted.clone(), negotiated.clone(), Case::Disconnect),
-            (accepted, negotiated, Case::Recreate),
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+            async {
+                let draft = crate::gateway::router::DesktopChat::new("main").unwrap();
+                let first = gate_test_request(draft.key(), "first");
+                let origin = workbench_test_origin_with_features("first", negotiated.clone()).await;
+                assert!(owners
+                    .sessions
+                    .workbench_instance(&first.session_key)
+                    .await
+                    .is_err());
+                let (published, witness) = PANEL_SHELL_ORIGIN
+                    .scope(
+                        Some(origin),
+                        prepare_catalog_session(owners.sessions.as_ref(), &first, None, async {
+                            assert!(permit.try_lock().is_err());
+                            owners.sessions.create_desktop_chat(draft).await
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                assert!(permit.try_lock().is_ok());
+                assert_eq!(published, first.session_key);
+                assert!(witness.is_some());
+            },
+        )
+        .await;
+        for (features, case) in [
+            (vec![], Case::Legacy),
+            (negotiated.clone(), Case::Retry),
+            (negotiated.clone(), Case::Disconnect),
+            (negotiated.clone(), Case::Recreate),
+            (negotiated, Case::RecreateBeforeBind),
         ] {
             let origin = workbench_test_origin_with_features("catalog", features).await;
-            let message = PANEL_SHELL_ORIGIN
+            let retry = matches!(case, Case::Retry).then_some(id.as_str());
+            let (metadata, witness) = PANEL_SHELL_ORIGIN
                 .scope(
                     Some(origin.clone()),
-                    message.bind_workbench_catalog(owners.sessions.as_ref()),
+                    prepare_catalog_session(owners.sessions.as_ref(), &request, retry, async {
+                        assert_eq!(
+                            permit.try_lock().is_ok(),
+                            matches!(case, Case::Legacy | Case::Retry)
+                        );
+                        owners.sessions.get_or_create(&key).await
+                    }),
                 )
-                .await;
+                .await
+                .unwrap();
+            assert!(permit.try_lock().is_ok());
+            assert_eq!(
+                witness.is_none(),
+                matches!(case, Case::Legacy | Case::Retry)
+            );
+            let message = accept_chat_message(&request, &metadata, retry, None).unwrap();
+            if matches!(case, Case::RecreateBeforeBind) {
+                let old = owners.sessions.workbench_instance(&key).await.unwrap();
+                assert!(owners.sessions.delete_session(&key).await.unwrap().deleted);
+                owners.sessions.get_or_create(&key).await.unwrap();
+                assert_ne!(owners.sessions.workbench_instance(&key).await.unwrap(), old);
+            }
+            let message = message.bind_workbench_catalog(witness);
             let run = async {
                 let live = LiveUserTurn::bind(&request).unwrap();
                 let grant = LiveUserTurn::grant(&request).unwrap();
                 let check_tool = async {
+                    if matches!(case, Case::RecreateBeforeBind) {
+                        assert!(tool.call(command(list.clone())).await.is_err());
+                        assert!(tool.call(command(create.clone())).await.is_err());
+                        return;
+                    }
                     assert_eq!(
                         tool.call(command(json!({"action":"list","session":session.key})))
                             .await

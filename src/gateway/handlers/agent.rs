@@ -217,15 +217,15 @@ impl AcceptedMessage {
     }
 
     /// Bind only after publishing a first session, before queueing its original send.
-    pub async fn bind_workbench_catalog(
+    pub fn bind_workbench_catalog(
         mut self,
-        store: &dyn crate::gateway::session_store::SessionStore,
+        witness: Option<super::workbench::CatalogWitness>,
     ) -> Self {
         // Workflow replay_only covers only changed template watermarks. Every
         // explicit retry must stay on the legacy tool path.
         if !self.is_retry && self.catalog.is_none() {
             if let Some(turn) = &self.turn {
-                self.catalog = super::workbench::TurnCatalog::capture(store, turn).await;
+                self.catalog = witness.and_then(|witness| witness.bind(turn));
             }
         }
         self

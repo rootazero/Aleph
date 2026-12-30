@@ -593,17 +593,24 @@ where
             );
         }
 
-        let metadata = if let Some(first) = admission.as_ref().and_then(|a| a.first_session()) {
-            first.clone()
+        use alephcore::gateway::handlers::workbench::prepare_catalog_session;
+        let (metadata, mut witness) = if let Some(first) =
+            admission.as_ref().and_then(|a| a.first_session())
+        {
+            (first.clone(), None)
         } else {
-            match alephcore::gateway::execution_engine::prepare_session_for_run(
-                &agent,
+            match prepare_catalog_session(
+                session_manager.as_ref(),
                 &run_request,
+                retry.as_deref(),
+                alephcore::gateway::execution_engine::prepare_session_for_run(&agent, &run_request),
             )
             .await
             {
-                Ok(metadata) if alephcore::gateway::visibility::session_visible(&metadata) => {
-                    metadata
+                Ok((metadata, witness))
+                    if alephcore::gateway::visibility::session_visible(&metadata) =>
+                {
+                    (metadata, witness)
                 }
                 Ok(_) => return alephcore::gateway::visibility::not_found_response(request.id),
                 Err(_) => return session_preparation_error_response(request.id),
@@ -657,14 +664,20 @@ where
                 )
             }
         };
-        if let Some(admission) = &mut admission {
-            if let Err(error) = admission.publish_first_send(&run_request, &event_bus).await {
-                return error.into_response(request.id);
+        if let Some(admission) = admission.as_mut().filter(|a| a.first_session().is_some()) {
+            match prepare_catalog_session(
+                session_manager.as_ref(),
+                &run_request,
+                retry.as_deref(),
+                admission.publish_first_send(&run_request, &event_bus),
+            )
+            .await
+            {
+                Ok(((), published)) => witness = published,
+                Err(error) => return error.into_response(request.id),
             }
         }
-        let accepted = accepted
-            .bind_workbench_catalog(session_manager.as_ref())
-            .await;
+        let accepted = accepted.bind_workbench_catalog(witness);
         let message_id = accepted.message_id();
         let agent_binding = admission.as_ref().map(|a| a.binding());
         let registration_id = run_id.clone();

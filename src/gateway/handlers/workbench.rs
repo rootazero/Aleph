@@ -752,28 +752,64 @@ pub(in crate::gateway) struct TurnCatalog {
     instance: String,
 }
 
-impl TurnCatalog {
-    pub(super) async fn capture(
-        store: &dyn SessionStore,
+pub struct CatalogWitness {
+    session: String,
+    run: String,
+    catalog: TurnCatalog,
+}
+
+impl CatalogWitness {
+    pub(super) fn bind(
+        self,
         turn: &crate::workflow::admission::UserTurn,
-    ) -> Option<Arc<Self>> {
-        use crate::gateway::server::connection::dispatch::current_panel_shell_origin;
-        let origin = current_panel_shell_origin()?.into_catalog_origin()?;
-        if origin.user_id() != turn.principal() {
+    ) -> Option<Arc<TurnCatalog>> {
+        (self.session == turn.root()
+            && self.run == turn.turn_id()
+            && self.catalog.origin.user_id() == turn.principal())
+        .then(|| Arc::new(self.catalog))
+    }
+}
+
+/// Only wrap metadata preparation or first publication. The deletion permit
+/// must be released before catalog submission, routing or queue admission.
+pub async fn prepare_catalog_session<T, E>(
+    store: &dyn SessionStore,
+    request: &crate::gateway::execution_engine::RunRequest,
+    retry: Option<&str>,
+    prepare: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<(T, Option<CatalogWitness>), E> {
+    use crate::gateway::server::connection::dispatch::current_panel_shell_origin;
+    let negotiated = || {
+        if retry.is_some() || !request.session_key.is_interactive() {
             return None;
         }
-        let key = SessionKey::from_key_string(turn.root())?;
-        let lease = workbench::acquire().ok()?;
-        let _guard = lease.enter().await;
+        let origin = current_panel_shell_origin()?.into_catalog_origin()?;
+        if origin.user_id() != crate::gateway::caller_identity::current_session_control_user()? {
+            return None;
+        }
+        Some((origin, workbench::acquire().ok()?))
+    };
+    let Some((origin, lease)) = negotiated() else {
+        return Ok((prepare.await?, None));
+    };
+    let _permit = lease.enter().await;
+    let prepared = prepare.await?;
+    let key = &request.session_key;
+    let instance = store.workbench_instance(key).await.ok();
+    let witness = instance.and_then(|instance| {
         lease.validate().ok()?;
         origin.try_effect_guard().ok()?;
-        let instance = store.workbench_instance(&key).await.ok()?;
-        Some(Arc::new(Self {
-            origin,
-            lease: lease.lease,
-            instance,
-        }))
-    }
+        Some(CatalogWitness {
+            session: key.to_key_string(),
+            run: request.run_id.clone(),
+            catalog: TurnCatalog {
+                origin,
+                lease: lease.lease,
+                instance,
+            },
+        })
+    });
+    Ok((prepared, witness))
 }
 
 pub(crate) async fn agent(store: Arc<dyn SessionStore>, command: Command) -> Result<Value, Error> {
