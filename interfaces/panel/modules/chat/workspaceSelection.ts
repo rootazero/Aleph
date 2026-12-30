@@ -1,3 +1,4 @@
+import type { PanelSdk } from "../../shell/sdk";
 import type { DraftFile } from "./draftAttachments";
 import type { Grid } from "./workbenchDraft";
 
@@ -80,4 +81,15 @@ export function sheetFeedback(files: DraftFile[], text: string, session: string 
       range: { type: "cells", rows: range.rows, columns: range.columns } });
   }
   return { type: "workspace_feedback", text, selection: { version: 1, items } };
+}
+
+export function watchSheetRevisions(sdk: PanelSdk, feedback: NonNullable<ReturnType<typeof sheetFeedback>>) {
+  let changed = false;
+  const release = sdk.on("workbench.changed", ({ topic, data }) => {
+    const event = data as { kind?: string; session_key?: string; id?: string; revision?: string } | null;
+    if (topic !== "workbench.changed" || event?.kind !== "sheet") return;
+    if (feedback.selection.items.some(({ key, revision }) => key.session === event.session_key &&
+        key.id === event.id && revision !== event.revision)) changed = true;
+  });
+  return { changed: () => changed, release };
 }

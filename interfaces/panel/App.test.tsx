@@ -29054,6 +29054,88 @@ test("sheet selection never interprets a pasted JSON string as attached evidence
   expect(rpcParams(app, "workbench.get")).toEqual([]);
 });
 
+for (const scenario of ["draft", "remounted", "receipt", "changed", "unrelated"]) test(`sheet selection lifetime · ${scenario}`, async () => {
+  const paths = workspacePaths.slice();
+  const keys = ["weekly", "monthly"].map(id => ({session: "s-1", kind: "sheet", id}));
+  const pending = deferredReply<void>();
+  let delay = false, revision = "1";
+  const handlers = projectedChat(paths, {
+    "workbench.list": () => ({ session_instance: "one", keys }),
+    "workbench.get": async params => {
+      const { key } = params as { key: typeof keys[number] };
+      if (delay && key.id === "monthly") await pending.wait();
+      return { session_instance: "one", can_edit: true, document: { key, revision: key.id === "weekly" ? revision : "1",
+        body: { kind: "sheet", rows: ["r1"], columns: ["c1"], cells: {} } } };
+    },
+  });
+  let sends = 0;
+  const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
+    if (call.method === "chat.send" && ++sends === 1 && scenario === "receipt") return { error: { code: -32090, message: "disconnected" } };
+    return handlers["aleph.rpc"](call);
+  } }, { platform: "web", width: 1320, height: 844, reducedMotion: true });
+  await app.type("label:Message", "Keep me");
+  const batch = scenario === "changed" || scenario === "unrelated";
+  for (const {id} of batch ? keys : keys.slice(0, 1)) {
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitFor("label:A 1");
+    await app.compose("label:A 1", "");
+    await app.type("label:Selection note", id);
+    await app.press("Return selection to chat");
+    await app.waitFor(`Sheet · ${id} · A 1 · v1`);
+  }
+  if (batch) {
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(150);
+    delay = true;
+    const submitted = app.press("Send");
+    try {
+      await pending.started;
+      if (scenario === "changed") revision = "2";
+      for (const data of [{ session_key: "other", kind: "sheet", id: "weekly", revision: "2" },
+        { session_key: "s-1", kind: "document", id: "weekly", revision: "2" },
+        { session_key: "s-1", kind: "sheet", id: "weekly", revision },
+        { session_key: "s-1", kind: "sheet", id: "third", revision: "2" }]) {
+        await app.host.send("aleph.event", { topic: "workbench.changed", data });
+      }
+    } finally {
+      pending.resolve();
+      await submitted;
+    }
+    if (scenario === "unrelated") {
+      await app.waitFor("Stop");
+      expect(sends).toBe(1);
+      return;
+    }
+  } else {
+    if (scenario === "receipt") {
+      await app.press("Send");
+      await app.waitFor("Check receipt");
+    }
+    if (scenario === "remounted") await app.press("label:Settings");
+    const [sheet] = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(150);
+    paths.push(sheet);
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(150);
+    if (scenario === "remounted") {
+      await app.press("label:Settings");
+      await app.waitFor("Sheet · weekly · A 1 · v1");
+    }
+    if (scenario === "receipt") {
+      expect(app.shows("Check receipt")).toBe(false);
+      expect(sends).toBe(1);
+      return;
+    }
+    await app.press("Send");
+  }
+  await app.wait(200);
+  expect(sends).toBe(0);
+  await app.waitFor("This selection is no longer available. Select it again.");
+  expect(app.value("label:Message")).toBe(batch ? "Keep me\nweekly\nmonthly" : "Keep me\nweekly");
+});
+
 for (const width of [390, 1320]) test(`history sheet reference stays on the submitted prompt · ${width}`, async () => {
   const paths = workspacePaths.slice();
   const text = "Review the original figures";
@@ -29076,10 +29158,18 @@ for (const width of [390, 1320]) test(`history sheet reference stays on the subm
   await app.press("label:Copy message >> nth=0");
   expect(app.clipboard()).toBe(text);
   expect(rpcParams(app, "chat.history").length).toBe(reads);
-  paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+  const [sheet] = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
   await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
   await app.waitFor(note, { state: "gone" });
   expect(app.count(`text:${text}`)).toBe(2);
+  paths.push(sheet);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(150);
+  expect(app.shows(note)).toBe(false);
+  expect(rpcParams(app, "chat.history").length).toBe(reads);
+  await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  await app.waitFor(note);
+  expect(rpcParams(app, "chat.history").length).toBeGreaterThan(reads);
   expect(rpcParams(app, "workbench.get")).toEqual([]);
   expect(rpcParams(app, "chat.send")).toEqual([]);
 });

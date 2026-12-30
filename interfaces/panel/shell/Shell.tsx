@@ -403,6 +403,15 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const workspacePending = signal(false);
+  const sheetGrantGeneration = signal(0);
+  function publishSnapshot(next: PanelView) {
+    const granted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
+    // A pending reload hides views temporarily. Only compare committed projections.
+    batch(() => {
+      if (granted(view()) !== granted(next)) sheetGrantGeneration.update(value => value + 1);
+      view.set(next);
+    });
+  }
   effect(() => {
     const current = view();
     if (!current || workspacePending()) return;
@@ -472,7 +481,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     applyingLayout = true;
     try {
       batch(() => {
-        view.set(made);
+        publishSnapshot(made);
         workspacePending.set(false);
         notice.set(failure ?? (made.projectionError ? { key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } } : ""));
         const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
@@ -609,6 +618,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     workspaceGeneration: () => view()?.projectGeneration ?? 0,
+    sheetGrantGeneration,
     workspaceViews: () => workspacePending() ? [] : view()?.workspace ?? [],
     generation: () => generation(),
     hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
@@ -1225,7 +1235,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError ||
             JSON.stringify(made.workspace) !== JSON.stringify(current.workspace)) {
           snapshot = next;
-          view.set(made);
+          publishSnapshot(made);
           if (made.projectionError) notice.set({ key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } });
         }
       } catch (error) {
@@ -1233,7 +1243,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         const current = view();
         if (!current || current.layout.active !== selected.slot.key) return;
         snapshot = null;
-        view.set(project(null, current.stored));
+        publishSnapshot(project(null, current.stored));
         notice.set({ key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } });
       }
       if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
