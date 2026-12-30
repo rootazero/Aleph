@@ -147,6 +147,11 @@ pub struct ChannelApprovalBridge {
     test_outcome_override: Option<ApprovalOutcome>,
 }
 
+enum PromptDelivery {
+    Sent,
+    Queued,
+}
+
 struct ApprovalMirror<'a> {
     bridge: &'a ChannelApprovalBridge,
     id: &'a str,
@@ -296,42 +301,44 @@ impl ChannelApprovalBridge {
             announce();
         }
 
-        match self
-            .deliver_routed(
-                channel_id,
-                conversation_id,
-                action,
-                &record_id,
-                delivery.as_ref(),
-            )
-            .await
-        {
-            Some(true) => {
-                tracing::info!(
-                    tool = %tool_name,
-                    id = %record_id,
-                    channel = %channel_id.as_str(),
-                    "Approval delivered via channel — waiting for user decision"
-                );
+        use crate::sandbox::exec_approval::budget;
+        let rx = mirror.pending.take().expect("registered before delivery");
+        let Some((generation, expiry)) = rx.reply_timing() else {
+            return ApprovalOutcome::Unavailable.into();
+        };
+        let wait = approval_manager.await_registered(record_id.clone(), rx, wait_timeout);
+        tokio::pin!(wait);
+        // Only an ordinary mirror is visible before the channel confirms a send.
+        // A guarded prompt must still commit against its live source.
+        let mut early = None;
+        let sent = budget::during_delivery(&generation, async {
+            tokio::select! {
+                biased;
+                resolved = &mut wait, if delivery.is_none() => {
+                    early = Some(resolved);
+                    None
+                }
+                sent = self.deliver_routed(channel_id, conversation_id, action, &record_id, delivery.as_ref()) => sent,
             }
-            sent => {
-                tracing::warn!(tool = %tool_name, id = %record_id, available = sent.is_some(),
-                    "Approval delivery did not confirm a send");
+        }).await;
+        let resolved = if let Some(resolved) = early {
+            resolved
+        } else {
+            let Some(sent) = sent else {
+                tracing::warn!(tool = %tool_name, id = %record_id, "Approval delivery failed");
+                return ApprovalOutcome::Unavailable.into();
+            };
+            if delivery
+                .as_ref()
+                .is_some_and(|delivery| delivery.commit(announce).is_none())
+            {
                 return ApprovalOutcome::Unavailable.into();
             }
-        }
-
-        if delivery
-            .as_ref()
-            .is_some_and(|delivery| delivery.commit(announce).is_none())
-        {
-            return ApprovalOutcome::Unavailable.into();
-        }
-
-        let rx = mirror.pending.take().expect("registered before delivery");
-        let resolved = approval_manager
-            .await_human_reply(record_id.clone(), rx, wait_timeout)
-            .await;
+            match sent {
+                PromptDelivery::Sent => budget::wait_for_reply(&generation, expiry, wait).await,
+                PromptDelivery::Queued => budget::during_delivery(&generation, wait).await,
+            }
+        };
         let mut publish = || {
             if let Some(decision) = resolved.decision {
                 self.publish_mirror(
@@ -451,7 +458,7 @@ impl ChannelApprovalBridge {
     }
 
     /// Deliver an approval prompt by structured `channel_id`. Returns
-    /// `Some(true)` delivered, `Some(false)` delivery failed, `None` no channel.
+    /// Only confirmed sends start human waiting. Queue admission keeps the card live.
     ///
     /// Channels without native approval capability take a plain-text fallback:
     /// send a message with `/approve` / `/deny` instructions, resolved by the
@@ -472,7 +479,7 @@ impl ChannelApprovalBridge {
         action: &crate::sandbox::exec_approval::ApprovalAction,
         approval_id: &str,
         delivery: Option<&LiveDelivery>,
-    ) -> Option<bool> {
+    ) -> Option<PromptDelivery> {
         // A belt-and-braces bound on the summary in the fallback text, so the
         // text-fallback path can never overflow a channel's message limit
         // (Telegram's is 4096 chars; a 4 KB command summary would silently
@@ -550,14 +557,14 @@ impl ChannelApprovalBridge {
             .await
             {
                 Ok(report) => match report.result {
-                    Ok(_) => Some(true),
+                    Ok(_) => Some(PromptDelivery::Sent),
                     Err(e) if report.queue == QueueDisposition::Queued => {
                         tracing::warn!(
                             error = %e,
                             "plain-text approval fallback send failed but the card was \
-                             persisted for durable retry — treating it as delivered"
+                             persisted for durable retry"
                         );
-                        Some(true)
+                        Some(PromptDelivery::Queued)
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -566,7 +573,7 @@ impl ChannelApprovalBridge {
                             "plain-text approval fallback send failed and the card was \
                              not persisted — failing closed"
                         );
-                        Some(false)
+                        None
                     }
                 },
                 Err(_) => {
@@ -574,7 +581,7 @@ impl ChannelApprovalBridge {
                         "plain-text approval fallback send timed out after {}s",
                         DELIVERY_TIMEOUT_SECS
                     );
-                    Some(false)
+                    None
                 }
             };
         };
@@ -616,17 +623,17 @@ impl ChannelApprovalBridge {
         })
         .await
         {
-            Ok(Ok(_pending)) => Some(true),
+            Ok(Ok(_pending)) => Some(PromptDelivery::Sent),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "deliver_approval returned error");
-                Some(false)
+                None
             }
             Err(_) => {
                 tracing::warn!(
                     "deliver_approval timed out after {}s",
                     DELIVERY_TIMEOUT_SECS
                 );
-                Some(false)
+                None
             }
         }
     }

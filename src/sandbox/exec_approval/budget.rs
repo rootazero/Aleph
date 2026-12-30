@@ -13,10 +13,15 @@ use tokio::time::Instant;
 // Delayed polling after delivery must never buy extra execution time.
 pub(crate) type ReplyTime = OnceLock<Instant>;
 
+enum Phase {
+    Delivery,
+    Human(Option<Instant>),
+}
+
 struct Clock {
     start: Instant,
     end: Instant,
-    waiting: Vec<(Arc<ReplyTime>, Option<Instant>)>,
+    waiting: Vec<(Arc<ReplyTime>, Phase)>,
 }
 
 tokio::task_local! {
@@ -43,6 +48,22 @@ pub(crate) async fn wait_for_reply<T>(
     expires: Option<Instant>,
     reply: impl Future<Output = T>,
 ) -> T {
+    track_reply(generation, Phase::Human(expires), reply).await
+}
+
+// A mirror may already be answerable while notification I/O is still charged.
+pub(crate) async fn during_delivery<T>(
+    generation: &Arc<ReplyTime>,
+    action: impl Future<Output = T>,
+) -> T {
+    track_reply(generation, Phase::Delivery, action).await
+}
+
+async fn track_reply<T>(
+    generation: &Arc<ReplyTime>,
+    phase: Phase,
+    reply: impl Future<Output = T>,
+) -> T {
     struct Waiting<'a>(&'a Arc<ReplyTime>);
     impl Drop for Waiting<'_> {
         fn drop(&mut self) {
@@ -55,9 +76,7 @@ pub(crate) async fn wait_for_reply<T>(
     }
     let _waiting = CLOCK
         .try_with(|cell| {
-            cell.borrow_mut()
-                .waiting
-                .push((generation.clone(), expires));
+            cell.borrow_mut().waiting.push((generation.clone(), phase));
             Waiting(generation)
         })
         .ok();
@@ -78,13 +97,18 @@ impl Clock {
         let until = self
             .waiting
             .iter()
-            .map(|(reply, expiry)| {
-                reply
-                    .get()
-                    .copied()
-                    .unwrap_or(now)
-                    .min(expiry.unwrap_or(now))
-                    .min(now)
+            .filter_map(|(reply, phase)| {
+                let Phase::Human(expiry) = phase else {
+                    return None;
+                };
+                Some(
+                    reply
+                        .get()
+                        .copied()
+                        .unwrap_or(now)
+                        .min(expiry.unwrap_or(now))
+                        .min(now),
+                )
             })
             .max()
             .unwrap_or(since);
@@ -131,15 +155,20 @@ pub(crate) async fn measure<T>(
                         return Poll::Ready(Err(Failure::Timeout(now - clock.start)));
                     }
                     if result.is_pending() {
-                        if clock.waiting.is_empty() {
+                        if !clock.waiting.is_empty() {
+                            parked = Some(now);
+                        }
+                        if !clock
+                            .waiting
+                            .iter()
+                            .any(|(_, phase)| matches!(phase, Phase::Human(_)))
+                        {
                             if timer.deadline() != clock.end {
                                 timer.as_mut().reset(clock.end);
                             }
                             if timer.as_mut().poll(cx).is_ready() {
                                 return Poll::Ready(Err(Failure::Timeout(now - clock.start)));
                             }
-                        } else {
-                            parked = Some(now);
                         }
                     }
                     result.map(|output| Ok((output, clock.start, clock.end)))

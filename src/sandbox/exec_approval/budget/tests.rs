@@ -54,6 +54,41 @@ async fn queued_answer_is_consumed_even_when_no_execution_budget_remains() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn delivery_observes_the_reply_without_pausing_the_timer() {
+    let stamp = Arc::new(ReplyTime::new());
+    let start = Instant::now();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let consumed = std::cell::Cell::new(false);
+    let mut call = std::pin::pin!(measure(start, start + SECOND, async {
+        during_delivery(&stamp, rx).await.unwrap();
+        consumed.set(true);
+    }));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(call.as_mut().poll(&mut cx).is_pending());
+    advance(SECOND / 2).await;
+    stamp.set(Instant::now()).unwrap();
+    tx.send(()).unwrap();
+    advance(SECOND).await;
+    assert_eq!(
+        call.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Failure::Timeout(SECOND + SECOND / 2)))
+    );
+    assert!(consumed.get());
+
+    let start = Instant::now();
+    let stamp = Arc::new(ReplyTime::new());
+    let request = measure(
+        start,
+        start + SECOND,
+        during_delivery(&stamp, pending::<()>()),
+    );
+    assert!(matches!(
+        tokio::time::timeout(SECOND * 2, request).await,
+        Ok(Err(Failure::Timeout(_)))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn extending_a_maximal_deadline_fails_closed() {
     let start = Instant::now();
     let (mut low, mut high) = (0_u64, u64::MAX);
