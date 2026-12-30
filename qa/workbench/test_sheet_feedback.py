@@ -131,6 +131,24 @@ class SheetFeedbackTest(unittest.TestCase):
         text = payload(values)
         body = request(text)
         feedback.verify_provider([body], self.item, 'follow')
+        nested = dict(rows=[dict(cells=[dict(text='C'), dict(text='90')])])
+        for extra in ['C', 90, dict(label='C'), dict(value=90), 'C and 90']:
+            feedback.verify_provider([body | dict(extra=extra)], self.item, 'follow')
+        for extra in [nested, {'C': 90}, {'B': {'value': 120}}, ['A', dict(value=60)],
+                      'row: ' + json.dumps(nested), json.dumps({'C': 90}),
+                      dict(rows=[nested, nested]), [dict(text='C'), dict(value=90.0)],
+                      [dict(text='C'), dict(text='90')], {'cells': ['C', '90']},
+                      json.dumps(dict(data=json.dumps(nested))), json.dumps(json.dumps(nested)),
+                      '{"C": 90, "C": 30}', '[' * 1000 + ']' * 1000]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                feedback.verify_provider([body | dict(extra=extra)], self.item, 'follow')
+        duplicate = text.replace('"values":', '"values": [["C", 90]], "values":')
+        with self.assertRaises(ValueError):
+            feedback.verify_provider([request(duplicate)], self.item, 'follow')
+        split = deepcopy(body)
+        split['messages'][-1]['content'].extend(dict(type='text', text=v) for v in ('C', '90'))
+        with self.assertRaises(ValueError):
+            feedback.verify_provider([split], self.item, 'follow')
         for calls in [[], [body, body], [request(text + text)], [request(payload(values + [['C', '90']]))],
                       [body | dict(system='edited')], [body | dict(system='[["B","120"]]')], [request(text + '\n[["C","90"]]')],
                       [body | dict(extra={'data': [['C', 90]]})], [body | dict(extra={'value': '90', 'name': 'C'})],
@@ -149,9 +167,14 @@ class SheetFeedbackTest(unittest.TestCase):
     def test_web_history_needs_success_on_reopened_socket_with_actual_rows(self):
         rows = [dict(role='user', content='follow', workspace_feedback=self.message['selection']),
                 dict(role='assistant', content=feedback.REPLY)]
-        request = dict(jsonrpc='2.0', id=7, method='chat.history', params=dict(session_key=qa.SESSION, limit=50))
+        raw = rows
+        rows = [row | dict(message_id=str(i)) for i, row in enumerate(raw)]
+        params = dict(session_key=qa.SESSION, limit=200, scrollback={}, context_progress=True, run_observation={})
+        request = dict(jsonrpc='2.0', id=7, method='chat.history', params=params)
         response = dict(jsonrpc='2.0', id=7, result=dict(messages=rows))
-        for reply in [None, response | dict(id=8), dict(id=7, error=dict(code=-1)),
+        for reply in [None, response | dict(result=dict(messages=raw)),
+                      response | dict(result=dict(messages=[rows[0], rows[1] | dict(message_id='other')])),
+                      response | dict(id=8), dict(id=7, error=dict(code=-1)),
                       response | dict(result=dict(messages=[])), response | dict(result=dict(messages=rows[1:])), response]:
             evidence = qa.WebHistory()
             def connect():
@@ -167,10 +190,17 @@ class SheetFeedbackTest(unittest.TestCase):
             current['framesent'](json.dumps(request | dict(params=dict(session_key='other'))))
             current['framereceived'](json.dumps(response))
             self.assertFalse(evidence.matched)
+            for aux in [dict(session_key=qa.SESSION), dict(session_key=qa.SESSION, limit=1),
+                        params | dict(scrollback=dict(before='older'))]:
+                current['framesent'](json.dumps(request | dict(params=aux)))
+                current['framereceived'](json.dumps(response))
+                self.assertFalse(evidence.matched)
             current['framesent'](json.dumps(request))
             old['framereceived'](json.dumps(response))
             if reply:
                 current['framereceived'](json.dumps(reply))
+            current['framesent'](json.dumps(request | dict(id=9, params=dict(session_key=qa.SESSION))))
+            current['framereceived'](json.dumps(response | dict(id=9, result=dict(messages=raw))))
             self.assertEqual(evidence.matched, reply == response)
 
     def test_final_report_omits_untrusted_notifications_and_receipts(self):

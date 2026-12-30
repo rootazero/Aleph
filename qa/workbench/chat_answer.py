@@ -431,6 +431,23 @@ def selection_draft_ready(composer, draft):
     return composer.is_visible() and composer.input_value() == 'Review' and draft.is_visible()
 
 
+def feedback_history(rpc, original, message):
+    view = rpc('chat.history', dict(session_key=SESSION))
+    require(not view['active_run'] and not view['pending'], '选区轮次未结束')
+    plain = view['messages']
+    feedback.verify_history(plain, original, message)
+    require(all('message_id' not in row for row in plain), '普通历史含滚动消息标识')
+    scroll = rpc('chat.history', dict(session_key=SESSION, scrollback={}))
+    require(not scroll['active_run'] and not scroll['pending'], '滚动历史轮次未结束')
+    rows = scroll['messages']
+    ids = [row.get('message_id') for row in rows]
+    require(all(isinstance(mid, str) and mid.strip() for mid in ids) and len(set(ids)) == len(ids),
+            '滚动历史消息标识缺失或重复')
+    require(len(rows) == len(plain) and all(row == base | dict(message_id=mid)
+            for row, base, mid in zip(rows, plain, ids)), '普通历史与滚动历史不一致')
+    return rows
+
+
 class WebHistory:
     def __init__(self):
         self.expected = None
@@ -446,7 +463,9 @@ class WebHistory:
 
         def sent(frame):
             request = a.decode_frame(frame)
-            if request.get('method') == 'chat.history' and request['params'].get('session_key') == SESSION:
+            params = request.get('params') or {}
+            if (request.get('method') == 'chat.history' and params.get('session_key') == SESSION
+                    and params.get('scrollback') == {}):
                 pending.add(request['id'])
 
         def received(frame):
@@ -553,10 +572,7 @@ def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
     item = dict(key=key, component='grid', session_instance=instance, revision='2',
                 range=dict(type='cells', rows=rows[:2], columns=columns))
     message = dict(type='workspace_feedback', text=turn.follow, selection=dict(version=1, items=[item]))
-    view = rpc('chat.history', dict(session_key=SESSION))
-    require(not view['active_run'] and not view['pending'], '选区轮次未结束')
-    feedback.verify_history(view['messages'], original, message)
-    turn.history.reopen(view['messages'])
+    turn.history.reopen(feedback_history(rpc, original, message))
     panel.check()
     page.reload()
     panel.check()

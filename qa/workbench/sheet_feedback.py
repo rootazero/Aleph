@@ -66,25 +66,41 @@ def verify_frames(frames, changes, message, source):
 
 
 def check_extra_data(node):
-    if isinstance(node, str):
-        require(PREFIX not in node and 'edited' not in node, '选区数据重复披露')
-        # A provider text block can embed a JSON row alongside ordinary prose.
-        end = 0
-        for start in re.finditer(r'[\[{]', node):
-            if start.start() < end:
-                continue
-            try:
-                data, end = json.JSONDecoder().raw_decode(node, start.start())
-            except json.JSONDecodeError:
-                continue
-            check_extra_data(data)
-    elif isinstance(node, (dict, list)):
-        values = node.values() if isinstance(node, dict) else node
-        # Compare sibling cells, not isolated labels or numbers from the old tool input.
-        cells = {str(v) for v in values if isinstance(v, (str, int, float))}
-        require(not any(pair <= cells for pair in ({'C', '90'}, {'B', '120'}, {'A', '60'})), '模型收到额外表格行')
-        for child in values:
-            check_extra_data(child)
+    # Keep only fixture cells, so nested wrappers and object keys cannot split a row.
+    cells = set()
+    # Preserve duplicate keys in embedded JSON.
+    decoder = json.JSONDecoder(object_pairs_hook=list)
+
+    def visit(value, depth):
+        require(depth <= 64, '额外数据嵌套过深')
+        if isinstance(value, dict):
+            for key, child in value.items():
+                visit(key, depth + 1)
+                visit(child, depth + 1)
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                visit(child, depth + 1)
+        elif isinstance(value, str):
+            require(PREFIX not in value and 'edited' not in value, '选区数据重复披露')
+            value = value.strip()
+            if value in ('A', 'B', 'C', '60', '120', '90'):
+                cells.add(value)
+            end = 0
+            for start in re.finditer(r'^"|[\[{]', value):
+                if start.start() < end:
+                    continue
+                try:
+                    data, end = decoder.raw_decode(value, start.start())
+                except json.JSONDecodeError:
+                    continue
+                except RecursionError:
+                    raise CheckFailed('额外数据嵌套过深') from None
+                visit(data, depth + 1)
+        elif value in (60, 120, 90):
+            cells.add(str(int(value)))
+
+    visit(node, 0)
+    require(not any(pair <= cells for pair in ({'C', '90'}, {'B', '120'}, {'A', '60'})), '模型收到额外表格行')
 
 
 def verify_provider(calls, item, follow):
@@ -94,22 +110,29 @@ def verify_provider(calls, item, follow):
     require(body.get('stream') is True and any(m.get('role') == 'user' and follow in str(m.get('content'))
                                                for m in messages), '选区请求缺少随访标记')
     check_extra_data({k: v for k, v in body.items() if k != 'messages'})
+
+    def unique_fields(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), '选区 JSON 字段重复')
+        return obj
+
     found = []
     for message in messages:
         if message.get('role') != 'user':
             check_extra_data(message)
             continue
-        check_extra_data({k: v for k, v in message.items() if k != 'content'})
+        extras = [{k: v for k, v in message.items() if k != 'content'}]
         content = message['content']
         for part in content if isinstance(content, list) else [content]:
             if isinstance(part, dict) and part.get('type') == 'text':
-                check_extra_data({k: v for k, v in part.items() if k != 'text'})
+                extras.append({k: v for k, v in part.items() if k != 'text'})
                 part = part['text']
             if isinstance(part, str) and PREFIX in part:
                 before, data = part.split(PREFIX, 1)
-                found.append(json.loads(data))
+                found.append(json.loads(data, object_pairs_hook=unique_fields))
                 part = before
-            check_extra_data(part)
+            extras.append(part)
+        check_extra_data(extras)
     require(found == [[dict(source=item, values=[['edited', '60'], ['B', '120']])]], '模型收到的选区或值不符')
 
 

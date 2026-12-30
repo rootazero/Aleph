@@ -35,6 +35,28 @@ class AnswerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             turn(messages, ['workspace_document'])
 
+    def test_feedback_history_checks_plain_and_returns_scrollback(self):
+        original = [dict(role='assistant', content='original')]
+        message = dict(text='follow', selection=dict(version=1, items=[]))
+        raw = original + [dict(role='user', content='follow', workspace_feedback=message['selection']),
+                          dict(role='assistant', content=qa.feedback.REPLY)]
+        paged = [row | dict(message_id=str(i)) for i, row in enumerate(raw)]
+
+        def read(plain, scroll):
+            rpc = Mock(side_effect=[dict(messages=rows, active_run=None, pending=[]) for rows in [plain, scroll]])
+            result = qa.feedback_history(rpc, original, message)
+            self.assertEqual(rpc.call_args_list, [call('chat.history', dict(session_key=qa.SESSION)),
+                                                call('chat.history', dict(session_key=qa.SESSION, scrollback={}))])
+            return result
+
+        self.assertEqual(read(raw, paged), paged)
+        for plain, scroll in [(raw[:-1], paged), (raw, raw), (raw, paged[:-1]),
+                              ([*raw[:-1], raw[-1] | dict(message_id='unexpected')], paged),
+                              (raw, [paged[0] | dict(content='changed'), *paged[1:]]),
+                              (raw, [paged[0] | dict(message_id='1'), *paged[1:]])]:
+            with self.assertRaises(ValueError):
+                read(plain, scroll)
+
     def test_history(self):
         for version in (1, 2):
             rows = [dict(role='user', content=qa.SAMPLE), dict(role='user', content='qa'),
