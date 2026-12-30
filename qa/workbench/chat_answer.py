@@ -188,6 +188,76 @@ def native_edit(panel, helper, host, label, before, text):
     panel.check()
 
 
+def needs_bottom(rows, bounds, size):
+    def visible(rect):
+        x, y, w, h = rect
+        require(0 <= x < x+w <= size[0] and 0 <= y < y+h <= size[1], '原生控件越界')
+        return x, y, x+w, y+h
+
+    def button(identifier):
+        target, = [row for row in rows if row.get('id') == identifier]
+        require(target['role'] == 'Button', '原生按钮类型不符')
+        return visible(target['bounds'])
+
+    left, top, right, bottom = visible(bounds)
+    require(bounds[2] >= 60 and bounds[3] == 144, '图表尺寸不符')
+    dock = button('chat-glass-attach')[1]
+    if bottom <= dock and not any(row.get('id') == 'chat-bottom' for row in rows):
+        return False
+    x, y, r, b = button('chat-bottom')
+    return bottom > dock or (left < r and right > x and top < b and bottom > y)
+
+
+def native_chart_action(panel, helper, host, value, action):
+    panel.check()
+    result = subprocess.run([helper, str(panel.pid), host, 'Quantity', value, action], cwd=a.ROOT,
+                            check=True, timeout=8, stdout=subprocess.PIPE, text=True)
+    panel.check()
+    return result.stdout
+
+
+def native_chart_pixels(panel, helper, host, bounds, value):
+    import base64
+    import io
+    import math
+    from PIL import Image
+
+    geometry = panel.run['conditions']['mac_window']
+    scale = a.mac.native_scale(geometry)
+    x, y, w, h = bounds
+
+    def position():
+        output = native_chart_action(panel, helper, host, value, 'chart')
+        left, top, width, height = map(float, output.split())
+        # AX rows round positive offsets to nearest, ties away from zero.
+        require(0 <= left <= geometry['size'][0] - w and 0 <= top <= geometry['size'][1] - h
+                and math.floor(left + .5) == x and math.floor(top + .5) == y
+                and (width, height) == (w, h) and (left * scale).is_integer() and (top * scale).is_integer(), '原生图表几何不符')
+        return int(left * scale), int(top * scale)
+
+    origin = position()
+    left, top = origin
+
+    def capture():
+        result = panel.observer('screen')
+        require(position() == origin, '截图期间图表移动')
+        raw = Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))).convert('RGB')
+        require(list(raw.size) == geometry['pixel_size'], '原始截图尺寸不符')
+        crop = raw.crop((left, top, left + w * scale, top + h * scale))
+        frame = crop.resize((w, h), Image.Resampling.BOX)
+        return verify_chart_pixels(frame, (0, 0, w, h), value)
+
+    # The initial valid drawing may still settle. Compare the two subsequent frames.
+    capture()
+    still = []
+    for _ in range(2):
+        time.sleep(.15)
+        require(position() == origin, '截图前图表移动')
+        still.append(capture())
+    require(still[0] == still[1], '图表连续两帧不一致')
+    return still[1]
+
+
 def loaded_bundle(page, package):
     app, = package.glob('app.*.js')
     actual = page.evaluate('''async name => {
@@ -589,6 +659,10 @@ def scenario(panel, rpc, turn, args, folder, run, host, package, sends):
             check_focus(value)
             if web:
                 reveal(panel, field, value, page.locator(f'[aria-label="{chart_label}"]:visible'))
+            elif stage == 'final':
+                rows = panel.tree()
+                if needs_bottom(rows, verify_native(rows, version, value), panel.size):
+                    native_chart_action(panel, helper, host, value, 'bottom')
         rows, frame = capture(stage)
         if web:
             web_body(page, rows, version)
@@ -602,6 +676,8 @@ def scenario(panel, rpc, turn, args, folder, run, host, package, sends):
             bounds = verify_native(rows, version, value)
             if version == 1:
                 return
+            require(not needs_bottom(rows, bounds, panel.size), '图表仍被遮挡')
+            return bounds, native_chart_pixels(panel, helper, host, bounds, value)
         check_focus(value)
         return bounds, verify_chart_pixels(frame, bounds, value)
 
