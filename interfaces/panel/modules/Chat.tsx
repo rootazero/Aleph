@@ -1007,10 +1007,18 @@ export function Chat(props: {
     const generation = planGeneration;
     const readGeneration = fullHistoryGeneration;
     const valid = () => sdk.active() && readGeneration === fullHistoryGeneration && key === sessionKey();
-    const current = () => valid() && recovery.current(recoveryRead) && request === historyRequest;
+    const ownsHistory = () => valid() && request === historyRequest;
+    const current = () => ownsHistory() && recovery.current(recoveryRead);
+    // A scope change or failed read can invalidate the ticket without replacing this request.
+    const discardUnconfirmed = () => {
+      if (ownsHistory() && unconfirmed()) apply(model.discardSealedAnswers() as Patch);
+    };
     let reconciled = false;
     const rereadCommits = () => {
-      setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
+      setTimeout(() => {
+        if (current()) void load();
+        else discardUnconfirmed();
+      }, COMMIT_REREAD_MS);
     };
     if (recovering()) historyError.set(null);
     try {
@@ -1135,10 +1143,7 @@ export function Chat(props: {
       }
     } finally {
       request.pending = false;
-      // A failed read clears its recovery ticket before finally runs.
-      if (!reconciled && valid() && request === historyRequest && unconfirmed()) {
-        apply(model.discardSealedAnswers() as Patch);
-      }
+      if (!reconciled) discardUnconfirmed();
       if (current()) loading.set(false);
     }
   };

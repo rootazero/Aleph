@@ -28584,19 +28584,26 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
-for (const result of ["stamp", "missing", "failed", "denied"]) test(`structured chat answer bridges the terminal stamp gap (${result})`, async () => {
+for (const result of ["stamp", "missing", "failed", "denied", "changed", "in flight", "replaced", "disconnect"]) test(`structured chat answer bridges the terminal stamp gap (${result})`, async () => {
   const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
   const answer = { block, revision, session_instance, run_id };
   const messages: object[] = [{ role: "assistant", content: "Earlier answer" }];
+  const stamped = result === "stamp" || result === "replaced";
   let reads = 0;
-  const { handlers } = chatGateway({ "chat.history": () => {
-    if (messages.length > 1 && ++reads === 2) {
-      if (result === "failed" || result === "denied") return new FixtureRefusal(result, result === "denied" ? -32008 : -32090);
-      if (result === "stamp") messages[2] = { role: "assistant", content: "Final text", source_seq: 24, run_id, answer };
-    }
-    return { session_key: "s-1", session_instance, messages, total: messages.length };
-  } });
-  const app = await openChat(handlers, { platform: "macos", width: 1180, height: 800 });
+  let generation = 0;
+  const pending = deferredReply<void>();
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([COMMUNITY_TAB]), project_context: { project_id: null, generation } }),
+    "chat.history": async () => {
+      if (messages.length > 1 && ++reads === 2) {
+        if (result === "failed" || result === "denied") return new FixtureRefusal(result, result === "denied" ? -32008 : -32090);
+        if (result === "in flight") await pending.wait();
+        if (stamped || result === "in flight") messages[2] = { role: "assistant", content: "Final text", source_seq: 24, run_id, answer };
+      }
+      return { session_key: "s-1", session_instance, messages, total: messages.length };
+    },
+  });
+  const app = await openChat(handlers, { platform: "macos", width: 1180, height: 800, clock: {} });
   await app.type("label:Message", "Estimate");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -28607,19 +28614,45 @@ for (const result of ["stamp", "missing", "failed", "denied"]) test(`structured 
   await app.host.send("aleph.event", chatAnswerEvent("2", true));
   await app.host.send("aleph.event", chunk("Final text", 1));
   messages.push({ role: "user", content: "Estimate" }, { role: "assistant", content: "Final text", source_seq: 24 });
-  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
-  await app.wait(100);
-  expect(reads).toBe(1);
-  expect(app.count("label:Quantity")).toBe(1);
-  await app.keyboard.press("backspace");
-  expect(app.value("label:Quantity")).toBe("32");
-  await app.wait(600);
-  expect(reads).toBe(2);
-  expect(rpcParams(app, "chat.send").length).toBe(1);
-  expect(app.count("label:Quantity")).toBe(result === "stamp" ? 1 : 0);
-  if (result === "stamp") {
+  const clock = app.clock!;
+  clock.pause();
+  try {
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
+    await clock.runFor(100);
+    expect(reads).toBe(1);
+    expect(app.count("label:Quantity")).toBe(1);
     await app.keyboard.press("backspace");
-    expect(app.value("label:Quantity")).toBe("3");
+    expect(app.value("label:Quantity")).toBe("32");
+    if (result === "in flight") {
+      await clock.runFor(350);
+      expect(pending.hasStarted()).toBe(true);
+    }
+    if (result === "changed" || result === "in flight" || result === "replaced") {
+      generation++;
+      const snapshots = rpcCalls(app, "panel.capabilities.snapshot");
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await clock.runFor(80);
+      expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(snapshots + 1);
+      if (result === "replaced") {
+        await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+        await clock.runFor(80);
+        expect(reads).toBe(2);
+      }
+      pending.resolve();
+    }
+    if (result === "disconnect") {
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    }
+    await clock.runFor(600);
+    expect(reads).toBe(result === "changed" || result === "disconnect" ? 1 : 2);
+    expect(rpcParams(app, "chat.send").length).toBe(1);
+    expect(app.count("label:Quantity")).toBe(stamped ? 1 : 0);
+    if (stamped) {
+      await app.keyboard.press("backspace");
+      expect(app.value("label:Quantity")).toBe("3");
+    }
+  } finally {
+    clock.resume();
   }
 });
 
