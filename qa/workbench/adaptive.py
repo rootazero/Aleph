@@ -146,11 +146,21 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
                 'p95_ms': metrics.p95(times), 'wrong': wrong, 'missing': missing, 'passed': passed}
 
 
+# Match the same declaration across revisions without changing the frozen scope.
+_SCOPE_RENAMES = {
+    ('interfaces/panel/modules/chat/SheetEditor.tsx',
+     'open(key: ResourceKey): void; directory(): void; feedback?'):
+        'open(key: ResourceKey): void; directory(): void; beginFeedback?',
+}
+
+
 def count_scope(root, scope):
     selected = {'legacy': set(), 'new': set()}
     files = {}
-    def matches(line, marker):
-        return (line if marker.startswith(' ') else line.lstrip()).startswith(marker)
+    def matches(name, line, marker):
+        text = line if marker.startswith(' ') else line.lstrip()
+        renamed = _SCOPE_RENAMES.get((name, marker))
+        return text.startswith(marker) or (renamed is not None and text.startswith(renamed))
 
     migrated = scope.get('migrated', [])
     modern = False
@@ -174,9 +184,9 @@ def count_scope(root, scope):
             if bounds:
                 first, last = bounds
                 try:
-                    begin = next(i for i, s in enumerate(src) if matches(s, first))
+                    begin = next(i for i, s in enumerate(src) if matches(name, s, first))
                     end = begin + 1 if first == last else next(
-                        i for i in range(begin + 1, len(src)) if matches(src[i], last))
+                        i for i in range(begin + 1, len(src)) if matches(name, src[i], last))
                 except StopIteration:
                     raise ValueError(f'范围符号缺失 {name} {bounds}') from None
             for i, line in enumerate(src[:end]):

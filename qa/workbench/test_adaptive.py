@@ -84,6 +84,30 @@ def complete_evidence(folder, run):
 
 
 class AdaptiveTests(unittest.TestCase):
+    def test_sheet_feedback_scope_tracks_only_the_frozen_callback_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/chat/SheetEditor.tsx'
+        prefix = 'open(key: ResourceKey): void; directory(): void; '
+        marker = prefix + 'feedback?'
+        entry = [name, marker, marker]
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [], 'catalog': ['catalog.ts'],
+                 'migrated': [['catalog.ts']], 'additions': [entry], 'symbols': {}}
+        with temporary() as tmp:
+            root = Path(tmp)
+            (root / 'catalog.ts').write_text('export type CatalogRead = {};')
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for callback in ('feedback?(feedback: SelectionFeedback): void',
+                             'beginFeedback?(): (feedback: SelectionFeedback) => void'):
+                path.write_text(f'  {prefix}{callback} }};\nother();')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {'catalog.ts': 1, name: 1}, 'legacy': 1, 'new': 1, 'total': 2})
+            for callback in ('', 'beginFeedbackLater?(): void', 'other?(): void; beginFeedback?()'):
+                path.write_text(f'  {prefix}{callback} }};')
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+
     def test_migrated_catalog_and_workspace_reads_remain_in_scope(self):
         from adaptive import HERE, read
         scope = read(HERE / 'host_scope.json')
