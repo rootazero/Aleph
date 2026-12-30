@@ -15,6 +15,7 @@ import type { DiffSource } from "./Diff";
 import { MessageBody, type Diagram } from "./MessageBody";
 import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
+import { ChatAnswer, type AnswerRow } from "./ChatAnswer";
 import { ToolCard } from "./ToolCard";
 import { readThoughtBlocks } from "./ThoughtReader";
 import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
@@ -120,7 +121,7 @@ function TranscriptItem(props: {
       </If>
     </View>
   );
-  return (
+  const messageOrTool = () => (
     <If when={props.row()?.kind === "tool"} else={
       <If when={body()?.role === "notice"} else={
         <View class={props.desktop ? "min-w-0 gap-2 pt-4 pb-2" : "gap-1 py-2"}>
@@ -173,6 +174,11 @@ function TranscriptItem(props: {
         focusedReader={() => props.fullscreen() === tool().key}
         bindFullscreen={(ref) => launcherRef.set(ref)}
         onToggle={() => props.onToggle(tool().key)} onFullscreen={() => props.onFullscreen(tool().key)} />
+    </If>
+  );
+  return (
+    <If when={props.row()?.kind === "answer"} else={messageOrTool()}>
+      <ChatAnswer t={t} row={() => props.row() as AnswerRow} />
     </If>
   );
 }

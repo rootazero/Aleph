@@ -72,6 +72,7 @@ import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand
 import { useClarification } from "./chat/clarification";
 import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
 import { Diff, type Change, type DiffSource } from "./chat/Diff";
+import { withAnswerEdits, type AnswerRow } from "./chat/ChatAnswer";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -138,11 +139,12 @@ export type ToolRow = {
   has_diff: boolean;
   presentation_omitted: boolean;
 };
-export type ChatRow = TextRow | ToolRow;
+export type ChatRow = TextRow | ToolRow | AnswerRow;
 type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
 type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
 type PlanPatch = Partial<Plan> & { planRequest?: number };
 type Patch = RunState & PlanPatch & ReceiptFields & {
+  requestAnswerHistory?: boolean;
   visibleSplices: VisibleSplice[];
   groupUpsert: Record<string, string[]>;
   groupRemove: string[];
@@ -709,6 +711,10 @@ export function Chat(props: {
     const author = authors.get(row.key);
     if (author && row.kind === "text" && row.role === "assistant") row = { ...row, author_agent_id: author };
     const current = rows.get(row.key);
+    if (row.kind === "answer") {
+      const previous = current?.();
+      row = withAnswerEdits(row, previous?.kind === "answer" ? previous : undefined);
+    }
     if (current) current.set(row);
     else rows.set(row.key, signal(row));
   };
@@ -1134,6 +1140,8 @@ export function Chat(props: {
       // A stopped run can withdraw a pending card without an approval decision.
       if (patch.terminalRun && approvals.pendingCount() && !approvals.writing()) void approvals.refresh();
       void load(patch.terminalRun, undefined, patch.planRequest);
+    } else if (patch.requestAnswerHistory && sessionKey() && patch.activeRun && !recovering()) {
+      void load();
     }
   };
 

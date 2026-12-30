@@ -15,6 +15,12 @@ export type CompositionProps = {
      { controls: CatalogControls; select?: never; open?: never });
 
 type Item = { component: Component; ref?: Reference; source?: CurrentSource };
+export function CompositionInput(props: { label: string; value: string; disabled?: boolean; onFocus?(): void; onBlur?(): void; change(value: string): void }) {
+  return <View class="gap-1"><Text class="text-foreground">{props.label}</Text>
+    <PanelInput accessibilityLabel={props.label} disabled={props.disabled} value={props.value}
+      onFocus={props.onFocus} onBlur={props.onBlur} onChange={({ value }) => props.change(value)} /></View>;
+}
+
 export function currentSource<T extends Omit<CurrentSource, "id">>(ref: Reference, source?: T): T | undefined {
   const binding = source?.binding;
   if (binding && (binding.session !== ref.key.session || binding.kind !== ref.key.kind ||
@@ -133,9 +139,8 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
     const active = () => !locked() && current()?.component.type === c.type;
     switch (c.type) {
       case "text": return <Text class="text-foreground">{p.item.component.type === "text" ? p.item.component.text : ""}</Text>;
-      case "input": return <View class="gap-1"><Text class="text-foreground">{label()}</Text>
-        <PanelInput accessibilityLabel={label()} disabled={locked()} value={Object.hasOwn(inputs(), c.id) ? inputs()[c.id] : ""}
-          onFocus={props.controls?.interact} onChange={({value}) => { if (active()) draft()?.input(c.id, value); }} /></View>;
+      case "input": return <CompositionInput label={label()} disabled={locked()} value={Object.hasOwn(inputs(), c.id) ? inputs()[c.id] : ""}
+        onFocus={props.controls?.interact} change={value => { if (active()) draft()?.input(c.id, value); }} />;
       case "design_selection": return <View class="flex-row flex-wrap gap-1">
         <Each of={p.item.component.type === "design_selection" ? p.item.component.options : []}>{option => <PanelAction label={(inputs()[c.id] === option() ? "✓ " : "") + option()}
           disabled={locked()} onPress={() => { if (active()) draft()?.input(c.id, option()); }} />}</Each></View>;

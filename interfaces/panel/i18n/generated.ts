@@ -932,6 +932,10 @@ export type Args = {
   "chat.panel.agent_running": undefined;
   "chat.panel.agent_timed_out": undefined;
   "chat.panel.ai_connected": undefined;
+  "chat.panel.answer_factor": undefined;
+  "chat.panel.answer_next": undefined;
+  "chat.panel.answer_previous": undefined;
+  "chat.panel.answer_rows": { "end": string, "start": string, "total": string };
   "chat.panel.appearance_appearance_commands_are_unavailable": undefined;
   "chat.panel.attach_files": undefined;
   "chat.panel.attachment_limit": undefined;
@@ -11713,6 +11717,34 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "AI connected";
           case "zh-Hans": return "AI 已接通";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_factor":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a whole number from 0 to 10000.";
+          case "zh-Hans": return "请输入 0 到 10000 之间的整数。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_next":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Next rows";
+          case "zh-Hans": return "下一页数据";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_previous":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Previous rows";
+          case "zh-Hans": return "上一页数据";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_rows":
+        if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "end") || typeof args["end"] !== "string" || !Object.hasOwn(args, "start") || typeof args["start"] !== "string" || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Rows " + String(args["start"]) + "–" + String(args["end"]) + " of " + String(args["total"]);
+          case "zh-Hans": return "第 " + String(args["start"]) + "–" + String(args["end"]) + " 行，共 " + String(args["total"]) + " 行";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.appearance_appearance_commands_are_unavailable":

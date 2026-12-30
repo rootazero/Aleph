@@ -1138,6 +1138,14 @@
     "chat.panel.agent_running": {},
     "chat.panel.agent_timed_out": {},
     "chat.panel.ai_connected": {},
+    "chat.panel.answer_factor": {},
+    "chat.panel.answer_next": {},
+    "chat.panel.answer_previous": {},
+    "chat.panel.answer_rows": {
+      "end": "string",
+      "start": "string",
+      "total": "string"
+    },
     "chat.panel.appearance_appearance_commands_are_unavailable": {},
     "chat.panel.attach_files": {},
     "chat.panel.attachment_limit": {},

@@ -27560,3 +27560,163 @@ for (const action of ["open B", "close", "cancel"]) test(`workspace delayed hist
   expect(app.shows("id:workspace-close")).toBe(action !== "close");
   expect(app.shows("Back to canvases")).toBe(action === "open B");
 });
+
+const chatAnswerEvent = (revision: string, complete: boolean) => ({ topic: "stream.chat_answer", data: {
+    type: "chat_answer", session_key: "s-1", session_instance: "one", run_id: "r-1", revision,
+    block: { catalog_version: 2, id: "estimate", fallback: "Estimate summary", complete,
+      layout: [{ id: "count" }, { id: "values" }, { id: "plot" }], inputs: { count: "1" },
+      components: [{ type: "input", id: "count", label: "Quantity" },
+        { type: "table", id: "values", reference: "prices" }, { type: "chart", id: "plot", reference: "prices" }],
+      series: [{ id: "prices", multiplier: "count", rows: complete ? [{ label: "Loss", value: -7 }] : [] }] },
+  } });
+
+test("structured chat answer keeps local input across streamed rows and replay", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("-21");
+  expect(app.count("label:Quantity")).toBe(1);
+  expect(app.count("Loss")).toBe(1);
+  expect(app.value("label:Quantity")).toBe("3");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("");
+  expect(app.shows("-21")).toBe(false);
+  await app.paste("label:Quantity", { text: "10001" });
+  await app.waitFor("Enter a whole number from 0 to 10000.");
+  expect(app.shows("-70007")).toBe(false);
+  await app.type("label:Message", "next");
+  expect(app.value("label:Quantity")).toBe("3");
+  await app.waitFor("-21");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "0");
+  await app.keyboard.press("enter");
+  await app.waitFor("0");
+  expect(app.value("label:Message")).toBe("next");
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+for (const early of [false, true]) test(`structured chat answer binds first send once (${early ? "before" : "after"} reply)`, async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: "r-1", messages: [], total: 0 }),
+  });
+  const base = handlers["aleph.rpc"];
+  const waiting = deferredReply<void>();
+  const app = await openPanel({ platform: "ios", width: 360, host: { handlers: { ...handlers, "aleph.rpc": async (call: Parameters<typeof base>[0]) => {
+    if (early && call.method === "chat.send") await waiting.wait();
+    return base(call);
+  } } } });
+  await openModuleTab(app, "Chat");
+  await app.type("label:Message", "Estimate");
+  const submitted = app.submit("label:Message");
+  if (early) await waiting.started;
+  else await submitted;
+  const reads = rpcParams(app, "chat.history").length;
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  if (early) {
+    expect(app.shows("label:Quantity")).toBe(false);
+    waiting.resolve();
+    await submitted;
+  }
+  await app.waitFor("label:Quantity");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.waitFor("-7");
+  expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+test("structured chat answer bounds repeated series, pages locally and clears on disconnect", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  const components = Array.from({ length: 100 }, (_, i) => ({ id: `c${i}`, type: i % 2 ? "table" : "chart", reference: "s" }));
+  const answer = { session_instance, run_id, revision, block: { ...block, inputs: {}, components,
+    layout: components.map(({ id }) => ({ id })), series: [{ id: "s", rows: Array.from({ length: 256 }, (_, i) => ({ label: `R${i}`, value: i })) }] } };
+  const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" },
+    { role: "assistant", content: "Estimate summary", run_id, source_seq: 42, answer }];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: 2 }) });
+  const app = await openChat(handlers);
+  await app.waitFor("R0");
+  expect(app.count("R0")).toBe(1);
+  expect(app.texts().filter(text => /^R[0-9]+$/.test(text)).length).toBe(8);
+  expect(app.count("Next rows")).toBe(1);
+  expect(app.count("Previous rows")).toBe(1);
+  expect(app.count("label:Value chart")).toBe(1);
+  expect(app.shows("R8")).toBe(false);
+  await app.press("Next rows");
+  await app.waitFor("R8");
+  expect(app.shows("R0")).toBe(false);
+  await app.press("Previous rows");
+  await app.waitFor("R0");
+  for (let page = 1; page < 32; page++) await app.press("Next rows");
+  await app.waitFor("R255");
+  expect(app.shows("Rows 249–256 of 256")).toBe(true);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  expect(rpcParams(app, "chat.history").length).toBe(1);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("R255", { state: "gone" });
+});
+
+test("structured chat answer updates plain text, reorders and keeps the trial through history", async () => {
+  const { block, session_instance, run_id } = chatAnswerEvent("2", true).data;
+  const snapshot = (complete: boolean) => {
+    const components = [block.components[0], block.components[2], { type: "text", id: "intro", text: complete ? "Cost details" : "Cost" }];
+    const layout = (complete ? [...components].reverse() : components).map(({ id }) => ({ id }));
+    return { session_instance, run_id, revision: complete ? "2" : "1", block: { ...block, components, layout, complete } };
+  };
+  const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
+  let saved = false;
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, total: saved ? 2 : 1,
+    messages: saved ? [...messages, { role: "assistant", run_id, content: "Estimate summary", source_seq: 42, answer: snapshot(true) }] : messages }) });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const stream = (complete: boolean) => app.host.send("aleph.event", { topic: "stream.chat_answer", data: {
+    type: "chat_answer", session_key: "s-1", ...snapshot(complete),
+  } });
+  await stream(false);
+  await app.waitFor("Cost");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "4");
+  await app.host.send("aleph.event", chunk("Estimate summary", 1));
+  await stream(true);
+  await app.waitFor("Cost details");
+  await app.waitFor("-28");
+  expect(app.count("Loss")).toBe(1);
+  saved = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
+  await app.waitFor("Stop", { state: "gone" });
+  await app.waitFor("Estimate summary");
+  await stream(false);
+  expect(app.count("Estimate summary")).toBe(1);
+  expect(app.value("label:Quantity")).toBe("4");
+  expect(app.shows("-28")).toBe(true);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+test("structured chat answer ignores ordinary Markdown and removes failed live controls", async () => {
+  const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" },
+    { role: "assistant", content: '```json\n{"type":"input","label":"Untrusted"}\n```', timestamp: "t1" }];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages, total: 2 }) });
+  const app = await openChat(handlers);
+  expect(app.shows("label:Untrusted")).toBe(false);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.host.send("aleph.event", { topic: "stream.run_error", data: { run_id: "r-1", seq: 1, error: "Calculation failed" } });
+  await app.waitFor("label:Quantity", { state: "gone" });
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  expect(app.shows("label:Quantity")).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});

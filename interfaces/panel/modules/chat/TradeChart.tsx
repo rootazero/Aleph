@@ -1,5 +1,5 @@
 import { type Translator } from "../../i18n";
-import { Canvas, cleanup, signal, Text, View } from "nsh";
+import { Canvas, type CanvasRenderingContext2D, cleanup, signal, Text, View } from "nsh";
 import { PanelAction } from "../../ui";
 
 export type Bar = { symbol: string; timestamp: string | number; open: string; high: string; low: string; close: string; volume: string };
@@ -21,8 +21,28 @@ export function pan(length: number, viewport: Viewport, offset: number): Viewpor
 function range(bars: Bar[], series = false) {
   let low = Infinity, high = -Infinity;
   for (const b of bars) { low = Math.min(low, Number(b.low)); high = Math.max(high, Number(b.high)); }
+  return paddedRange(low, high, series);
+}
+function paddedRange(low: number, high: number, series: boolean) {
   const pad = Math.max(1e-8, (high - low || Math.abs(high)) / 8);
   return { low: series ? low - pad : Math.max(0, low - pad), high: high + pad };
+}
+function seriesRange(values: number[]) {
+  let low = Infinity, high = -Infinity;
+  for (const value of values) { low = Math.min(low, value); high = Math.max(high, value); }
+  return paddedRange(low, high, true);
+}
+export function drawSeries(cx: Pick<CanvasRenderingContext2D, "beginPath" | "moveTo" | "lineTo" | "fillRect" | "stroke">,
+  values: number[], width: number, height: number, scale = seriesRange(values)) {
+  if (!values.length) return;
+  cx.beginPath();
+  values.forEach((value, i) => {
+    const x = (i + 0.5) * width / values.length;
+    const y = height * (scale.high - value) / (scale.high - scale.low);
+    if (i === 0) cx.moveTo(x, y); else cx.lineTo(x, y);
+    cx.fillRect(x - 2, y - 2, 4, 4);
+  });
+  cx.stroke();
 }
 function at(y: number, scale: Range) {
   return scale.low + (scale.high - scale.low) * (1 - clamp(y / height, 0, 1));
@@ -98,13 +118,8 @@ export function TradeChart(props: {
         cx.fillStyle = "#263d55";
         for (let row = 1; row < 6; row++) cx.fillRect(0, row * 40, w, 1);
         if (props.series) {
-          cx.strokeStyle = "#47daba"; cx.fillStyle = "#47daba"; cx.lineWidth = 2; cx.beginPath();
-          bars.forEach((bar, i) => {
-            const x = (i + 0.5) * step, value = y(Number(bar.close));
-            if (i === 0) cx.moveTo(x, value); else cx.lineTo(x, value);
-            cx.fillRect(x - 2, value - 2, 4, 4);
-          });
-          cx.stroke();
+          cx.strokeStyle = "#47daba"; cx.fillStyle = "#47daba"; cx.lineWidth = 2;
+          drawSeries(cx, bars.map(bar => Number(bar.close)), w, height, scale);
         } else bars.forEach((b, index) => {
           const center = (index + 0.5) * step, size = Math.min(32, step * 0.65);
           const open = y(Number(b.open)), close = y(Number(b.close));

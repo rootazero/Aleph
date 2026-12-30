@@ -1,0 +1,127 @@
+import { Canvas, computed, signal, Text, token, View, type Signal } from "nsh";
+import { PanelAction } from "../../ui";
+import type { Translator } from "../../i18n";
+import type { Component, Surface } from "./CatalogView";
+import { drawSeries } from "./TradeChart";
+import { CompositionInput } from "./WorkspaceComposition";
+
+type AnswerComponent = Extract<Component, { type: "text" | "input" | "table" | "chart" }>;
+type ValueRow = { label: string; value: number };
+type Series = { id: string; multiplier?: string; rows: ValueRow[] };
+type Block = Pick<Surface, "complete" | "layout" | "inputs"> & {
+  id: string; catalog_version: 2; fallback: string; components: AnswerComponent[]; series: Series[];
+};
+type Trial = { text: string; accepted: string };
+export type AnswerRow = {
+  kind: "answer"; key: string; source_seq?: string;
+  answer: { session_instance: string; run_id: string; revision: string; block: Block };
+  edits?: Signal<Map<string, Trial>>;
+};
+
+// Keep drafts on the authorized transcript row, including while it is off screen.
+export function withAnswerEdits(row: AnswerRow, previous?: AnswerRow): AnswerRow {
+  const replaced = previous?.source_seq && row.source_seq && previous.source_seq !== row.source_seq;
+  const retained = replaced ? undefined : previous?.edits;
+  return { ...row, edits: retained ?? signal(new Map<string, Trial>()) };
+}
+
+export function answerFactor(value: string) {
+  return /^[0-9]+$/.test(value) && Number(value) <= 10000 ? Number(value) : null;
+}
+export function scaleRows(rows: ValueRow[], factor: number | null): ValueRow[] {
+  if (factor === null) return [];
+  const result = [];
+  for (const row of rows) {
+    const value = row.value * factor;
+    if (!Number.isSafeInteger(value)) return [];
+    result.push({ label: row.label, value: value || 0 });
+  }
+  return result;
+}
+
+const PAGE_SIZE = 8;
+
+function AnswerValues(props: { rows: ValueRow[]; t: Translator }) {
+  const offset = signal(0);
+  const start = () => Math.min(offset(), Math.max(0, Math.floor((props.rows.length - 1) / PAGE_SIZE) * PAGE_SIZE));
+  const end = () => Math.min(start() + PAGE_SIZE, props.rows.length);
+  return <View class="min-w-0 gap-1">
+    <If when={!props.rows.length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_no_data")}</Text></If>
+    <Each of={props.rows.slice(start(), end())}>{row => <View class="flex-row flex-wrap justify-between gap-2">
+      <Text class="text-foreground">{row().label}</Text><Text class="text-foreground">{String(row().value)}</Text>
+    </View>}</Each>
+    <If when={props.rows.length > PAGE_SIZE}>
+      <Text class="text-xs text-muted-foreground">{props.t("chat.panel.answer_rows", {
+        start: String(start() + 1), end: String(end()), total: String(props.rows.length),
+      })}</Text>
+      <View class="flex-row flex-wrap gap-2">
+        <PanelAction label={props.t("chat.panel.answer_previous")} disabled={!start()}
+          onPress={() => offset.set(Math.max(0, start() - PAGE_SIZE))} />
+        <PanelAction label={props.t("chat.panel.answer_next")} disabled={end() >= props.rows.length}
+          onPress={() => { if (end() < props.rows.length) offset.set(end()); }} />
+      </View>
+    </If>
+  </View>;
+}
+
+export function ChatAnswer(props: { row: () => AnswerRow; t: Translator }) {
+  const block = () => props.row().answer.block;
+  const initial = (id: string) => Object.hasOwn(block().inputs, id) ? block().inputs[id] : "1";
+  const input = (id: string) => props.row().edits?.().get(id)?.text ?? initial(id);
+  const layout = computed(() => {
+    const components = new Map(block().components.map(item => [item.id, item]));
+    const tables = new Set<string>(), charts = new Set<string>();
+    const items = block().layout.map(item => components.get(item.id)!).filter(c => {
+      if (c.type === "input" || c.type === "text") return true;
+      const seen = c.type === "table" ? tables : charts;
+      if (seen.has(c.reference)) return false;
+      seen.add(c.reference);
+      return true;
+    });
+    return { items, tables };
+  });
+  const values = computed(() => new Map(block().series.map(source => [source.id,
+    scaleRows(source.rows, source.multiplier ? answerFactor(input(source.multiplier)) : 1)])));
+  function Item(p: { component: AnswerComponent }) {
+    const c = p.component;
+    switch (c.type) {
+      case "text": return <Text class="text-foreground">{p.component.type === "text" ? p.component.text : ""}</Text>;
+      case "input": {
+        const trial = () => props.row().edits?.().get(c.id);
+        const change = (text: string) => {
+          const accepted = answerFactor(text) === null ? trial()?.accepted ?? initial(c.id) : text;
+          props.row().edits?.update(old => new Map(old).set(c.id, { text, accepted }));
+        };
+        const finish = () => {
+          const current = trial();
+          if (current && current.text !== current.accepted) change(current.accepted);
+        };
+        return <View class="gap-1">
+          <CompositionInput label={c.label} value={input(c.id)} change={change} onBlur={finish} />
+          <If when={input(c.id) !== "" && answerFactor(input(c.id)) === null}>
+            <Text class="text-xs text-destructive">{props.t("chat.panel.answer_factor")}</Text>
+          </If>
+        </View>;
+      }
+      case "table": case "chart": {
+        const rows = () => values().get(c.reference) ?? [];
+        return <View class="min-w-0 gap-1">
+          <If when={c.type === "chart" && rows().length > 0}>
+            <Canvas accessibilityLabel={props.t("chat.panel.trade_series")} style={{ width: "100%", height: 144 }}
+              draw={(cx, { width, height }) => {
+                cx.clearRect(0, 0, width, height);
+                cx.fillStyle = cx.strokeStyle = token("foreground"); cx.lineWidth = 2;
+                drawSeries(cx, rows().map(row => row.value), width, height);
+              }} />
+          </If>
+          <If when={c.type === "table" || !layout().tables.has(c.reference)}>
+            <AnswerValues rows={rows()} t={props.t} />
+          </If>
+        </View>;
+      }
+    }
+  }
+  return <View class="min-w-0 gap-3 py-2">
+    <Each of={layout().items} key={item => item.id}>{item => <Item component={item()} />}</Each>
+  </View>;
+}
