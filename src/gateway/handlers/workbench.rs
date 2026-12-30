@@ -7,7 +7,7 @@ use crate::{
             JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS, REVISION_CONFLICT, SERVICE_UNAVAILABLE,
         },
         router::SessionKey,
-        server::connection::dispatch::PanelShellOrigin,
+        server::connection::dispatch::{PanelShellGuard, PanelShellOrigin},
         session_store::SessionStore,
         visibility,
     },
@@ -795,10 +795,9 @@ pub async fn prepare_catalog_session<T, E>(
     let _permit = lease.enter().await;
     let prepared = prepare.await?;
     let key = &request.session_key;
-    let instance = store.workbench_instance(key).await.ok();
-    let witness = instance.and_then(|instance| {
-        lease.validate().ok()?;
-        origin.try_effect_guard().ok()?;
+    let witness = async {
+        let instance = store.workbench_instance(key).await.ok()?;
+        drop(answer_guard(&origin, &lease).await.ok()?);
         Some(CatalogWitness {
             session: key.to_key_string(),
             run: request.run_id.clone(),
@@ -808,8 +807,28 @@ pub async fn prepare_catalog_session<T, E>(
                 instance,
             },
         })
-    });
+    }
+    .await;
     Ok((prepared, witness))
+}
+
+const EFFECT_BACKOFF_MS: [u64; 5] = [1, 2, 4, 8, 16];
+
+async fn answer_guard<'a>(
+    origin: &'a PanelShellOrigin,
+    lease: &workbench::Lease,
+) -> Result<PanelShellGuard<'a>, Error> {
+    let mut delays = EFFECT_BACKOFF_MS.into_iter();
+    loop {
+        lease.validate().map_err(unavailable)?;
+        match origin.try_effect_guard() {
+            Ok(guard) => return Ok(guard),
+            Err(ShellEffectDenied::Busy) => {}
+            Err(_) => return Err(Error::Denied),
+        }
+        let delay = delays.next().ok_or(Error::AuthorityBusy)?;
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
 }
 
 // The instance may be created by the file store. Resolve it only under the
@@ -843,11 +862,9 @@ async fn answer_instance_under_permit(
         return None;
     }
     authorize(&meta, origin.user_id().into(), meta.key.clone()).ok()?;
-    lease.validate().ok()?;
-    drop(origin.try_effect_guard().ok()?);
+    drop(answer_guard(origin, lease).await.ok()?);
     let instance = store.workbench_instance(key).await.ok()?;
-    lease.validate().ok()?;
-    drop(origin.try_effect_guard().ok()?);
+    drop(answer_guard(origin, lease).await.ok()?);
     (!instance.trim().is_empty()).then_some(instance)
 }
 
@@ -896,10 +913,7 @@ struct AnswerCommit {
     run_id: String,
 }
 
-impl crate::session::service::AnswerGuard
-    for crate::gateway::server::connection::dispatch::PanelShellGuard<'_>
-{
-}
+impl crate::session::service::AnswerGuard for PanelShellGuard<'_> {}
 
 #[async_trait::async_trait]
 impl crate::session::service::AnswerAuthority for AnswerCommit {
@@ -934,9 +948,10 @@ impl crate::session::service::AnswerAuthority for AnswerCommit {
         (current == self.catalog.instance).then_some(permit)
     }
 
-    fn try_guard(&self) -> Option<Box<dyn crate::session::service::AnswerGuard + '_>> {
-        self.lease.validate().ok()?;
-        Some(Box::new(self.catalog.origin.try_effect_guard().ok()?))
+    async fn try_guard(&self) -> Option<Box<dyn crate::session::service::AnswerGuard + '_>> {
+        Some(Box::new(
+            answer_guard(&self.catalog.origin, &self.lease).await.ok()?,
+        ))
     }
 }
 
@@ -1023,11 +1038,7 @@ pub(crate) async fn present_answer(
     }
     let bus = crate::gateway::event_emitter::gateway_event_bus()
         .ok_or_else(|| Error::Unavailable("event bus".into()))?;
-    lease.validate().map_err(unavailable)?;
-    let _effect = catalog
-        .origin
-        .try_effect_guard()
-        .map_err(|_| Error::Denied)?;
+    let _effect = answer_guard(&catalog.origin, &lease).await?;
     LiveUserTurn::with_answer(&turn, |answer| {
         let current = answer.revision();
         let revision = answer.update_block(base, block).map_err(|e| match e {
@@ -1285,7 +1296,7 @@ async fn execute(
                 };
                 let current = || {
                     // Wait only for authority on this blocking worker, never replay a document call.
-                    let mut backoff_ms = [1, 2, 4, 8, 16].into_iter();
+                    let mut backoff_ms = EFFECT_BACKOFF_MS.into_iter();
                     loop {
                         lease.validate().map_err(unavailable)?;
                         if access_project

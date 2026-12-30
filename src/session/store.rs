@@ -3512,9 +3512,11 @@ impl SessionEventStore for SqliteEventStore {
             let run_id = base_stamp(events)?;
             let permit = write.stamp.authority.try_enter(session_id, run_id).await;
             // No suspension between the final account check and transaction completion.
-            let guard = permit
-                .as_ref()
-                .and_then(|_| write.stamp.authority.try_guard());
+            let guard = if permit.is_some() {
+                write.stamp.authority.try_guard().await
+            } else {
+                None
+            };
             if guard.is_some() {
                 let (mut event, at) = events[0].clone();
                 if let SessionEvent::AssistantRunMeta { answer, .. } = &mut event {

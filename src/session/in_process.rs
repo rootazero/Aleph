@@ -1097,7 +1097,7 @@ mod tests {
             ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
                 Arc::new(RwLock::new(())).try_read_owned().ok()
             }
-            fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>> {
+            async fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>> {
                 if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
                     Some(Box::new(FirstAttempt(self.0.clone())))
                 } else {

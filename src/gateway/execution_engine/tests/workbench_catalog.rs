@@ -266,8 +266,14 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                             .complete
                     );
                     if matches!(case, Case::Disconnect) {
+                        let candidate = stamp().await.unwrap();
                         queued_meta(&request, stamp().await.unwrap(), false, async {
+                            let blocked = origin.block_answer_connection().await;
+                            let mut guard = candidate.authority.try_guard();
+                            assert!(futures::poll!(&mut guard).is_pending());
                             origin.disconnected.cancel();
+                            drop(blocked);
+                            assert!(guard.await.is_none());
                         })
                         .await;
                         assert!(tool.call(command(list.clone())).await.is_err());
@@ -275,7 +281,21 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         assert!(tool.call(command(answer.clone())).await.is_err());
                         return;
                     }
-                    queued_meta(&request, stamp().await.unwrap(), true, async {}).await;
+                    let blocked = origin.block_answer_connection().await;
+                    let mut pending = Box::pin(stamp());
+                    assert!(futures::poll!(&mut pending).is_pending());
+                    drop(blocked);
+                    let candidate = pending.await.expect("busy connection recovered");
+                    let blocked = origin.block_answer_connection().await;
+                    let mut guard = candidate.authority.try_guard();
+                    assert!(futures::poll!(&mut guard).is_pending());
+                    drop(blocked);
+                    drop(guard.await.expect("final guard recovered"));
+                    queued_meta(&request, candidate, true, async {}).await;
+                    let candidate = stamp().await.unwrap();
+                    let blocked = origin.block_answer_connection().await;
+                    queued_meta(&request, candidate, false, async {}).await;
+                    drop(blocked);
                     let busy = permit.lock().await;
                     let under_read = stamp().await.expect("ordinary reads admit answers");
                     queued_meta(&request, under_read, true, async {}).await;

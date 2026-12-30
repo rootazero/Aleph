@@ -26,7 +26,7 @@ pub(crate) trait AnswerAuthority: Send + Sync {
         id: &SessionId,
         run_id: &str,
     ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>>;
-    fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>>;
+    async fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>>;
 }
 
 /// Only Core may obtain the store backing an authenticated request.

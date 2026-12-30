@@ -339,6 +339,11 @@ impl PanelShellOrigin {
     }
 
     #[cfg(test)]
+    pub(crate) async fn block_answer_connection(&self) -> impl Drop + '_ {
+        self.connections.write().await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn still_connected(&self) -> bool {
         self.try_effect_guard().is_ok()
     }
