@@ -24,9 +24,12 @@
 //! - While it has a selection the area view takes keyboard focus: Ctrl+A
 //!   selects all of the area, Ctrl+C / Ctrl+Insert copy, Escape clears;
 //!   so do the window menu's Copy and Select All roles (the `clipboard` /
-//!   `selection` action groups on the area). Losing the focus clears it,
-//!   which also ends a single text's selection when an area takes the
-//!   focus, and the other way around.
+//!   `selection` action groups on the area). Losing the focus to another
+//!   widget of the window clears it ([`focus_moved`]), which also ends a
+//!   single text's selection when an area takes the focus, and the other
+//!   way around. A menu, an overlay or a dialog over it, or the window
+//!   going to the background, does not. Its texts changing takes the focus
+//!   from no other widget.
 //! - Each text draws its part ([`ViewState::area_selection`]) with the
 //!   single-text highlight (`text::draw`); texts in an area never run a
 //!   selection of their own.
@@ -48,8 +51,8 @@ use nsh_core::{
     AttributedText, EventKind, EventPayload, NodeId, PayloadValue, TextLayout,
     geometry::{Bounds, Point, Points},
     selection::{
-        KeptRows, SelectionDocument, SelectionModel, SelectionTexts, autoscroll_step, marker_of,
-        reading_order, reorder,
+        KeptRows, SelectionDocument, SelectionModel, SelectionTexts, autoscroll_step,
+        expand_hit_frame, marker_of, reading_order, reorder,
     },
 };
 use rustc_hash::FxHashMap;
@@ -81,8 +84,8 @@ struct Area {
     kept: KeptRows,
     /// A batch changed its subtree.
     dirty: bool,
-    /// Its keys and focus controllers.
-    controllers: [gtk::EventController; 2],
+    /// Its keys.
+    keys: gtk::EventController,
     /// The selected text last reported to its `onSelectionChange`.
     reported: String,
     /// The ends last reported with it (`SelectionModel::ends`).
@@ -134,6 +137,8 @@ struct Item {
     layout: TextLayout,
     /// The content box, in the area's coordinates.
     frame: Bounds<Points>,
+    /// The selection hit box, in the area's coordinates.
+    hit_frame: Bounds<Points>,
     /// Whether it continues the text before it (`ViewProps::continues_text`).
     continues: bool,
     /// The list marker beside it (`selection::marker_of`).
@@ -159,6 +164,10 @@ impl SelectionTexts for Texts {
 
     fn frame(&self, i: usize) -> Bounds<Points> {
         self.items[i].frame
+    }
+
+    fn hit_frame(&self, i: usize) -> Bounds<Points> {
+        self.items[i].hit_frame
     }
 
     fn key(&self, i: usize) -> u64 {
@@ -213,11 +222,13 @@ fn collect(area: &NshView) -> Texts {
                 if drawn.text.selectable == Some(false) {
                     *chrome = Some((drawn.text.text.to_string(), frame));
                 } else {
+                    let hit_frame = expand_hit_frame(frame, s.props.selection_margins);
                     out.push(Item {
                         view: view.clone(),
                         text: drawn.text.clone(),
                         layout: drawn.layout.clone(),
                         frame,
+                        hit_frame,
                         continues: s.props.continues_text,
                         marker: marker_of(chrome.take().as_ref(), frame),
                     });
@@ -306,12 +317,7 @@ pub(crate) fn props_changed(surface: &Rc<Surface>, view: &NshView) {
             }
         }
         (true, false) => {
-            if state.drag.borrow().as_ref().is_some_and(|d| d.area == id)
-                && let Some(mut drag) = state.drag.take()
-                && let Some(timer) = drag.autoscroll.take()
-            {
-                timer.remove();
-            }
+            end_drag(surface, id);
             let had_report = state.areas.borrow_mut().get_mut(&id).is_some_and(|a| {
                 a.model.clear();
                 !a.reported.is_empty() || a.reported_dragging
@@ -380,6 +386,28 @@ pub(crate) fn end_batch(surface: &Rc<Surface>) {
     }
 }
 
+/// The focus of `window` settled: a selection it left ends
+/// ([`crate::key_focus::settled_outside`]).
+pub(crate) fn focus_moved(surface: &Surface, window: &gtk::Window) {
+    let left: Vec<NodeId> = surface
+        .selection
+        .areas
+        .borrow()
+        .iter()
+        .filter(|(_, a)| !a.model.is_empty())
+        .filter(|(_, a)| {
+            a.view
+                .upgrade()
+                .is_some_and(|view| crate::key_focus::settled_outside(window, &view))
+        })
+        .map(|(&id, _)| id)
+        .collect();
+    for id in left {
+        end_drag(surface, id);
+        clear(surface, id);
+    }
+}
+
 /// Forgets every area (the surface's views are gone).
 pub(crate) fn reset(surface: &Surface) {
     let state = &surface.selection;
@@ -405,27 +433,7 @@ impl Area {
             Some(surface) if key_in(&surface, id, key, modifiers) => glib::Propagation::Stop,
             _ => glib::Propagation::Proceed,
         });
-        let focus = gtk::EventControllerFocus::new();
-        let weak = Rc::downgrade(surface);
-        focus.connect_is_focus_notify(move |c| {
-            // The window going to the background keeps its focus widget,
-            // and so the selection.
-            let Some(surface) = weak.upgrade() else {
-                return;
-            };
-            let Some(view) = c.widget() else { return };
-            // Its edit menu (a popover, which leaves the window with no
-            // focus widget) keeps it too.
-            let inside = view
-                .root()
-                .and_then(|r| r.focus())
-                .is_none_or(|f| f == view || f.is_ancestor(&view));
-            if !c.is_focus() && !inside {
-                clear(&surface, id);
-            }
-        });
         view.add_controller(keys.clone());
-        view.add_controller(focus.clone());
         // The window menu's editing roles run the focused widget's actions.
         let action = |name: &str, f: fn(&Rc<Surface>, NodeId)| {
             let action = gio::SimpleAction::new(name, None);
@@ -447,7 +455,7 @@ impl Area {
             highlighted: Vec::new(),
             kept: KeptRows::default(),
             dirty: true,
-            controllers: [keys.upcast(), focus.upcast()],
+            keys: keys.upcast(),
             reported: String::new(),
             reported_ends: None,
             reported_dragging: false,
@@ -460,9 +468,7 @@ impl Area {
         let Some(view) = self.view.upgrade() else {
             return;
         };
-        for c in &self.controllers {
-            view.remove_controller(c);
-        }
+        view.remove_controller(&self.keys);
         view.insert_action_group("clipboard", None::<&gio::ActionGroup>);
         view.insert_action_group("selection", None::<&gio::ActionGroup>);
         view.set_focusable(false);
@@ -542,7 +548,7 @@ pub(crate) fn begin(
         .get_mut(&id)
         .is_some_and(|a| a.model.press(&texts, point, count, extend));
     if changed {
-        apply(surface, id, area, &texts);
+        select(surface, id, area, &texts);
     } else if count > 1 || extend {
         report(surface, id, area, &texts);
     }
@@ -623,7 +629,19 @@ fn follow(surface: &Surface) {
         .get_mut(&id)
         .is_some_and(|a| a.model.drag(&texts, point));
     if changed {
-        apply(surface, id, &area, &texts);
+        select(surface, id, &area, &texts);
+    }
+}
+
+/// The mouse, still down, selects in area `id` no more (the area goes, or
+/// hides), nor scrolls past an edge.
+fn end_drag(surface: &Surface, id: NodeId) {
+    let state = &surface.selection;
+    if state.drag.borrow().as_ref().is_some_and(|d| d.area == id)
+        && let Some(mut drag) = state.drag.take()
+        && let Some(timer) = drag.autoscroll.take()
+    {
+        timer.remove();
     }
 }
 
@@ -639,8 +657,8 @@ pub(crate) fn released(surface: &Surface) {
         return;
     }
     // X11 / Wayland: what is selected is the primary selection.
-    if let Some((area, text)) = selected_text(surface, drag.area) {
-        area.primary_clipboard().set_text(&text);
+    if let Some(area) = view_of(surface, drag.area) {
+        set_primary(surface, &area);
     }
     if let Some(area) = view_of(surface, drag.area) {
         let texts = collect(&area);
@@ -766,30 +784,62 @@ fn key_in(surface: &Rc<Surface>, id: NodeId, key: gdk::Key, modifiers: gdk::Modi
     true
 }
 
-/// The selected text of area `id`, as a copy gives it.
-fn selected_text(surface: &Surface, id: NodeId) -> Option<(NshView, String)> {
-    selected(surface, id, false).map(|(area, text, _)| (area, text))
+/// Puts what is selected in `area` in the primary selection: the texts
+/// with a view at once, for the release does not wait for the engine, and
+/// those without one when it hands them over.
+fn set_primary(surface: &Surface, area: &NshView) {
+    let id = area.id();
+    let areas = surface.selection.areas.borrow();
+    let Some(model) = areas.get(&id).map(|a| &a.model) else {
+        return;
+    };
+    let text = model.text(&collect(area));
+    if text.is_empty() {
+        return;
+    }
+    area.primary_clipboard()
+        .set_text(&crate::text::sanitize_nul(&text));
+    let (key, reach) = (surface.key(), model.reach());
+    surface.control(|c| {
+        c.selection_texts(id, model, move |texts| {
+            let Some(texts) = texts else { return };
+            crate::surface::run_on_main(move || {
+                let Some(surface) = Surface::by_key(key) else {
+                    return;
+                };
+                let areas = surface.selection.areas.borrow();
+                // Nothing else was selected since, here or in another app.
+                if let Some(a) = areas.get(&id).filter(|a| a.model.reach() == reach)
+                    && let Some(clipboard) = a.view.upgrade().map(|v| v.primary_clipboard())
+                    && clipboard.is_local()
+                    && let Some((text, _)) = a.model.copy_in(&texts)
+                {
+                    clipboard.set_text(&crate::text::sanitize_nul(&text));
+                }
+            });
+        });
+    });
 }
 
-/// The selected text of area `id` and, with `html`, its HTML
-/// (`SelectionModel::html`: with bold, italic or links).
-fn selected(
-    surface: &Surface,
-    id: NodeId,
-    html: bool,
-) -> Option<(NshView, String, Option<String>)> {
+/// What a copy of area `id`'s selection takes, as text and HTML
+/// (`SelectionModel::html`: with bold, italic or links). The engine makes
+/// it when some of the area's texts have no view
+/// (`EngineControl::selection_copy`).
+fn selected(surface: &Surface, id: NodeId) -> Option<(NshView, String, Option<String>)> {
     let area = view_of(surface, id)?;
-    let texts = collect(&area);
     let (text, html) = {
         let areas = surface.selection.areas.borrow();
         let model = &areas.get(&id)?.model;
         if model.is_empty() {
             return None;
         }
-        (
-            model.text(&texts),
-            html.then(|| model.html(&texts)).flatten(),
-        )
+        let mounted = || {
+            let texts = collect(&area);
+            (model.text(&texts), model.html(&texts))
+        };
+        let mut copy = None;
+        surface.control(|c| copy = Some(c.selection_copy(id, model, mounted)));
+        copy.unwrap_or_else(mounted)
     };
     // A selection of hidden characters only copies nothing.
     if text.is_empty() {
@@ -800,15 +850,19 @@ fn selected(
 
 /// Whether selectable view `area` has a selection to copy.
 pub(crate) fn has_selection(surface: &Surface, area: &NshView) -> bool {
-    selected_text(surface, area.state().id).is_some()
+    // Of the mounted texts: asked on every menu and focus change.
+    let areas = surface.selection.areas.borrow();
+    areas
+        .get(&area.state().id)
+        .is_some_and(|a| !a.model.is_empty() && !a.model.text(&collect(area)).is_empty())
 }
 
 /// Copies area `id`'s selection to the clipboard.
 fn copy(surface: &Rc<Surface>, id: NodeId) {
-    match selected(surface, id, true) {
+    match selected(surface, id) {
         // Bold, italic and links are kept in a rich text editor.
         Some((_, text, Some(html))) => crate::system::set_clipboard_html(&text, &html),
-        Some((area, text, None)) => area.clipboard().set_text(&text),
+        Some((area, text, None)) => area.clipboard().set_text(&crate::text::sanitize_nul(&text)),
         None => {}
     }
 }
@@ -826,7 +880,7 @@ fn select_all(surface: &Rc<Surface>, id: NodeId) {
         .get_mut(&id)
         .is_some_and(|a| a.model.select_all(&texts));
     if changed {
-        apply(surface, id, &area, &texts);
+        select(surface, id, &area, &texts);
     }
 }
 
@@ -887,7 +941,10 @@ pub(crate) fn clear_in(surface: &Surface, view: &NshView) {
     };
     let ids: Vec<NodeId> = surface.selection.areas.borrow().keys().copied().collect();
     for id in ids {
-        if view_of(surface, id).is_some_and(|area| within(&area, view) || within(view, &area)) {
+        if let Some(area) = view_of(surface, id)
+            && (within(&area, view) || within(view, &area))
+        {
+            end_drag(surface, id);
             clear(surface, id);
         }
     }
@@ -908,9 +965,24 @@ fn clear(surface: &Surface, id: NodeId) {
 
 // --- Drawing ------------------------------------------------------------------------
 
-/// Shows area `id`'s selection: each text's range, the keyboard focus
-/// while there is one.
+/// The user or the app selected in area `id`: shows the selection, with the
+/// keyboard focus in the area for its keys.
+fn select(surface: &Surface, id: NodeId, area: &NshView, texts: &Texts) {
+    show(surface, id, area, texts, true);
+    report(surface, id, area, texts);
+}
+
+/// Area `id`'s selection or its texts changed: shows the selection. A focus
+/// elsewhere (an open menu's, a control's in the area) stays there; one that
+/// a closed menu left nowhere comes back.
 fn apply(surface: &Surface, id: NodeId, area: &NshView, texts: &Texts) {
+    show(surface, id, area, texts, false);
+    report(surface, id, area, texts);
+}
+
+/// Draws area `id`'s selection: each text's range, with the keyboard focus
+/// in the area while there is one (from another widget with `take_focus`).
+fn show(surface: &Surface, id: NodeId, area: &NshView, texts: &Texts, take_focus: bool) {
     let (ranges, empty, old, kept) = {
         let mut areas = surface.selection.areas.borrow_mut();
         let Some(a) = areas.get_mut(&id) else { return };
@@ -937,7 +1009,7 @@ fn apply(surface: &Surface, id: NodeId, area: &NshView, texts: &Texts) {
     let mut drawn = Vec::with_capacity(ranges.len());
     for (i, range) in ranges {
         let view = &texts.items[i].view;
-        let range = Some((range.start, range.end));
+        let range = std::num::NonZeroU32::new(range.end).map(|end| (range.start, end));
         if std::mem::replace(&mut view.state_mut().area_selection, range) != range {
             view.queue_draw();
         }
@@ -948,15 +1020,16 @@ fn apply(surface: &Surface, id: NodeId, area: &NshView, texts: &Texts) {
     if let Some(a) = surface.selection.areas.borrow_mut().get_mut(&id) {
         a.highlighted = highlighted;
     }
-    // No borrows held: focus changes run the focus controllers, which may
-    // clear other selections.
+    // No borrows held: a focus change may clear other selections
+    // ([`focus_moved`]).
     if empty {
         area.set_focusable(false);
-    } else if !area.has_focus() {
+    } else if !area.has_focus()
+        && (take_focus || area.root().is_some_and(|root| root.focus().is_none()))
+    {
         area.set_focusable(true);
         area.grab_focus();
     }
-    report(surface, id, area, texts);
 }
 
 /// Reports area `id`'s selected text and its ends to its
@@ -1195,15 +1268,15 @@ mod tests {
             };
             select();
             responder_granted(&surface, &surface.root);
-            assert!(selected_text(&surface, area.id()).is_some());
+            assert!(selected(&surface, area.id()).is_some());
             released(&surface);
 
             select();
             responder_granted(&surface, &four);
-            assert!(selected_text(&surface, area.id()).is_none());
+            assert!(selected(&surface, area.id()).is_none());
             assert!(!dragged(&surface, from.0, from.1));
             released(&surface);
-            assert!(selected_text(&surface, area.id()).is_none());
+            assert!(selected(&surface, area.id()).is_none());
         });
     }
 
@@ -1367,7 +1440,7 @@ The allow list is saved with one click. The Worker checks every address before i
             );
             assert!(dragged(&surface, to.0, to.1));
             released(&surface);
-            let (_, selected) = selected_text(&surface, area.id()).expect("a selection");
+            let (_, selected, _) = selected(&surface, area.id()).expect("a selection");
             assert_eq!(selected, "Worke");
         });
     }
@@ -1433,7 +1506,7 @@ The allow list is saved with one click. The Worker checks every address before i
             );
             assert!(dragged(&surface, to.0, to.1));
             released(&surface);
-            let (_, selected) = selected_text(&surface, area.id()).expect("a selection");
+            let (_, selected, _) = selected(&surface, area.id()).expect("a selection");
             assert_eq!(selected, "Worke");
         });
     }
@@ -1490,7 +1563,7 @@ The allow list is saved with one click. The Worker checks every address before i
             let row = find("row 3").unwrap();
             let area = area_of(&row).expect("the code is a selectable view");
             select_all(&surface, area.id());
-            let (_, copied) = selected_text(&surface, area.id()).expect("a selection");
+            let (_, copied, _) = selected(&surface, area.id()).expect("a selection");
             assert!(copied.starts_with("row 1\n") && copied.ends_with("row 399\nlast"));
             assert!(lit() > 1);
             assert!(find("last").is_none(), "the last row is not mounted");
@@ -1509,7 +1582,7 @@ The allow list is saved with one click. The Worker checks every address before i
                 EventPayload::Press(Default::default()),
             );
             assert!(wait_until(|| lit() == 0), "the highlight goes");
-            assert!(selected_text(&surface, area.id()).is_none());
+            assert!(selected(&surface, area.id()).is_none());
             assert_eq!(find("row 3").as_ref(), Some(&row), "its rows stay mounted");
         });
     }

@@ -28,7 +28,7 @@ pub(crate) use nsh_core::scroll::ScrollState;
 use nsh_core::{
     Bounds, EventMask, NodeId, Points, TransformKind, ViewKind, ViewProps, ViewStyle,
     animation::AnimValues,
-    geometry::{AbsoluteLength, DefiniteLength, REM_SIZE},
+    geometry::{AbsoluteLength, DefiniteLength, REM_SIZE, point},
 };
 use rustc_hash::FxHashSet;
 
@@ -116,6 +116,22 @@ pub(crate) trait Hosted {
         false
     }
 
+    /// True for a composed item that also keeps a child window for its
+    /// input (an embedded `AppView`): the frame records its rectangle
+    /// with the drawn items as well, so [`Hosted::placed`] keeps the
+    /// window under its view, while its picture stacks in the window's
+    /// composition.
+    fn keeps_child_window(&self) -> bool {
+        false
+    }
+
+    /// True when the item's visuals clip to rounded clipping ancestors
+    /// (a web view's page, an embedded `AppView`'s tree): only then does
+    /// a frame collect them for the item.
+    fn wants_clips(&self) -> bool {
+        false
+    }
+
     /// As [`Hosted::composed`], scoped to the window `owner` currently being
     /// drawn so a component that falls back to software drawing in one window
     /// keeps its composed binding intact if its view returns to another window.
@@ -129,10 +145,15 @@ pub(crate) trait Hosted {
         None
     }
 
-    /// Where the last frame put a [`Hosted::composed`] item, or `None` when
-    /// it was not drawn.
-    fn compose_at(&self, at: Option<&crate::compose::Placement>) {
-        let _ = at;
+    /// Where the last frame put a [`Hosted::composed`] item (`clips`: its
+    /// clipping ancestors' rounded rectangles), or `None` when it was not
+    /// drawn.
+    fn compose_at(
+        &self,
+        at: Option<&crate::compose::Placement>,
+        clips: &[crate::compose::RoundedClip],
+    ) {
+        let _ = (at, clips);
     }
 
     /// As [`Hosted::compose_at`], qualified by the window `owner` whose frame
@@ -144,8 +165,9 @@ pub(crate) trait Hosted {
         &self,
         _owner: windows::Win32::Foundation::HWND,
         at: Option<&crate::compose::Placement>,
+        clips: &[crate::compose::RoundedClip],
     ) -> bool {
-        self.compose_at(at);
+        self.compose_at(at, clips);
         at.is_some()
     }
 
@@ -255,6 +277,9 @@ pub(crate) struct ViewState {
     pub(crate) overflow: Option<Bounds<Points>>,
     /// Running layout / style transitions and keyframes.
     pub(crate) live: Option<Box<crate::transition::Live>>,
+    /// The number of what it leaves the tree with, or of when it was found
+    /// not to leave ([`crate::transition::Removals`]).
+    pub(crate) leaves_with: std::cell::Cell<u32>,
     /// What accessibility last exposed.
     pub(crate) access: crate::access::Applied,
 }
@@ -291,6 +316,7 @@ impl ViewState {
             natives: Vec::new(),
             overflow: None,
             live: None,
+            leaves_with: Default::default(),
             access: Default::default(),
         }
     }
@@ -363,8 +389,8 @@ impl ViewState {
         };
         let (ox, oy, oz) = (at(o.x, w), at(o.y, h), o.z.0);
         let mut m = Mat4::new().translate_3d(ox, oy, oz);
-        for (i, op) in t.ops().iter().enumerate() {
-            let v = self.anim.transform[i].unwrap_or(op.value);
+        for op in t.animated_ops(&self.anim.transform) {
+            let v = op.value;
             m = match op.kind {
                 TransformKind::TranslateX => m.translate(v, 0.0),
                 TransformKind::TranslateY => m.translate(0.0, v),
@@ -1038,7 +1064,8 @@ impl NshView {
     /// through them: a scroll view's, and a list's in its parent's viewport
     /// (`ViewProps::screen_order`), as they are on screen (a list's
     /// recycled cells are not in their rows' order in the tree:
-    /// [`nsh_core::scroll::reading_order`]), any other view's in tree order
+    /// [`nsh_core::scroll::reading_order`]; from the right where it is laid
+    /// out so, `ViewProps::right_to_left`), any other view's in tree order
     /// (`ViewState::tree_order`), whatever their `zIndex`.
     pub(crate) fn with_children_in_reading_order<R>(&self, f: impl FnOnce(&[NshView]) -> R) -> R {
         let sorted = self.try_state().and_then(|s| {
@@ -1047,6 +1074,20 @@ impl NshView {
                 Some(_) => nsh_core::geometry::Axis::Vertical,
                 None => s.props.screen_order?,
             };
+            if s.props.right_to_left {
+                let mut placed: Vec<_> = self.with_children(|kids| {
+                    let from_right = |v: &NshView| {
+                        v.try_state().map_or_else(Default::default, |s| {
+                            // The sum is rounded: `reading_order`.
+                            let right = s.frame.right().0 + 196_608.0;
+                            point(Points(-right), s.frame.origin.y)
+                        })
+                    };
+                    kids.iter().map(|v| (from_right(v), v.clone())).collect()
+                });
+                nsh_core::scroll::reading_order(axis, &mut placed, |(at, _)| *at);
+                return Some(placed.into_iter().map(|(_, v)| v).collect());
+            }
             let mut kids = self.child_views();
             nsh_core::scroll::reading_order(axis, &mut kids, |v| {
                 v.try_state()
@@ -1089,6 +1130,8 @@ impl NshView {
     /// or not a child of `parent`). Detaches it from its old parent first.
     pub(crate) fn insert_before(&self, parent: &NshView, before: Option<&NshView>) {
         bump_state_stamp();
+        // Put again where it is, as when a list is sorted, it does not move.
+        let moves = !std::ptr::eq(self.0.parent.borrow().as_ptr(), Rc::as_ptr(&parent.0));
         let old_root = self.attached_root_node();
         let new_root = parent.attached_root_node();
         let new_root_id = new_root.as_ref().map(|n| n.state.borrow().id);
@@ -1141,6 +1184,9 @@ impl NshView {
         }
         self.0.detached_from.set(None);
         *self.0.parent.borrow_mut() = Rc::downgrade(&parent.0);
+        if moves && self.state().leaves_with.get() != 0 {
+            crate::transition::moved_elsewhere();
+        }
         let mut children = parent.0.children.borrow_mut();
         let at = before
             .and_then(|b| children.iter().position(|c| c == b))

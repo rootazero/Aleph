@@ -114,8 +114,8 @@ pub(crate) fn end_batch(surface: &Surface, views: &FxHashMap<NodeId, NshView>) {
         rel.changed.drain().collect::<Vec<_>>()
     };
     let accessible = |view: &NshView| -> gtk::Accessible {
-        crate::text_input::editor(view)
-            .map_or_else(|| view.clone().upcast(), |editor| editor.upcast())
+        crate::text_input::text_box(view)
+            .map_or_else(|| view.clone().upcast(), |text_box| text_box.upcast())
     };
     for id in changed {
         if let Some(view) = views.get(&id) {
@@ -656,7 +656,10 @@ pub(crate) fn reading(view: &NshView) -> String {
 
 /// Has assistive technologies read `text` (`announce`).
 pub(crate) fn announce(widget: &impl IsA<gtk::Accessible>, text: &str) {
-    widget.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+    widget.announce(
+        &crate::text::sanitize_nul(text),
+        gtk::AccessibleAnnouncementPriority::Medium,
+    );
 }
 
 /// Brings what GTK knows of the view up to date; true if its label
@@ -681,15 +684,15 @@ fn update(view: &NshView) -> bool {
         set_role(view, spec.role);
     }
     if view.kind() == ViewKind::Input {
-        // The editor is the text box assistive technologies read and
-        // focus; the view around it only hides it.
+        // Assistive technologies read and focus the text box in it; the
+        // view only hides that.
         apply(
             view.upcast_ref(),
             old.map(host_spec).as_ref(),
             &host_spec(&spec),
         );
-        if let Some(editor) = crate::text_input::editor(view) {
-            apply(editor.upcast_ref(), old, &spec);
+        if let Some(text_box) = crate::text_input::text_box(view) {
+            apply(text_box.upcast_ref(), old, &spec);
         }
     } else {
         apply(view.upcast_ref(), old, &spec);
@@ -708,7 +711,7 @@ fn update(view: &NshView) -> bool {
 }
 
 /// What an input's view keeps of `spec`: its role and whether it is
-/// hidden; the rest is on its editor.
+/// hidden; the rest is on its text box.
 fn host_spec(spec: &Spec) -> Spec {
     Spec {
         role: spec.role,
@@ -726,14 +729,14 @@ fn host_spec(spec: &Spec) -> Spec {
     }
 }
 
-/// An input's editor was replaced (single line to several, or back):
-/// gives the new one everything the old one had.
-pub(crate) fn editor_replaced(surface: &Surface, view: &NshView, editor: &gtk::Widget) {
+/// An input's editor was replaced, and with it its text box: gives the new
+/// one everything the old one had.
+pub(crate) fn editor_replaced(surface: &Surface, view: &NshView, text_box: &gtk::Widget) {
     let spec = view.state().access.spec.clone();
     if let Some(spec) = spec {
-        apply(editor.upcast_ref(), None, &spec);
+        apply(text_box.upcast_ref(), None, &spec);
     }
-    // GTK exposes an input through its editor, as source or target.
+    // GTK exposes an input through its text box, as source or target.
     let id = view.id();
     let mut rel = surface.relations.borrow_mut();
     if rel.controllers.contains(&id) {
@@ -958,13 +961,22 @@ fn spec_for(
     invisible: bool,
 ) -> Spec {
     let role = role_for(a, kind, pressable);
-    let label = a.label.as_deref().or(text).map(str::to_owned);
+    let label = a
+        .label
+        .as_deref()
+        .or(text)
+        .map(|s| crate::text::sanitize_nul(s).into_owned());
     let ranged = is_range(role);
     let value = a.value.as_ref();
     // Outside range roles, a value is only read as part of the
     // description.
     let value_text = value.and_then(|v| v.text.as_deref()).filter(|_| !ranged);
-    let description = a.help_text(value_text);
+    let description = a
+        .help_text(value_text)
+        .map(|s| match crate::text::sanitize_nul(&s) {
+            std::borrow::Cow::Borrowed(_) => s,
+            std::borrow::Cow::Owned(clean) => clean,
+        });
     Spec {
         role,
         label,
@@ -973,7 +985,10 @@ fn spec_for(
             min: v.min,
             max: v.max,
             now: v.now,
-            text: v.text.clone(),
+            text: v.text.as_ref().map(|s| match crate::text::sanitize_nul(s) {
+                std::borrow::Cow::Borrowed(_) => s.clone(),
+                std::borrow::Cow::Owned(clean) => clean.into(),
+            }),
         }),
         disabled: a.state.disabled,
         selected: a.state.selected,
@@ -992,7 +1007,7 @@ fn spec_for(
 /// The GTK role of a view of `kind`, with press handlers or not.
 fn role_for(a: &Accessibility, kind: ViewKind, pressable: bool) -> Gtk {
     match a.role {
-        // The editor inside is the text box (`text_input::new_editor`).
+        // A widget inside is the text box (`text_input::text_box`).
         Role::None | Role::Textbox if kind == ViewKind::Input => Gtk::Generic,
         Role::None => match kind {
             ViewKind::Text => Gtk::Label,
@@ -1050,6 +1065,7 @@ fn role_for(a: &Accessibility, kind: ViewKind, pressable: bool) -> Gtk {
         Role::Dialog => Gtk::Dialog,
         Role::AlertDialog => Gtk::AlertDialog,
         Role::TabPanel => Gtk::TabPanel,
+        Role::Splitter => Gtk::Separator,
     }
 }
 
@@ -1057,7 +1073,12 @@ fn role_for(a: &Accessibility, kind: ViewKind, pressable: bool) -> Gtk {
 fn is_range(role: Gtk) -> bool {
     matches!(
         role,
-        Gtk::Slider | Gtk::ProgressBar | Gtk::SpinButton | Gtk::Scrollbar | Gtk::Meter
+        Gtk::Slider
+            | Gtk::ProgressBar
+            | Gtk::SpinButton
+            | Gtk::Scrollbar
+            | Gtk::Meter
+            | Gtk::Separator
     )
 }
 
@@ -1076,7 +1097,10 @@ fn announce_live(view: &NshView) {
         let live = v.state().props.accessibility.live_region;
         if live != LiveRegion::None {
             if let Some(t) = &view.state().text {
-                view.announce(&t.text.visible_text(), priority(live));
+                view.announce(
+                    &crate::text::sanitize_nul(&t.text.visible_text()),
+                    priority(live),
+                );
             }
             return;
         }
@@ -1103,6 +1127,7 @@ mod tests {
     use nsh_core::{AccessibilityState, AccessibilityValue, EventPayload};
 
     use super::*;
+    use crate::gtk_test::flush;
 
     #[test]
     fn gtk_controls_names_the_direct_rows() {
@@ -1376,7 +1401,7 @@ mod tests {
     fn LabelledInput() -> impl nsh_core::element::IntoElement {
         use nsh_core::prelude::*;
 
-        nsh_core::element::input()
+        let email = nsh_core::element::input()
             .test_id("activation")
             .label("Email")
             .hint("Work address")
@@ -1385,7 +1410,14 @@ mod tests {
                 ..Default::default()
             })
             .w(px(200.0))
-            .h(px(40.0))
+            .h(px(40.0));
+        let password = nsh_core::element::input()
+            .label("Password")
+            .default_value("secret")
+            .masked(true)
+            .w(px(200.0))
+            .h(px(40.0));
+        view().child(email).child(password)
     }
 
     /// An input is read as its editor: a text box with the input's name
@@ -1459,30 +1491,6 @@ mod tests {
                     .unwrap()
                     .push((EventKind::Press, payload.clone()));
             })
-    }
-
-    /// Flushes the engine again until it reports idle: a flush that ends
-    /// while something is still due (a timer coming due as it ran) answers
-    /// false once and nothing more.
-    fn flush(surface: &crate::surface::Surface) {
-        let (sent, received) = std::sync::mpsc::channel();
-        let send = || {
-            let sent = sent.clone();
-            surface.control(|control| {
-                control.flush(move |done| {
-                    let _ = sent.send(done);
-                });
-            });
-        };
-        send();
-        assert!(crate::gtk_test::wait_until(|| match received.try_recv() {
-            Ok(true) => true,
-            Ok(false) => {
-                send();
-                false
-            }
-            Err(_) => false,
-        }));
     }
 
     fn with_activation(
@@ -2988,6 +2996,7 @@ mod tests {
             (Role::Dialog, Gtk::Dialog),
             (Role::AlertDialog, Gtk::AlertDialog),
             (Role::TabPanel, Gtk::TabPanel),
+            (Role::Splitter, Gtk::Separator),
         ] {
             assert_eq!(
                 role_for(&with_role(role), ViewKind::View, false),
@@ -2995,6 +3004,7 @@ mod tests {
                 "{role:?}"
             );
         }
+        assert!(is_range(Gtk::Separator));
     }
 
     /// A button's pressed state is GTK's `Pressed`; a level is kept.
@@ -3124,5 +3134,46 @@ mod tests {
             assert!(hidden.hidden, "{kind:?}");
             assert_eq!(hidden.role, shown.role, "only hidden changes");
         }
+    }
+
+    #[test]
+    fn interior_nul_in_accessibility_text_does_not_panic() {
+        use crate::gtk_test::{apply, run, surface, view};
+        run(|| {
+            let s = surface();
+            let mut props = nsh_core::ViewProps::default();
+            props.accessibility.role = Role::Adjustable;
+            props.accessibility.label = Some("vol\0ume".into());
+            props.accessibility.description = Some("desc\0ription".into());
+            props.accessibility.value = Some(AccessibilityValue {
+                min: Some(0.0),
+                max: Some(100.0),
+                now: Some(50.0),
+                text: Some("50\0%".into()),
+                ..Default::default()
+            });
+            props.accessibility.live_region = LiveRegion::Polite;
+            apply(
+                &s,
+                &[
+                    MountItem::Create {
+                        id: 2,
+                        kind: ViewKind::View,
+                    },
+                    MountItem::Insert {
+                        parent: nsh_core::ROOT_ID,
+                        child: 2,
+                        before: None,
+                    },
+                    MountItem::ViewProps {
+                        id: 2,
+                        props: Box::new(props),
+                    },
+                ],
+            );
+            let v = view(&s, 2);
+            announce(v.upcast_ref::<gtk::Accessible>(), "hello\0world");
+            assert_eq!(reading(&v), "vol\u{fffd}ume");
+        });
     }
 }

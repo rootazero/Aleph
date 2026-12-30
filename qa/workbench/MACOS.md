@@ -6,7 +6,7 @@
 
 ## 固定环境与提交
 
-在独立工作树根目录开一个 Bash 会话，顺序执行以下全部代码块，任何一步中止后都不要跳到下一段。使用 macOS 14 或更高版本的专用测试桌面、Metal GPU、Xcode 命令行工具和 Swift、仓库匹配的 Rust 与 wasm32-unknown-unknown、NSH 0.11.0（现场版本为 `02c8f4f`）、Just、Node、Git、标准安装的 Google Chrome，以及带 pip 的 Python 3.12 或更高版本。预先核实屏幕录制、辅助功能、输入事件权限和硬件加速。权限、可用屏幕空间或硬件不足时记录阻塞，不改系统安全设置，不关闭其他进程，不降低画质或阈值。
+在独立工作树根目录开一个 Bash 会话，顺序执行以下全部代码块，任何一步中止后都不要跳到下一段。使用 macOS 14 或更高版本的专用测试桌面、Metal GPU、Xcode 命令行工具和 Swift、仓库匹配的 Rust 与 wasm32-unknown-unknown、NSH 0.12.0（现场版本为 `7b4d3a7`）、Just、Node、Git、标准安装的 Google Chrome，以及带 pip 的 Python 3.12 或更高版本。预先核实屏幕录制、辅助功能、输入事件权限和硬件加速。权限、可用屏幕空间或硬件不足时记录阻塞，不改系统安全设置，不关闭其他进程，不降低画质或阈值。
 
 使用无个人数据和生产凭据的测试账号。脚本创建独立配置、临时 Gateway 和浏览器资料。只允许测试进程及其前台窗口。**一旦失焦、窗口归属不符或输入源变化，立即停下**，保存现场，不抢回焦点继续。全程同机、同屏幕缩放、同版本工具链与观测器，测量时停止安排构建和其他负载。
 
@@ -34,7 +34,7 @@ import sys
 print(Path(sys.argv[1]).resolve().parents[1])' "$(command -v nsh)")
 test -d "$nsh_root/runtime"
 cp -R "$nsh_root" "$deps/nsh-local"
-"$deps/nsh-local/bin/nsh" --version | grep -E '^nsh 0\.11\.0 '
+"$deps/nsh-local/bin/nsh" --version | grep -E '^nsh 0\.12\.0 '
 "$deps/nsh-local/bin/nsh" component add web
 python3 -m pip --isolated install --target "$deps/python" \
   Pillow==12.3.0 psutil==7.2.2 playwright==1.58.0 websockets==16.0 websocket-client==1.9.2
@@ -46,7 +46,7 @@ python3 -m pip --isolated install --target "$deps/python" \
 export PATH="$deps/nsh-local/bin:$PATH"
 export PYTHONPATH="$PWD/qa/workbench:$deps/python"
 test "$(command -v nsh)" = "$deps/nsh-local/bin/nsh"
-nsh --version | grep -E '^nsh 0\.11\.0 '
+nsh --version | grep -E '^nsh 0\.12\.0 '
 nsh component list --offline 2>&1 | grep -E '^web[[:space:]]+installed[[:space:]]'
 python3 -c 'import adaptive, PIL, psutil, playwright.sync_api, websockets.sync.client, websocket'
 wasm_lib=$(rustc --print target-libdir --target wasm32-unknown-unknown)
