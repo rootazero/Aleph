@@ -907,7 +907,7 @@ impl crate::session::service::AnswerAuthority for AnswerCommit {
         &self,
         key: &SessionKey,
         run_id: &str,
-    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
         if key != &self.key
             || self.run_id != run_id
             || !self.catalog.origin.admits_chat_answer()
@@ -917,7 +917,13 @@ impl crate::session::service::AnswerAuthority for AnswerCommit {
             return None;
         }
         // A deletion may already be waiting for this actor to drain.
-        let permit = self.lease.host.workbench.clone().try_lock_owned().ok()?;
+        let permit = self
+            .lease
+            .host
+            .answer_commits
+            .clone()
+            .try_read_owned()
+            .ok()?;
         let current = answer_instance_under_permit(
             self.store.as_ref(),
             key,
@@ -1423,6 +1429,7 @@ async fn execute(
 // A missing projection host prevents document calls, but must not skip deletion.
 pub(crate) struct SessionDeletion {
     _permit: Option<tokio::sync::OwnedMutexGuard<()>>,
+    _answers: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
     publication: Option<tokio::sync::OwnedMutexGuard<()>>,
     session: String,
     store: Option<Store>,
@@ -1431,12 +1438,17 @@ pub(crate) struct SessionDeletion {
 
 impl SessionDeletion {
     pub(crate) async fn enter(key: &SessionKey) -> Self {
-        let permit = match crate::capability::projection_host::projection_host() {
-            Some(host) => Some(host.workbench.clone().lock_owned().await),
-            None => None,
+        let (permit, answers) = match crate::capability::projection_host::projection_host() {
+            Some(host) => {
+                let permit = host.workbench.clone().lock_owned().await;
+                let answers = host.answer_commits.clone().write_owned().await;
+                (Some(permit), Some(answers))
+            }
+            None => (None, None),
         };
         Self {
             _permit: permit,
+            _answers: answers,
             publication: None,
             session: key.to_key_string(),
             store: None,

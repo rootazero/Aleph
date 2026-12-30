@@ -25,7 +25,7 @@ pub(crate) trait AnswerAuthority: Send + Sync {
         &self,
         id: &SessionId,
         run_id: &str,
-    ) -> Option<tokio::sync::OwnedMutexGuard<()>>;
+    ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>>;
     fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>>;
 }
 

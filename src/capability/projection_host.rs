@@ -710,6 +710,8 @@ struct HostInner {
 /// The live, long-lived projection of the two authority sources.
 pub struct ProjectionHost {
     pub(crate) workbench: Arc<tokio::sync::Mutex<()>>,
+    // Deletion and shutdown take workbench first, then drain answer commits.
+    pub(crate) answer_commits: Arc<tokio::sync::RwLock<()>>,
     pub(crate) trade_views: Mutex<crate::gateway::handlers::workbench::TradeViews>,
     inner: Arc<HostInner>,
     modes: super::mode::ModeHost,
@@ -926,6 +928,7 @@ impl ProjectionHost {
 
         let host = Arc::new(ProjectionHost {
             workbench: Arc::new(tokio::sync::Mutex::new(())),
+            answer_commits: Arc::new(tokio::sync::RwLock::new(())),
             trade_views: Mutex::default(),
             modes: super::mode::ModeHost::attached(inner.facade.clone()),
             inner: Arc::clone(&inner),
@@ -1484,6 +1487,7 @@ impl ProjectionHost {
         start_shutdown(&self.inner);
         {
             let _guard = self.workbench.lock().await;
+            let _answers = self.answer_commits.write().await;
             *self.trade_views.lock().unwrap() = Default::default();
         }
         loop {

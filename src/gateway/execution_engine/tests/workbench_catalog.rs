@@ -276,10 +276,26 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         return;
                     }
                     queued_meta(&request, stamp().await.unwrap(), true, async {}).await;
-                    let busy_stamp = stamp().await.unwrap();
                     let busy = permit.lock().await;
-                    queued_meta(&request, busy_stamp, false, async {}).await;
+                    let under_read = stamp().await.expect("ordinary reads admit answers");
+                    queued_meta(&request, under_read, true, async {}).await;
                     drop(busy);
+                    let before_delete = stamp().await.unwrap();
+                    let committing = before_delete
+                        .authority
+                        .try_enter(&request.session_key, &request.run_id)
+                        .await
+                        .unwrap();
+                    let mut deleting =
+                        Box::pin(crate::gateway::handlers::workbench::SessionDeletion::enter(
+                            &request.session_key,
+                        ));
+                    assert!(futures::poll!(&mut deleting).is_pending());
+                    drop(committing);
+                    let deletion = deleting.await;
+                    assert!(stamp().await.is_none());
+                    queued_meta(&request, before_delete, false, async {}).await;
+                    drop(deletion);
                     check_answer_history(&owners.sessions, &request, stamp().await.unwrap()).await;
                     assert!(
                         events.try_recv().is_err(),

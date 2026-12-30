@@ -1094,8 +1094,8 @@ mod tests {
                 &self,
                 _: &SessionId,
                 _: &str,
-            ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-                Arc::new(Mutex::new(())).try_lock_owned().ok()
+            ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+                Arc::new(RwLock::new(())).try_read_owned().ok()
             }
             fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>> {
                 if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
