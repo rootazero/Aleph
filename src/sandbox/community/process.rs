@@ -469,6 +469,11 @@ async fn run(
                     // committed first write for the cleanup record.
                     writing.cancel.cancel();
                     let sent = send.await;
+                    // A failed path check drops stdin. The resulting EOF can
+                    // make exit ready first without being the cause of failure.
+                    if let Err(error @ (Unavailable | TimedOut)) = sent {
+                        return Err(error);
+                    }
                     exit?;
                     (sent.map_err(|_| control.check().err().unwrap_or(Protocol))?, true)
                 }
