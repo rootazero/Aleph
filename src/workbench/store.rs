@@ -1,3 +1,4 @@
+pub(crate) mod answer;
 use super::{
     office, playback::TradeRequest, Access, Action, CatalogAccess, Commit, WorkbenchError,
 };
@@ -53,6 +54,7 @@ pub struct Store {
 enum Mutation {
     Create(Document),
     Import(Document, String),
+    AnswerSheet(Document, answer::AnswerOrigin),
     Edit(Edit),
     Trade(TradeRequest),
 }
@@ -100,6 +102,15 @@ impl Store {
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
+            CREATE TABLE IF NOT EXISTS answer_sheet_origins(
+                session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+                instance TEXT NOT NULL, assistant_seq TEXT NOT NULL, run_id TEXT NOT NULL,
+                block_id TEXT NOT NULL, revision INTEGER NOT NULL, series TEXT NOT NULL,
+                input_id TEXT, multiplier INTEGER, CHECK((input_id IS NULL) = (multiplier IS NULL)),
+                PRIMARY KEY(session,scope,resource),
+                FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);
+            CREATE INDEX IF NOT EXISTS answer_sheet_message ON answer_sheet_origins(
+                session,scope,instance,assistant_seq);
             CREATE TABLE IF NOT EXISTS office_exports(
             session TEXT NOT NULL, scope TEXT NOT NULL, request TEXT NOT NULL,
             receipt TEXT NOT NULL, pending BLOB, digest BLOB NOT NULL,
@@ -356,6 +367,18 @@ impl Store {
         let _authority = current()?;
         let (key, action) = match &mutation {
             Mutation::Create(doc) | Mutation::Import(doc, _) => (&doc.key, Action::Create),
+            Mutation::AnswerSheet(doc, _) => {
+                access.authorize(Action::Read, &doc.key)?;
+                access.authorize(Action::Copy, &doc.key)?;
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?)",
+                    [&access.session],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    return Err(WorkbenchError::Denied);
+                }
+                (&doc.key, Action::Create)
+            }
             Mutation::Edit(edit) => (&edit.key, Action::Edit),
             Mutation::Trade(req) => (&req.key, req.action()),
         };
@@ -402,9 +425,13 @@ impl Store {
         } else {
             load(&tx, &scope, key, &resource)?
         };
+        let origin = match &mutation {
+            Mutation::AnswerSheet(_, source) => Some(source.clone()),
+            _ => None,
+        };
         let (mut doc, ops) = match mutation {
             Mutation::Trade(req) => (req.apply(current, has_viewer)?, Vec::new()),
-            Mutation::Create(doc) | Mutation::Import(doc, _) => {
+            Mutation::Create(doc) | Mutation::Import(doc, _) | Mutation::AnswerSheet(doc, _) => {
                 if doc.revision != Revision(0) {
                     return Err(WorkbenchError::Invalid);
                 }
@@ -517,6 +544,9 @@ impl Store {
                 serde_json::to_string(&receipt)?
             ],
         )?;
+        if let Some(origin) = origin {
+            origin.insert(&tx, &access.session, &scope, &resource)?;
+        }
         tx.commit()?;
         let catalog_version = match doc.body {
             Body::Surface(surface) => Some(surface.catalog_version),

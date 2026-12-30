@@ -14,8 +14,8 @@ pub mod trade;
 use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
 pub(crate) use catalog_access::CatalogAccess;
 use std::collections::HashSet;
-pub(crate) use store::SourceAccess;
 pub use store::Store;
+pub(crate) use store::{answer, SourceAccess};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Action {
