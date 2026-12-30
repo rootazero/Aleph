@@ -2294,7 +2294,10 @@ export function Chat(props: {
         clearDraftTextAndSyncComposer(null);
         startConversation();
         break;
-      case "clear": cleared.set(new Set(visibleKeys())); break;
+      case "clear":
+        workbench.navigation(true);
+        cleared.set(new Set(visibleKeys()));
+        break;
       case "detail":
         if (!arg) { notice.set({ key: "chat.panel.detail_usage", args: { detail: String(detail) } }); break; }
         detail = option(["brief", "full"]);

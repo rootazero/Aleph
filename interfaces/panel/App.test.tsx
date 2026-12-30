@@ -27831,6 +27831,77 @@ test("structured chat answer opens a read-only linked sheet without copying or j
   expect(rpcParams(app, "workbench.create")).toEqual([]);
 });
 
+test("structured chat answer clear cancels a pending return but allows a new return", async () => {
+  const back = deferredReply<void>();
+  let checks = 0;
+  const app = await openChat(answerWorkspace({
+    "workbench.list": async p => {
+      if ((p as { key?: unknown }).key && ++checks === 2) await back.wait();
+      return { session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] };
+    },
+  }), { platform: "web", width: 1760, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.press("Open latest sheet");
+  await app.press("Back to original message");
+  await app.waitUntil(() => back.hasStarted());
+  await app.type("label:Message", "/clear");
+  await app.press("Send");
+  await app.waitFor("label:Quantity", { state: "gone" });
+  back.resolve();
+  await app.wait(150);
+  expect(app.shows("label:A 1")).toBe(true);
+  expect(app.shows("label:Quantity")).toBe(false);
+  await app.press("Back to original message");
+  await app.waitFor("label:Quantity");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(checks).toBe(3);
+});
+
+for (const confirmed of [true, false]) test(`structured chat answer remounted retry tracks its original creation (confirmed=${confirmed})`, async () => {
+  const receipt = deferredReply<void>();
+  let created = false;
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: created ? [{ key: answerSheetKey, source: answerSource, factor: 3 }] : [] }),
+    "workbench.create": async p => {
+      if (!receipt.hasStarted()) await receipt.wait();
+      created = true;
+      return { key: answerSheetKey, revision: "1", request_id: (p as { request_id: string }).request_id };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.press("Continue analysis");
+  await app.press("Save as new sheet");
+  await app.waitUntil(() => receipt.hasStarted());
+  for (const value of ["2", "3"]) {
+    await app.clear("label:Quantity");
+    await app.type("label:Quantity", value);
+  }
+  await app.press("Continue analysis");
+  await app.waitFor("Retry creation");
+  if (confirmed) {
+    receipt.resolve();
+    await app.waitUntil(() => created);
+    await app.wait(150);
+  }
+  await app.press("Retry creation");
+  if (confirmed) {
+    await app.waitUntil(() => rpcParams(app, "workbench.create").length > 1 || app.shows("Open latest sheet"));
+    expect(rpcParams(app, "workbench.create")).toHaveLength(1);
+    await app.press("Open latest sheet");
+  }
+  await app.waitFor("label:A 1");
+  if (!confirmed) {
+    receipt.resolve();
+    await app.wait(150);
+    const writes = rpcParams(app, "workbench.create");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toEqual(writes[1]);
+  }
+  expect(rpcParams(app, "workbench.get")).toHaveLength(1);
+});
+
 test("structured chat answer reconciles unknown creation with the same request only on explicit retry", async () => {
   let tries = 0;
   const app = await openChat(answerWorkspace({

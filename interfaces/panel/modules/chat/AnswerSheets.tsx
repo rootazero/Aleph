@@ -54,7 +54,7 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
   const source = { source_seq: row.source_seq!, run_id, block_id: block.id, revision, series_id: series };
   const owner = actions.owner(), session = actions.session()!;
   const busy = signal(false), failed = signal(false), options = signal<LinkedSheet[] | null>(null);
-  const retry = signal(false);
+  const retryRequest = signal<string | undefined>(undefined);
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && !!owner && actions.owner() === owner && actions.current(props.row) &&
@@ -74,7 +74,7 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
       const sheets = await linked(sdk, session, session_instance, { source });
       if (!active() || actions.navigation() !== navigation) return;
       options.set(sheets);
-      retry.set(!!memory()?.answerRequest);
+      retryRequest.set(memory()?.answerRequest);
       if (selected && sheets.some(s => sameKey(s.key, selected.key) && s.factor === selected.factor)) open(selected.key);
     } catch { if (active()) { options.set(null); failed.set(true); } }
     finally { if (mounted) busy.set(false); }
@@ -89,6 +89,8 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
     if (!options() || busy() || !active() || !writable() || !actions.canOpen()) return;
     const state = memory();
     if (!state) return;
+    // A previous mount may have confirmed the request shown by this control.
+    if (retryRequest() !== state.answerRequest) return choose();
     const navigation = actions.navigation(true);
     busy.set(true);
     // Core allocates the key. Replaying the same request is the receipt lookup before that key is known.
@@ -102,7 +104,7 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
       if (!active() || !writable() || memory() !== state) return;
       if (actions.navigation() === navigation) open(receipt.key, true);
       else options.set(null);
-    } catch { if (active()) retry.set(true); }
+    } catch { if (active()) retryRequest.set(request_id); }
     finally { if (mounted) busy.set(false); }
   }
   return <View class="gap-1 items-start">
@@ -117,8 +119,8 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
       </View>}</Each>
       <If when={!items().length}><Text>{t("chat.panel.answer_no_sheet")}</Text></If>
       <If when={writable()}>
-        <If when={retry()}><Text>{t("chat.panel.sheet_editor_creation_unconfirmed_retry")}</Text></If>
-        <PanelAction label={retry() ? t("chat.panel.sheet_editor_retry_creation") : t("chat.panel.answer_save_new")}
+        <If when={retryRequest()}><Text>{t("chat.panel.sheet_editor_creation_unconfirmed_retry")}</Text></If>
+        <PanelAction label={retryRequest() ? t("chat.panel.sheet_editor_retry_creation") : t("chat.panel.answer_save_new")}
           disabled={busy() || !actions.canOpen()} onPress={() => void save()} />
       </If>
     </View>}</If>
