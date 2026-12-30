@@ -153,7 +153,7 @@ impl SourceKey {
 impl Surface {
     /// Static candidates only. Core must still authorize each use.
     pub fn enabled_actions(&self) -> impl Iterator<Item = &Action> {
-        let ready = self.catalog_version == CATALOG_VERSION
+        let ready = can_present_catalog(self.catalog_version, true, true)
             && self.complete
             && self.references.iter().all(|r| r.available == Some(true));
         self.components.iter().filter_map(move |c| match c {
@@ -183,6 +183,21 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn catalog_version_only_enables_complete_supported_actions() {
+        let mut surface: Surface = serde_json::from_value(json!({
+            "catalog_version": 2, "surface_kind": "form", "layout": [{"id":"save"}],
+            "components": [{"type":"button", "id":"save", "label":"Save", "action":{"type":"save_inputs", "fields":[]}}],
+            "inputs": {}, "references": [], "complete": false
+        })).unwrap();
+        assert_eq!(surface.enabled_actions().count(), 0);
+        surface.complete = true;
+        for (version, expected) in [(1, 1), (2, 1), (92, 0)] {
+            surface.catalog_version = version;
+            assert_eq!(surface.enabled_actions().count(), expected);
+        }
+    }
+
     #[test]
     fn closed_components_and_actions() {
         for bad in [

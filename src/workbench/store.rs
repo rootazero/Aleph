@@ -10,8 +10,29 @@ use std::path::Path;
 type Result<T> = std::result::Result<T, WorkbenchError>;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CatalogAccess {
+    pub(crate) v1: bool,
+    pub(crate) v2: bool,
+}
+
+impl CatalogAccess {
+    pub(crate) fn allows(self, version: u32) -> bool {
+        aleph_protocol::workbench::catalog::can_present_catalog(version, self.v1, self.v2)
+    }
+
+    fn check(self, document: &Document) -> Result<()> {
+        match &document.body {
+            Body::Surface(surface) if self.allows(surface.catalog_version) => Ok(()),
+            _ => Err(WorkbenchError::Denied),
+        }
+    }
+}
+
 pub struct Store {
     pub(super) db: Connection,
+    // Only internal recovery may return the raw bytes of an unsupported surface.
+    catalog: Option<CatalogAccess>,
 }
 
 #[derive(serde::Serialize)]
@@ -83,7 +104,12 @@ impl Store {
         if !db.column_exists(None, "pending_deletions", "instance")? {
             db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;
         }
-        Ok(Self { db })
+        Ok(Self { db, catalog: None })
+    }
+
+    pub(crate) fn with_catalog_access(mut self, catalog: CatalogAccess) -> Self {
+        self.catalog = Some(catalog);
+        self
     }
 
     pub fn create(
@@ -312,9 +338,26 @@ impl Store {
             return Err(WorkbenchError::Invalid);
         }
         let resource = serde_json::to_string(key)?;
+        let catalog = self.catalog.filter(|_| key.kind == ResourceKind::Surface);
+        // Check the persisted version before replay, conflict details or source resolution.
+        let surface = if let Some(versions) = catalog {
+            if let Mutation::Create(doc) = &mutation {
+                versions.check(doc)?;
+            }
+            let stored = load(&tx, &scope, key, &resource)?;
+            if let Some(doc) = &stored {
+                versions.check(doc)?;
+            }
+            stored
+        } else {
+            None
+        };
         let payload = serde_json::to_vec(&mutation)?;
         let fingerprint = Sha256::digest(&payload);
         if let Some((prior, receipt)) = lookup(&tx, &scope, key, &resource, request)? {
+            if catalog.is_some() && surface.is_none() {
+                return Err(WorkbenchError::Denied);
+            }
             if prior != fingerprint.as_slice() {
                 return Err(WorkbenchError::RequestMismatch);
             }
@@ -323,7 +366,11 @@ impl Store {
         if payload.len() > MAX_BYTES || request.len() > MAX_BYTES {
             return Err(WorkbenchError::TooLarge);
         }
-        let current = load(&tx, &scope, key, &resource)?;
+        let current = if catalog.is_some() {
+            surface
+        } else {
+            load(&tx, &scope, key, &resource)?
+        };
         let (mut doc, ops) = match mutation {
             Mutation::Trade(req) => (req.apply(current, has_viewer)?, Vec::new()),
             Mutation::Create(doc) | Mutation::Import(doc, _) => {
@@ -435,7 +482,17 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok((Commit::Written(receipt), next))
+        let catalog_version = match doc.body {
+            Body::Surface(surface) => Some(surface.catalog_version),
+            _ => None,
+        };
+        Ok((
+            Commit::Written(super::Written {
+                receipt,
+                catalog_version,
+            }),
+            next,
+        ))
     }
 
     pub fn get(&self, access: &Access, key: &ResourceKey) -> Result<Document> {
@@ -451,6 +508,9 @@ impl Store {
         let snapshot = self.db.unchecked_transaction()?;
         let mut doc = load(&snapshot, &scope, key, &serde_json::to_string(key)?)?
             .ok_or(WorkbenchError::NotFound)?;
+        if let Some(versions) = self.catalog.filter(|_| key.kind == ResourceKind::Surface) {
+            versions.check(&doc)?;
+        }
         if let Body::Surface(surface) = &mut doc.body {
             super::catalog::validate_surface(surface, access)?;
             for reference in &mut surface.references {
@@ -477,12 +537,24 @@ impl Store {
     pub fn list(&self, access: &Access) -> Result<Vec<ResourceKey>> {
         let scope = access.scope(Action::Read)?;
         let mut stmt = self.db.prepare(
-            "SELECT resource FROM documents WHERE session=? AND scope=? ORDER BY resource",
+            "SELECT resource, CASE WHEN json_extract(resource, '$.kind')='surface'
+                AND json_type(document, '$.body.catalog_version')='integer'
+                AND json_extract(document, '$.body.kind')='surface'
+                THEN json_extract(document, '$.body.catalog_version') END
+             FROM documents WHERE session=? AND scope=? ORDER BY resource",
         )?;
-        let rows = stmt.query_map(params![access.session, scope], |row| {
-            row.get::<_, String>(0)
-        })?;
-        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+        let mut rows = stmt.query(params![access.session, scope])?;
+        let mut keys = Vec::new();
+        while let Some(row) = rows.next()? {
+            let key: ResourceKey = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if let Some(versions) = self.catalog.filter(|_| key.kind == ResourceKind::Surface) {
+                if !row.get::<_, u32>(1).is_ok_and(|v| versions.allows(v)) {
+                    continue;
+                }
+            }
+            keys.push(key);
+        }
+        Ok(keys)
     }
 
     pub(crate) fn design_drafts<G>(
@@ -530,7 +602,15 @@ impl Store {
         if !create && !edit {
             return Err(WorkbenchError::Denied);
         }
-        let raw: Option<String> = self.db.query_row(
+        let snapshot = self.db.unchecked_transaction()?;
+        if let Some(versions) = self.catalog.filter(|_| key.kind == ResourceKind::Surface) {
+            if let Some(doc) = load(&snapshot, &scope, key, &serde_json::to_string(key)?)? {
+                versions.check(&doc)?;
+            } else {
+                return Ok(None);
+            }
+        }
+        let raw: Option<String> = snapshot.query_row(
             "SELECT receipt FROM receipts WHERE session=? AND scope=? AND resource=? AND request=?
              AND ((created=1 AND ?) OR (created=0 AND ?))",
             params![key.session, scope, serde_json::to_string(key)?, request_id, create, edit],
@@ -687,7 +767,11 @@ fn load(
         if header.key != *key || header.body.kind != "surface" {
             return Err(WorkbenchError::Invalid);
         }
-        if header.body.catalog_version != aleph_protocol::workbench::catalog::CATALOG_VERSION {
+        if !aleph_protocol::workbench::catalog::can_present_catalog(
+            header.body.catalog_version,
+            true,
+            true,
+        ) {
             return Ok(Some(Document {
                 key: header.key,
                 revision: header.revision,

@@ -62,7 +62,7 @@ pub(super) async fn admit_event(
         false,
         false,
         false,
-        false,
+        Default::default(),
     )
     .await
 }
@@ -77,7 +77,7 @@ async fn admit_with_presentation(
     workspace_v1: bool,
     documents: bool,
     trade: bool,
-    catalog: bool,
+    catalog: crate::workbench::CatalogAccess,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
     // continues to derive its identity from the OS and the local owner.
@@ -110,6 +110,14 @@ async fn admit_with_presentation(
     // whether to wrap, which is what paid for the payload
     // projection now folded in here.
     let mut parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
+    let catalog_version = parsed
+        .as_mut()
+        .filter(|frame| {
+            frame.get("topic").and_then(Value::as_str)
+                == Some(crate::gateway::event_emitter::workbench::TOPIC)
+        })
+        .and_then(Value::as_object_mut)
+        .and_then(|frame| frame.remove("catalog_version"));
     let receipt_user = parsed
         .as_mut()
         .and_then(Value::as_object_mut)
@@ -159,7 +167,18 @@ async fn admit_with_presentation(
                     && state.verified_user.is_some()
                     && state.verified_user == state.caller_user))
                 && match kind {
-                    Some("surface") => catalog || remote.contains(&Feature::WorkspaceCatalogV1),
+                    Some("surface") => {
+                        let access = if workspace_v1 {
+                            catalog
+                        } else {
+                            crate::gateway::panel_project_context::catalog_access(remote)
+                        };
+                        catalog_version
+                            .as_ref()
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                            .is_some_and(|v| access.allows(v))
+                    }
                     Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
                     Some("document") => documents || remote.contains(&Feature::WorkspaceDocumentV1),
                     _ => true,
@@ -504,7 +523,10 @@ async fn admit_with_presentation(
     // TopicEvent form — see `event_wire_form`.
     EventVerdict::Send(match parsed {
         Some(event_obj) => {
-            let original = if deleted_ownership.is_some() || receipt_user.is_some() {
+            let original = if deleted_ownership.is_some()
+                || receipt_user.is_some()
+                || catalog_version.is_some()
+            {
                 event_obj.to_string()
             } else {
                 event_json
@@ -547,7 +569,7 @@ pub(super) struct V1EventFeed {
     workspace: bool,
     documents: bool,
     trade: bool,
-    catalog: bool,
+    catalog: crate::workbench::CatalogAccess,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
     device_id: Option<String>,
@@ -568,7 +590,7 @@ impl V1EventFeed {
         Self {
             workspace: features.contains(&Feature::WorkspaceV1),
             trade: features.contains(&Feature::WorkspaceTradeV1),
-            catalog: features.contains(&Feature::WorkspaceCatalogV1),
+            catalog: crate::gateway::panel_project_context::catalog_access(features),
             documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
             conn_id,
@@ -1073,7 +1095,7 @@ mod tests {
                 false,
                 false,
                 false,
-                false
+                Default::default()
             )
             .await,
             EventVerdict::Skip
@@ -1203,6 +1225,36 @@ mod tests {
         .unwrap();
         let frame = json!({"topic":"workbench.changed","data":{"session_key":key.to_key_string(),"kind":"sheet","id":"s","revision":"1"}});
         assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+        for v2 in [false, true] {
+            let mut features = vec![
+                Feature::LiveEvents,
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV1,
+            ];
+            if v2 {
+                features.push(Feature::WorkspaceCatalogV2);
+            }
+            let mut feed = V1EventFeed::subscribe(
+                &fixture.ctx,
+                "alice".into(),
+                Some("device-alice".into()),
+                64 * 1024,
+                &features,
+            );
+            for version in [None, Some(1), Some(2), Some(92)] {
+                let mut surface = frame.clone();
+                surface["data"]["kind"] = json!("surface");
+                surface["catalog_version"] = json!(version);
+                let sent = feed.admit(&fixture.ctx, Ok(surface.to_string())).await;
+                assert_eq!(
+                    matches!(sent, Some(V1Event::Send(_))),
+                    version == Some(1) || (version == Some(2) && v2)
+                );
+                if let Some(V1Event::Send(wire)) = sent {
+                    assert!(!wire.contains("catalog_version"));
+                }
+            }
+        }
         for negotiated in [false, true] {
             let mut features = vec![Feature::LiveEvents];
             if negotiated {
@@ -1255,6 +1307,28 @@ mod tests {
                 EventVerdict::Skip
             );
         }
+        let mut surface = frame.clone();
+        surface["data"]["kind"] = json!("surface");
+        surface["catalog_version"] = json!(2);
+        for v2 in [false, true] {
+            let mut features = vec![Feature::WorkspaceV1, Feature::WorkspaceCatalogV1];
+            if v2 {
+                features.push(Feature::WorkspaceCatalogV2);
+            }
+            fixture
+                .ctx
+                .connections
+                .write()
+                .await
+                .get_mut("alice")
+                .unwrap()
+                .replace_remote_workspace(features);
+            let verdict = admit(&fixture, "alice", &surface).await;
+            assert_eq!(matches!(verdict, EventVerdict::Send(_)), v2);
+            if let EventVerdict::Send(wire) = verdict {
+                assert!(!wire.contains("catalog_version"));
+            }
+        }
         fixture
             .ctx
             .connections
@@ -1263,6 +1337,7 @@ mod tests {
             .get_mut("alice")
             .unwrap()
             .verified_user = None;
+        assert_eq!(admit(&fixture, "alice", &surface).await, EventVerdict::Skip);
         assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
     }
 

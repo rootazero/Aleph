@@ -11,6 +11,7 @@ pub mod trade;
 
 use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
 use std::collections::HashSet;
+pub(crate) use store::CatalogAccess;
 pub use store::Store;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -28,16 +29,25 @@ pub struct Access {
     pub(crate) actions: HashSet<Action>,
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+pub struct Written {
+    pub(crate) receipt: Receipt,
+    #[serde(skip)]
+    pub(crate) catalog_version: Option<u32>,
+}
+
 #[derive(Debug)]
 pub enum Commit {
-    Written(Receipt),
+    Written(Written),
     Replay(Receipt),
 }
 
 impl Commit {
     pub(crate) fn receipt(self) -> Receipt {
         match self {
-            Self::Written(r) | Self::Replay(r) => r,
+            Self::Written(written) => written.receipt,
+            Self::Replay(r) => r,
         }
     }
 }
@@ -126,11 +136,11 @@ pub(crate) enum Reply {
     Keys(Vec<ResourceKey>),
     Document(Document),
     Receipt(Option<Receipt>),
-    Written(Receipt),
+    Written(Written),
     Exported(ExportReceipt),
 }
 impl Reply {
-    pub(crate) fn changed(&self) -> Option<&Receipt> {
+    pub(crate) fn changed(&self) -> Option<&Written> {
         if let Self::Written(r) = self {
             Some(r)
         } else {

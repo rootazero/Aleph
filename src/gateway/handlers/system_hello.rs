@@ -101,6 +101,10 @@ pub(crate) fn negotiate(
         return (response, Vec::new());
     };
 
+    let mut features = negotiate_features(&params.features, implemented);
+    if !features.contains(&Feature::WorkspaceV1) {
+        features.retain(|feature| *feature != Feature::WorkspaceCatalogV2);
+    }
     let result = HelloResult {
         protocol,
         server: ServerHello {
@@ -108,7 +112,7 @@ pub(crate) fn negotiate(
             version: env!("ALEPH_VERSION").to_string(),
         },
         connection_id,
-        features: negotiate_features(&params.features, implemented),
+        features,
         limits,
         subject,
         first_ai_required,

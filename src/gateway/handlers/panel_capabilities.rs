@@ -164,7 +164,7 @@ pub(crate) fn project_workspace(
         caller.workspace_design_v1,
         caller.workspace_document_v1,
         caller.workspace_trade_v1,
-        caller.workspace_catalog_v1,
+        caller.catalog.v1,
     );
     for row in &mut workspace {
         row.source_revision = revision;

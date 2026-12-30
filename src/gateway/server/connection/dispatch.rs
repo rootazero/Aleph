@@ -604,7 +604,15 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
             CALLER_ROLE.scope(
                 Some("operator".into()),
                 PANEL.scope(
-                    (origin.clone(), true, false, false, true, false, false),
+                    (
+                        origin.clone(),
+                        true,
+                        false,
+                        false,
+                        true,
+                        false,
+                        Default::default(),
+                    ),
                     handle(request, sessions.clone()),
                 ),
             ),
@@ -1403,7 +1411,7 @@ pub(super) async fn dispatch_for_peer(
         let design = features.contains(&Feature::WorkspaceDesignV1);
         let documents = features.contains(&Feature::WorkspaceDocumentV1);
         let trade = features.contains(&Feature::WorkspaceTradeV1);
-        let catalog = features.contains(&Feature::WorkspaceCatalogV1);
+        let catalog = crate::gateway::panel_project_context::catalog_access(features);
         let trade_time = features.contains(&Feature::WorkspaceTradeTimeV1);
         return crate::gateway::handlers::workbench::PANEL
             .scope(
@@ -1440,7 +1448,15 @@ pub(super) async fn dispatch_for_peer(
             };
             return crate::gateway::handlers::workbench::PANEL
                 .scope(
-                    (origin.clone(), false, false, false, false, false, true),
+                    (
+                        origin.clone(),
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        crate::gateway::panel_project_context::catalog_access(features),
+                    ),
                     PANEL_SHELL_ORIGIN.scope(Some(origin), dispatch),
                 )
                 .await;

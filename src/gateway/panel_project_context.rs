@@ -19,11 +19,23 @@ pub(crate) struct PanelCallerContext {
     workspace_v1: bool,
     pub(crate) workspace_sheet_v1: bool,
     pub(crate) workspace_design_v1: bool,
-    pub(crate) workspace_catalog_v1: bool,
+    pub(crate) catalog: crate::workbench::CatalogAccess,
     pub(crate) workspace_trade_v1: bool,
     pub(crate) workspace_document_v1: bool,
     pub(crate) workspace_tray: bool,
     pub(crate) desktop_ipc: bool,
+}
+
+pub(crate) fn catalog_access(
+    features: &[aleph_protocol::system_hello::Feature],
+) -> crate::workbench::CatalogAccess {
+    use aleph_protocol::system_hello::Feature;
+    let v1 =
+        features.contains(&Feature::WorkspaceV1) && features.contains(&Feature::WorkspaceCatalogV1);
+    crate::workbench::CatalogAccess {
+        v1,
+        v2: v1 && features.contains(&Feature::WorkspaceCatalogV2),
+    }
 }
 
 impl PanelCallerContext {
@@ -35,7 +47,7 @@ impl PanelCallerContext {
         self.workspace_v1 = granted.contains(&Feature::WorkspaceV1);
         self.workspace_sheet_v1 = granted.contains(&Feature::WorkspaceSheetV1);
         self.workspace_design_v1 = granted.contains(&Feature::WorkspaceDesignV1);
-        self.workspace_catalog_v1 = granted.contains(&Feature::WorkspaceCatalogV1);
+        self.catalog = catalog_access(granted);
         self.workspace_trade_v1 = granted.contains(&Feature::WorkspaceTradeV1);
         self.workspace_document_v1 = granted.contains(&Feature::WorkspaceDocumentV1);
         self.workspace_tray = granted.contains(&Feature::WorkspaceTray);

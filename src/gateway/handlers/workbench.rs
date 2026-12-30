@@ -18,7 +18,7 @@ use crate::{
 use aleph_protocol::workbench::{Document, Presentation, PresentedDocument, ResourceKind};
 use serde_json::{json, Value};
 
-tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool, bool, bool, bool, bool); }
+tokio::task_local! { pub(crate) static PANEL: (PanelShellOrigin, bool, bool, bool, bool, bool, crate::workbench::CatalogAccess); }
 
 fn filter_panel_list(result: &mut Value, documents: bool, trade: bool, catalog: bool) {
     let keys = if result.is_array() {
@@ -277,7 +277,7 @@ impl TradeCall<'_> {
             }
             Ok(authority)
         })?;
-        if let crate::workbench::Commit::Written(receipt) = &commit {
+        if let crate::workbench::Commit::Written(written) = &commit {
             if let Some(playback) = playback {
                 if pause {
                     playback.pause(key)
@@ -296,7 +296,7 @@ impl TradeCall<'_> {
                 }
             }
             drop(live_views);
-            crate::gateway::event_emitter::workbench::publish(receipt, None);
+            crate::gateway::event_emitter::workbench::publish(written, None);
         }
         Ok(serde_json::to_value(commit.receipt())?)
     }
@@ -531,8 +531,9 @@ pub async fn handle_directory(
 ) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets, design, documents, trade, trade_time, catalog) =
+        let (origin, sheets, design, documents, trade, trade_time, versions) =
             PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
+        let catalog = versions.v1;
         if current_caller_user().as_deref() != Some(origin.user_id())
             || !matches!(
                 current_caller_role().as_deref(),
@@ -799,12 +800,20 @@ async fn execute(
     let access = authorize(&meta, actor.clone(), key.to_key_string())?;
     // Keep the deletion permit across the witness read and the entire store operation.
     let session = access.session.clone();
+    let catalog = if origin.is_some() {
+        PANEL.try_with(|panel| panel.6).unwrap_or_default()
+    } else {
+        crate::workbench::CatalogAccess {
+            v1: true,
+            v2: false,
+        }
+    };
     let (lease, guard, mut documents, needs_instance) = tokio::task::spawn_blocking(move || {
         lease.validate().map_err(unavailable)?;
         let path = crate::utils::paths::get_data_dir()
             .map_err(unavailable)?
             .join("workbench.db");
-        let documents = Store::open(path)?;
+        let documents = Store::open(path)?.with_catalog_access(catalog);
         let needs_instance = documents.needs_instance(&session)?;
         Ok::<_, Error>((lease, guard, documents, needs_instance))
     })
@@ -993,8 +1002,8 @@ async fn execute(
                     current,
                 }
                 .execute(access, command)?;
-                if let Some(receipt) = reply.changed() {
-                    crate::gateway::event_emitter::workbench::publish(receipt, run.as_deref());
+                if let Some(written) = reply.changed() {
+                    crate::gateway::event_emitter::workbench::publish(written, run.as_deref());
                 }
                 if let Some(PanelRequest::Document(mode)) = presentation {
                     let crate::workbench::Reply::Document(document) = reply else {

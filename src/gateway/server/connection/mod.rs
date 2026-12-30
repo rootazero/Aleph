@@ -949,6 +949,49 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
     )));
 }
 
+#[test]
+fn workbench_catalog_v2_requires_both_base_features_on_each_transport() {
+    use aleph_protocol::system_hello::{Feature::*, HelloLimits};
+    for workspace in [false, true] {
+        for v1 in [false, true] {
+            for v2 in [false, true] {
+                let mut features = Vec::new();
+                if workspace {
+                    features.push(WorkspaceV1);
+                }
+                if v1 {
+                    features.push(WorkspaceCatalogV1);
+                }
+                if v2 {
+                    features.push(WorkspaceCatalogV2);
+                }
+                let hello = serde_json::json!({"protocol":{"major":1,"minor":0}, "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"}, "features":features});
+                let request = |params| {
+                    JsonRpcRequest::with_id("system.hello", Some(params), serde_json::json!(1))
+                };
+                let (_, local) = crate::gateway::handlers::system_hello::negotiate(
+                    request(hello.clone()),
+                    "test".into(),
+                    HelloLimits {
+                        max_message_bytes: 1024,
+                        max_inflight_requests: 1,
+                    },
+                    None,
+                    V1_FEATURES,
+                    false,
+                );
+                let (_, remote) = remote_workspace_hello(
+                    &request(serde_json::json!({"workspace_hello":hello})),
+                    "test",
+                );
+                for granted in [local, remote] {
+                    assert_eq!(granted.contains(&WorkspaceCatalogV2), workspace && v1 && v2);
+                }
+            }
+        }
+    }
+}
+
 /// A nested hello leaves the legacy connect response and credential exchange intact.
 fn remote_workspace_hello(
     request: &JsonRpcRequest,
@@ -979,6 +1022,7 @@ fn remote_workspace_hello(
             Feature::WorkspaceDesignV1,
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceCatalogV1,
+            Feature::WorkspaceCatalogV2,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1003,6 +1047,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceDesignV1,
     aleph_protocol::system_hello::Feature::WorkspaceDocumentV1,
     aleph_protocol::system_hello::Feature::WorkspaceCatalogV1,
+    aleph_protocol::system_hello::Feature::WorkspaceCatalogV2,
     aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
 ];

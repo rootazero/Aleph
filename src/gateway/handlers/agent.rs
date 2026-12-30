@@ -2578,6 +2578,10 @@ mod tests {
         .await
         .unwrap();
         let origin = workbench_test_origin("catalog").await;
+        let catalog = crate::workbench::CatalogAccess {
+            v1: true,
+            v2: false,
+        };
         let call = |method: &str, params: serde_json::Value| {
             let request = JsonRpcRequest::with_id(method, Some(params), json!(1));
             CALLER_USER.scope(
@@ -2585,7 +2589,7 @@ mod tests {
                 CALLER_ROLE.scope(
                     Some("operator".into()),
                     PANEL.scope(
-                        (origin.clone(), true, false, false, true, false, true),
+                        (origin.clone(), true, false, false, true, false, catalog),
                         handle(request, sessions.clone()),
                     ),
                 ),
@@ -2685,7 +2689,7 @@ mod tests {
                 CALLER_ROLE.scope(
                     Some("operator".into()),
                     PANEL.scope(
-                        (origin.clone(), true, false, false, true, false, true),
+                        (origin.clone(), true, false, false, true, false, catalog),
                         super::super::chat::admit_catalog_submission(
                             &versioned,
                             Some(sessions.clone()),
@@ -2701,7 +2705,7 @@ mod tests {
             CALLER_ROLE.scope(
                 Some("operator".into()),
                 PANEL.scope(
-                    (origin.clone(), true, false, false, true, false, true),
+                    (origin.clone(), true, false, false, true, false, catalog),
                     handle_send(request, manager.clone()),
                 ),
             ),

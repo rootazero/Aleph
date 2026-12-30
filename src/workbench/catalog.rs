@@ -125,7 +125,7 @@ pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), Workbe
 }
 
 fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
-    if surface.catalog_version != CATALOG_VERSION
+    if !aleph_protocol::workbench::catalog::can_present_catalog(surface.catalog_version, true, true)
         || surface.components.len() > MAX_COMPONENTS
         || surface.layout.len() != surface.components.len()
         || surface.references.len() > MAX_COMPONENTS
@@ -437,6 +437,110 @@ mod tests {
         );
     }
     #[test]
+    fn workbench_catalog_versions_round_trip_without_changing_receipt_shape() {
+        let (_dir, mut store) = setup();
+        let a = access();
+        for version in [1, 2] {
+            let mut doc = draft();
+            doc.key.id = format!("surface-{version}");
+            surface(&mut doc).catalog_version = version;
+            let receipt = store.create(&a, doc.clone(), "create").unwrap();
+            assert_eq!(
+                serde_json::to_value(&receipt)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                3
+            );
+            assert_eq!(
+                surface(&mut store.get(&a, &doc.key).unwrap()).catalog_version,
+                version
+            );
+            assert_eq!(store.create(&a, doc, "create").unwrap(), receipt);
+        }
+    }
+
+    #[test]
+    fn workbench_catalog_visibility_covers_reads_writes_reviews_and_replays() {
+        use crate::workbench::{CatalogAccess, Commit};
+        let dir = tempfile::tempdir().unwrap();
+        let open = |v1, v2| {
+            super::super::Store::open(dir.path().join("workbench.db"))
+                .unwrap()
+                .with_catalog_access(CatalogAccess { v1, v2 })
+        };
+        let a = access();
+        let mut modern = open(true, true);
+        assert!(modern.list(&a).unwrap().is_empty());
+        let mut doc = draft();
+        surface(&mut doc).complete = true;
+        surface(&mut doc).catalog_version = 2;
+        let mut legacy = open(true, false);
+        assert!(matches!(
+            legacy.create(&a, doc.clone(), "new"),
+            Err(WorkbenchError::Denied)
+        ));
+        let Commit::Written(written) = modern.create_commit(&a, doc.clone(), "new").unwrap() else {
+            panic!()
+        };
+        assert_eq!(written.catalog_version, Some(2));
+        assert_eq!(
+            serde_json::to_value(&written).unwrap(),
+            serde_json::to_value(&written.receipt).unwrap()
+        );
+        let op = patch(
+            &doc,
+            1,
+            "edit",
+            json!([{"op":"set_input","id":"name","value":"Ada"}]),
+        );
+        let Commit::Written(written) = modern.apply_commit(&a, op.clone()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(written.catalog_version, Some(2));
+        assert_eq!(modern.list(&a).unwrap(), vec![doc.key.clone()]);
+        assert_eq!(
+            modern
+                .review_action(&doc.key, Revision(2), "send", &a)
+                .unwrap()
+                .fields["name"],
+            "Ada"
+        );
+        assert_eq!(
+            modern.receipt(&a, &doc.key, "edit").unwrap(),
+            Some(written.receipt)
+        );
+        for mut denied in [legacy, open(false, false), open(false, true)] {
+            assert!(denied.list(&a).unwrap().is_empty());
+            assert!(matches!(
+                denied.get(&a, &doc.key),
+                Err(WorkbenchError::Denied)
+            ));
+            assert!(matches!(
+                denied.review_action(&doc.key, Revision(2), "send", &a),
+                Err(WorkbenchError::Denied)
+            ));
+            assert!(matches!(
+                denied.receipt(&a, &doc.key, "edit"),
+                Err(WorkbenchError::Denied)
+            ));
+            assert!(matches!(
+                denied.apply_commit(&a, op.clone()),
+                Err(WorkbenchError::Denied)
+            ));
+            let mut replacement = doc.clone();
+            surface(&mut replacement).catalog_version = 1;
+            assert!(matches!(
+                denied.create(&a, replacement, "new"),
+                Err(WorkbenchError::Denied)
+            ));
+        }
+        assert!(matches!(modern.apply_commit(&a, op), Ok(Commit::Replay(_))));
+        assert_eq!(modern.get(&a, &doc.key).unwrap().revision, Revision(2));
+    }
+
+    #[test]
     fn unknown_version_recovers_readonly() {
         let (_dir, mut store) = setup();
         let a = access();
@@ -473,6 +577,22 @@ mod tests {
             )
             .is_err());
         assert_eq!(store.get(&a, &doc.key).unwrap().revision, Revision(1));
+        let projected =
+            store.with_catalog_access(crate::workbench::CatalogAccess { v1: true, v2: true });
+        assert!(!projected.list(&a).unwrap().contains(&doc.key));
+        assert!(matches!(
+            projected.get(&a, &doc.key),
+            Err(WorkbenchError::Denied)
+        ));
+        assert!(matches!(
+            projected.receipt(&a, &doc.key, "first"),
+            Err(WorkbenchError::Denied)
+        ));
+        projected.db.execute(
+            "UPDATE documents SET document=json_set(document, '$.body.catalog_version', json('true')) WHERE resource=?",
+            [serde_json::to_string(&doc.key).unwrap()],
+        ).unwrap();
+        assert!(!projected.list(&a).unwrap().contains(&doc.key));
     }
     #[test]
     fn invalid_reference_not_materialized() {
