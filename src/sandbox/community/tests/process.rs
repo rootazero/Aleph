@@ -548,16 +548,26 @@ mod contention {
 
     #[tokio::test]
     async fn first_write_timeout_survives_peer_exit_after_stdin_eof() {
+        check_timeout(false).await;
+        check_timeout(true).await;
+    }
+
+    async fn check_timeout(exit_before_mapping: bool) {
         let f = peer("ok");
         f.register();
         let mut req = request(&f);
         // The public execute() clock starts after f.select(). Use its own
         // relative budget so selecting the fixture cannot shorten this wait.
         req.command.timeout = Some(Duration::from_secs(2));
-        FIRST_WRITE_ORDER.set(Some(FirstWriteOrder::ExitAfterTimeout));
+        if exit_before_mapping {
+            EXIT_BEFORE_ERROR.set(true);
+        } else {
+            FIRST_WRITE_ORDER.set(Some(FirstWriteOrder::ExitAfterTimeout));
+        }
         let (result, _) =
             wait_before_first_write(&f, req, Duration::from_millis(2200), || {}).await;
         assert!(FIRST_WRITE_ORDER.take().is_none());
+        assert!(!EXIT_BEFORE_ERROR.take());
         assert!(
             matches!(result, Err(CommunityError::Sandbox(
             SandboxError::Timeout { elapsed_ms, .. }
@@ -845,7 +855,7 @@ type CheckGate = (
 #[cfg(any(unix, windows))]
 thread_local! {
     static AFTER_CHECK: std::cell::Cell<Option<CheckGate>> = const { std::cell::Cell::new(None) };
-    pub(in crate::sandbox::community) static EXIT_AFTER_REVOKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::sandbox::community) static EXIT_BEFORE_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(any(unix, windows))]
@@ -861,7 +871,7 @@ pub(in crate::sandbox::community) async fn pause_after_check() {
 async fn revoke_before_consuming_the_ready_check_prevents_execution() {
     use tokio::sync::oneshot;
     for (cancel_before_send, exit_first) in [(false, false), (true, false), (false, true)] {
-        EXIT_AFTER_REVOKE.set(exit_first);
+        EXIT_BEFORE_ERROR.set(exit_first);
         let f = peer("wait");
         f.register();
         let (arrive, reached) = oneshot::channel();
@@ -901,7 +911,7 @@ async fn revoke_before_consuming_the_ready_check_prevents_execution() {
                 "{result:?}"
             );
         }
-        assert!(!EXIT_AFTER_REVOKE.take());
+        assert!(!EXIT_BEFORE_ERROR.take());
         reaped(&f, false);
     }
 }

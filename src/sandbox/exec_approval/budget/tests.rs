@@ -105,6 +105,24 @@ async fn answer_accepted_during_last_delivery_poll_gets_exactly_one_drain() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn pending_delivery_can_serialize_with_a_resolver_at_expiry() {
+    let start = Instant::now();
+    let stamp = Arc::new(ReplyTime::new());
+    let checked = std::cell::Cell::new(false);
+    let transport = poll_fn::<(), _>(|_| {
+        if expired() {
+            // The manager's lock, not a lock-free peek, decides this race.
+            checked.set(true);
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    });
+    let result = measure(start, start + SECOND, during_delivery(&stamp, transport)).await;
+    assert!(matches!(result, Err(Failure::Timeout(_))));
+    assert!(checked.get());
+}
+
+#[tokio::test(start_paused = true)]
 async fn delivery_observes_the_reply_without_pausing_the_timer() {
     let stamp = Arc::new(ReplyTime::new());
     let start = Instant::now();

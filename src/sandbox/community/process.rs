@@ -197,7 +197,7 @@ impl Finalization {
                 )
                 .await;
             #[cfg(all(test, any(unix, windows)))]
-            if attempt.is_err() && super::tests::process::EXIT_AFTER_REVOKE.take() {
+            if attempt.is_err() && super::tests::process::EXIT_BEFORE_ERROR.take() {
                 // The refused operation has closed stdin. Force the owner to
                 // observe the resulting peer exit before mapping the error.
                 timeout(Duration::from_secs(5), control.cancel.cancelled())
