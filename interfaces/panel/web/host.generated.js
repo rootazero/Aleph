@@ -824,7 +824,7 @@ async function initializeHost(player, env) {
         : { topic: message.method, data: params ?? null };
     if (typeof event.topic !== "string") throw new Error("event without a topic");
     if (message.method === "stream.chat_answer") {
-      if (!chatAnswerGranted || params?.type !== "chat_answer" || "topic" in params) return;
+      if (message.jsonrpc !== "2.0" || !chatAnswerGranted || params?.type !== "chat_answer" || "topic" in params) return;
     } else if (params?.topic === "stream.chat_answer" || params?.type === "chat_answer" ||
                event.data?.type === "chat_answer") {
       return;

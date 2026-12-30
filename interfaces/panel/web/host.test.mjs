@@ -493,9 +493,19 @@ test("chat_answer requires every grant on the current socket and a direct typed 
   old.reply({ ...direct, method: "stream.response_chunk" });
   old.reply({ ...direct, params: { ...params, type: "response_chunk" } });
   old.reply({ ...direct, params: { ...params, topic: "stream.response_chunk" } });
+  for (const jsonrpc of [undefined, "1.0", 2, null]) old.reply({ ...direct, jsonrpc });
+  assert.equal(delivered().length, 0);
   old.reply(direct);
   assert.deepEqual(delivered(), [{ topic: method, data: params }]);
   old.drop();
+  for (const id of [null, 77]) {
+    await host.call("aleph.connect", null);
+    socket().open();
+    socket().reply(hello(1, grants));
+    socket().reply({ ...direct, id });
+    assert.equal(delivered().length, 1);
+    socket().drop();
+  }
   for (const missing of grants) {
     await host.call("aleph.connect", null);
     socket().open();
