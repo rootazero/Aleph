@@ -1601,6 +1601,14 @@ mod tests {
     use crate::exec::analysis::CommandAnalysis;
     use crate::exec::decision::ApprovalRequest;
 
+    // Operator cards expire by their wire timestamp, independently of Tokio timers.
+    fn expire_operator_card(manager: &ExecApprovalManager, id: &str) {
+        let mut pending = manager.pending.write().unwrap();
+        let entry = pending.get_mut(id).unwrap();
+        assert!(entry.operator_once);
+        entry.record.expires_at_ms = 1;
+    }
+
     fn cleanup_expired(manager: &ExecApprovalManager) {
         let mut pending = manager.pending.write().unwrap_or_else(|e| e.into_inner());
         ExecApprovalManager::cleanup_expired_locked(&mut pending, &manager.session_listings);
@@ -1926,7 +1934,7 @@ mod tests {
 
     // A guard must own its generation, not merely an id. Both sweep and explicit
     // retirement can free an id while its old guard/waiter still exists.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn operator_once_stale_guard_and_wait_cleanup_preserve_reused_id() {
         for retirement in ["retire", "sweep"] {
             for (finish_wait, b_resolved) in [(false, false), (true, false), (true, true)] {
@@ -1939,7 +1947,7 @@ mod tests {
                 if retirement == "retire" {
                     assert!(manager.retire_pending(&id));
                 } else {
-                    tokio::time::advance(timeout_a.unwrap()).await;
+                    expire_operator_card(&manager, &id);
                     cleanup_expired(&manager);
                 }
                 assert!(!manager.pending.read().unwrap().contains_key(&id));
@@ -2247,7 +2255,7 @@ mod tests {
 
     // Unlike get_pending/list_pending (which hide dead entries), inspect the
     // backing map here to prove RAII physically unregisters every state.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn operator_once_guard_unregisters_live_resolved_expired_and_abandoned_entries() {
         for state in ["live", "resolved", "expired", "abandoned", "waiting"] {
             let manager = ExecApprovalManager::new();
@@ -2259,7 +2267,7 @@ mod tests {
                     assert!(manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
                 }
                 "expired" => {
-                    tokio::time::advance(timeout.unwrap()).await;
+                    expire_operator_card(&manager, &id);
                     assert!(manager.get_pending(&id).is_none());
                 }
                 _ => {}
