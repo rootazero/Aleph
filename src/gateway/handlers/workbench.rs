@@ -396,7 +396,18 @@ struct ReviewRequest {
     session_instance: String,
 }
 
+mod answer_sheet;
+
+fn answer_sheet_origin(origin: PanelShellOrigin) -> Result<PanelShellOrigin, Error> {
+    if !origin.source_access().sheets || !origin.admits_chat_answer() {
+        return Err(Error::Denied);
+    }
+    // Keep the same remote workspace lifetime proof as chat.history.
+    origin.into_catalog_origin().ok_or(Error::Denied)
+}
+
 enum PanelRequest {
+    AnswerSheet(answer_sheet::Request),
     Review(ReviewRequest),
     Trade {
         instance: String,
@@ -558,7 +569,7 @@ pub async fn handle_directory(
 ) -> JsonRpcResponse {
     let id = request.id;
     let result = async {
-        let (origin, sheets, design, documents, trade, trade_time, versions) =
+        let (mut origin, sheets, design, documents, trade, trade_time, versions) =
             PANEL.try_with(Clone::clone).map_err(|_| Error::Denied)?;
         let catalog = versions.v1;
         if current_caller_user().as_deref() != Some(origin.user_id())
@@ -615,6 +626,27 @@ pub async fn handle_directory(
                 return Err(Error::Invalid);
             }
             (Command::Get { key }, Some(operation))
+        } else if params.get("presentation").and_then(Value::as_str) == Some("answer_sheet") {
+            if !sheets
+                || !versions.v2
+                || crate::gateway::caller_identity::current_session_control_user().as_deref()
+                    != Some(origin.user_id())
+            {
+                return Err(Error::Denied);
+            }
+            origin = answer_sheet_origin(origin)?;
+            params
+                .as_object_mut()
+                .ok_or(Error::Invalid)?
+                .remove("presentation");
+            let sheet = answer_sheet::Request::parse(&request.method, params)?;
+            (
+                Command::List {
+                    session: sheet.session.clone(),
+                    include_catalog: false,
+                },
+                Some(PanelRequest::AnswerSheet(sheet)),
+            )
         } else if params.get("presentation").and_then(Value::as_str) == Some("design_draft") {
             if !design {
                 return Err(Error::Denied);
@@ -832,6 +864,7 @@ tokio::task_local! {
 enum InstanceCheck<'a> {
     Resolve,
     Verify(&'a str),
+    VerifySheet(&'a str, &'a Access),
     // Preparation or try_enter just checked the instance under the same permit.
     Checked(&'a str),
 }
@@ -853,7 +886,9 @@ async fn answer_guard<'a>(
     };
     let mut instance = match check {
         InstanceCheck::Resolve => None,
-        InstanceCheck::Verify(id) | InstanceCheck::Checked(id) => Some(id.to_owned()),
+        InstanceCheck::Verify(id)
+        | InstanceCheck::VerifySheet(id, _)
+        | InstanceCheck::Checked(id) => Some(id.to_owned()),
     };
     for delay in std::iter::once(None).chain(EFFECT_BACKOFF_MS.map(Some)) {
         if let Some(ms) = delay {
@@ -876,7 +911,12 @@ async fn answer_guard<'a>(
             {
                 return Err(Error::Denied);
             }
-            authorize(&meta, origin.user_id().into(), meta.key.clone())?;
+            let live = authorize(&meta, origin.user_id().into(), meta.key.clone())?;
+            if let InstanceCheck::VerifySheet(_, expected) = check {
+                if live.project != expected.project || live.subject != expected.subject {
+                    return Err(Error::Denied);
+                }
+            }
             // Only a live peer may create a missing instance. Drop its synchronous
             // guard before accessing the store, then reacquire for the effect.
             if instance.is_none() && try_guard()?.is_none() {
@@ -1175,7 +1215,8 @@ async fn execute(
         })?
         .ok_or(Error::Denied)?;
     let access = authorize(&meta, actor.clone(), key.to_key_string())?;
-    // Keep the deletion permit across the witness read and the entire store operation.
+    // Keep the permit across store operations. A history lookup below releases it
+    // between reads and must revalidate the same session instance and scope.
     let session = access.session.clone();
     // Tool calls inherit only catalog negotiation, never Panel presentation or write authority.
     use crate::gateway::execution_engine::LiveUserTurn;
@@ -1229,21 +1270,55 @@ async fn execute(
                     .unwrap_or_default()
             })
         });
-    let (lease, guard, mut documents, needs_instance) = tokio::task::spawn_blocking(move || {
-        lease.validate().map_err(unavailable)?;
-        let path = crate::utils::paths::get_data_dir()
-            .map_err(unavailable)?
-            .join("workbench.db");
-        let mut documents = Store::open(path)?.with_catalog_access(catalog);
-        if let Some(access) = source_access {
-            documents = documents.with_source_access(access);
+    let checked_instance = if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
+        if !key.is_interactive() {
+            return Err(Error::Denied);
         }
-        let needs_instance = documents.needs_instance(&session)?;
-        Ok::<_, Error>((lease, guard, documents, needs_instance))
-    })
-    .await
-    .map_err(unavailable)??;
-    let instance = if needs_instance
+        let (instance, _authority) = answer_guard(
+            store.as_ref(),
+            &key,
+            origin.as_ref().ok_or(Error::Denied)?,
+            &lease,
+            InstanceCheck::VerifySheet(&sheet.instance, &access),
+        )
+        .await?;
+        Some(instance)
+    } else {
+        None
+    };
+    let (lease, guard, mut documents, needs_instance, access, presentation, source) =
+        tokio::task::spawn_blocking(move || {
+            lease.validate().map_err(unavailable)?;
+            let path = crate::utils::paths::get_data_dir()
+                .map_err(unavailable)?
+                .join("workbench.db");
+            let mut documents = Store::open(path)?.with_catalog_access(catalog);
+            if let Some(access) = source_access {
+                documents = documents.with_source_access(access);
+            }
+            let needs_instance = documents.needs_instance(&session)?;
+            let source = match &presentation {
+                Some(PanelRequest::AnswerSheet(sheet)) => {
+                    documents.retry_deletion(&session, Some(&sheet.instance))?;
+                    sheet.source(&documents, &access)?
+                }
+                _ => None,
+            };
+            Ok::<_, Error>((
+                lease,
+                guard,
+                documents,
+                needs_instance,
+                access,
+                presentation,
+                source,
+            ))
+        })
+        .await
+        .map_err(unavailable)??;
+    let instance = if checked_instance.is_some() {
+        checked_instance
+    } else if needs_instance
         || tool_catalog.is_some()
         || presentation.is_some()
         || matches!(command, Command::Import { .. })
@@ -1277,6 +1352,35 @@ async fn execute(
             return Err(Error::Invalid);
         }
     }
+    let (guard, verified) = if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
+        // Never serialize unrelated workbench calls behind a full event-log read.
+        let (guard, verified) = if let Some(source) = source {
+            drop(guard);
+            let events =
+                crate::session::store::global_session_event_store().ok_or(Error::Denied)?;
+            let snapshot = events
+                .load_recovery_events(&key)
+                .await
+                .map_err(|_| Error::Unavailable("session history".into()))?;
+            let verified = sheet.verify(&source, &snapshot.events, &access);
+            drop(snapshot);
+            (lease.enter().await, verified)
+        } else {
+            (guard, Ok(None))
+        };
+        // Session deletion, replacement, stop and authority changes may race the log.
+        let _authority = answer_guard(
+            store.as_ref(),
+            &key,
+            origin.as_ref().ok_or(Error::Denied)?,
+            &lease,
+            InstanceCheck::VerifySheet(&sheet.instance, &access),
+        )
+        .await?;
+        (guard, verified?)
+    } else {
+        (guard, None)
+    };
     // A directory entry only discovers a canvas. The document stays in CanvasStore.
     let design = if let Some(PanelRequest::Design { canvases, link }) = &presentation {
         let viewer = if origin.is_some() {
@@ -1378,6 +1482,9 @@ async fn execute(
                         std::thread::sleep(std::time::Duration::from_millis(delay));
                     }
                 };
+                if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
+                    return sheet.execute(&mut documents, &access, verified.as_ref(), current);
+                }
                 if let (Some((visible, viewer)), Some(PanelRequest::Design { link, .. })) =
                     (design, &presentation)
                 {
@@ -2368,6 +2475,32 @@ mod tests {
         }
         host.close_and_await().await;
     }
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn answer_sheet_requires_both_chat_and_sheet_negotiation() {
+        use crate::gateway::server::connection::dispatch::workbench_test_origin_with_features;
+        use aleph_protocol::system_hello::Feature;
+        let features = vec![
+            Feature::LiveEvents,
+            Feature::ChatTranscript,
+            Feature::WorkspaceV1,
+            Feature::WorkspaceCatalogV1,
+            Feature::WorkspaceCatalogV2,
+            Feature::WorkspaceSheetV1,
+        ];
+        for i in 0..features.len() {
+            let mut partial = features.clone();
+            partial.remove(i);
+            let peer = workbench_test_origin_with_features("partial", partial).await;
+            assert!(answer_sheet_origin(peer).is_err());
+        }
+        let peer = workbench_test_origin_with_features("full", features).await;
+        assert!(answer_sheet_origin(peer)
+            .unwrap()
+            .try_effect_guard()
+            .is_ok());
+    }
+
     #[test]
     fn workbench_requires_current_project_membership_and_owner() {
         let mut meta = crate::gateway::session_store::types::SessionMetadata {

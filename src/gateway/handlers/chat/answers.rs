@@ -16,6 +16,48 @@ pub(super) fn history_answers(
     if page.is_empty() {
         return answers;
     }
+    let candidates = stamped_answers(events, owner, session, instance, |seq, id| {
+        page.get(&seq) == Some(&id)
+    });
+    let mut remaining = MAX_HISTORY_ANSWER_BYTES;
+    for (seq, answer) in candidates {
+        if remaining == 0 {
+            break;
+        }
+        let Ok(bytes) = serde_json::to_vec(&answer) else {
+            continue;
+        };
+        if let Some(budget) = remaining.checked_sub(bytes.len()) {
+            remaining = budget;
+            answers.insert(seq, answer);
+        }
+    }
+    answers
+}
+
+pub(crate) fn stamped_answer(
+    events: &[SessionEventRecord],
+    seq: EventSeq,
+    run: &str,
+    owner: &str,
+    session: &str,
+    instance: &str,
+) -> Option<PresentedAnswer> {
+    stamped_answers(events, owner, session, instance, |row, id| {
+        row == seq && id == run
+    })
+    .next()
+    .map(|(_, answer)| answer)
+}
+
+// Resolve stamp ownership chronologically, then decode only the requested rows, newest first.
+fn stamped_answers<'a>(
+    events: &'a [SessionEventRecord],
+    owner: &str,
+    session: &'a str,
+    instance: &'a str,
+    matches_row: impl Fn(EventSeq, &str) -> bool,
+) -> impl Iterator<Item = (EventSeq, PresentedAnswer)> + 'a {
     let mut run = None;
     let mut last = None;
     let mut completed = None;
@@ -44,7 +86,7 @@ pub(super) fn history_answers(
                 let Some((id, seq)) = completed.take() else {
                     continue;
                 };
-                if id != run_id || page.get(&seq) != Some(&id) {
+                if id != run_id || !matches_row(seq, id) {
                     continue;
                 }
                 let Some(saved) = answer else { continue };
@@ -57,31 +99,20 @@ pub(super) fn history_answers(
         }
     }
 
-    // Resolve stamp ownership chronologically, then spend the page budget newest first.
-    let mut remaining = MAX_HISTORY_ANSWER_BYTES;
-    for (seq, id, saved) in candidates.into_iter().rev() {
-        if remaining == 0 {
-            break;
-        }
-        let Ok(answer) = <PresentedAnswer as serde::Deserialize>::deserialize(saved) else {
-            continue;
-        };
-        if answer.session_instance != instance
-            || answer.run_id != id
-            || !answer.block.complete
-            || !answer.is_valid_for(session)
-        {
-            continue;
-        }
-        let Ok(bytes) = serde_json::to_vec(&answer) else {
-            continue;
-        };
-        if let Some(budget) = remaining.checked_sub(bytes.len()) {
-            remaining = budget;
-            answers.insert(seq, answer);
-        }
-    }
-    answers
+    candidates
+        .into_iter()
+        .rev()
+        .filter_map(move |(seq, id, saved)| {
+            let answer = <PresentedAnswer as serde::Deserialize>::deserialize(saved).ok()?;
+            if answer.session_instance != instance
+                || answer.run_id != id
+                || !answer.block.complete
+                || !answer.is_valid_for(session)
+            {
+                return None;
+            }
+            Some((seq, answer))
+        })
 }
 
 #[cfg(test)]
@@ -182,6 +213,9 @@ mod tests {
         assert!(answers.contains_key(&rows[17]));
         assert!(!answers.contains_key(&rows[18]));
         assert!(!answers.contains_key(&rows[1]));
+        let original = stamped_answer(&events, rows[1], "r", "alice", "chat", "one").unwrap();
+        assert_eq!(original.run_id, "r");
+        assert!(stamped_answer(&events, rows[1], "wrong", "alice", "chat", "one").is_none());
         assert!(answers.contains_key(&rows[0]));
         assert_eq!(answers.len(), 17);
         let bytes: usize = answers

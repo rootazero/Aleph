@@ -78,6 +78,19 @@ fn answer_sheet_survives_edit_reopen_replay_and_explicit_copy() {
     drop(db);
     let mut db = Store::open(&path).unwrap();
     let changes = db.db.total_changes();
+    let origin = db
+        .answer_sheet_origin(&access, "live", &receipt.key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(origin.assistant_seq, SEQ);
+    assert_eq!(origin.multiplier, Some(("count".into(), 10000)));
+    assert!(db
+        .answer_sheet_origin(&access, "old", &receipt.key)
+        .unwrap()
+        .is_none());
+    let mut wrong = receipt.key.clone();
+    wrong.session = "another".into();
+    assert!(db.answer_sheet_origin(&access, "live", &wrong).is_err());
     let replay = db
         .create_answer_sheet(&access, "first", source(&a), || Ok(()))
         .unwrap();
@@ -228,13 +241,24 @@ fn answer_sheet_preserves_safe_limits_and_zero() {
 fn answer_sheet_isolated_and_deleted_with_document() {
     let mut db = store();
     let a = answer();
-    db.create(&access(), crate::workbench::tests::document(), "plain")
-        .unwrap();
+    let plain = crate::workbench::tests::document();
+    db.create(&access(), plain.clone(), "plain").unwrap();
+    assert!(db
+        .answer_sheet_origin(&access(), "live", &plain.key)
+        .unwrap()
+        .is_none());
     assert!(db.answer_sheets(&access(), "live", SEQ).unwrap().is_empty());
-    db.create_answer_sheet(&access(), "req", source(&a), || Ok(()))
-        .unwrap();
+    let key = db
+        .create_answer_sheet(&access(), "req", source(&a), || Ok(()))
+        .unwrap()
+        .receipt()
+        .key;
     let mut other = access();
     other.subject = "other".into();
+    assert!(db
+        .answer_sheet_origin(&other, "live", &key)
+        .unwrap()
+        .is_none());
     assert!(db.answer_sheets(&other, "live", SEQ).unwrap().is_empty());
     other = access();
     other.project = None;
@@ -255,7 +279,15 @@ fn answer_sheet_isolated_and_deleted_with_document() {
             Err(WorkbenchError::Denied)
         ));
     }
+    assert!(db
+        .answer_sheet_origin(&access(), "live", &key)
+        .unwrap()
+        .is_none());
     db.finish_deletion("session").unwrap();
+    assert!(db
+        .answer_sheet_origin(&access(), "live", &key)
+        .unwrap()
+        .is_none());
     assert!(db.answer_sheets(&access(), "live", SEQ).unwrap().is_empty());
     assert_eq!(
         db.db

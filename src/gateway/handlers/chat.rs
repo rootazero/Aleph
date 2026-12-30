@@ -13,6 +13,7 @@
 //!   (server half of edit-and-resend; the client then calls `chat.send`)
 
 mod answers;
+pub(super) use answers::stamped_answer;
 
 use std::collections::{HashMap, HashSet};
 

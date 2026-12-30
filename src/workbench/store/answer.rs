@@ -1,6 +1,6 @@
 use super::*;
 use aleph_protocol::workbench::{
-    answer::{ChatAnswer, MAX_ANSWER_MULTIPLIER},
+    answer::{AnswerSeries, ChatAnswer, MAX_ANSWER_MULTIPLIER},
     catalog::Component,
     CellValue, Grid,
 };
@@ -28,15 +28,26 @@ pub(crate) struct AnswerOrigin {
     pub multiplier: Option<(String, u64)>,
 }
 
-fn check_message(instance: &str, seq: &str) -> Result<()> {
+pub(crate) fn message_seq(instance: &str, seq: &str) -> Result<u64> {
     if instance.trim().is_empty()
         || seq.starts_with('0')
         || !seq.bytes().all(|b| b.is_ascii_digit())
-        || seq.parse::<u64>().is_err()
     {
         return Err(Invalid);
     }
-    Ok(())
+    seq.parse().map_err(|_| Invalid)
+}
+
+pub(crate) fn visible_series<'a>(answer: &'a ChatAnswer, series: &str) -> Result<&'a AnswerSeries> {
+    let block = &answer.answer.block;
+    let visible = block.components.iter().any(|item| {
+        matches!(item, Component::Chart { reference, .. } | Component::Table { reference, .. }
+                if reference == series)
+    });
+    if !visible {
+        return Err(Invalid);
+    }
+    block.series.iter().find(|s| s.id == series).ok_or(Invalid)
 }
 
 impl AnswerOrigin {
@@ -97,23 +108,12 @@ impl Store {
         {
             return Err(Denied);
         }
-        check_message(instance, assistant_seq)?;
+        message_seq(instance, assistant_seq)?;
         let block = &presented.block;
         if !block.complete || !answer.is_valid() {
             return Err(Invalid);
         }
-        let visible = block.components.iter().any(|item| {
-            matches!(item, Component::Chart { reference, .. } | Component::Table { reference, .. }
-                if reference == series)
-        });
-        if !visible {
-            return Err(Invalid);
-        }
-        let selected = block
-            .series
-            .iter()
-            .find(|s| s.id == series)
-            .ok_or(Invalid)?;
+        let selected = visible_series(answer, series)?;
         let multiplier = match (&selected.multiplier, multiplier) {
             (Some(id), Some(n)) if n <= MAX_ANSWER_MULTIPLIER => Some((id.clone(), n)),
             (None, None) => None,
@@ -173,14 +173,41 @@ impl Store {
         if !self.source_access.sheets {
             return Err(Denied);
         }
+        message_seq(instance, assistant_seq)?;
+        self.read_origins(access, instance, "assistant_seq", assistant_seq)
+    }
+
+    pub(crate) fn answer_sheet_origin(
+        &self,
+        access: &Access,
+        instance: &str,
+        key: &ResourceKey,
+    ) -> Result<Option<AnswerOrigin>> {
+        if !self.source_access.sheets || key.kind != ResourceKind::Sheet {
+            return Err(Denied);
+        }
+        access.authorize(Action::Read, key)?;
+        let resource = serde_json::to_string(key)?;
+        Ok(self
+            .read_origins(access, instance, "resource", &resource)?
+            .pop()
+            .map(|(_, origin)| origin))
+    }
+
+    fn read_origins(
+        &self,
+        access: &Access,
+        instance: &str,
+        column: &'static str,
+        value: &str,
+    ) -> Result<Vec<(ResourceKey, AnswerOrigin)>> {
         let scope = access.scope(Action::Read)?;
-        check_message(instance, assistant_seq)?;
-        let mut stmt = self.db.prepare(
-            "SELECT resource,run_id,block_id,revision,series,input_id,multiplier
-            FROM answer_sheet_origins WHERE session=?1 AND scope=?2 AND instance=?3 AND assistant_seq=?4
-            AND NOT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?1)",
-        )?;
-        let mut rows = stmt.query(params![access.session, scope, instance, assistant_seq])?;
+        let mut stmt = self.db.prepare(&format!(
+            "SELECT resource,run_id,block_id,revision,series,input_id,multiplier,assistant_seq
+            FROM answer_sheet_origins WHERE session=?1 AND scope=?2 AND instance=?3 AND {column}=?4
+            AND NOT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?1) ORDER BY resource",
+        ))?;
+        let mut rows = stmt.query(params![access.session, scope, instance, value])?;
         let mut found = Vec::new();
         while let Some(row) = rows.next()? {
             let key: ResourceKey = serde_json::from_str(&row.get::<_, String>(0)?)?;
@@ -192,7 +219,7 @@ impl Store {
                 key,
                 AnswerOrigin {
                     instance: instance.into(),
-                    assistant_seq: assistant_seq.into(),
+                    assistant_seq: row.get(7)?,
                     run_id: row.get(1)?,
                     block_id: row.get(2)?,
                     revision: Revision(row.get::<_, u32>(3)?.into()),
