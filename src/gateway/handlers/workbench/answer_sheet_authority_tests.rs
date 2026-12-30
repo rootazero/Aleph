@@ -1,4 +1,5 @@
 use super::*;
+use crate::workbench::playback::{observe_contention, WRITE_WAIT};
 use crate::{
     gateway::{
         event_bus::GatewayEventBus,
@@ -11,6 +12,12 @@ use answer_sheet::{
     tests::{events, params},
     Request,
 };
+use futures::FutureExt;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_and_replay() {
@@ -67,13 +74,19 @@ async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_a
                 .unwrap(),
             history: Some((log.clone(), snapshot.cut.unwrap().retirement_generation)),
         };
-        let apply = |db: &mut Store, request: &Request| {
+        let authority_key = key.clone();
+        let pin_attempted = Arc::new(AtomicBool::new(false));
+        let attempted = pin_attempted.clone();
+        let apply = move |db: &mut Store, request: &Request| {
             request.execute(
                 db,
                 &access,
                 Some(&verified),
                 || Ok(()),
-                || authority.try_pin(&key, "alice"),
+                || {
+                    attempted.store(true, Ordering::SeqCst);
+                    authority.try_pin(&authority_key, "alice")
+                },
             )
         };
         let mut notifications = bus.subscribe();
@@ -88,14 +101,44 @@ async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_a
         let bound = apply(&mut db, &forward).unwrap();
         assert_eq!(bound["sheets"][0]["key"], receipt["key"]);
         assert_eq!(apply(&mut db, &reverse).unwrap(), bound);
-        if stop {
-            sessions
-                .set_state(&key, SessionState::Stopped)
-                .await
-                .unwrap();
-        } else {
-            assert_eq!(log.retire_from(&key, 2).await.unwrap(), 3);
-        }
+        let wait = WRITE_WAIT.get_or_init(tokio::sync::Notify::new);
+        // A retry from the previous scenario can leave one unused permit.
+        let _ = wait.notified().now_or_never();
+        observe_contention(&db);
+        let mut blocker = rusqlite::Connection::open(&path).unwrap();
+        let lock = blocker
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        pin_attempted.store(false, Ordering::SeqCst);
+        let writer = tokio::task::spawn_blocking(move || {
+            let result = apply(&mut db, &second);
+            (result, db, apply, second)
+        });
+        let limit = Duration::from_secs(5);
+        timeout(limit, wait.notified())
+            .await
+            .expect("writer did not contend");
+        // An early pin could itself block the revocation below.
+        assert!(
+            !pin_attempted.load(Ordering::SeqCst),
+            "source pinned before write lock"
+        );
+        timeout(limit, async {
+            if stop {
+                sessions
+                    .set_state(&key, SessionState::Stopped)
+                    .await
+                    .unwrap();
+            } else {
+                assert_eq!(log.retire_from(&key, 2).await.unwrap(), 3);
+            }
+        })
+        .await
+        .expect("source revocation blocked");
+        lock.rollback().unwrap();
+        let (result, mut db, apply, second) = timeout(limit, writer).await.unwrap().unwrap();
+        assert!(matches!(result, Err(Error::Denied)));
+        assert!(pin_attempted.load(Ordering::SeqCst));
         assert_eq!(sessions.workbench_instance(&key).await.unwrap(), instance);
         for operation in [&forward, &reverse, &second, &first] {
             assert!(matches!(apply(&mut db, operation), Err(Error::Denied)));

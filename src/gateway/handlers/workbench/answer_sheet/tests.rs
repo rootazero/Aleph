@@ -89,6 +89,17 @@ fn answer_sheet_verified_copy_and_reverse_lookup() {
             .resolve(&log, &access, "one")
             .is_err());
     }
+    assert!(matches!(
+        request.execute(
+            &mut db,
+            &access,
+            Some(&answer),
+            || Err::<(), _>(Error::Denied),
+            || Ok(())
+        ),
+        Err(Error::Denied)
+    ));
+    assert!(db.list(&access).unwrap().is_empty());
     assert!(request
         .execute(
             &mut db,
@@ -142,6 +153,16 @@ fn answer_sheet_verified_copy_and_reverse_lookup() {
     );
     // Even replay must prove the source again after acquiring the write lock.
     for operation in [&request, &query, &reverse] {
+        assert!(matches!(
+            operation.execute(
+                &mut db,
+                &access,
+                Some(&verified),
+                || Err::<(), _>(Error::Denied),
+                || Ok(())
+            ),
+            Err(Error::Denied)
+        ));
         assert!(matches!(
             operation.execute(
                 &mut db,
