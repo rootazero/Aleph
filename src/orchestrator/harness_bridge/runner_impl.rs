@@ -201,7 +201,7 @@ impl HarnessRunner for AgentHarnessRunner {
         }
         let mut notice = None;
         let input = match input {
-            FlowInput::PendingAttachments { mut message, media } => {
+            FlowInput::PendingAttachments { message, media } => {
                 let target = aleph_protocol::providers::ModelTarget {
                     provider: initial_provider,
                     model: initial_model.clone().unwrap_or_default(),
@@ -222,14 +222,12 @@ impl HarnessRunner for AgentHarnessRunner {
                         snapshot,
                     );
                 }
-                let mut blocks = tokio::select! {
+                let blocks = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(FlowError::Cancelled),
                     blocks = media.persistent_blocks(initial_model.as_deref(), supports_vision, &run_id) => blocks,
                 };
-                blocks.append(&mut message.blocks);
-                message.blocks = blocks;
-                FlowInput::Multimodal(vec![message])
+                FlowInput::resolved_media(message, blocks)
             }
             input => input,
         };

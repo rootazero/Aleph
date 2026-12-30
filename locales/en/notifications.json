@@ -125,6 +125,7 @@
   "resume_unanswered_old": "the unanswered message was too old to retry safely",
   "resume_unanswered_crash": "it kept crashing before the run could start",
   "resume_fast_command": "An interrupted fast command cannot be replayed. Check the result before retrying.",
+  "resume_workspace_feedback": "Select the workspace content again and resend your message.",
   "resume_refused": "the account it was running for can no longer run it",
   "swarm_started": "Swarm started: {id}",
   "workflow_started": "Workflow started: {id}",

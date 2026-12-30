@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { createTranslator } from "../../i18n";
 import { recoveryReads, recoveryControls, recoveryStatus, type RecoveryView } from "./Recovery";
 import { recoverySettings } from "../AgentSettings";
 
@@ -89,7 +90,7 @@ test("ignore_late_recovery_after_switch", async () => {
     const ticket = reads.begin();
     await Promise.resolve();
     reads.accept(ticket, interrupted());
-  }, async () => {}, () => false, () => false);
+  }, async () => {}, () => false, createTranslator(() => "en"));
   const pending = [reads.begin()];
   for (const change of [{ subject: "bob" }, { workspace: 2 }, { connection: {} }, { connection: {} }, { selection: 2 }]) {
     scope = { ...scope, ...change };
@@ -134,7 +135,7 @@ test("recovery rechecks spend and uses the existing stop action without dispatch
     invoke: async method => { calls.push(method); return {}; },
   }, () => ({ key, selection: 1 }), async () => {
     reads.accept(reads.begin(), { ...view, reason: "budget_exhausted", actions: ["inspect"] });
-  }, async () => { stops++; }, () => false, () => false);
+  }, async () => { stops++; }, () => false, createTranslator(() => "en"));
   reads.accept(reads.begin(), view);
   expect(recoveryStatus(view, false, false)).toBe("Replica behind");
   await reads.act({ kind: "continue" }, view);
@@ -151,6 +152,27 @@ test("recovery rechecks spend and uses the existing stop action without dispatch
   expect(recoveryStatus({ ...view, lag: [] }, false, false)).toBe("Saved");
 });
 
+for (const refusedAt of ["refresh", "rpc"]) test(`selection resubmission is localized at ${refusedAt}`, async () => {
+  const connection = {};
+  const view = interrupted();
+  const reason = "workspace_feedback_requires_resubmission";
+  const calls: string[] = [];
+  const reads = recoveryControls({
+    active: () => true, connectionScope: () => connection, workspaceGeneration: () => 1,
+    connection: () => ({ state: "connected", endpoint: "desktop-ipc", subject: "alice", pairing: false }),
+    invoke: async method => {
+      calls.push(method);
+      return { status: "not_resumed", session_key: key, refused: [{ reason }] };
+    },
+  }, () => ({ key, selection: 1 }), async () => {
+    reads.accept(reads.begin(), refusedAt === "refresh" || calls.length ? { ...view, reason, actions: ["inspect"] } : { ...view });
+  }, async () => {}, () => false, createTranslator(() => "zh-Hans"));
+  reads.accept(reads.begin(), view);
+  await reads.act({ kind: "continue" }, view);
+  expect(reads.message()).toBe("请重新选择工作区内容并发送消息。");
+  expect(calls).toEqual(refusedAt === "refresh" ? [] : ["agent.resume"]);
+});
+
 test("rescue evidence and confirmation never cross a reconnect or new incarnation", async () => {
   let connection = {};
   const view = { ...interrupted(), actions: ["inspect", "rescue"] };
@@ -165,7 +187,7 @@ test("rescue evidence and confirmation never cross a reconnect or new incarnatio
       expect(params?.workspace).toBe(false);
       return { digest: "original", evidence: { facts: [], sources: [], conflicts: [], missing: [], next_steps: [], inferences: ["Old advice"] } };
     },
-  }, () => ({ key, selection: 1 }), async () => {}, async () => {}, () => { navigated = true; return true; }, () => false);
+  }, () => ({ key, selection: 1 }), async () => {}, async () => {}, () => { navigated = true; return true; }, createTranslator(() => "en"));
   reads.accept(reads.begin(), view);
   const pending = reads.act({ kind: "rescue", workspace: false, analyze: true }, view);
   connection = {};
@@ -195,7 +217,7 @@ test("confirmed rescue creation remains visible if navigation fails", async () =
       if (method === "agent.rescue") return { digest: "proof", evidence: { facts: [], sources: [], inferences: [], conflicts: [], missing: [], next_steps: [] } };
       return { session_key: "new-key", source: { session_key: key, incarnation: view.incarnation, revision: revision("42"), digest: "proof" } };
     },
-  }, () => ({ key, selection: 1 }), async () => {}, async () => {}, () => false, () => false);
+  }, () => ({ key, selection: 1 }), async () => {}, async () => {}, () => false, createTranslator(() => "en"));
   reads.accept(reads.begin(), view);
   await reads.act({ kind: "rescue", workspace: false, analyze: false }, view);
   await reads.act({ kind: "create" }, view);
@@ -204,9 +226,13 @@ test("confirmed rescue creation remains visible if navigation fails", async () =
   expect(calls).toEqual(["agent.rescue", "agent.rescue.create"]);
 });
 
-for (const width of [390, 1300]) test(`resume controls require a fresh authorized selection at ${width}`, async () => {
+for (const { width, selection } of [{ width: 390, selection: false }, { width: 1300, selection: false }, { width: 980, selection: true }]) test(`resume controls require a fresh authorized selection at ${width}`, async () => {
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const view = interrupted();
+  if (selection) {
+    view.actions = ["inspect"];
+    view.reason = "workspace_feedback_requires_resubmission";
+  }
   const app = await open("../../App.tsx", { platform: "macos", width, height: 850, host: { handlers: {
     "aleph.connection": () => ({ state: "connected", endpoint: "desktop-ipc", subject: "owner", pairing: false, workspace_v1: false }),
     "aleph.rpc": ({ method, params }: { method: string; params: Record<string, unknown> }) => {
@@ -240,6 +266,11 @@ for (const width of [390, 1300]) test(`resume controls require a fresh authorize
   expect(app.shows("Confirmed · requested / unconfirmed")).toBe(false);
   const actions = () => calls.filter(call => ["agent.resume", "agent.rescue", "agent.rescue.create", "chat.send"].includes(call.method));
   expect(actions()).toHaveLength(0);
+  if (selection) {
+    expect(app.shows("Needs verification · Select the workspace content again and resend your message.")).toBe(true);
+    expect(app.shows("label:Continue interrupted run")).toBe(false);
+    return;
+  }
   await app.press("label:Continue interrupted run");
   await app.waitFor("Receipt confirmed. The run is still open.");
   expect(actions()).toEqual([{ method: "agent.resume", params: { session_key: key, incarnation: view.incarnation, revision: revision("42") } }]);

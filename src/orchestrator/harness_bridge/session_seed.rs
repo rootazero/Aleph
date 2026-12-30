@@ -382,6 +382,97 @@ pub(super) async fn emit_message(
 }
 
 #[cfg(test)]
+pub(crate) async fn seed_selection_for_test(
+    path: &std::path::Path,
+    id: &SessionId,
+    run_id: &str,
+    text: &str,
+    marker: serde_json::Value,
+    with_media: bool,
+) -> crate::session::store::RecoveryEvents {
+    use crate::media::processor::{MediaProcessor, PendingMedia};
+    use crate::session::{
+        store::{migrate_add_session_events, SqliteEventStore},
+        InProcessActorSessionService,
+    };
+    use std::sync::Arc;
+    let conn = rusqlite::Connection::open(path).unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let service = InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(conn)));
+    let pending = with_media.then(|| {
+        Arc::new(PendingMedia::new(
+            Arc::new(MediaProcessor::new(None, None)),
+            vec![crate::gateway::channel::Attachment {
+                id: "note".into(),
+                mime_type: "text/plain".into(),
+                filename: Some("note.txt".into()),
+                size: None,
+                url: None,
+                path: None,
+                data: Some(b"note".to_vec()),
+                is_voice_note: false,
+                is_video_note: false,
+            }],
+        ))
+    });
+    let input = FlowInput::marked_turn(text, &[], Some(marker.clone()), pending.as_ref()).unwrap();
+    let input = match input {
+        FlowInput::PendingAttachments { message, media } => {
+            let blocks = media.persistent_blocks(None, true, run_id).await;
+            assert!(!blocks.is_empty());
+            FlowInput::resolved_media(message, blocks)
+        }
+        other => other,
+    };
+    let execution = SeedExecution {
+        run_id: run_id.into(),
+        workspace: crate::session::events::WorkspaceEvidence::NoWorkspace,
+        envelope: crate::session::events::RunEnvelopeSnapshot {
+            model_provider: Some("relay".into()),
+            model: Some("active".into()),
+            ..Default::default()
+        },
+    };
+    let envelope = crate::thinker::TurnEnvelope::default();
+    let seeded = seed_session(
+        &service,
+        id,
+        input,
+        PersistedTelecomMarker::Ordinary,
+        Some((&execution, &envelope)),
+    )
+    .await
+    .unwrap();
+    let turn = seeded.framed_turn_id.unwrap();
+    service.detach(id).await.unwrap();
+    drop(service);
+    let store = SqliteEventStore::new(rusqlite::Connection::open(path).unwrap());
+    use crate::session::SessionEventStore;
+    let snapshot = store.load_recovery_events(id).await.unwrap();
+    let mut users = snapshot.events.iter().filter_map(|row| match &row.event {
+        SessionEvent::UserMessage {
+            turn_id,
+            content,
+            synthetic: false,
+            ..
+        } => Some((row.seq, *turn_id, content)),
+        _ => None,
+    });
+    let (seq, user_turn, content) = users.next().unwrap();
+    assert!(users.next().is_none());
+    assert_eq!(user_turn, turn);
+    assert_eq!(content.text, text);
+    assert_eq!(content.blocks.iter().filter(|b| **b == marker).count(), 1);
+    assert_eq!(content.blocks.len() > 1, with_media);
+    assert!(!serde_json::to_string(content).unwrap().contains("chosen"));
+    assert!(
+        matches!(crate::session::reduction::unanswered_seed_marker(&snapshot.events, seq),
+        Some(SessionEvent::SeedProvenance { source_run_id: Some(source), turn_id, .. }) if source == run_id && *turn_id == turn)
+    );
+    snapshot
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::routing::session_key::SessionKey;

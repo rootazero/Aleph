@@ -3888,6 +3888,7 @@
     "notifications.resume_study": {},
     "notifications.resume_unanswered_crash": {},
     "notifications.resume_unanswered_old": {},
+    "notifications.resume_workspace_feedback": {},
     "notifications.router_help": {},
     "notifications.run_stopped": {},
     "notifications.stop_failed": {},

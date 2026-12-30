@@ -2363,6 +2363,13 @@ pub mod notifications {
         }
     }
 
+    pub fn resume_workspace_feedback(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Select the workspace content again and resend your message.".to_owned(),
+            crate::Locale::ZhHans => "请重新选择工作区内容并发送消息。".to_owned(),
+        }
+    }
+
     pub fn router_help(locale: crate::Locale) -> String {
         match locale {
             crate::Locale::En => "\n/btw <question> — ask a read-only side question without disturbing this conversation\n/question — show the current question again\n/cancel-question — cancel the current questionnaire".to_owned(),

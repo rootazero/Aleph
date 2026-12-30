@@ -39,6 +39,8 @@ mod error;
 mod llm;
 mod run_usage;
 mod session_seed;
+#[cfg(test)]
+pub(crate) use session_seed::seed_selection_for_test;
 
 // New siblings carved out of the former single-file module.
 mod behavior_resolve;

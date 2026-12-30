@@ -160,6 +160,7 @@ pub(super) fn readiness(
 enum ResumeAction {
     Unavailable,
     AlreadyFinished,
+    Refuse(ResumeRefusal),
     Continue(RecoveryCut),
 }
 
@@ -428,15 +429,28 @@ async fn snapshot(
                     Decision::Hold(reason) => Some(reason),
                     Decision::Observe => Some(HoldReason::Stopped),
                     Decision::Continue | Decision::Verify => {
-                        action = ResumeAction::Continue(r.recovery_cut?);
-                        view.actions.push("continue".into());
+                        let anchor = match r.disposition {
+                            RunDisposition::Unanswered { user_seq, .. } => Some(user_seq),
+                            _ => r.run_anchor,
+                        };
+                        if let Some(refusal) =
+                            anchor.and_then(|seq| selection_refusal(&events.as_ref()?.events, seq))
+                        {
+                            action = ResumeAction::Refuse(refusal);
+                        } else {
+                            action = ResumeAction::Continue(r.recovery_cut?);
+                            view.actions.push("continue".into());
+                        }
                         None
                     }
                 }
             }
         }
     };
-    view.reason = reason.map(|r| r.as_str().into());
+    view.reason = match &action {
+        ResumeAction::Refuse(refusal) => Some(refusal.reason().into()),
+        _ => reason.map(|r| r.as_str().into()),
+    };
     Some(Snapshot {
         view,
         action,
@@ -500,6 +514,7 @@ impl ResumeCoordinator {
         };
         match current.action {
             ResumeAction::Unavailable => return None,
+            ResumeAction::Refuse(refusal) => report.refused.push((id.clone(), refusal)),
             ResumeAction::AlreadyFinished => {
                 report.skipped = 1;
                 return Some(report);

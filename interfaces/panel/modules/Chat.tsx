@@ -1350,7 +1350,7 @@ export function Chat(props: {
   const recovery = recoveryControls(sdk, () => ({ key: sessionKey(), selection: conversationEpoch }),
     () => load(), () => stop(true), key => roomProjectId() !== null
       ? sdk.navigate("aleph:chat", { session_key: key })
-      : switchConversation(key), () => props.t.locale() === "zh-Hans");
+      : switchConversation(key), props.t);
   sdk.on("sessions.changed", ({ topic, data }) => {
     if (topic === "sessions.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
       workflowRevision.update(n => n + 1);
@@ -3688,7 +3688,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && historyReady() && !historyFailed() ? recovery.view() : null}>{view =>
-          <Recovery view={view()} sessionKey={sessionKey()!} chinese={props.t.locale() === "zh-Hans"} generating={!!activeRun()}
+          <Recovery view={view()} sessionKey={sessionKey()!} translate={props.t} generating={!!activeRun()}
             busy={recovery.busy()} message={recovery.message()} evidence={recovery.evidence()} onAction={recovery.act} />}
         </If>
         <If when={droppedUnconfirmed()}><PanelStatus message={props.t("chat.panel.turn_preview_limit")} /></If>

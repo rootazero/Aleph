@@ -423,7 +423,9 @@ impl ResumeRefusal {
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
-            Self::WorkspaceFeedbackRequiresResubmission => "请重新选择工作区内容并发送消息。".into(),
+            Self::WorkspaceFeedbackRequiresResubmission => {
+                aleph_i18n::notifications::resume_workspace_feedback(crate::gateway::i18n::delivery_locale())
+            }
             Self::Policy(HoldReason::Unverified) => "外部操作可能已经生效。请先核实原操作，继续不会重发。如需另发，请明确确认重复执行的风险。".into(),
             Self::Policy(reason) => reason.as_str().to_string(),
             Self::LogInconsistent(c) => c.to_string(),
@@ -840,7 +842,10 @@ pub(crate) fn plan_resume(
 
 // For an unanswered seed the anchor is the user row itself. For an interrupted
 // run it is RunStarted, even if tools or synthetic messages have since landed.
-fn requires_selection_resubmission(events: &[SessionEventRecord], anchor: EventSeq) -> bool {
+pub(super) fn selection_refusal(
+    events: &[SessionEventRecord],
+    anchor: EventSeq,
+) -> Option<ResumeRefusal> {
     events
         .iter()
         .rev()
@@ -858,6 +863,7 @@ fn requires_selection_resubmission(events: &[SessionEventRecord], anchor: EventS
             _ => None,
         })
         .unwrap_or(false)
+        .then_some(ResumeRefusal::WorkspaceFeedbackRequiresResubmission)
 }
 
 fn unanswered_run(
@@ -2097,11 +2103,8 @@ impl ResumeCoordinator {
             return;
         };
 
-        if requires_selection_resubmission(&events.events, run_started.seq) {
-            report.refused.push((
-                session_id.clone(),
-                ResumeRefusal::WorkspaceFeedbackRequiresResubmission,
-            ));
+        if let Some(refusal) = selection_refusal(&events.events, run_started.seq) {
+            report.refused.push((session_id.clone(), refusal));
             return;
         }
         let plan = plan_resume(
@@ -3071,11 +3074,8 @@ impl ResumeCoordinator {
         manual: bool,
         report: &mut ResumeReport,
     ) {
-        if requires_selection_resubmission(bearing, user_seq) {
-            report.refused.push((
-                session_id.clone(),
-                ResumeRefusal::WorkspaceFeedbackRequiresResubmission,
-            ));
+        if let Some(refusal) = selection_refusal(bearing, user_seq) {
+            report.refused.push((session_id.clone(), refusal));
             return;
         }
         let marker = crate::session::reduction::unanswered_seed_marker(bearing, user_seq);
@@ -4049,10 +4049,10 @@ mod tests {
             rec(9, run_started(9), 9),
         ];
         for anchor in [1, 2, 7] {
-            assert!(requires_selection_resubmission(&events, anchor));
+            assert!(selection_refusal(&events, anchor).is_some());
         }
         for anchor in [4, 6, 8, 9] {
-            assert!(!requires_selection_resubmission(&events, anchor));
+            assert!(selection_refusal(&events, anchor).is_none());
         }
     }
 

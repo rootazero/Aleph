@@ -1755,27 +1755,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 state.resume_input()
             } else if resume {
                 crate::orchestrator::FlowInput::Resume
-            } else if pending_media.is_some()
-                || !attachment_markers.is_empty()
-                || feedback_marker.is_some()
-            {
-                // Prior turns already exist in the event log. Seed only this
-                // marked turn, never append a second copy of history.
-                let mut blocks = attachment_markers.clone();
-                blocks.extend(feedback_marker);
-                let message = crate::session::events::MessageContent {
-                    text: effective_user_input.clone(),
-                    blocks,
-                    thinking: None,
-                    thinking_signature: None,
-                };
-                match &pending_media {
-                    Some(media) => crate::orchestrator::FlowInput::PendingAttachments {
-                        message,
-                        media: media.clone(),
-                    },
-                    None => crate::orchestrator::FlowInput::Multimodal(vec![message]),
-                }
+            } else if let Some(input) = crate::orchestrator::FlowInput::marked_turn(
+                &effective_user_input,
+                &attachment_markers,
+                feedback_marker,
+                pending_media.as_ref(),
+            ) {
+                input
             } else {
                 super::super::helpers::history_to_flow_input(
                     history.clone(),

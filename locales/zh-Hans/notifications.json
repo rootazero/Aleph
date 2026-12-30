@@ -125,6 +125,7 @@
   "resume_unanswered_old": "消息等待时间过长，无法安全重试",
   "resume_unanswered_crash": "每次启动任务前都发生崩溃",
   "resume_fast_command": "中断的快捷命令无法重放。请先检查执行结果，再决定是否重试。",
+  "resume_workspace_feedback": "请重新选择工作区内容并发送消息。",
   "resume_refused": "相关账号已无法执行该任务",
   "swarm_started": "Swarm 已启动：{id}",
   "workflow_started": "工作流已启动：{id}",

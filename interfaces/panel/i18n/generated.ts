@@ -2919,6 +2919,7 @@ export type Args = {
   "notifications.resume_study": undefined;
   "notifications.resume_unanswered_crash": undefined;
   "notifications.resume_unanswered_old": undefined;
+  "notifications.resume_workspace_feedback": undefined;
   "notifications.router_help": undefined;
   "notifications.run_stopped": undefined;
   "notifications.stop_failed": undefined;
@@ -25637,6 +25638,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "the unanswered message was too old to retry safely";
           case "zh-Hans": return "消息等待时间过长，无法安全重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "notifications.resume_workspace_feedback":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select the workspace content again and resend your message.";
+          case "zh-Hans": return "请重新选择工作区内容并发送消息。";
         }
         throw new RangeError("Unknown locale");
       case "notifications.router_help":

@@ -1,4 +1,5 @@
 import { Scroll, signal, Text, View, type JSX } from "nsh";
+import type { Translator } from "../../i18n";
 import { PanelAction, PanelCheck, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 
@@ -96,7 +97,7 @@ type Rescue = { digest: string; evidence: Evidence };
 type Action = { kind: "inspect" | "stop" | "continue" } | { kind: "rescue"; workspace: boolean; analyze: boolean } | { kind: "create" };
 type RecoverySdk = Pick<PanelSdk, "active" | "connectionScope" | "workspaceGeneration" | "connection" | "invoke">;
 export function recoveryControls(sdk: RecoverySdk, selection: () => { key: string | null; selection: number },
-  reload: () => Promise<void>, stop: () => Promise<void>, navigate: (key: string) => boolean, chinese: () => boolean) {
+  reload: () => Promise<void>, stop: () => Promise<void>, navigate: (key: string) => boolean, translate: Translator) {
   const owner = () => sdk.active() && sdk.connection().state === "connected" ? {
     ...selection(), subject: sdk.connection().subject, workspace: sdk.workspaceGeneration(), connection: sdk.connectionScope(),
   } : null;
@@ -113,7 +114,7 @@ export function recoveryControls(sdk: RecoverySdk, selection: () => { key: strin
     const item = rescue();
     return item && reads.view() === item.view ? item.result.evidence : null;
   };
-  const t = (en: string, zh: string) => chinese() ? zh : en;
+  const t = (en: string, zh: string) => translate.locale() === "zh-Hans" ? zh : en;
   function reset() { reads.clear(); pending.set(null); feedback.set(null); rescue.set(null); }
   async function act(action: Action, displayed: RecoveryView) {
     const scope = owner();
@@ -135,6 +136,10 @@ export function recoveryControls(sdk: RecoverySdk, selection: () => { key: strin
         const fresh = reads.view();
         if (!current() || !fresh || fresh === displayed || fresh.incarnation !== source.incarnation ||
             !sameRevision(fresh.revision, source.revision) || !fresh.actions.includes("continue")) {
+          if (fresh?.incarnation === source.incarnation && fresh.reason === "workspace_feedback_requires_resubmission") {
+            notify(translate("notifications.resume_workspace_feedback"));
+            return;
+          }
           notify(t("Review the latest recovery state before continuing.", "请核对最新恢复状态后再继续。"));
           return;
         }
@@ -143,6 +148,7 @@ export function recoveryControls(sdk: RecoverySdk, selection: () => { key: strin
         if (result.session_key && result.session_key !== source.session_key) throw new Error();
         notify(result.status === "effect_confirmed" ? t("Receipt confirmed. The run is still open.", "已确认原操作回执，整轮仍未完成。") :
           result.status === "resumed" ? t("Continuation requested.", "已请求接续。") :
+          result.refused?.[0]?.reason === "workspace_feedback_requires_resubmission" ? translate("notifications.resume_workspace_feedback") :
           `${t("Recovery result", "接续结果")} · ${result.refused?.[0]?.reason ?? result.status}`);
         await reload();
       } else if (action.kind === "rescue") {
@@ -181,13 +187,14 @@ export function recoveryStatus(view: RecoveryView, generating: boolean, chinese:
 
 type RecoveryProps = {
   view: RecoveryView; sessionKey: string; onAction: (action: Action, displayed: RecoveryView) => Promise<void>;
-  chinese: boolean; generating: boolean; busy: boolean; message: string | null; evidence: Evidence | null;
+  translate: Translator; generating: boolean; busy: boolean; message: string | null; evidence: Evidence | null;
 };
 export function Recovery(props: RecoveryProps): JSX.Element {
   const expanded = signal(false);
   const workspace = signal(false);
   const analyze = signal(false);
-  const t = (en: string, zh: string) => props.chinese ? zh : en;
+  const usesChinese = () => props.translate.locale() === "zh-Hans";
+  const t = (en: string, zh: string) => usesChinese() ? zh : en;
   const allowed = (kind: string) => props.view.actions.includes(kind);
   const act = (action: Action) => { void props.onAction(action, props.view); };
   const binding = (row: Binding & { binding_pending?: boolean }) => {
@@ -204,6 +211,7 @@ export function Recovery(props: RecoveryProps): JSX.Element {
       </View>}</If>;
   const reason = () => {
     switch (props.view.reason) {
+      case "workspace_feedback_requires_resubmission": return props.translate("notifications.resume_workspace_feedback");
       case "budget_exhausted": return t("Budget exhausted or unavailable", "额度已耗尽或无法核实");
       case "seed_confirmation_required": return t("Confirm the original model and settings before resubmitting this input", "请核对原模型及设置后重新提交该输入");
       case "model_unavailable": return t("Original model unavailable", "原模型不可用");
@@ -213,7 +221,7 @@ export function Recovery(props: RecoveryProps): JSX.Element {
   };
   return <View class="gap-1">
     <View class="flex-row flex-wrap items-center gap-2">
-      <Text class="text-xs text-muted-foreground">{[recoveryStatus(props.view, props.generating, props.chinese), reason(), allowed("continue") && !props.generating && t("Continuation available", "可接续")].filter(Boolean).join(" · ")}</Text>
+      <Text class="text-xs text-muted-foreground">{[recoveryStatus(props.view, props.generating, usesChinese()), reason(), allowed("continue") && !props.generating && t("Continuation available", "可接续")].filter(Boolean).join(" · ")}</Text>
       <If when={allowed("inspect")}><PanelAction tone="quiet" disabled={props.busy} label={expanded() ? t("Hide recovery", "收起恢复依据") : t("Inspect recovery", "查看恢复依据")}
         onPress={() => { expanded.set(!expanded()); if (expanded()) act({ kind: "inspect" }); }} /></If>
       <If when={allowed("stop") && props.generating}><PanelAction label={t("Stop recovery", "停止接续")} disabled={props.busy} onPress={() => act({ kind: "stop" })} /></If>

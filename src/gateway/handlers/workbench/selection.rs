@@ -298,7 +298,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         )
         .await;
     // The worker has no caller scope. Only this exact accepted turn can disclose cells.
-    accepted
+    let marker = accepted
         .scope(async {
             let live = LiveUserTurn::bind(&request).unwrap();
             let mut changed = request.clone();
@@ -341,6 +341,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 .unwrap();
             drop(live);
             assert!(read().await.is_none());
+            marker
         })
         .await;
     assert!(matches!(
@@ -349,6 +350,30 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             .unwrap(),
         (None, None)
     ));
+    for with_media in [false, true] {
+        use crate::session::reduction::{reduce_recovery_run, RunDisposition};
+        let path = dir.path().join(format!("seed-{with_media}.sqlite"));
+        let snapshot = crate::orchestrator::harness_bridge::seed_selection_for_test(
+            &path,
+            &key,
+            &request.run_id,
+            &request.input,
+            marker.clone(),
+            with_media,
+        )
+        .await;
+        let RunDisposition::Unanswered { user_seq, .. } =
+            reduce_recovery_run(&snapshot).unwrap().disposition
+        else {
+            panic!("expected one unanswered turn");
+        };
+        assert_eq!(
+            crate::gateway::resume_coordinator::selection_refusal(&snapshot.events, user_seq)
+                .unwrap()
+                .reason(),
+            "workspace_feedback_requires_resubmission"
+        );
+    }
     let mut stale = pick.clone();
     stale.items[0].session_instance = "other".into();
     assert!(scoped(OWNER_USER_ID, stale).await.is_err());
