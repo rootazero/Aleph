@@ -114,16 +114,26 @@ export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOn
       }
     }
     visit();
-    const tables = new Set<string>(), charts = new Set<string>();
-    const items = ordered.filter(c => {
-      if (c.type === "input" || c.type === "text") return true;
-      const seen = c.type === "table" ? tables : charts;
-      if (seen.has(c.reference)) return false;
-      seen.add(c.reference);
-      return true;
-    });
+    const tables = new Set<string>();
+    for (const c of ordered) if (c.type === "table") tables.add(c.reference);
     const generation = props.row().generation;
-    return { items: items.map(component => ({ key: `${generation}/${component.id}`, component })), tables };
+    const display: { key: string; component: AnswerComponent }[] = [];
+    const seen = new Set<string>();
+    function append(component: AnswerComponent) {
+      const id = component.type === "chart" || component.type === "table" ? component.reference : component.id;
+      const key = `${generation}/${component.type}/${id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      display.push({ key, component });
+    }
+    // A chart's fallback table shares the explicit table's key and local page.
+    for (const component of ordered) {
+      append(component);
+      if (component.type === "chart" && !tables.has(component.reference)) {
+        append({ ...component, type: "table" });
+      }
+    }
+    return display;
   });
   const values = computed(() => new Map(block().series.map(source => [source.id,
     scaleRows(source.rows, source.multiplier ? answerFactor(input(source.multiplier)) : 1)])));
@@ -157,10 +167,11 @@ export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOn
           </If>
         </View>;
       }
-      case "table": case "chart": {
+      case "table": return <AnswerValues rows={values().get(c.reference) ?? []} t={props.t} />;
+      case "chart": {
         const rows = () => values().get(c.reference) ?? [];
         return <View class="min-w-0 gap-1">
-          <If when={c.type === "chart" && rows().length > 0}>
+          <If when={rows().length > 0}>
             <Canvas accessibilityLabel={props.t("chat.panel.trade_series")} style={{ width: "100%", height: 144 }}
               draw={(cx, { width, height }) => {
                 cx.clearRect(0, 0, width, height);
@@ -168,14 +179,11 @@ export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOn
                 drawSeries(cx, rows().map(row => row.value), width, height);
               }} />
           </If>
-          <If when={c.type === "table" || !layout().tables.has(c.reference)}>
-            <AnswerValues rows={rows()} t={props.t} />
-          </If>
         </View>;
       }
     }
   }
   return <View class="min-w-0 gap-3 py-2">
-    <Each of={layout().items} key={item => item.key}>{item => <Item component={item().component} />}</Each>
+    <Each of={layout()} key={item => item.key}>{item => <Item component={item().component} />}</Each>
   </View>;
 }

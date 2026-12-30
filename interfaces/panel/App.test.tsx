@@ -27835,6 +27835,73 @@ test("structured chat answer bounds repeated series, pages locally and clears on
   await app.waitFor("R255", { state: "gone" });
 });
 
+for (const scenario of ["table", "chart", "added table"]) {
+  test(`structured chat answer retains the series page across a new representative (${scenario})`, async () => {
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+    });
+    const app = await openChat(handlers);
+    await app.type("label:Message", "Estimate");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    const stream = (updated: boolean) => {
+      const { topic, data } = chatAnswerEvent(updated ? "2" : "1", false);
+      const roots = ["first", "second"].map(id => ({ type: "text", id, text: `${id} ${data.revision}` }));
+      const type = scenario === "table" ? "table" : "chart";
+      const components = [...roots, { id: "a", type, reference: "s" }];
+      if (scenario !== "added table" || updated) components.push({ id: "b", type: scenario === "added table" ? "table" : type, reference: "s" });
+      const swap = updated && scenario !== "added table";
+      const layout = components.map(({ id }) => id === "a" || id === "b"
+        ? { id, parent: (id === "a") !== swap ? "first" : "second" } : { id });
+      const series = [{ id: "s", rows: Array.from({ length: 17 }, (_, i) => ({ label: `R${i}`, value: i })) }];
+      return app.host.send("aleph.event", { topic, data: { ...data, block: { ...data.block, inputs: {}, components, layout, series } } });
+    };
+    await stream(false);
+    await app.waitFor("R0");
+    await app.press("Next rows");
+    await app.waitFor("R8");
+    await stream(true);
+    await app.waitFor("second 2");
+    expect(app.count("Next rows")).toBe(1);
+    expect(app.count("Previous rows")).toBe(1);
+    expect(app.count("label:Value chart")).toBe(scenario === "table" ? 0 : 1);
+    expect(app.count("R8")).toBe(1);
+    expect(app.shows("Rows 9–16 of 17")).toBe(true);
+    expect(app.layout("text:R8")!.y > app.layout("text:second 2")!.y).toBe(scenario === "added table");
+    await app.press("Next rows");
+    await app.waitFor("R16");
+    await app.press("Previous rows");
+    await app.waitFor("R8");
+    await app.press("Previous rows");
+    await app.waitFor("R0");
+  });
+}
+
+test("structured chat answer isolates series pages by source and history sequence", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  const components = ["prices", "costs"].map(reference => ({ id: `table-${reference}`, type: "table", reference }));
+  const series = components.map(({ reference: id }) => ({ id, rows: Array.from({ length: 9 }, (_, i) => ({ label: `${id}${i}`, value: i })) }));
+  const answer = { session_instance, run_id, revision, block: { ...block, inputs: {}, components, series, layout: components.map(({ id }) => ({ id })) } };
+  let replaced = false;
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance,
+    active_run: replaced ? null : "r-2", total: 2, messages: [
+      { role: "assistant", content: replaced ? "New history" : "Earlier answer", timestamp: "t0" },
+      { role: "assistant", content: "Estimate summary", run_id, source_seq: replaced ? 43 : 42, answer },
+    ] }) });
+  const app = await openChat(handlers);
+  await app.waitFor("prices0");
+  expect(app.count("Next rows")).toBe(2);
+  await app.press("Next rows >> nth=0");
+  await app.waitFor("prices8");
+  expect(app.shows("costs0")).toBe(true);
+  replaced = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-2", seq: 1 } });
+  await app.waitFor("New history");
+  expect(app.shows("prices0")).toBe(true);
+  expect(app.shows("prices8")).toBe(false);
+  expect(app.shows("costs0")).toBe(true);
+});
+
 test("structured chat answer follows parent and sibling order while keeping input focus", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
