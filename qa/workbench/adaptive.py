@@ -819,6 +819,12 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
     return int(not run['passed'])
 
 
+def matrix(before, after, out):
+    sys.path.insert(0, str(HERE.parent))
+    from catalog_matrix import run_matrix
+    return run_matrix(resolve(before), resolve(after), out.resolve())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -827,14 +833,16 @@ def main():
     record.add_argument('--host', required=True, choices=HOSTS)
     record.add_argument('--stage', required=True, type=int, choices=(1, 2, 3))
     diff = commands.add_parser('compare')
+    pairs = commands.add_parser('matrix')
     for key in ('--before', '--after'):
+        pairs.add_argument(key, required=True)
         diff.add_argument(key, required=True, type=Path)
     package = commands.add_parser('package-web')
     package.add_argument('--revision', required=True)
-    for command in (record, diff, package):
+    for command in (record, diff, package, pairs):
         command.add_argument('--out', type=Path, required=True)
     args = vars(parser.parse_args())
-    return {'capture': capture, 'compare': compare, 'package-web': package_web}[args.pop('command')](**args)
+    return {'capture': capture, 'compare': compare, 'package-web': package_web, 'matrix': matrix}[args.pop('command')](**args)
 
 
 def now():

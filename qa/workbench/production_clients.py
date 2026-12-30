@@ -34,12 +34,31 @@ fn workbench_model_probe() {
 '''
 
 
-def build_client(output, revision, modern):
+CATALOG = ['workspace_catalog_v1', 'workspace_catalog_v2']
+
+
+def check_catalog(offered, granted, catalog_version):
+    assert catalog_version in (1, 2)
+    assert set(offered) <= set(CATALOG)
+    expected = set(offered).intersection(CATALOG[:catalog_version]) if CATALOG[0] in offered else set()
+    assert sorted(granted) == sorted(expected), (offered, granted, catalog_version)
+    return len(expected)
+
+
+def build_client(output, revision, modern, *, catalog_version: int | None = None):
     source = output / ('new' if modern else 'old') / revision
     source.mkdir(parents=True, exist_ok=True)
     with subprocess.Popen(['git', 'archive', revision], stdout=subprocess.PIPE) as archive:
         subprocess.run(['tar', '-xf', '-', '-C', source], stdin=archive.stdout, check=True)
         assert archive.wait() == 0
+    if catalog_version is not None:
+        # Observe the accepted local handshake in the disposable client only.
+        path = source / 'shared/client/src/connection.rs'
+        text = path.read_text()
+        anchor = 'let live_events = result.features.contains(&Feature::LiveEvents);'
+        assert text.count(anchor) == 1
+        trace = 'println!("CATALOG {}", serde_json::json!([hello.features, result.features]));'
+        path.write_text(text.replace(anchor, trace + '\n        ' + anchor))
     # The baseline PanelModel predates the connection argument.
     connection = ', input["connection"].clone()' if modern else ''
     for path, test in [('desktop/nsh-shell/src/panel_host.rs', DESKTOP),
@@ -47,12 +66,17 @@ def build_client(output, revision, modern):
         with (source / path).open('a') as file:
             file.write(test)
     env = dict(os.environ, CARGO_TARGET_DIR=str(source / 'target'), CARGO_PROFILE_TEST_DEBUG='0', CARGO_BUILD_JOBS='2')
+    if catalog_version is not None:
+        env.update(RUSTC_WRAPPER='', CARGO_PROFILE_DEV_DEBUG='0', CARGO_INCREMENTAL='0')
     cmd = ['cargo', 'test', '--locked', '-p', 'aleph-nsh-shell', '-p', 'aleph-panel-ui', '--lib', '--no-run', '--message-format=json']
     with (source / 'build.jsonl').open('w') as log:
         subprocess.run(cmd, cwd=source, env=env, stdout=log, check=True)
     with (source / 'build.jsonl').open() as log:
         bins = {item['target']['name']: item['executable'] for item in map(json.loads, log) if item.get('executable')}
-    return dict(source=str(source), revision=revision, modern=modern, desktop=bins['aleph_nsh_shell'], model=bins['aleph_panel_ui'])
+    client = dict(source=str(source), revision=revision, modern=modern, desktop=bins['aleph_nsh_shell'], model=bins['aleph_panel_ui'])
+    if catalog_version is not None:
+        client['catalog_version'] = catalog_version
+    return client
 
 
 def expected_views(run):
@@ -67,7 +91,7 @@ def expected_views(run):
     return views
 
 
-def verify_clients(client, run, endpoint, origin, certificate, cookie):
+def verify_clients(client, run, endpoint, origin, certificate, cookie, *, catalog_version: int | None = None, env=None):
     result = run['production'] = {'revision': client['revision']}
     expected = expected_views(run)
     for channel in run['order']:
@@ -75,9 +99,18 @@ def verify_clients(client, run, endpoint, origin, certificate, cookie):
         transport = dict(endpoint=str(endpoint)) if desktop else dict(origin=origin, certificate=str(certificate), cookie=cookie)
         probe = subprocess.run(['node', Path(__file__).with_name('production_client.mjs')],
                                input=json.dumps(dict(client=client, **transport)), text=True,
-                               stdout=subprocess.PIPE, check=True, timeout=60)
+                               stdout=subprocess.PIPE, check=True, timeout=60, env=env,
+                               stderr=subprocess.DEVNULL if catalog_version is not None else None)
         row = result[channel] = json.loads(probe.stdout)
         assert row['state'] == 'connected' and row['error'] is None, row
+        if catalog_version is not None:
+            offered = row['offered']
+            target = client['catalog_version']
+            if run.get('allow_pending') and target == 2 and offered == CATALOG[:1]:
+                row['pending'] = 'production client only requested catalog v1'
+            else:
+                assert sorted(offered) == CATALOG[:target], offered
+            row['catalog_version'] = check_catalog(offered, row['granted'], catalog_version)
         modern = client['modern']
         assert modern == run['new_client']
         negotiated = modern and run['new_core']

@@ -11,11 +11,22 @@ const input = JSON.parse(readFileSync(0, 'utf8'));
 const { source, modern, model, desktop } = input.client;
 const panel = `${source}/interfaces/panel`;
 
+const catalog = {};
+function observe(offered, granted) {
+  if (input.client.catalog_version === undefined) return;
+  const select = features => features.filter(name => name.startsWith('workspace_catalog_v'));
+  catalog.offered = select(offered);
+  catalog.granted = select(granted);
+}
+
 function probe(executable, test, data) {
   const output = execFileSync(executable, [test, '--nocapture'], {
     input: JSON.stringify(data), encoding: 'utf8', timeout: 30000,
     env: { ...process.env, QA_IPC: input.endpoint },
   });
+  if (input.client.catalog_version !== undefined && test === 'workbench_desktop_probe') {
+    observe(...JSON.parse(output.match(/^CATALOG (.+)$/m)[1]));
+  }
   return JSON.parse(output.match(/^PROBE (.+)$/m)[1]);
 }
 
@@ -27,6 +38,15 @@ async function web() {
     WebSocket: class extends WebSocket {
       constructor(url, protocol) {
         super(url, protocol, { origin, ca: readFileSync(certificate), headers: { Cookie: cookie } });
+        if (input.client.catalog_version !== undefined) {
+          this.once('message', bytes => observe(this.offer, JSON.parse(Buffer.from(bytes).subarray(4)).result.features));
+        }
+      }
+      send(bytes, ...args) {
+        if (input.client.catalog_version !== undefined && !this.offer) {
+          this.offer = JSON.parse(Buffer.from(bytes).subarray(4)).params.features;
+        }
+        return super.send(bytes, ...args);
       }
     },
   });
@@ -67,7 +87,7 @@ const view = modern
   ? (await import(pathToFileURL(`${panel}/shell/view.ts`))).projectPanelView(snapshot, null, connection, 0)
   : PanelModel.view(snapshot, null);
 console.log(JSON.stringify({
-  state: connection.state, negotiated: connection.workspace_v1, native: connection.native_browser_workspace,
+  ...catalog, state: connection.state, negotiated: connection.workspace_v1, native: connection.native_browser_workspace,
   tray: connection.workspace_tray, error: view.projectionError,
   wire: snapshot.declarations.filter(row => row.descriptor.slot === 'workspace').map(row => row.descriptor.view_id),
   sheetPermissions: (view.workspace ?? []).find(row => row.id === "sheet")?.permissions,
