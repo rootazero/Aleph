@@ -121,6 +121,18 @@ struct ChatFrame {
     data: FrameData,
 }
 
+impl ChatFrame {
+    fn is_terminal(&self) -> bool {
+        // A final, non-intermediate chunk is the last frame on graceful
+        // hook stops, which bypass the normal event drain.
+        match self.topic.as_str() {
+            "stream.response_chunk" => self.data.is_final && !self.data.is_intermediate,
+            "stream.run_complete" | "stream.run_error" => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct FrameData {
     run_id: String,
@@ -520,6 +532,9 @@ impl ChatState {
             };
             frame.data.plan_update = Some((seq, plan));
         }
+        if self.intermediate_run.as_ref() == Some(&frame.data.run_id) && frame.is_terminal() {
+            self.last_ended = self.intermediate_run.take();
+        }
         let detached_plan_owner = self.live.is_none()
             && self
                 .sealed
@@ -636,13 +651,13 @@ impl ChatState {
         {
             return Value::Null;
         }
-        self.bind_answer_history(&history);
         let assistant_runs: HashSet<_> = history
             .messages
             .iter()
             .filter(|message| message.role == "assistant")
             .filter_map(|message| message.run_id.as_deref())
             .collect();
+        self.bind_answer_history(&history, &assistant_runs);
         let mut confirmed = Vec::new();
         for run in std::mem::take(&mut self.sealed) {
             if assistant_runs.contains(run.id.as_str())
@@ -658,15 +673,19 @@ impl ChatState {
         // Send acknowledgement can precede execution registration. A missing
         // active slot alone is not evidence that the run ended.
         if let Some(mut run) = self.live.take_if(|run| {
-            !history.live_status_stale
-                && assistant_runs.contains(run.id.as_str())
-                && history.active_run.as_deref() != Some(&run.id)
+            assistant_runs.contains(run.id.as_str())
+                && ((!history.live_status_stale && history.active_run.as_deref() != Some(&run.id))
+                    || history.messages.iter().any(|message| {
+                        message.run_id.as_ref() == Some(&run.id)
+                            && message
+                                .stamped_answer(&self.session, self.answer_scope.instance())
+                                .is_some()
+                    }))
         }) {
             self.last_ended = Some(run.id.clone());
             run.fold.seal_chat_run(&run.id, 0);
             confirmed.push(run);
         }
-        self.intermediate_run = None;
         if !history.live_status_stale && self.live.is_none() && self.pending.is_none() {
             if let Some(id) = &history.active_run {
                 match self.sealed.iter().position(|run| &run.id == id) {
@@ -1087,6 +1106,7 @@ impl ChatState {
     }
 
     fn fold_frame(run: &mut LiveRun, frame: ChatFrame, now_ms: u64, patch: &mut Patch) -> bool {
+        let terminal = frame.is_terminal();
         let data = frame.data;
         if data
             .seq
@@ -1098,13 +1118,6 @@ impl ChatState {
             run.last_seq = data.seq;
         }
         run.can_resume = false;
-        // A final, non-intermediate chunk is the last frame on graceful
-        // hook stops, which bypass the normal event drain.
-        let terminal = match frame.topic.as_str() {
-            "stream.response_chunk" => data.is_final && !data.is_intermediate,
-            "stream.run_complete" | "stream.run_error" => true,
-            _ => false,
-        };
         let changes = match frame.topic.as_str() {
             "stream.response_chunk" => {
                 let text = data

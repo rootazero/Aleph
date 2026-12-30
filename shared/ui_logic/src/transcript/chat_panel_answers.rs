@@ -4,6 +4,7 @@ use super::{ChatState, History, LiveRun, Message, Patch, Row};
 use aleph_protocol::workbench::answer::PresentedAnswer;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use serde_json::Value;
+use std::collections::HashSet;
 
 // An unsupported extension must not make a whole history page unreadable.
 pub(super) fn optional<'de, T: DeserializeOwned, D: Deserializer<'de>>(
@@ -67,6 +68,8 @@ impl Message {
 pub(super) enum LiveAnswer {
     #[default]
     Empty,
+    // A committed text row may be intermediate. Wait for the active slot.
+    Unconfirmed,
     Waiting {
         answer: Box<PresentedAnswer>,
         position: usize,
@@ -119,7 +122,7 @@ impl LiveRun {
         let previous = match &mut self.answer {
             LiveAnswer::Closed => return,
             LiveAnswer::Waiting { answer, .. } | LiveAnswer::Visible { answer, .. } => Some(answer),
-            LiveAnswer::Empty => None,
+            LiveAnswer::Unconfirmed | LiveAnswer::Empty => None,
         };
         if let Some(previous) = previous {
             if previous.session_instance != next.session_instance
@@ -136,26 +139,31 @@ impl LiveRun {
             return;
         }
         match scope {
-            AnswerScope::Unknown => {
-                self.answer = LiveAnswer::Waiting {
-                    answer: next,
-                    position: self.fold.iter().count(),
-                };
-                patch.request_answer_history = Some(true);
-            }
-            AnswerScope::Authorized(instance) if *instance == next.session_instance => {
+            AnswerScope::Unavailable => return,
+            AnswerScope::Authorized(instance) if *instance != next.session_instance => return,
+            AnswerScope::Authorized(_) if matches!(self.answer, LiveAnswer::Empty) => {
                 self.show_answer(next);
                 if let Some(row) = self.answer.row() {
                     patch.insert(row);
                 }
+                return;
             }
-            _ => {}
+            AnswerScope::Unknown | AnswerScope::Authorized(_) => {}
         }
+        self.answer = LiveAnswer::Waiting {
+            answer: next,
+            position: self.fold.iter().count(),
+        };
+        patch.request_answer_history = Some(true);
     }
 }
 
 impl ChatState {
-    pub(super) fn bind_answer_history(&mut self, history: &History) {
+    pub(super) fn bind_answer_history(
+        &mut self,
+        history: &History,
+        assistant_runs: &HashSet<&str>,
+    ) {
         let instance = history
             .session_instance
             .as_deref()
@@ -163,18 +171,27 @@ impl ChatState {
         if self.answer_scope.instance() != instance && self.scrollback.is_some() {
             self.needs_latest = true;
         }
+        let same_instance = instance.is_some() && instance == self.answer_scope.instance();
+        if !history.live_status_stale || !same_instance {
+            self.intermediate_run = None;
+        }
         for run in &mut self.sealed {
             run.answer = LiveAnswer::Closed;
         }
         if let Some(run) = &mut self.live {
-            // A token can stale the status read without changing either owner.
-            // Only the still-live local run may use that matching response.
             let active = history.active_run.as_ref() == Some(&run.id);
-            let same_instance = instance.is_some() && instance == self.answer_scope.instance();
-            // An idle read may precede registration. Only fresh evidence of a
-            // different owner can displace an authorized run before its first frame.
+            let committed = assistant_runs.contains(run.id.as_str());
+            let stale = same_instance && history.live_status_stale && !active;
             let displaced = !history.live_status_stale && history.active_run.is_some() && !active;
             run.answer = match std::mem::take(&mut run.answer) {
+                _ if displaced => LiveAnswer::Closed,
+                // A late status alone cannot displace the owner. A committed row
+                // needs confirmation before either a first or a later revision.
+                LiveAnswer::Empty if stale && committed => LiveAnswer::Unconfirmed,
+                LiveAnswer::Visible {
+                    answer, position, ..
+                } if stale && committed => LiveAnswer::Waiting { answer, position },
+                state if stale => state,
                 LiveAnswer::Waiting { answer, position }
                     if active && instance == Some(&answer.session_instance) =>
                 {
@@ -184,6 +201,8 @@ impl ChatState {
                         position,
                     }
                 }
+                // An idle read may precede registration, even after a first frame.
+                state @ LiveAnswer::Visible { .. } if same_instance && !committed => state,
                 LiveAnswer::Visible {
                     key,
                     answer,
@@ -193,11 +212,12 @@ impl ChatState {
                     answer,
                     position,
                 },
-                LiveAnswer::Empty if same_instance && !displaced => LiveAnswer::Empty,
+                LiveAnswer::Unconfirmed if same_instance && active => LiveAnswer::Empty,
                 LiveAnswer::Empty
-                    if active
-                        && instance.is_some()
-                        && matches!(self.answer_scope, AnswerScope::Unknown) =>
+                    if same_instance
+                        || (active
+                            && instance.is_some()
+                            && matches!(self.answer_scope, AnswerScope::Unknown)) =>
                 {
                     LiveAnswer::Empty
                 }

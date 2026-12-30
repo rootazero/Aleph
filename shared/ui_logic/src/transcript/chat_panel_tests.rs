@@ -1247,3 +1247,140 @@ fn chat_answer_stale_waiting_confirmation_does_not_authorize_the_next_run() {
     assert_eq!(patch["upsert"], json!([]));
     assert_eq!(patch["requestAnswerHistory"], true);
 }
+
+fn authorized_chat() -> ChatState {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.replace_history(answer_history(None, json!([])), Value::Null);
+    model
+}
+
+#[test]
+fn chat_answer_late_page_without_run_preserves_visible_revision() {
+    for (active, stale) in [
+        (None, true),
+        (None, false),
+        (Some("previous"), true),
+        (Some("r"), true),
+    ] {
+        for first in [true, false] {
+            let mut model = authorized_chat();
+            model.accept(answer_admission());
+            if first {
+                model.accept(answer_event("1", false));
+            }
+            let mut late = answer_history(active, json!([]));
+            late["live_status_stale"] = json!(stale);
+            let snapshot = model.replace_history(late, Value::Null);
+            if first {
+                assert_eq!(snapshot["rows"][0]["answer"], presented("1", false));
+            } else {
+                assert_eq!(
+                    model.accept(answer_event("1", false))["upsert"][0]["kind"],
+                    "answer"
+                );
+            }
+            model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+            assert_eq!(
+                model.accept(answer_event("2", true))["upsert"][0]["answer"],
+                presented("2", true)
+            );
+        }
+    }
+}
+
+#[test]
+fn chat_answer_late_committed_text_waits_for_active_confirmation() {
+    for first in [true, false] {
+        let mut model = authorized_chat();
+        model.accept(answer_admission());
+        if first {
+            model.accept(answer_event("1", false));
+        }
+        let rows = json!([{"role":"assistant","content":"checking","run_id":"r"}]);
+        let mut late = answer_history(None, rows.clone());
+        late["live_status_stale"] = json!(true);
+        let snapshot = model.replace_history(late, Value::Null);
+        assert!(!snapshot.to_string().contains("estimate"));
+        assert_eq!(
+            model.accept(text("r", 1, "result"))["upsert"][0]["kind"],
+            "text"
+        );
+        let patch = model.accept(answer_event("2", true));
+        assert_eq!(patch["upsert"], json!([]));
+        if !first {
+            assert_eq!(patch["requestAnswerHistory"], true);
+        }
+        let snapshot = model.replace_history(answer_history(Some("r"), rows), Value::Null);
+        assert!(snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["answer"] == presented("2", true)));
+    }
+}
+
+#[test]
+fn chat_answer_late_active_stamp_always_wins_over_live_revision() {
+    let mut model = authorized_chat();
+    model.accept(answer_admission());
+    model.accept(answer_event("1", false));
+    let mut page = answer_history(Some("r"), json!([stamped()]));
+    page["live_status_stale"] = json!(true);
+    let snapshot = model.replace_history(page, Value::Null);
+    assert_eq!(snapshot["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(snapshot["rows"][1]["text"], "fallback");
+    assert_eq!(snapshot["rows"][0]["source_seq"], "42");
+    assert_eq!(model.accept(answer_event("3", true))["upsert"], json!([]));
+}
+
+#[test]
+fn chat_answer_late_history_preserves_only_confirmed_intermediate_admission() {
+    for active in [None, Some("previous"), Some("r")] {
+        for invalidation in [
+            "none",
+            "ended",
+            "terminal",
+            "interrupt",
+            "changed",
+            "revoked",
+            "successor",
+        ] {
+            let mut model = authorized_chat();
+            let rows = json!([{"role":"assistant","content":"checking","run_id":"r"}]);
+            model.replace_history(answer_history(Some("r"), rows.clone()), Value::Null);
+            let mut late = answer_history(active, rows.clone());
+            late["live_status_stale"] = json!(true);
+            match invalidation {
+                "ended" => {
+                    model.replace_history(answer_history(None, rows), Value::Null);
+                }
+                "terminal" => {
+                    model.accept(end("r", 1));
+                }
+                "interrupt" => {
+                    model.interrupt();
+                }
+                "changed" => late["session_instance"] = json!("two"),
+                "revoked" => late["session_instance"] = Value::Null,
+                "successor" => {
+                    model.replace_history(answer_history(Some("next"), rows), Value::Null);
+                }
+                _ => {}
+            }
+            model.replace_history(late, Value::Null);
+            model.accept(answer_admission());
+            let allowed = invalidation == "none";
+            assert_eq!(
+                model.accept(text("r", 1, "result"))["upsert"][0]["kind"] == "text",
+                allowed,
+                "{invalidation}"
+            );
+            assert_eq!(
+                model.accept(answer_event("1", false))["upsert"][0]["kind"] == "answer",
+                allowed,
+                "{invalidation}"
+            );
+        }
+    }
+}
