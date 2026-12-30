@@ -282,7 +282,18 @@ impl Future for RegisteredApprovalReceiver {
     type Output = Result<Option<ApprovalDecisionType>, oneshot::error::RecvError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.get_mut().receiver).poll(cx)
+        let this = self.get_mut();
+        match Pin::new(&mut this.receiver).poll(cx) {
+            Poll::Pending => {
+                // Publication commits before the wake-up. At the command
+                // deadline the receiver may get just this one final poll.
+                match this.generation.as_ref().and_then(|stamp| stamp.get()) {
+                    Some((_, decision)) => Poll::Ready(Ok(*decision)),
+                    None => Poll::Pending,
+                }
+            }
+            ready => ready,
+        }
     }
 }
 
@@ -1601,7 +1612,10 @@ mod tests {
         // Freeze completion after the commit but before the channel wake-up.
         let denial = Some(ApprovalDecisionType::Deny);
         stamp.set((tokio::time::Instant::now(), denial)).unwrap();
-        assert!(matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(matches!(Pin::new(&mut rx).poll(&mut cx), Poll::Ready(Ok(d)) if d == denial));
         drop(rx);
