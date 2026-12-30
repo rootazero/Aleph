@@ -6,10 +6,9 @@ pub struct WorkbenchTool(pub Option<Arc<dyn SessionStore>>);
 impl AlephTool for WorkbenchTool {
     const NAME: &'static str = "workspace_document";
     const DESCRIPTION: &'static str = concat!(
-        "Session sheets, documents and surfaces. Create at revision '0', edit last read revision. Reuse request_id only for identical retries or receipts. ",
-        "Import session artifact_id or export revision for artifact_id (markdown documents, csv sheets, html export either). ",
-        "Put_block upserts unique IDs. Copy_grid snapshots current sheet with new IDs; read before edit_grid. Set_cell is literal. Paste string, {number: decimal string} or {formula: =SUM(A1:B2)} rows. Read cells for display, sources for inputs. Zero-based indices. ",
-        "Surface v1: form/dashboard, <=256 unique ASCII alphanumeric/-/_ IDs, one placement each, depth <=8. Reference current sheets or read-only simulations. Start complete=false, append_components then finish_surface. Set_input/move_component after finish. Refresh_reference pins an existing source ID to an explicit newer revision. Button fields name inputs or design selections. Writes never send."
+        "Sheets, documents and surfaces (list with include_catalog=true for keys and catalog_versions, v2 only if listed this turn). Create at revision '0', edit last read revision. Reuse request_id only for identical retries or receipts. ",
+        "Import/export artifact_id (markdown documents, csv sheets, html export either). Put_block upserts IDs. Copy_grid snapshots with new IDs; read before edit_grid. Set_cell is literal. Paste string, {number: decimal string} or {formula: =SUM(A1:B2)} rows. Read display cells and input sources. Zero-based. ",
+        "Default v1. V2 adds embeds. Never upgrade. Form/dashboard: <=256 unique ASCII alphanumeric/-/_ IDs, one placement each, omit parent for roots, depth <=8. Start complete=false, append_components then finish_surface. Set_input/move_component after finish. Refresh_reference pins a newer same-source revision. Buttons name inputs or design selections. Writes never send."
     );
     type Args = crate::workbench::Command;
     type Output = serde_json::Value;

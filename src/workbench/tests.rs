@@ -547,6 +547,7 @@ fn workbench_failed_cleanup_survives_reopen_and_blocks_same_key_reuse() {
     .execute(
         access(),
         Command::List {
+            include_catalog: false,
             session: "session".into(),
         },
     )

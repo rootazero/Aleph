@@ -34,7 +34,7 @@ pub fn can_present_catalog(version: u32, v1: bool, v2: bool) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Surface {
-    #[schemars(range(min = 1, max = 1))]
+    #[schemars(range(min = 1, max = 2))]
     pub catalog_version: u32,
     #[serde(rename = "surface_kind")]
     pub kind: SurfaceKind,
@@ -79,8 +79,6 @@ pub enum Component {
         id: String,
         reference: String,
     },
-    // The model-facing schema remains v1 until turn negotiation is available.
-    #[schemars(skip)]
     Embed {
         id: String,
         reference: String,
@@ -159,11 +157,8 @@ pub struct SourceKey {
 pub enum SourceKind {
     Sheet,
     Simulation,
-    #[schemars(skip)]
     Document,
-    #[schemars(skip)]
     DesignDraft,
-    #[schemars(skip)]
     Evidence,
 }
 impl SourceKey {
@@ -198,6 +193,32 @@ impl Surface {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn surface_schema_includes_negotiated_composition() {
+        let schema = serde_json::to_value(schemars::schema_for!(Surface)).unwrap();
+        assert_eq!(
+            schema["properties"]["catalog_version"]["maximum"].as_f64(),
+            Some(2.0)
+        );
+        assert_eq!(
+            schema["$defs"]["EmbedRole"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            9
+        );
+        assert_eq!(
+            schema["$defs"]["SourceKind"]["enum"],
+            json!([
+                "sheet",
+                "simulation",
+                "document",
+                "design_draft",
+                "evidence"
+            ])
+        );
+    }
 
     #[test]
     fn embed_wire_contract() {
@@ -235,10 +256,11 @@ mod tests {
     }
 
     #[test]
-    fn v1_tool_schema_does_not_offer_composition() {
+    fn tool_schema_offers_composition_without_read_only_fields() {
         let schema = serde_json::to_string(&schemars::schema_for!(Surface)).unwrap();
+        assert!(!schema.contains("\"available\""));
         for kind in ["embed", "document", "design_draft", "evidence"] {
-            assert!(!schema.contains(&format!("\"{kind}\"")));
+            assert!(schema.contains(&format!("\"{kind}\"")));
         }
     }
 

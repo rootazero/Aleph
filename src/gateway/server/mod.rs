@@ -61,7 +61,7 @@ use notify_debouncer_full::{Debouncer, RecommendedCache};
 pub(crate) struct RemoteWorkspace {
     features: Vec<aleph_protocol::system_hello::Feature>,
     // Child of the socket lifetime, unique even for identical handshakes.
-    trade: Option<CancellationToken>,
+    lifetime: Option<CancellationToken>,
 }
 
 /// State for an individual WebSocket connection
@@ -145,13 +145,13 @@ impl ConnectionState {
         features: Vec<aleph_protocol::system_hello::Feature>,
     ) {
         use aleph_protocol::system_hello::Feature;
-        if let Some(old) = self.remote_workspace.trade.take() {
+        if let Some(old) = self.remote_workspace.lifetime.take() {
             old.cancel();
         }
-        let trade = (features.contains(&Feature::WorkspaceV1)
-            && features.contains(&Feature::WorkspaceTradeV1))
-        .then(|| self.disconnected.child_token());
-        self.remote_workspace = RemoteWorkspace { features, trade };
+        let lifetime = features
+            .contains(&Feature::WorkspaceV1)
+            .then(|| self.disconnected.child_token());
+        self.remote_workspace = RemoteWorkspace { features, lifetime };
     }
 
     /// Create a new connection state for a connection from `client_ip`

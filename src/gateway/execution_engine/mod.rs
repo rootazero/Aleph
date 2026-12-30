@@ -460,12 +460,17 @@ pub const RESUME_TIER_CEILING_KEY: &str = "resume_tier_ceiling";
 // Tool dispatch can spawn tasks. Bridge that hop only for an active engine
 // invocation and require its full session key, including the current epoch.
 type BoundUserTurn = std::sync::Arc<crate::workflow::admission::UserTurn>;
+struct UserTurnBinding {
+    turn: BoundUserTurn,
+    catalog: Option<std::sync::Arc<crate::gateway::handlers::workbench::TurnCatalog>>,
+}
+
 pub(crate) struct LiveUserTurn(String);
 
 impl LiveUserTurn {
-    fn bindings() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, BoundUserTurn>> {
+    fn bindings() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, UserTurnBinding>> {
         use crate::sync_primitives::Mutex;
-        static LIVE: std::sync::OnceLock<Mutex<HashMap<String, BoundUserTurn>>> =
+        static LIVE: std::sync::OnceLock<Mutex<HashMap<String, UserTurnBinding>>> =
             std::sync::OnceLock::new();
         LIVE.get_or_init(Default::default)
             .lock()
@@ -473,14 +478,18 @@ impl LiveUserTurn {
     }
 
     pub(in crate::gateway) fn bind(request: &RunRequest) -> Option<Self> {
-        let turn =
-            crate::gateway::handlers::agent::AcceptedMessage::capture(request).into_turn()?;
+        let message = crate::gateway::handlers::agent::AcceptedMessage::capture(request);
+        let (turn, catalog) = message.into_turn()?;
+        let catalog = catalog.filter(|catalog| {
+            crate::gateway::busy_queue::paired_shell_owners_for_run(request)
+                .is_some_and(|(origin, _)| catalog.origin.same_connection(&origin))
+        });
         let mut live = Self::bindings();
         let std::collections::hash_map::Entry::Vacant(slot) = live.entry(request.run_id.clone())
         else {
             return None;
         };
-        slot.insert(turn);
+        slot.insert(UserTurnBinding { turn, catalog });
         Some(Self(request.run_id.clone()))
     }
 
@@ -491,8 +500,19 @@ impl LiveUserTurn {
         Some(std::sync::Arc::downgrade(&turn))
     }
 
+    pub(in crate::gateway) fn catalog(
+        turn: &BoundUserTurn,
+    ) -> Option<std::sync::Arc<crate::gateway::handlers::workbench::TurnCatalog>> {
+        let live = Self::bindings();
+        let binding = live.get(turn.turn_id())?;
+        if !std::sync::Arc::ptr_eq(&binding.turn, turn) {
+            return None;
+        }
+        binding.catalog.clone()
+    }
+
     pub(crate) fn lookup(run_id: &str, session: &SessionKey) -> Option<BoundUserTurn> {
-        let turn = Self::bindings().get(run_id)?.clone();
+        let turn = Self::bindings().get(run_id)?.turn.clone();
         (turn.root() == session.to_key_string()).then_some(turn)
     }
 }

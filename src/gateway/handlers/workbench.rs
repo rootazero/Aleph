@@ -56,8 +56,23 @@ fn workbench_legacy_lists_hide_surfaces() {
     }
 }
 
+fn command_kind(command: &Command) -> Option<ResourceKind> {
+    match command {
+        Command::Import { key, .. }
+        | Command::Export { key, .. }
+        | Command::Get { key }
+        | Command::Receipt { key, .. } => Some(key.kind),
+        Command::Apply { edit } => Some(edit.key.kind),
+        Command::Create { document, .. } => Some(document.key.kind),
+        Command::List { .. } => None,
+    }
+}
+
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
+    if params.get("include_catalog").is_some() {
+        return Err(Error::Invalid);
+    }
     if params
         .as_object_mut()
         .ok_or(Error::Invalid)?
@@ -638,15 +653,7 @@ pub async fn handle_directory(
                     || (catalog && (surface || request.method == "workbench.list"))
                     || (trade && request.method == "workbench.list"),
             )?;
-            let kind = match &command {
-                Command::Import { key, .. }
-                | Command::Export { key, .. }
-                | Command::Get { key }
-                | Command::Receipt { key, .. } => Some(key.kind),
-                Command::Apply { edit } => Some(edit.key.kind),
-                Command::Create { document, .. } => Some(document.key.kind),
-                Command::List { .. } => None,
-            };
+            let kind = command_kind(&command);
             if kind == Some(ResourceKind::Surface)
                 && (!catalog
                     || !matches!(
@@ -739,6 +746,36 @@ pub async fn handle_directory(
     }
 }
 
+pub(in crate::gateway) struct TurnCatalog {
+    pub(in crate::gateway) origin: PanelShellOrigin,
+    lease: crate::capability::facade::BackendLease,
+    instance: String,
+}
+
+impl TurnCatalog {
+    pub(super) async fn capture(
+        store: &dyn SessionStore,
+        turn: &crate::workflow::admission::UserTurn,
+    ) -> Option<Arc<Self>> {
+        use crate::gateway::server::connection::dispatch::current_panel_shell_origin;
+        let origin = current_panel_shell_origin()?.into_catalog_origin()?;
+        if origin.user_id() != turn.principal() {
+            return None;
+        }
+        let key = SessionKey::from_key_string(turn.root())?;
+        let lease = workbench::acquire().ok()?;
+        let _guard = lease.enter().await;
+        lease.validate().ok()?;
+        origin.try_effect_guard().ok()?;
+        let instance = store.workbench_instance(&key).await.ok()?;
+        Some(Arc::new(Self {
+            origin,
+            lease: lease.lease,
+            instance,
+        }))
+    }
+}
+
 pub(crate) async fn agent(store: Arc<dyn SessionStore>, command: Command) -> Result<Value, Error> {
     let turn = crate::tools::turn_context::current_turn_context().ok_or(Error::Denied)?;
     if turn.session_key.to_key_string() != command.session()
@@ -766,6 +803,7 @@ pub(crate) async fn link_design(
     execute(
         store,
         Command::List {
+            include_catalog: false,
             session: turn.session_key.to_key_string(),
         },
         actor,
@@ -812,23 +850,58 @@ async fn execute(
     let access = authorize(&meta, actor.clone(), key.to_key_string())?;
     // Keep the deletion permit across the witness read and the entire store operation.
     let session = access.session.clone();
+    // Tool calls inherit only catalog negotiation, never Panel presentation or write authority.
+    use crate::gateway::execution_engine::LiveUserTurn;
+    let tool_turn = if origin.is_none()
+        && presentation.is_none()
+        && matches!(command_kind(&command), None | Some(ResourceKind::Surface))
+    {
+        crate::tools::turn_context::current_user_turn().filter(|turn| {
+            turn.principal() == actor
+                && turn.root() == session
+                && Some(turn.turn_id()) == run.as_deref()
+        })
+    } else {
+        None
+    };
+    let tool_catalog = tool_turn.as_ref().and_then(LiveUserTurn::catalog);
+    if tool_catalog
+        .as_ref()
+        .is_some_and(|catalog| catalog.lease != lease.lease)
+    {
+        return Err(Error::Denied);
+    }
+    let tool_origin = tool_catalog.as_ref().map(|catalog| &catalog.origin);
+    let include_catalog = matches!(
+        command,
+        Command::List {
+            include_catalog: true,
+            ..
+        }
+    );
     let catalog = if origin.is_some() {
         PANEL.try_with(|panel| panel.6).unwrap_or_default()
+    } else if let Some(origin) = tool_origin {
+        origin.catalog_access()
     } else {
         crate::workbench::CatalogAccess {
             v1: true,
             v2: false,
         }
     };
-    let source_access = origin.as_ref().map(|_| {
-        PANEL
-            .try_with(|panel| SourceAccess {
-                sheets: panel.1,
-                documents: panel.3,
-                trade: panel.4,
+    let source_access = tool_origin
+        .map(PanelShellOrigin::source_access)
+        .or_else(|| {
+            origin.as_ref().map(|_| {
+                PANEL
+                    .try_with(|panel| SourceAccess {
+                        sheets: panel.1,
+                        documents: panel.3,
+                        trade: panel.4,
+                    })
+                    .unwrap_or_default()
             })
-            .unwrap_or_default()
-    });
+        });
     let (lease, guard, mut documents, needs_instance) = tokio::task::spawn_blocking(move || {
         lease.validate().map_err(unavailable)?;
         let path = crate::utils::paths::get_data_dir()
@@ -844,6 +917,7 @@ async fn execute(
     .await
     .map_err(unavailable)??;
     let instance = if needs_instance
+        || tool_catalog.is_some()
         || presentation.is_some()
         || matches!(command, Command::Import { .. })
         || matches!(&command,Command::Get{key} if key.kind==ResourceKind::Simulation)
@@ -852,6 +926,12 @@ async fn execute(
     } else {
         None
     };
+    if tool_catalog
+        .as_ref()
+        .is_some_and(|catalog| instance.as_ref() != Some(&catalog.instance))
+    {
+        return Err(Error::Denied);
+    }
     if let Some(
         PanelRequest::Review(ReviewRequest {
             session_instance: expected,
@@ -945,7 +1025,14 @@ async fn execute(
                         let candidates = match &tick_viewers {
                             Some(viewers) => viewers.as_slice(),
                             None if origin.is_some() => origin.as_slice(),
-                            None => return Ok(None),
+                            None => {
+                                let Some(expected) = &tool_catalog else { return Ok(None) };
+                                let live = tool_turn.as_ref().and_then(LiveUserTurn::catalog).ok_or(Error::Denied)?;
+                                if !Arc::ptr_eq(expected, &live) {
+                                    return Err(Error::Denied);
+                                }
+                                std::slice::from_ref(&expected.origin)
+                            }
                         };
                         let mut busy = false;
                         for candidate in candidates {
@@ -1053,6 +1140,10 @@ async fn execute(
                         return Err(Error::TooLarge);
                     }
                     return Ok(response);
+                }
+                if include_catalog {
+                    let versions: &[u32] = if catalog.v2 { &[1, 2] } else { &[1] };
+                    return Ok(json!({"keys":reply,"catalog_versions":versions}));
                 }
                 Ok(serde_json::to_value(reply)?)
             })
@@ -1669,6 +1760,7 @@ mod tests {
         let directory = execute(
             store.clone(),
             Command::List {
+                include_catalog: false,
                 session: session.clone(),
             },
             "alice".into(),
@@ -1686,6 +1778,7 @@ mod tests {
         let list = call(
             store.clone(),
             Command::List {
+                include_catalog: false,
                 session: session.clone(),
             },
         );
@@ -1789,6 +1882,7 @@ mod tests {
             call(
                 store.clone(),
                 Command::List {
+                    include_catalog: false,
                     session: session.clone()
                 }
             )
@@ -1957,6 +2051,11 @@ mod tests {
     #[test]
     fn workbench_rpc_rejects_injected_actions_mode_and_identity() {
         assert!(parse("workbench.list", json!({"session":"s"})).is_ok());
+        assert!(parse(
+            "workbench.list",
+            json!({"session":"s","include_catalog":true})
+        )
+        .is_err());
         for name in [
             "action",
             "mode",

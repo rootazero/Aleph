@@ -588,6 +588,7 @@ mod tests {
         let catalog = serde_json::to_value(schemars::schema_for!(Surface)).unwrap();
         for name in [
             "Component",
+            "EmbedRole",
             "Action",
             "Placement",
             "Reference",
@@ -601,8 +602,15 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            6
+            7
         );
+        assert!(schema.to_string().contains("include_catalog"));
+        let description = <crate::builtin_tools::workbench::WorkbenchTool as crate::tools::AlephTool>::DESCRIPTION;
+        let head = description.split(". ").next().unwrap();
+        assert!(
+            head.contains("include_catalog=true") && head.contains("v2 only if listed this turn")
+        );
+        assert!(description.contains("omit parent for roots"));
         assert_eq!(
             schema["$defs"]["Action"]["oneOf"].as_array().unwrap().len(),
             2

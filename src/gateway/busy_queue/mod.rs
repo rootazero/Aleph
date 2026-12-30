@@ -84,7 +84,7 @@ pub use config::BusyQueueConfig;
 pub use deliver::{deliver_with_ticket, run_queued_reporter, DeliveryOutcome};
 pub use durable::{QueuedRunPayload, SettleReason};
 pub(crate) use spawn::paired_shell_owners_for_run;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) use spawn::with_paired_shell_worker_fixture;
 pub use spawn::{
     spawn_panel_draft, spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run,

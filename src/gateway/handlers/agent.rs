@@ -203,13 +203,32 @@ pub(crate) struct AuthenticatedMessage<'a> {
 /// The live receipt has no wire representation. Only its opaque message ID
 /// crosses the transport. A queued worker captures the scope before spawning.
 #[derive(Clone, Default)]
-pub struct AcceptedMessage(Option<Arc<crate::workflow::admission::UserTurn>>);
+pub struct AcceptedMessage {
+    turn: Option<Arc<crate::workflow::admission::UserTurn>>,
+    is_retry: bool,
+    catalog: Option<Arc<super::workbench::TurnCatalog>>,
+}
 
 tokio::task_local! { static ACCEPTED_MESSAGE: AcceptedMessage; }
 
 impl AcceptedMessage {
     pub fn message_id(&self) -> Option<String> {
-        self.0.as_ref().map(|turn| turn.message_id().to_owned())
+        self.turn.as_ref().map(|turn| turn.message_id().to_owned())
+    }
+
+    /// Bind only after publishing a first session, before queueing its original send.
+    pub async fn bind_workbench_catalog(
+        mut self,
+        store: &dyn crate::gateway::session_store::SessionStore,
+    ) -> Self {
+        // Workflow replay_only covers only changed template watermarks. Every
+        // explicit retry must stay on the legacy tool path.
+        if !self.is_retry && self.catalog.is_none() {
+            if let Some(turn) = &self.turn {
+                self.catalog = super::workbench::TurnCatalog::capture(store, turn).await;
+            }
+        }
+        self
     }
 
     pub async fn scope<F: std::future::Future>(self, future: F) -> F::Output {
@@ -217,19 +236,22 @@ impl AcceptedMessage {
     }
 
     pub(in crate::gateway) fn capture(request: &RunRequest) -> Self {
-        let turn = ACCEPTED_MESSAGE
-            .try_with(|message| message.0.clone())
-            .ok()
-            .flatten();
-        Self(turn.filter(|turn| {
+        let mut message = ACCEPTED_MESSAGE.try_with(Clone::clone).unwrap_or_default();
+        message.turn = message.turn.filter(|turn| {
             turn.turn_id() == request.run_id
                 && turn.root() == request.session_key.to_key_string()
                 && turn.matches_text(&request.input)
-        }))
+        });
+        message
     }
 
-    pub(in crate::gateway) fn into_turn(self) -> Option<Arc<crate::workflow::admission::UserTurn>> {
-        self.0
+    pub(in crate::gateway) fn into_turn(
+        self,
+    ) -> Option<(
+        Arc<crate::workflow::admission::UserTurn>,
+        Option<Arc<super::workbench::TurnCatalog>>,
+    )> {
+        self.turn.map(|turn| (turn, self.catalog))
     }
 }
 
@@ -335,7 +357,11 @@ fn accept_message_with(
         _verified: (),
     };
     let turn = UserTurn::from_authenticated(proof, retry, &key).map_err(|e| e.to_string())?;
-    Ok(AcceptedMessage(Some(Arc::new(turn))))
+    Ok(AcceptedMessage {
+        turn: Some(Arc::new(turn)),
+        is_retry: retry.is_some(),
+        catalog: None,
+    })
 }
 
 #[cfg(test)]

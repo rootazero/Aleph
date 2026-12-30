@@ -66,7 +66,7 @@ pub(crate) fn paired_shell_owners_for_run(
         .flatten()
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) async fn with_paired_shell_worker_fixture<F: std::future::Future>(
     request: &RunRequest,
     owners: PanelShellOwners,

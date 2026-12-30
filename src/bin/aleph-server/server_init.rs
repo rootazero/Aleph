@@ -662,6 +662,9 @@ where
                 return error.into_response(request.id);
             }
         }
+        let accepted = accepted
+            .bind_workbench_catalog(session_manager.as_ref())
+            .await;
         let message_id = accepted.message_id();
         let agent_binding = admission.as_ref().map(|a| a.binding());
         let registration_id = run_id.clone();

@@ -88,6 +88,8 @@ use aleph_protocol::workbench::{Document, Edit, ResourceKey};
 pub enum Command {
     List {
         session: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_catalog: bool,
     },
     Get {
         key: ResourceKey,
@@ -120,7 +122,7 @@ pub enum Command {
 impl Command {
     pub(crate) fn session(&self) -> &str {
         match self {
-            Self::List { session } => session,
+            Self::List { session, .. } => session,
             Self::Import { key, .. }
             | Self::Export { key, .. }
             | Self::Get { key }
@@ -187,7 +189,7 @@ impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
         } = self;
         store.retry_deletion(&access.session, instance)?;
         let commit = match command {
-            Command::List { session } if session == access.session => {
+            Command::List { session, .. } if session == access.session => {
                 let _authority = current()?;
                 return store.list(&access).map(Reply::Keys);
             }
