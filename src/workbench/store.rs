@@ -1,7 +1,8 @@
 use super::{office, playback::TradeRequest, Access, Action, Commit, WorkbenchError};
 use crate::utils::sqlite_open::open_sqlite_safe;
 use aleph_protocol::workbench::{
-    Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind, Revision,
+    catalog::Reference, Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind,
+    Revision,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -29,10 +30,31 @@ impl CatalogAccess {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SourceAccess {
+    pub sheets: bool,
+    pub documents: bool,
+    pub trade: bool,
+}
+
+impl SourceAccess {
+    fn key(self, reference: &Reference) -> Result<ResourceKey> {
+        let key = reference.key.resource().ok_or(WorkbenchError::Denied)?;
+        let allowed = match key.kind {
+            ResourceKind::Sheet => self.sheets,
+            ResourceKind::Document => self.documents,
+            ResourceKind::Simulation => self.trade,
+            _ => false,
+        };
+        allowed.then_some(key).ok_or(WorkbenchError::Denied)
+    }
+}
+
 pub struct Store {
     pub(super) db: Connection,
     // Only internal recovery may return the raw bytes of an unsupported surface.
     catalog: Option<CatalogAccess>,
+    source_access: SourceAccess,
 }
 
 #[derive(serde::Serialize)]
@@ -104,12 +126,29 @@ impl Store {
         if !db.column_exists(None, "pending_deletions", "instance")? {
             db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;
         }
-        Ok(Self { db, catalog: None })
+        Ok(Self {
+            db,
+            catalog: None,
+            source_access: SourceAccess {
+                sheets: true,
+                documents: true,
+                trade: true,
+            },
+        })
     }
 
     pub(crate) fn with_catalog_access(mut self, catalog: CatalogAccess) -> Self {
         self.catalog = Some(catalog);
         self
+    }
+
+    pub(crate) fn with_source_access(mut self, access: SourceAccess) -> Self {
+        self.source_access = access;
+        self
+    }
+
+    pub(crate) fn source_key(&self, reference: &Reference) -> Result<ResourceKey> {
+        self.source_access.key(reference)
     }
 
     pub fn create(
@@ -400,7 +439,12 @@ impl Store {
         match (&doc.key.kind, &mut doc.body) {
             (ResourceKind::Surface, Body::Surface(surface)) => {
                 super::catalog::apply(surface, ops, |reference| {
-                    check_reference(&tx, access, reference)
+                    check_reference(
+                        &tx,
+                        access,
+                        self.source_access.key(reference)?,
+                        reference.revision,
+                    )
                 })?;
             }
             (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
@@ -514,13 +558,18 @@ impl Store {
         if let Body::Surface(surface) = &mut doc.body {
             super::catalog::validate_surface(surface, access)?;
             for reference in &mut surface.references {
-                reference.available = Some(match check_reference(&snapshot, access, reference) {
-                    Ok(()) => true,
-                    Err(
-                        WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
-                    ) => false,
-                    Err(error) => return Err(error),
-                });
+                let key = self.source_key(reference)?;
+                reference.available = Some(
+                    match check_reference(&snapshot, access, key, reference.revision) {
+                        Ok(()) => true,
+                        Err(
+                            WorkbenchError::Denied
+                            | WorkbenchError::NotFound
+                            | WorkbenchError::Invalid,
+                        ) => false,
+                        Err(error) => return Err(error),
+                    },
+                );
             }
         }
         let mut waiting = false;
@@ -718,17 +767,19 @@ impl Store {
 fn check_reference(
     db: &Connection,
     access: &Access,
-    reference: &aleph_protocol::workbench::catalog::Reference,
+    key: ResourceKey,
+    revision: Revision,
 ) -> Result<()> {
-    let key = reference.key.resource();
     let scope = access.authorize(Action::Read, &key)?;
     let doc =
         load(db, &scope, &key, &serde_json::to_string(&key)?)?.ok_or(WorkbenchError::NotFound)?;
     if doc.key != key
-        || doc.revision != reference.revision
+        || doc.revision != revision
         || !matches!(
             (key.kind, doc.body),
-            (ResourceKind::Sheet, Body::Sheet(_)) | (ResourceKind::Simulation, Body::Simulation(_))
+            (ResourceKind::Sheet, Body::Sheet(_))
+                | (ResourceKind::Simulation, Body::Simulation(_))
+                | (ResourceKind::Document, Body::Document(_))
         )
     {
         return Err(WorkbenchError::Invalid);
@@ -767,11 +818,7 @@ fn load(
         if header.key != *key || header.body.kind != "surface" {
             return Err(WorkbenchError::Invalid);
         }
-        if !aleph_protocol::workbench::catalog::can_present_catalog(
-            header.body.catalog_version,
-            true,
-            true,
-        ) {
+        if !super::composition::supports_catalog(header.body.catalog_version) {
             return Ok(Some(Document {
                 key: header.key,
                 revision: header.revision,

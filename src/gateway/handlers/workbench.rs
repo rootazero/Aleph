@@ -13,7 +13,9 @@ use crate::{
     },
     sandbox::shell_lifecycle::ShellEffectDenied,
     sync_primitives::Arc,
-    workbench::{Access, Action, Command, DocumentCall, Store, WorkbenchError as Error},
+    workbench::{
+        Access, Action, Command, DocumentCall, SourceAccess, Store, WorkbenchError as Error,
+    },
 };
 use aleph_protocol::workbench::{Document, Presentation, PresentedDocument, ResourceKind};
 use serde_json::{json, Value};
@@ -451,7 +453,7 @@ fn catalog_sources(
         if reference.available != Some(true) {
             continue;
         }
-        let key = reference.key.resource();
+        let key = store.source_key(reference)?;
         let source = match store.get(access, &key) {
             Ok(source) if source.revision == reference.revision && source.key == key => source,
             Ok(_) | Err(Error::NotFound | Error::Denied | Error::Invalid) => {
@@ -478,6 +480,16 @@ fn catalog_sources(
                         })
                         .collect()
                 })
+                .collect(),
+            Body::Document(blocks) => blocks
+                .iter()
+                .filter_map(|block| match block {
+                    aleph_protocol::workbench::Block::Paragraph { text, .. } => {
+                        Some(vec![text.chars().take(128).collect()])
+                    }
+                    _ => None,
+                })
+                .take(50)
                 .collect(),
             Body::Simulation(sim) => sim
                 .bars
@@ -808,12 +820,24 @@ async fn execute(
             v2: false,
         }
     };
+    let source_access = origin.as_ref().map(|_| {
+        PANEL
+            .try_with(|panel| SourceAccess {
+                sheets: panel.1,
+                documents: panel.3,
+                trade: panel.4,
+            })
+            .unwrap_or_default()
+    });
     let (lease, guard, mut documents, needs_instance) = tokio::task::spawn_blocking(move || {
         lease.validate().map_err(unavailable)?;
         let path = crate::utils::paths::get_data_dir()
             .map_err(unavailable)?
             .join("workbench.db");
-        let documents = Store::open(path)?.with_catalog_access(catalog);
+        let mut documents = Store::open(path)?.with_catalog_access(catalog);
+        if let Some(access) = source_access {
+            documents = documents.with_source_access(access);
+        }
         let needs_instance = documents.needs_instance(&session)?;
         Ok::<_, Error>((lease, guard, documents, needs_instance))
     })
@@ -1181,6 +1205,106 @@ fn authorize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workbench_catalog_source_permissions_are_independent() {
+        use aleph_protocol::workbench::catalog::Reference;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("workbench.db")).unwrap();
+        for grants in 0..8 {
+            let access = SourceAccess {
+                sheets: grants & 1 != 0,
+                documents: grants & 2 != 0,
+                trade: grants & 4 != 0,
+            };
+            store = store.with_source_access(access);
+            for (kind, allowed) in [
+                ("sheet", access.sheets),
+                ("document", access.documents),
+                ("simulation", access.trade),
+                ("design_draft", false),
+                ("evidence", false),
+            ] {
+                let reference: Reference = serde_json::from_value(json!({
+                    "id":"r", "key":{"session":"s","kind":kind,"id":"x"}, "revision":"1", "available":true
+                })).unwrap();
+                assert_eq!(
+                    store.source_key(&reference).is_ok(),
+                    allowed,
+                    "{grants} {kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workbench_catalog_sources_require_request_access_and_current_revision() {
+        use aleph_protocol::workbench::{Block, Body, ResourceKey, Revision};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workbench.db");
+        let mut store = Store::open(&path).unwrap();
+        let access = Access {
+            session: "s".into(),
+            subject: "owner".into(),
+            project: None,
+            actions: [Action::Read, Action::Create].into(),
+        };
+        let source = Document {
+            key: ResourceKey {
+                session: "s".into(),
+                id: "report".into(),
+                kind: ResourceKind::Document,
+            },
+            revision: Revision(0),
+            body: Body::Document(vec![
+                Block::Title {
+                    id: "title".into(),
+                    text: "hidden".into(),
+                },
+                Block::Paragraph {
+                    id: "p".into(),
+                    text: "文".repeat(130),
+                },
+            ]),
+        };
+        store.create(&access, source, "create").unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "key":{"session":"s","kind":"surface","id":"surface"},"revision":"0",
+            "body":{"kind":"surface","catalog_version":2,"surface_kind":"dashboard",
+                "layout":[{"id":"p"}],"components":[{"type":"embed","id":"p","reference":"r","role":"paragraph"}],
+                "inputs":{},"references":[{"id":"r","key":{"session":"s","kind":"document","id":"report"},"revision":"1"}],"complete":true}
+        })).unwrap();
+        let denied = SourceAccess {
+            sheets: true,
+            trade: true,
+            documents: false,
+        };
+        let mut restricted = Store::open(&path).unwrap().with_source_access(denied);
+        assert!(matches!(
+            restricted.create(&access, doc.clone(), "write"),
+            Err(Error::Denied)
+        ));
+        store.create(&access, doc.clone(), "write").unwrap();
+        assert!(matches!(
+            restricted.get(&access, &doc.key),
+            Err(Error::Denied)
+        ));
+        doc = store.get(&access, &doc.key).unwrap();
+        assert!(matches!(
+            catalog_sources(&restricted, &mut doc, &access),
+            Err(Error::Denied)
+        ));
+        let projected = catalog_sources(&store, &mut doc, &access).unwrap();
+        assert_eq!(projected[0]["rows"], json!([["文".repeat(128)]]));
+        let Body::Surface(surface) = &mut doc.body else {
+            panic!()
+        };
+        surface.references[0].revision = Revision(2);
+        surface.references[0].available = Some(true);
+        assert!(catalog_sources(&store, &mut doc, &access)
+            .unwrap()
+            .is_empty());
+    }
+
     #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn workbench_trade_wait_tick_uses_surviving_viewer() {

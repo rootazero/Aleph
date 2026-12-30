@@ -1,5 +1,6 @@
 //! Validate static catalog data. Resource existence and revisions are checked by Store.
 use super::{
+    composition::{source_kind, supports_catalog, validate_composition},
     Access, Action as Permission,
     WorkbenchError::{self, Invalid},
 };
@@ -117,15 +118,18 @@ fn plain(text: &str) -> bool {
 }
 
 pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), WorkbenchError> {
-    validate_structure(surface)?;
+    validate_composition(surface)?;
     for reference in &surface.references {
-        access.authorize(Permission::Read, &reference.key.resource())?;
+        access.authorize(
+            Permission::Read,
+            &reference.key.resource().ok_or(WorkbenchError::Denied)?,
+        )?;
     }
     Ok(())
 }
 
-fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
-    if !aleph_protocol::workbench::catalog::can_present_catalog(surface.catalog_version, true, true)
+pub(super) fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
+    if !supports_catalog(surface.catalog_version)
         || surface.components.len() > MAX_COMPONENTS
         || surface.layout.len() != surface.components.len()
         || surface.references.len() > MAX_COMPONENTS
@@ -133,9 +137,14 @@ fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
     {
         return Err(Invalid);
     }
-    let mut sources = HashSet::new();
+    let mut sources = HashMap::new();
     for r in &surface.references {
-        if !valid_id(&r.id) || !sources.insert(&r.id) || r.revision.0 == 0 {
+        if !valid_id(&r.id)
+            || sources.insert(&r.id, &r.key.kind).is_some()
+            || r.revision.0 == 0
+            || (surface.catalog_version == CATALOG_VERSION
+                && !matches!(r.key.kind, SourceKind::Sheet | SourceKind::Simulation))
+        {
             return Err(Invalid);
         }
     }
@@ -165,7 +174,19 @@ fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
                 fields.insert(id);
             }
             Component::Table { reference, .. } | Component::Chart { reference, .. } => {
-                if !sources.contains(reference) {
+                if !matches!(
+                    sources.get(reference).copied(),
+                    Some(SourceKind::Sheet | SourceKind::Simulation)
+                ) {
+                    return Err(Invalid);
+                }
+            }
+            Component::Embed {
+                reference, role, ..
+            } => {
+                if surface.catalog_version != COMPOSITION_VERSION
+                    || sources.get(reference).copied() != Some(&source_kind(*role))
+                {
                     return Err(Invalid);
                 }
             }
@@ -230,7 +251,7 @@ pub(super) fn apply(
     ops: Vec<Op>,
     mut check_reference: impl FnMut(&Reference) -> Result<(), WorkbenchError>,
 ) -> Result<(), WorkbenchError> {
-    validate_structure(surface)?;
+    validate_composition(surface)?;
     // Creation, appending and finishing require a fully authorized snapshot.
     // Independent edits never consume sources. A refresh checks only its own source.
     if ops.is_empty() {
@@ -279,7 +300,7 @@ pub(super) fn apply(
             }
             _ => return Err(Invalid),
         }
-        validate_structure(surface)?;
+        validate_composition(surface)?;
         if require_all {
             for reference in &surface.references {
                 check_reference(reference)?;
@@ -398,6 +419,89 @@ mod tests {
         assert!(store
             .review_action(&doc.key, Revision(1), "send", &access())
             .is_err());
+    }
+
+    #[test]
+    fn composition_rejects_invalid_append() {
+        assert_eq!((MAX_COMPONENTS, MAX_DEPTH), (256, 8));
+        assert!(supports_catalog(1) && supports_catalog(2) && !supports_catalog(92));
+        let (_dir, mut store) = setup();
+        let a = access();
+        let mut doc = draft();
+        surface(&mut doc).catalog_version = 2;
+        store.create(&a, doc.clone(), "create").unwrap();
+        let before = store.get(&a, &doc.key).unwrap();
+        let mut cyclic = surface(&mut doc).clone();
+        cyclic.layout[0].parent = Some("send".into());
+        cyclic.layout[1].parent = Some("name".into());
+        assert!(validate_composition(&cyclic).is_err());
+        for (id, placement, session) in [
+            ("name", json!({"id":"name"}), "session"),
+            ("x", json!({"id":"name"}), "session"),
+            ("x", json!({"id":"x","parent":"missing"}), "session"),
+            ("x", json!({"id":"x"}), "other"),
+        ] {
+            let edit = patch(
+                &doc,
+                1,
+                "append",
+                json!([
+                    {"op":"append_components","components":[{"type":"embed","id":id,"reference":"r","role":"grid"}],"layout":[placement],
+                     "references":[{"id":"r","key":{"kind":"sheet","session":session,"id":"sheet"},"revision":"1"}]},
+                    {"op":"finish_surface"}
+                ]),
+            );
+            assert!(store.apply(&a, edit).is_err());
+            assert_eq!(store.receipt(&a, &doc.key, "append").unwrap(), None);
+            let mut saved = store.get(&a, &doc.key).unwrap();
+            assert_eq!(saved, before);
+            assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+        }
+    }
+
+    #[test]
+    fn composition_roles_require_their_exact_v2_sources() {
+        use EmbedRole::*;
+        let mut doc = dashboard();
+        let s = surface(&mut doc);
+        for (role, kind) in [
+            (Grid, SourceKind::Sheet),
+            (Trend, SourceKind::Sheet),
+            (PriceChart, SourceKind::Simulation),
+            (RiskTable, SourceKind::Simulation),
+            (Paragraph, SourceKind::Document),
+            (Design, SourceKind::DesignDraft),
+            (Diagnostic, SourceKind::Evidence),
+            (Diff, SourceKind::Evidence),
+            (Verification, SourceKind::Evidence),
+        ] {
+            s.components[2] = Component::Embed {
+                id: "sheet".into(),
+                reference: "sheet".into(),
+                role,
+            };
+            s.references[0].key.kind = kind.clone();
+            s.catalog_version = 1;
+            assert!(validate_composition(s).is_err());
+            s.catalog_version = 2;
+            assert!(validate_composition(s).is_ok());
+            if matches!(kind, SourceKind::DesignDraft | SourceKind::Evidence) {
+                assert!(validate_surface(s, &access()).is_err());
+            }
+            s.references[0].key.kind = if kind == SourceKind::Sheet {
+                SourceKind::Document
+            } else {
+                SourceKind::Sheet
+            };
+            assert!(validate_composition(s).is_err());
+        }
+        s.components[2] = Component::Text {
+            id: "sheet".into(),
+            text: "ok".into(),
+        };
+        s.catalog_version = 1;
+        s.references[0].key.kind = SourceKind::Document;
+        assert!(validate_composition(s).is_err());
     }
 
     #[test]

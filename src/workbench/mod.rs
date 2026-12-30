@@ -1,5 +1,6 @@
 //! Core-owned workbench documents. Callers supply the current authorized scope.
 pub mod catalog;
+pub mod composition;
 pub(crate) mod formats;
 mod formula;
 mod office;
@@ -11,8 +12,8 @@ pub mod trade;
 
 use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
 use std::collections::HashSet;
-pub(crate) use store::CatalogAccess;
 pub use store::Store;
+pub(crate) use store::{CatalogAccess, SourceAccess};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Action {

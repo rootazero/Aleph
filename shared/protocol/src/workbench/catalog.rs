@@ -79,6 +79,13 @@ pub enum Component {
         id: String,
         reference: String,
     },
+    // The model-facing schema remains v1 until turn negotiation is available.
+    #[schemars(skip)]
+    Embed {
+        id: String,
+        reference: String,
+        role: EmbedRole,
+    },
     DesignSelection {
         id: String,
         options: Vec<String>,
@@ -93,12 +100,27 @@ pub enum Component {
         action: Action,
     },
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedRole {
+    PriceChart,
+    RiskTable,
+    Grid,
+    Trend,
+    Paragraph,
+    Diagnostic,
+    Diff,
+    Verification,
+    Design,
+}
+
 impl Component {
     pub fn id(&self) -> &str {
         match self {
             Self::Text { id, .. }
             | Self::Table { id, .. }
             | Self::Chart { id, .. }
+            | Self::Embed { id, .. }
             | Self::DesignSelection { id, .. }
             | Self::Input { id, .. }
             | Self::Button { id, .. } => id,
@@ -137,17 +159,26 @@ pub struct SourceKey {
 pub enum SourceKind {
     Sheet,
     Simulation,
+    #[schemars(skip)]
+    Document,
+    #[schemars(skip)]
+    DesignDraft,
+    #[schemars(skip)]
+    Evidence,
 }
 impl SourceKey {
-    pub fn resource(&self) -> ResourceKey {
-        ResourceKey {
+    pub fn resource(&self) -> Option<ResourceKey> {
+        Some(ResourceKey {
             session: self.session.clone(),
             id: self.id.clone(),
             kind: match self.kind {
                 SourceKind::Sheet => ResourceKind::Sheet,
                 SourceKind::Simulation => ResourceKind::Simulation,
+                SourceKind::Document => ResourceKind::Document,
+                SourceKind::DesignDraft => ResourceKind::DesignDraft,
+                SourceKind::Evidence => return None,
             },
-        }
+        })
     }
 }
 impl Surface {
@@ -167,6 +198,49 @@ impl Surface {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn embed_wire_contract() {
+        for role in [
+            "price_chart",
+            "risk_table",
+            "grid",
+            "trend",
+            "paragraph",
+            "diagnostic",
+            "diff",
+            "verification",
+            "design",
+        ] {
+            let wire = json!({"type":"embed","id":"x","reference":"r","role":role});
+            let component: Component = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(component.id(), "x");
+            assert_eq!(serde_json::to_value(component).unwrap(), wire);
+        }
+        for bad in [
+            json!({"type":"embed","id":"x","reference":"r"}),
+            json!({"type":"embed","id":"x","reference":"r","role":"script"}),
+        ] {
+            assert!(serde_json::from_value::<Component>(bad).is_err());
+        }
+        for (kind, expected) in [
+            ("document", Some(ResourceKind::Document)),
+            ("design_draft", Some(ResourceKind::DesignDraft)),
+            ("evidence", None),
+        ] {
+            let key: SourceKey =
+                serde_json::from_value(json!({"session":"s","kind":kind,"id":"x"})).unwrap();
+            assert_eq!(key.resource().map(|resource| resource.kind), expected);
+        }
+    }
+
+    #[test]
+    fn v1_tool_schema_does_not_offer_composition() {
+        let schema = serde_json::to_string(&schemars::schema_for!(Surface)).unwrap();
+        for kind in ["embed", "document", "design_draft", "evidence"] {
+            assert!(!schema.contains(&format!("\"{kind}\"")));
+        }
+    }
 
     #[test]
     fn catalog_version_matrix() {
