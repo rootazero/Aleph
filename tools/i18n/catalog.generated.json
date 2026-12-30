@@ -2024,6 +2024,10 @@
     "chat.panel.sheet_editor_unsaved": {},
     "chat.panel.sheet_editor_version_changed_refresh_before_exporting": {},
     "chat.panel.sheet_editor_weekly_report": {},
+    "chat.panel.sheet_history_selection": {
+      "cells": "string",
+      "ranges": "string"
+    },
     "chat.panel.sheet_version": {
       "revision": "string",
       "status": "string"

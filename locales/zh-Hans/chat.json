@@ -317,6 +317,7 @@
     "sheet_editor_undo": "撤销",
     "sheet_editor_redo": "重做",
     "sheet_editor_read_only": "只读",
+    "sheet_history_selection": "发送时引用的表格选区 · {ranges} 个区域 · {cells} 个单元格",
     "sheet_editor_selection_note": "选区说明",
     "sheet_editor_return_selection_to_chat": "将选区带回对话",
     "sheet_version": "{status} v{revision}",

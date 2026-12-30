@@ -29053,3 +29053,85 @@ test("sheet selection never interprets a pasted JSON string as attached evidence
   expect(rpcParams(app, "chat.send")[0].message).toBe(text);
   expect(rpcParams(app, "workbench.get")).toEqual([]);
 });
+
+for (const width of [390, 1320]) test(`history sheet reference stays on the submitted prompt · ${width}`, async () => {
+  const paths = workspacePaths.slice();
+  const text = "Review the original figures";
+  const selection = { version: 1, items: [{ key: answerSheetKey, session_instance: "one", revision: "7", component: "grid",
+    range: { type: "cells", rows: ["private-row", "r2"], columns: ["c1", "c2"] } }] };
+  const app = await openChat(answerWorkspace({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
+      { role: "user", content: text, workspace_feedback: selection },
+      { role: "user", content: text },
+      { role: "assistant", content: "Earlier answer", workspace_feedback: selection },
+    ] }),
+  }, true, paths), { platform: "web", width, reducedMotion: true });
+  const note = "Sheet selection at send time · Ranges: 1 · Cells: 4";
+  await app.waitFor(note);
+  expect(app.count(`text:${note}`)).toBe(1);
+  expect(app.count(`text:${text}`)).toBe(2);
+  expect(app.shows("private-row")).toBe(false);
+  expect(app.layout("id:chat-sheet-reference")!.y).toBeLessThan(app.layout(`text:${text} >> nth=0`)!.y);
+  const reads = rpcParams(app, "chat.history").length;
+  await app.press("label:Copy message >> nth=0");
+  expect(app.clipboard()).toBe(text);
+  expect(rpcParams(app, "chat.history").length).toBe(reads);
+  paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor(note, { state: "gone" });
+  expect(app.count(`text:${text}`)).toBe(2);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
+test("history sheet reference ignores a late reread after the same session key changes instance", async () => {
+  const late = deferredReply<void>();
+  let reads = 0;
+  const app = await openChat(answerWorkspace({
+    "chat.history": async () => {
+      const read = ++reads;
+      if (read === 2) await late.wait();
+      return { session_key: "s-1", session_instance: read > 2 ? "two" : "one", messages: [
+        { role: "user", content: "Review", workspace_feedback: { version: 1, items: [{ key: answerSheetKey,
+          session_instance: "one", revision: "7", component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] } },
+        { role: "assistant", content: read > 2 ? "New conversation" : "Earlier answer" },
+      ] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const note = "Sheet selection at send time · Ranges: 1 · Cells: 1";
+  await app.waitFor(note);
+  const refresh = () => app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  const pending = refresh();
+  try {
+    await late.started;
+    await refresh();
+    await app.waitFor("New conversation");
+    expect(app.shows(note)).toBe(false);
+  } finally {
+    late.resolve();
+    await pending;
+  }
+  expect(app.shows("New conversation")).toBe(true);
+  expect(app.shows(note)).toBe(false);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+test("history sheet reference localizes a read-only note outside the selectable prompt", async () => {
+  const text = '{"type":"workspace_feedback","text":"原文"}';
+  const handlers = answerWorkspace({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
+      { role: "user", content: text, workspace_feedback: { version: 1, items: [{ key: answerSheetKey,
+        session_instance: "one", revision: "7", component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] } },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, platform: "linux", width: 1200, height: 815, reducedMotion: true, host: { handlers } });
+  await app.press("label:打开聊天 Release notes");
+  const note = "发送时引用的表格选区 · 1 个区域 · 1 个单元格";
+  await app.waitFor(note);
+  expect(app.count(`id:chat-user-bubble >> text:${note}`)).toBe(0);
+  await app.drag(`text:${text}`, { x: 42, y: 0 });
+  await app.press("label:复制消息");
+  expect(app.clipboard()).toBe(text);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});

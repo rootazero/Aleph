@@ -1,0 +1,75 @@
+use super::Message;
+use aleph_protocol::workbench::{selection::Selection, ResourceKind};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct Counts {
+    ranges: usize,
+    cells: usize,
+}
+
+pub(super) struct Feedback {
+    session: String,
+    instance: String,
+    counts: Counts,
+}
+
+// Match Store::validate_selection_locators without retaining or resolving locators.
+pub(super) fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Feedback>, D::Error> {
+    let raw = Value::deserialize(d)?;
+    Ok(summarize(raw))
+}
+
+fn summarize(raw: Value) -> Option<Feedback> {
+    let mut buffer = vec![0; 32 * 1024];
+    serde_json::to_writer(std::io::Cursor::new(buffer.as_mut_slice()), &raw).ok()?;
+    let selection = Selection::deserialize(raw).ok()?;
+    let first = selection.items.first()?;
+    if selection.items.len() > 8 || first.session_instance.trim().is_empty() {
+        return None;
+    }
+    let mut cells = 0usize;
+    for item in &selection.items {
+        if item.key.kind != ResourceKind::Sheet
+            || item.key.session != first.key.session
+            || item.session_instance != first.session_instance
+            || item.key.id.trim().is_empty()
+            || item.revision.0 == 0
+        {
+            return None;
+        }
+        let range = &item.range;
+        cells = cells.checked_add(range.rows.len().checked_mul(range.columns.len())?)?;
+        if cells > 256 {
+            return None;
+        }
+        for axis in [&range.rows, &range.columns] {
+            let mut seen = HashSet::new();
+            if axis.is_empty()
+                || axis
+                    .iter()
+                    .any(|id| id.trim().is_empty() || !seen.insert(id))
+            {
+                return None;
+            }
+        }
+    }
+    Some(Feedback {
+        session: first.key.session.clone(),
+        instance: first.session_instance.clone(),
+        counts: Counts {
+            ranges: selection.items.len(),
+            cells,
+        },
+    })
+}
+
+impl Message {
+    pub(super) fn feedback(&self, session: &str, instance: Option<&str>) -> Option<Counts> {
+        let feedback = self.workspace_feedback.as_ref()?;
+        (self.role == "user" && feedback.session == session && feedback.instance == instance?)
+            .then_some(feedback.counts)
+    }
+}

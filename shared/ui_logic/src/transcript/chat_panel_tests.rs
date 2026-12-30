@@ -1543,3 +1543,106 @@ fn chat_answer_unnumbered_intermediate_rows_need_fresh_confirmation_after_replac
             .any(|row| row["answer"] == presented("2", true)));
     }
 }
+
+#[test]
+fn workspace_feedback_follows_only_the_authorized_history_message() {
+    let mut state = ChatState::default();
+    state.reset("qa".into());
+    let item = json!({"key":{"session":"qa","kind":"sheet","id":"private-sheet"},
+        "session_instance":"one","revision":"7","component":"grid",
+        "range":{"type":"cells","rows":["sensitive-r","r2"],"columns":["c1","c2"]}});
+    let plain = json!({"role":"user","content":"Review"});
+    let marked =
+        json!({"role":"user","content":"Review","workspace_feedback":{"version":1,"items":[item]}});
+    let page =
+        |messages: Value| json!({"session_key":"qa","session_instance":"one","messages":messages});
+    let note = json!({"ranges":1,"cells":4});
+    for messages in [json!([plain, marked]), json!([plain, marked, plain])] {
+        let output = state.replace_history(page(messages), Value::Null);
+        assert_eq!(output["rows"][0]["text"], "Review");
+        assert_eq!(output["rows"][1]["text"], "Review");
+        assert!(output["rows"][0].get("workspace_feedback").is_none());
+        assert_eq!(output["rows"][1]["workspace_feedback"], note);
+        assert!(!output.to_string().contains("sensitive-r"));
+        assert!(!output.to_string().contains("private-sheet"));
+    }
+    let interrupt = state.interrupt();
+    assert_eq!(interrupt["upsert"][0]["key"], "history//user//1");
+    assert_eq!(interrupt["upsert"].as_array().unwrap().len(), 1);
+    let mut injected = marked.clone();
+    injected["workspace_feedback"]["items"][0]["value"] = json!("secret");
+    let mut legacy = page(json!([marked, injected]));
+    legacy.as_object_mut().unwrap().remove("session_instance");
+    let output = state.replace_history(legacy, Value::Null);
+    assert!(output["rows"][0].get("workspace_feedback").is_none());
+    let output = state.replace_history(page(json!([injected])), Value::Null);
+    assert!(output["rows"][0].get("workspace_feedback").is_none());
+    assert!(!output.to_string().contains("secret"));
+    for (path, value) in [
+        ("/role", json!("assistant")),
+        (
+            "/workspace_feedback/items/0/range/rows",
+            json!((0..129).map(|i| i.to_string()).collect::<Vec<_>>()),
+        ),
+        ("/workspace_feedback", Value::Null),
+        ("/workspace_feedback/version", json!(2)),
+        ("/workspace_feedback/items/0/session_instance", json!("two")),
+        ("/workspace_feedback/items/0/key/session", json!("other")),
+        ("/workspace_feedback/items/0/revision", json!("0")),
+        ("/workspace_feedback/items/0/range/rows", json!([])),
+        (
+            "/workspace_feedback/items/0/range/rows",
+            json!(["r2", "r2"]),
+        ),
+        (
+            "/workspace_feedback/items/0/key/id",
+            json!("x".repeat(32768)),
+        ),
+        ("/workspace_feedback/items", json!(vec![item.clone(); 9])),
+    ] {
+        let mut bad = marked.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        let output = state.replace_history(page(json!([plain, bad])), Value::Null);
+        assert_eq!(output["rows"][1]["text"], "Review");
+        assert!(
+            output["rows"][1].get("workspace_feedback").is_none(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn workspace_feedback_prepend_reread_and_interrupt_keep_scope() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let item = json!({"key":{"session":"s-1","kind":"sheet","id":"private-sheet"},
+        "session_instance":"one","revision":"7","component":"grid",
+        "range":{"type":"cells","rows":["r"],"columns":["c"]}});
+    let marked = json!({"message_id":"42","role":"user","content":"Q","workspace_feedback":{"version":1,"items":[item,item]}});
+    let mut tail = paged_history(
+        None,
+        json!([{"message_id":"50","role":"user","content":"Q"}]),
+        None,
+        Some("b"),
+        "ready",
+    );
+    tail["session_instance"] = json!("one");
+    model.replace_history(tail.clone(), Value::Null);
+    let mut page = paged_history(None, json!([marked]), Some("b"), None, "ready");
+    page["session_instance"] = json!("one");
+    let older = model.prepend_history(page.clone(), "b".into());
+    assert_eq!(
+        older["rows"][0]["workspace_feedback"],
+        json!({"ranges":2,"cells":2})
+    );
+    let reread = model.replace_history(tail.clone(), Value::Null);
+    assert_eq!(reread["rows"], older["rows"]);
+    let interrupted = model.interrupt();
+    assert_eq!(interrupted["upsert"][0]["key"], older["rows"][0]["key"]);
+    assert_eq!(interrupted["upsert"][0]["text"], "Q");
+    assert!(interrupted["upsert"][0].get("workspace_feedback").is_none());
+    tail["session_instance"] = json!("two");
+    let switched = model.replace_history(tail, Value::Null);
+    assert_eq!(switched["rows"].as_array().unwrap().len(), 1);
+    assert!(model.prepend_history(page, "b".into()).is_null());
+}

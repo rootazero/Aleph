@@ -129,7 +129,11 @@ type History = {
 
 type Occupancy = { used?: number; window: number };
 
-type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean; author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string };
+type TextRow = {
+  kind: "text"; key: string; role: string; text: string; streaming: boolean;
+  author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string;
+  workspace_feedback?: { ranges: number; cells: number };
+};
 export type ToolRow = {
   kind: "tool";
   key: string;
@@ -387,6 +391,7 @@ export function Chat(props: {
   const followRequest = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
+  const feedbackOwner = signal<string | null>(null);
   const historyReady = signal(sessionKey() === null);
   const reservedTask = signal(!!taskId);
   const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
@@ -973,6 +978,8 @@ export function Chat(props: {
     const deferred = !preparedHistory && deferredSessionOptionRefresh?.run &&
       (terminalRun === deferredSessionOptionRefresh.run || recovering()) ? deferredSessionOptionRefresh : null;
     if (deferred || recovering()) thinking.refresh();
+    const subject = sdk.connection().subject;
+    const workspaceGeneration = sdk.workspaceGeneration();
     const request = { pending: true };
     historyRequest = request;
     const recoveryRead = recovery.begin();
@@ -1067,6 +1074,9 @@ export function Chat(props: {
         waitingForAdmission.set(false);
         historyError.set(null);
         recovering.set(false);
+        // A session switch can finish activating the workbench during the history read.
+        feedbackOwner.set(subject && subject === sdk.connection().subject && workspaceGeneration === sdk.workspaceGeneration() &&
+          workbench.scope()?.session === key ? resultOwner() : null);
         hidden = replace(snapshot, confirmation?.hidden);
         contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
@@ -2637,7 +2647,14 @@ export function Chat(props: {
     }
   };
   // A virtualized list can contain authorized rows it has never mounted. Track row identities, not keys reused on refresh.
-  const rendered: RenderedTranscript = { answers: new WeakSet(), prose: new WeakMap() };
+  const rendered: RenderedTranscript = {
+    answers: new WeakSet(), prose: new WeakMap(),
+    feedbackVisible: () => {
+      const key = sessionKey();
+      return !!key && !!feedbackOwner() && feedbackOwner() === resultOwner() && sessionReady() && !recovering() &&
+        !historyFailed() && workbench.available("sheet") && sheetAvailable(sdk, key);
+    },
+  };
   if (!props.projectRoom && sdk.registerOfflineReader) cleanup(sdk.registerOfflineReader(() => {
     if (!sessionKey() || projectConversation() || team() || !historyReady() || historyFailed() || loading() ||
         recovering() || waitingForAdmission() || fullscreen() || thoughtTarget() || showContext() || voiceOpen() || visibleWorkspace()) return null;

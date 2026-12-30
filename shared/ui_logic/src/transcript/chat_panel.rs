@@ -21,6 +21,9 @@ use super::{Change, RowBody, RowStatus, StepStatus, Transcript, TranscriptEntry}
 mod answers;
 use answers::{AnswerScope, LiveAnswer};
 
+#[path = "chat_panel_feedback.rs"]
+mod feedback;
+
 #[path = "chat_panel_groups.rs"]
 mod groups;
 use groups::{GroupChanges, GroupEntry, GroupProjection};
@@ -104,6 +107,8 @@ struct History {
 
 #[derive(Deserialize)]
 struct Message {
+    #[serde(default, deserialize_with = "feedback::optional")]
+    workspace_feedback: Option<feedback::Feedback>,
     #[serde(default, deserialize_with = "answers::optional")]
     source_seq: Option<u64>,
     #[serde(default, deserialize_with = "answers::optional")]
@@ -113,6 +118,25 @@ struct Message {
     content: String,
     timestamp: Option<String>,
     run_id: Option<String>,
+}
+
+impl Message {
+    fn history_key(&self, paged: bool, occurrences: &mut HashMap<String, usize>) -> String {
+        if let Some(id) = self.message_id.as_deref().filter(|_| paged) {
+            format!("history/id/{id}")
+        } else {
+            let base = format!(
+                "history/{}/{}/{}",
+                self.run_id.as_deref().unwrap_or(""),
+                self.role,
+                self.timestamp.as_deref().unwrap_or("")
+            );
+            let occurrence = occurrences.entry(base.clone()).or_default();
+            let key = format!("{base}/{occurrence}");
+            *occurrence += 1;
+            key
+        }
+    }
 }
 
 struct ReplayDetail {
@@ -179,6 +203,8 @@ enum Row {
         role: String,
         text: String,
         streaming: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace_feedback: Option<feedback::Counts>,
         #[serde(skip_serializing_if = "Option::is_none")]
         assistant_run_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -629,7 +655,22 @@ impl ChatState {
         for run in self.live.iter_mut().chain(&mut self.sealed) {
             run.answer.close(&mut patch);
         }
+        let mut occurrences = HashMap::new();
         for message in &mut self.committed {
+            if message.role == "user" {
+                let key = message.history_key(self.scrollback.is_some(), &mut occurrences);
+                if message.workspace_feedback.take().is_some() {
+                    patch.upsert.push(Row::Text {
+                        key,
+                        role: message.role.clone(),
+                        text: message.content.clone(),
+                        streaming: false,
+                        workspace_feedback: None,
+                        assistant_run_id: None,
+                        settled_run_id: None,
+                    });
+                }
+            }
             if let Some(answer) = message.answer.take() {
                 let key = answers::key(&answer);
                 if self.groups.position(&key).is_some() {
@@ -973,23 +1014,7 @@ impl ChatState {
             if message.role == "assistant" {
                 append_replay(replay, &mut rows, &mut self.committed_diffs);
             }
-            let key = if let Some(id) = message
-                .message_id
-                .as_deref()
-                .filter(|_| self.scrollback.is_some())
-            {
-                format!("history/id/{id}")
-            } else {
-                let base = format!(
-                    "history/{run}/{}/{}",
-                    message.role,
-                    message.timestamp.as_deref().unwrap_or("")
-                );
-                let occurrence = occurrences.entry(base.clone()).or_default();
-                let key = format!("{base}/{occurrence}");
-                *occurrence += 1;
-                key
-            };
+            let key = message.history_key(self.scrollback.is_some(), &mut occurrences);
             if last_assistant.get(run) == Some(&index) && !provisional.contains(run) {
                 if let Some(row) = message.answer_row(&self.session, self.answer_scope.instance()) {
                     rows.push(row);
@@ -999,6 +1024,7 @@ impl ChatState {
                 key,
                 role: message.role.clone(),
                 text: message.content.clone(),
+                workspace_feedback: message.feedback(&self.session, self.answer_scope.instance()),
                 streaming: false,
                 assistant_run_id: (message.role == "assistant" && !run.is_empty())
                     .then(|| run.to_owned()),
@@ -1291,6 +1317,7 @@ impl Prompt {
             role: "user".into(),
             text: self.text.clone(),
             streaming: false,
+            workspace_feedback: None,
             assistant_run_id: None,
             settled_run_id: None,
         }
@@ -1326,6 +1353,7 @@ impl LiveRun {
             role: "notice".into(),
             text: "Unconfirmed turn".into(),
             streaming: false,
+            workspace_feedback: None,
             assistant_run_id: None,
             settled_run_id: None,
         }
@@ -1412,6 +1440,7 @@ impl LiveRun {
                 role: "assistant".into(),
                 text: step.text.clone()?,
                 streaming: step.status == StepStatus::Live,
+                workspace_feedback: None,
                 assistant_run_id: Some(self.id.clone()),
                 settled_run_id: None,
             }),

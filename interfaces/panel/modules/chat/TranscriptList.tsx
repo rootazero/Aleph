@@ -28,6 +28,7 @@ const messageIcons = {
 };
 
 export type RenderedTranscript = {
+  feedbackVisible: () => boolean;
   answers: WeakSet<AnswerRow>;
   prose: WeakMap<Extract<ChatRow, { kind: "text" }>, () => { text: string; pending: boolean }>;
 };
@@ -111,6 +112,10 @@ function TranscriptItem(props: {
       }} />
     </PanelAction>;
   };
+  const feedback = () => {
+    const row = body();
+    return row?.role === "user" && row.workspace_feedback && props.rendered.feedbackVisible() ? row.workspace_feedback : null;
+  };
   const copyMessage = () => {
     void Clipboard.writeText(body()?.text ?? "").then(result => copyStatus.set(result), () => copyStatus.set("failed"));
   };
@@ -139,6 +144,11 @@ function TranscriptItem(props: {
               {messageActions()}
             </View>
             {copyFeedback()}
+          </If>
+          <If when={feedback()}>{(note) =>
+            <Text testID="chat-sheet-reference" class={props.desktop ? "self-end max-w-[80%] text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>
+              {t("chat.panel.sheet_history_selection", { ranges: String(note().ranges), cells: String(note().cells) })}
+            </Text>}
           </If>
           <If when={body()?.role === "assistant"} else={
             <If when={props.desktop} else={<Text class="text-foreground">{body()?.text}</Text>}>

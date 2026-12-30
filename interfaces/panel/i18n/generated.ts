@@ -1649,6 +1649,7 @@ export type Args = {
   "chat.panel.sheet_editor_unsaved": undefined;
   "chat.panel.sheet_editor_version_changed_refresh_before_exporting": undefined;
   "chat.panel.sheet_editor_weekly_report": undefined;
+  "chat.panel.sheet_history_selection": { "cells": string, "ranges": string };
   "chat.panel.sheet_version": { "revision": string, "status": string };
   "chat.panel.show_subagents": undefined;
   "chat.panel.showing_cached_models": undefined;
@@ -16749,6 +16750,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Weekly report";
           case "zh-Hans": return "周报";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.sheet_history_selection":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "cells") || typeof args["cells"] !== "string" || !Object.hasOwn(args, "ranges") || typeof args["ranges"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Sheet selection at send time · Ranges: " + String(args["ranges"]) + " · Cells: " + String(args["cells"]);
+          case "zh-Hans": return "发送时引用的表格选区 · " + String(args["ranges"]) + " 个区域 · " + String(args["cells"]) + " 个单元格";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.sheet_version":
