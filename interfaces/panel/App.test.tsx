@@ -27635,6 +27635,55 @@ for (const early of [false, true]) test(`structured chat answer binds first send
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
+for (const mode of ["pending", "visible", "failed", "text only", -32000, -32001, -32008, -32009]) {
+  test(`structured chat answer confirms late text once (${mode})`, async () => {
+    const late = deferredReply<void>();
+    let reads = 0;
+    const { handlers } = chatGateway({ "chat.history": () => {
+      if (reads === 3 && typeof mode === "number") return new FixtureRefusal("History access denied", mode);
+      if (reads === 3 && mode === "failed") return new FixtureRefusal("Answer confirmation unavailable", -32090);
+      const messages = reads === 1 ? [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }]
+        : [{ role: "assistant", content: "Checking prices", run_id: "r-1", source_seq: 42 }];
+      return { session_key: "s-1", session_instance: "one", total: 1, messages, active_run: reads === 2 ? null : "r-1" };
+    } });
+    const base = handlers["aleph.rpc"];
+    const app = await openChat({ ...handlers, "aleph.rpc": async (call: Parameters<typeof base>[0]) => {
+      if (call.method === "chat.history" && ++reads === 2) await late.wait();
+      return base(call);
+    } });
+    // No terminal or admission event can independently trigger another history read.
+    const refresh = app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    try {
+      await late.started;
+      if (mode === "pending" || mode === "text only") {
+        await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { run_id: "r-1", seq: 1, delta: "Plain reply" } });
+        await app.waitFor("Plain reply");
+      } else {
+        await app.host.send("aleph.event", chatAnswerEvent("1", false));
+        await app.waitFor("label:Quantity");
+      }
+      expect(reads).toBe(2);
+    } finally {
+      late.resolve();
+      await refresh;
+    }
+    if (typeof mode === "number") await app.waitFor("History access denied");
+    else await app.waitFor("Checking prices");
+    if (mode === "failed") await app.waitFor("Answer confirmation unavailable");
+    if (mode !== "text only") await app.host.send("aleph.event", chatAnswerEvent("2", true));
+    if (typeof mode === "number" || mode === "failed") {
+      expect(app.shows("label:Quantity")).toBe(false);
+      expect(app.shows("Checking prices")).toBe(mode === "failed");
+      if (mode === "failed") {
+        await app.type("label:Message", "Next question");
+        expect(app.value("label:Message")).toBe("Next question");
+      }
+    } else if (mode !== "text only") await app.waitFor("-7");
+    expect(rpcParams(app, "chat.history").length).toBe(mode === "text only" ? 2 : 3);
+    expect(rpcParams(app, "chat.send").length).toBe(0);
+  });
+}
+
 test("structured chat answer replaces mounted controls on a new history sequence", async () => {
   const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
   let replaced = false;

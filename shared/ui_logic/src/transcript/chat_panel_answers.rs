@@ -158,12 +158,21 @@ impl LiveRun {
     }
 }
 
+impl History {
+    pub(super) fn assistant_rows<'a>(&'a self, run: &'a str) -> impl Iterator<Item = &'a Message> {
+        self.messages
+            .iter()
+            .filter(move |row| row.role == "assistant" && row.run_id.as_deref() == Some(run))
+    }
+}
+
 impl ChatState {
     pub(super) fn bind_answer_history(
         &mut self,
         history: &History,
         assistant_runs: &HashSet<&str>,
-    ) {
+    ) -> bool {
+        let mut request_history = false;
         let instance = history
             .session_instance
             .as_deref()
@@ -182,15 +191,32 @@ impl ChatState {
             let active = history.active_run.as_ref() == Some(&run.id);
             let committed = assistant_runs.contains(run.id.as_str());
             let stale = same_instance && history.live_status_stale && !active;
+            // Only a fresh active slot can identify intermediate rows. A stale
+            // page must account for every assistant row, including unnumbered ones.
+            if active && !history.live_status_stale && instance.is_some() {
+                run.intermediate_sources = history
+                    .assistant_rows(&run.id)
+                    .filter_map(|row| row.source_seq)
+                    .collect();
+            }
+            let needs_confirmation = stale
+                && committed
+                && history.assistant_rows(&run.id).any(|row| {
+                    row.source_seq
+                        .is_none_or(|seq| !run.intermediate_sources.contains(&seq))
+                });
             let displaced = !history.live_status_stale && history.active_run.is_some() && !active;
             run.answer = match std::mem::take(&mut run.answer) {
                 _ if displaced => LiveAnswer::Closed,
                 // A late status alone cannot displace the owner. A committed row
                 // needs confirmation before either a first or a later revision.
-                LiveAnswer::Empty if stale && committed => LiveAnswer::Unconfirmed,
+                LiveAnswer::Empty if needs_confirmation => LiveAnswer::Unconfirmed,
                 LiveAnswer::Visible {
                     answer, position, ..
-                } if stale && committed => LiveAnswer::Waiting { answer, position },
+                } if needs_confirmation => {
+                    request_history = true;
+                    LiveAnswer::Waiting { answer, position }
+                }
                 state if stale => state,
                 LiveAnswer::Waiting { answer, position }
                     if active && instance == Some(&answer.session_instance) =>
@@ -230,10 +256,11 @@ impl ChatState {
             if self.answer_scope.instance().is_some() && self.answer_scope.instance() != instance {
                 self.answer_scope = AnswerScope::Unavailable;
             }
-            return;
+            return request_history;
         }
         self.answer_scope = instance.map_or(AnswerScope::Unavailable, |id| {
             AnswerScope::Authorized(id.to_owned())
         });
+        request_history
     }
 }

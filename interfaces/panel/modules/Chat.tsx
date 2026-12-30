@@ -14,7 +14,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
 import { sessions as worktreeSessions, type Snapshot as WorktreeSnapshot } from "./worktrees/selection";
-import { readAgentBinding, type AgentBinding, HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { readAgentBinding, type AgentBinding, AUTH_REQUIRED, AUTH_FAILED, HOST_UNAVAILABLE, PERMISSION_DENIED, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
@@ -76,7 +76,9 @@ import { withAnswerEdits, type AnswerRow } from "./chat/ChatAnswer";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
-const PERMISSION_DENIED = -32008;
+function historyDenied(failure: unknown): failure is RpcError {
+  return failure instanceof RpcError && [AUTH_REQUIRED, AUTH_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND].includes(failure.code);
+}
 const HISTORY_LIMIT = 200;
 const COMMIT_REREAD_MS = 350;
 const DETAIL_RUN_LIMIT = 12;
@@ -140,11 +142,13 @@ export type ToolRow = {
   presentation_omitted: boolean;
 };
 export type ChatRow = TextRow | ToolRow | AnswerRow;
-type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
+type RunState = {
+  activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean;
+  requestAnswerHistory?: boolean;
+};
 type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
 type PlanPatch = Partial<Plan> & { planRequest?: number };
 type Patch = RunState & PlanPatch & ReceiptFields & {
-  requestAnswerHistory?: boolean;
   visibleSplices: VisibleSplice[];
   groupUpsert: Record<string, string[]>;
   groupRemove: string[];
@@ -730,14 +734,25 @@ export function Chat(props: {
     droppedUnconfirmed.set(state.droppedUnconfirmed);
     canResume.set(state.canResume);
   };
-  const replace = (snapshot: Snapshot) => {
+  const replace = (snapshot: Snapshot, restoring?: Signal<ChatRow>) => {
     const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, ...state } = snapshot;
     const next = committed.map((row) => {
+      // A keyed item can stay mounted across a fast confirmation. Reconnect
+      // its signal only when the model returns the same authorized answer.
+      if (row.kind === "answer" && restoring?.().key === row.key) rows.set(row.key, restoring);
       upsert(row);
       return row.key;
     });
     const retained = new Set(next);
-    for (const key of rows.keys()) if (!retained.has(key)) rows.delete(key);
+    let hidden: Signal<ChatRow> | undefined;
+    for (const [key, entry] of rows) {
+      if (retained.has(key)) continue;
+      if (snapshot.requestAnswerHistory) {
+        const row = entry();
+        if (row.kind === "answer" && row.answer.run_id === snapshot.activeRun && row.source_seq === undefined) hidden = entry;
+      }
+      rows.delete(key);
+    }
     batch(() => {
       scrolling.set(state);
       keys.set(next);
@@ -746,6 +761,7 @@ export function Chat(props: {
       runState(state);
       limited.set(detailLimited);
     });
+    return hidden;
   };
   const report = (failure: unknown) => {
     const error = failure as Error;
@@ -925,7 +941,13 @@ export function Chat(props: {
   };
 
   const workflowRevision = signal(0);
-  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number) => {
+  function confirmAnswer(state: RunState, hidden?: Signal<ChatRow>) {
+    if (state.requestAnswerHistory && state.activeRun && !recovering()) {
+      void load(undefined, undefined, undefined, { run: state.activeRun, hidden });
+    }
+  }
+  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number, confirmation?: { run: string; hidden?: Signal<ChatRow> }) => {
+    const answerRun = confirmation?.run;
     const key = sessionKey();
     if (!key) return;
     if (settling()) {
@@ -938,7 +960,7 @@ export function Chat(props: {
     const request = { pending: true };
     historyRequest = request;
     const recoveryRead = recovery.begin();
-    outcome.set(null);
+    if (!answerRun) outcome.set(null);
     const optionRequest = ++sessionOptionRead;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.terminalRead ??= optionRequest;
     const revision = liveRevision;
@@ -961,7 +983,7 @@ export function Chat(props: {
         history = await readLatestHistory(key, room, null);
       }
       if (planRequest) finishPlanRead(generation, planRequest, history);
-      if (!valid()) return;
+      if (!valid() || (answerRun && answerRun !== activeRun())) return;
       const confirmed = readAgentBinding(history.session?.agent_binding);
       observeRun(history);
       if (!observeBinding(confirmed)) {
@@ -991,6 +1013,7 @@ export function Chat(props: {
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) { resetWindowRequests(); authors.clear(); }
       rememberAuthors(messages);
+      let hidden: Signal<ChatRow> | undefined;
       batch(() => {
         const agent = confirmed?.agent_id ?? history.session?.agent_id;
         sessionAgent.set(typeof agent === "string" && agent.trim() ? agent : null);
@@ -1025,7 +1048,7 @@ export function Chat(props: {
         waitingForAdmission.set(false);
         historyError.set(null);
         recovering.set(false);
-        replace(snapshot);
+        hidden = replace(snapshot, confirmation?.hidden);
         contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
         if (terminal) {
@@ -1043,6 +1066,7 @@ export function Chat(props: {
       flushSessionOptionRefresh();
       historyResults.add(messages);
       void loadDetails(key, messages, true);
+      if (!answerRun && current()) confirmAnswer(snapshot, hidden);
       // A live terminal or a committed finish marker can arrive before the projected row.
       if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
           (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some((marker) =>
@@ -1052,8 +1076,13 @@ export function Chat(props: {
     } catch (failure) {
       if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
+        const denied = historyDenied(failure);
+        if (answerRun && !denied) {
+          if (answerRun === activeRun()) report(failure);
+          return;
+        }
         recovery.clear();
-        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
+        if (denied) denyHistory(key);
         historyError.set((failure as Error).message);
       }
     } finally {
@@ -1089,7 +1118,7 @@ export function Chat(props: {
     } catch (failure) {
       if (!current() || before !== scrolling().nextBefore) return;
       olderFailed.set(true);
-      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+      if (historyDenied(failure)) {
         invalidateHistory();
         denyHistory(key);
         historyError.set(failure.message);
@@ -1140,9 +1169,7 @@ export function Chat(props: {
       // A stopped run can withdraw a pending card without an approval decision.
       if (patch.terminalRun && approvals.pendingCount() && !approvals.writing()) void approvals.refresh();
       void load(patch.terminalRun, undefined, patch.planRequest);
-    } else if (patch.requestAnswerHistory && sessionKey() && patch.activeRun && !recovering()) {
-      void load();
-    }
+    } else confirmAnswer(patch);
   };
 
   const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink }[]>([]);

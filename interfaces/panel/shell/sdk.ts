@@ -113,6 +113,9 @@ export type ConnectionState = {
 };
 
 export const HOST_UNAVAILABLE = -32090;
+export const AUTH_REQUIRED = -32000;
+export const AUTH_FAILED = -32001;
+export const PERMISSION_DENIED = -32008;
 export const RESOURCE_NOT_FOUND = -32009;
 export const SESSION_BUSY = -32032;
 // These reads race each other when the desktop remounts Chat after reconnect.

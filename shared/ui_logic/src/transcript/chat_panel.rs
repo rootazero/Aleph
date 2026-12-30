@@ -39,7 +39,7 @@ pub struct ChatState {
     dropped_unconfirmed: bool,
     pending: Option<PendingSend>,
     last_ended: Option<String>,
-    intermediate_run: Option<String>,
+    intermediate_run: Option<IntermediateRun>,
     committed: Vec<Message>,
     replay: HashMap<String, ReplayDetail>,
     scrollback: Option<ScrollbackPage>,
@@ -53,10 +53,16 @@ pub struct ChatState {
     groups: GroupProjection,
 }
 
+struct IntermediateRun {
+    id: String,
+    sources: HashSet<Option<u64>>,
+}
+
 struct LiveRun {
     id: String,
     fold: Transcript,
     answer: LiveAnswer,
+    intermediate_sources: HashSet<u64>,
     text_keys: HashMap<String, String>,
     omitted: HashSet<String>,
     last_seq: Option<u64>,
@@ -498,7 +504,8 @@ impl ChatState {
                 && !self.committed.iter().any(|message| {
                     message.run_id.as_ref() == Some(&frame.data.run_id)
                         && message.role == "assistant"
-                        && (self.intermediate_run.as_ref() != Some(&frame.data.run_id)
+                        && (self.intermediate_run.as_ref().map(|run| &run.id)
+                            != Some(&frame.data.run_id)
                             || message
                                 .stamped_answer(&self.session, self.answer_scope.instance())
                                 .is_some())
@@ -507,10 +514,26 @@ impl ChatState {
             {
                 // Core has admitted a successor. Preserve any predecessor rows
                 // that still await history, including after a missed terminal.
-                self.intermediate_run = None;
                 self.retain_live_preview(&mut patch, true);
                 self.apply_plan(PlanInput::RunStarted(frame.data.run_id.clone()));
-                self.live = Some(LiveRun::new(frame.data.run_id, now_ms, false));
+                let mut run = LiveRun::new(frame.data.run_id, now_ms, false);
+                if let Some(confirmed) = self
+                    .intermediate_run
+                    .take()
+                    .filter(|prior| prior.id == run.id)
+                {
+                    // An admission can arrive after a newer page replaced the
+                    // original active rows. Do not extend it to new sources.
+                    if self.committed.iter().any(|row| {
+                        row.role == "assistant"
+                            && row.run_id.as_ref() == Some(&run.id)
+                            && !confirmed.sources.contains(&row.source_seq)
+                    }) {
+                        run.answer = LiveAnswer::Unconfirmed;
+                    }
+                    run.intermediate_sources = confirmed.sources.into_iter().flatten().collect();
+                }
+                self.live = Some(run);
             }
             self.finish_patch(&mut patch);
             return self.encode_patch(patch);
@@ -532,8 +555,10 @@ impl ChatState {
             };
             frame.data.plan_update = Some((seq, plan));
         }
-        if self.intermediate_run.as_ref() == Some(&frame.data.run_id) && frame.is_terminal() {
-            self.last_ended = self.intermediate_run.take();
+        if self.intermediate_run.as_ref().map(|run| &run.id) == Some(&frame.data.run_id)
+            && frame.is_terminal()
+        {
+            self.last_ended = self.intermediate_run.take().map(|run| run.id);
         }
         let detached_plan_owner = self.live.is_none()
             && self
@@ -657,7 +682,7 @@ impl ChatState {
             .filter(|message| message.role == "assistant")
             .filter_map(|message| message.run_id.as_deref())
             .collect();
-        self.bind_answer_history(&history, &assistant_runs);
+        let request_answer_history = self.bind_answer_history(&history, &assistant_runs);
         let mut confirmed = Vec::new();
         for run in std::mem::take(&mut self.sealed) {
             if assistant_runs.contains(run.id.as_str())
@@ -698,7 +723,13 @@ impl ChatState {
                     None if Some(id) != self.last_ended.as_ref() => {
                         if assistant_runs.contains(id.as_str()) {
                             // Intermediate text needs an explicit admission before streaming resumes.
-                            self.intermediate_run = Some(id.clone());
+                            self.intermediate_run = Some(IntermediateRun {
+                                id: id.clone(),
+                                sources: history
+                                    .assistant_rows(id)
+                                    .map(|row| row.source_seq)
+                                    .collect(),
+                            });
                         } else {
                             self.live = Some(LiveRun::new(id.clone(), 0, true));
                         }
@@ -751,7 +782,11 @@ impl ChatState {
         if !requested_runs.is_empty() {
             self.store_details(requested_runs, details);
         }
-        self.snapshot()
+        let mut snapshot = self.snapshot();
+        if request_answer_history && self.live.is_some() {
+            snapshot["requestAnswerHistory"] = json!(true);
+        }
+        snapshot
     }
 
     fn merge_tail(&mut self, messages: Vec<Message>, page: Option<ScrollbackPage>) {
@@ -1273,6 +1308,7 @@ impl LiveRun {
             id,
             fold,
             answer: LiveAnswer::Empty,
+            intermediate_sources: HashSet::new(),
             text_keys: HashMap::new(),
             omitted: HashSet::new(),
             last_seq: None,

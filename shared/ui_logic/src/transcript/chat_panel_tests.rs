@@ -1384,3 +1384,120 @@ fn chat_answer_late_history_preserves_only_confirmed_intermediate_admission() {
         }
     }
 }
+
+#[test]
+fn chat_answer_stale_intermediate_rows_require_confirmed_source_sequences() {
+    for known in [false, true] {
+        for first in [false, true] {
+            for seq in [Some(42), Some(43), None] {
+                let mut model = authorized_chat();
+                let mut row =
+                    json!({"role":"assistant","content":"checking","run_id":"r","source_seq":42});
+                if known {
+                    model.replace_history(answer_history(Some("r"), json!([row])), Value::Null);
+                }
+                model.accept(answer_admission());
+                if first {
+                    model.accept(answer_event("1", false));
+                }
+                row["source_seq"] = json!(seq);
+                let mut late = answer_history(None, json!([row]));
+                late["live_status_stale"] = json!(true);
+                let snapshot = model.replace_history(late.clone(), Value::Null);
+                let confirmed = known && seq == Some(42);
+                assert_eq!(
+                    snapshot.to_string().contains("estimate"),
+                    first && confirmed
+                );
+                assert_eq!(
+                    snapshot["requestAnswerHistory"] == true,
+                    first && !confirmed
+                );
+                let patch = model.accept(answer_event("2", false));
+                assert_eq!(patch["upsert"][0]["kind"] == "answer", confirmed);
+                assert_eq!(patch["requestAnswerHistory"] == true, !first && !confirmed);
+                let again = model.replace_history(late, Value::Null);
+                assert!(again["requestAnswerHistory"].is_null());
+                let next = model.accept(answer_event("3", true));
+                assert!(next["requestAnswerHistory"].is_null());
+                assert_eq!(next["upsert"][0]["kind"] == "answer", confirmed);
+                let fresh =
+                    model.replace_history(answer_history(Some("r"), json!([row])), Value::Null);
+                assert!(fresh["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["answer"] == presented("3", true)));
+            }
+        }
+    }
+}
+
+#[test]
+fn chat_answer_confirmed_sources_do_not_survive_invalidation() {
+    for invalidation in [
+        "terminal",
+        "interrupt",
+        "revoked",
+        "changed",
+        "successor",
+        "committed",
+    ] {
+        let mut model = authorized_chat();
+        let rows = json!([{"role":"assistant","content":"checking","run_id":"r","source_seq":42}]);
+        model.replace_history(answer_history(Some("r"), rows.clone()), Value::Null);
+        model.accept(answer_admission());
+        model.accept(answer_event("1", false));
+        let mut late = answer_history(None, rows.clone());
+        late["live_status_stale"] = json!(true);
+        match invalidation {
+            "terminal" => {
+                model.accept(end("r", 1));
+            }
+            "interrupt" => {
+                model.interrupt();
+            }
+            "revoked" | "changed" => {
+                let mut replacement = answer_history(Some("r"), rows);
+                replacement["session_instance"] = if invalidation == "revoked" {
+                    Value::Null
+                } else {
+                    json!("two")
+                };
+                model.replace_history(replacement, Value::Null);
+            }
+            "successor" => {
+                let mut next = answer_admission();
+                next["data"]["run_id"] = json!("next");
+                model.accept(next);
+            }
+            _ => {
+                model.replace_history(answer_history(None, rows), Value::Null);
+            }
+        }
+        let snapshot = model.replace_history(late, Value::Null);
+        assert!(!snapshot.to_string().contains("estimate"), "{invalidation}");
+        assert!(snapshot["requestAnswerHistory"].is_null(), "{invalidation}");
+        model.accept(answer_admission());
+        let patch = model.accept(answer_event("2", true));
+        assert_eq!(patch["upsert"], json!([]), "{invalidation}");
+        assert!(patch["requestAnswerHistory"].is_null(), "{invalidation}");
+    }
+}
+
+#[test]
+fn chat_answer_late_source_before_admission_cannot_borrow_a_confirmed_sequence() {
+    for seq in [Some(42), Some(43), None] {
+        let mut model = authorized_chat();
+        let mut row = json!({"role":"assistant","content":"checking","run_id":"r","source_seq":42});
+        model.replace_history(answer_history(Some("r"), json!([row])), Value::Null);
+        row["source_seq"] = json!(seq);
+        let mut late = answer_history(None, json!([row]));
+        late["live_status_stale"] = json!(true);
+        model.replace_history(late, Value::Null);
+        model.accept(answer_admission());
+        let patch = model.accept(answer_event("1", false));
+        assert_eq!(patch["upsert"][0]["kind"] == "answer", seq == Some(42));
+        assert_eq!(patch["requestAnswerHistory"] == true, seq != Some(42));
+    }
+}
