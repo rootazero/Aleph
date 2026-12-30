@@ -133,7 +133,70 @@ fn workspace_document_schema() -> serde_json::Value {
         }
     })
     .transform(&mut root);
-    root.to_value()
+    // Providers merge only the outer union. All actions have distinct tags.
+    let Some(Value::Array(branches)) = root.remove("anyOf") else {
+        return root.to_value();
+    };
+    let mut actions = Vec::new();
+    for mut branch in branches {
+        if let Some(commands) = branch.get_mut("oneOf").and_then(Value::as_array_mut) {
+            actions.append(commands);
+        } else {
+            actions.push(branch);
+        }
+    }
+    root.insert("oneOf".into(), Value::Array(actions));
+    let mut schema = root.to_value();
+
+    // office::apply accepts only grid operations inside edit_grid. Keep both
+    // unions flat for Gemini and acyclic for providers that expand references.
+    let Some(ops) = schema["$defs"]["Op"]["oneOf"].as_array_mut() else {
+        return schema;
+    };
+    let mut groups: Vec<(Value, Vec<String>)> = Vec::new();
+    for mut op in ops.extract_if(.., |op| {
+        matches!(
+            op["properties"]["op"]["const"].as_str(),
+            Some(
+                "set_cell"
+                    | "paste"
+                    | "set_style"
+                    | "insert_row"
+                    | "insert_column"
+                    | "delete_row"
+                    | "delete_column"
+            )
+        )
+    }) {
+        // Row and column variants can share a definition only for identical payloads.
+        let tag = op["properties"]["op"].take();
+        let name = tag["const"]
+            .as_str()
+            .expect("matched grid operation")
+            .to_owned();
+        if let Some((_, tags)) = groups.iter_mut().find(|(payload, _)| *payload == op) {
+            tags.push(name);
+        } else {
+            groups.push((op, vec![name]));
+        }
+    }
+    let mut grid = serde_json::Map::new();
+    let mut refs = Vec::new();
+    for (mut op, tags) in groups {
+        let name = tags.join("_");
+        op["properties"]["op"] = serde_json::json!({"enum":tags});
+        refs.push(serde_json::json!({"$ref":format!("#/$defs/{name}")}));
+        grid.insert(name, op);
+    }
+    if let Some(edit) = ops
+        .iter_mut()
+        .find(|op| op["properties"]["op"]["const"] == "edit_grid")
+    {
+        edit["properties"]["edits"]["items"] = serde_json::json!({"oneOf":refs});
+    }
+    ops.extend(refs);
+    schema["$defs"].as_object_mut().unwrap().extend(grid);
+    schema
 }
 
 // Keep the wire command as the source of truth. Actions with identical payloads
@@ -685,25 +748,54 @@ mod tests {
         assert!(!validator.is_valid(&answer));
         assert!(serde_json::from_value::<WorkbenchArgs>(answer).is_err());
 
-        // Expand only the removed definitions. Shared and recursive refs (Op) must stay intact.
+        let mut apply = json!({"action":"apply", "edit":{
+            "key":{"session":"s","kind":"document","id":"a"},"base_revision":"0","request_id":"r",
+            "ops":[{"op":"edit_grid","block_id":"b","edits":[
+                {"op":"set_cell","row_id":"r","column_id":"c","text":"value"}]}]}});
+        assert!(validator.is_valid(&apply));
+        for invalid in [
+            json!({"op":"insert_row","id":"r"}),
+            json!({"op":"delete_column","id":"c","extra":true}),
+            json!({"op":"edit_grid","block_id":"b","edits":[]}),
+        ] {
+            apply["edit"]["ops"][0]["edits"][0] = invalid;
+            assert!(!validator.is_valid(&apply));
+        }
+        apply["edit"]["ops"][0]["edits"][0] = json!({"op":"finish_surface"});
+        assert!(!validator.is_valid(&apply));
+        assert!(serde_json::from_value::<WorkbenchArgs>(apply).is_ok());
+
         use crate::providers::protocols::openai_common::openai_strict_schema::deref_json_schema;
         let encoded = schema.to_string();
         let guidance = &original["$defs"]["AnswerBlock"]["properties"]["inputs"]["description"];
-        assert!(encoded.contains(&guidance.to_string()));
-        let mut expected = original;
-        let mut removed = serde_json::Map::new();
-        expected["$defs"]
-            .as_object_mut()
+        let answer = schema["oneOf"]
+            .as_array()
             .unwrap()
-            .retain(|key, value| {
-                if schema["$defs"].get(key).is_some() {
-                    return true;
-                }
-                removed.insert(key.clone(), value.take());
-                false
-            });
-        let mut expanded = json!({"$defs":removed,"contract":expected});
-        deref_json_schema(&mut expanded);
+            .iter()
+            .find(|branch| branch["properties"]["action"]["const"] == "present_answer")
+            .unwrap();
+        assert!(guidance.is_string());
+        assert_eq!(
+            &answer["properties"]["block"]["properties"]["inputs"]["description"],
+            guidance
+        );
+        // Expand only definitions unique to one contract, leaving shared refs intact.
+        fn expand_private_definitions(mut contract: Value, other: &Value) -> Value {
+            let mut removed = serde_json::Map::new();
+            contract["$defs"]
+                .as_object_mut()
+                .unwrap()
+                .retain(|key, value| {
+                    if other["$defs"].get(key).is_some() {
+                        return true;
+                    }
+                    removed.insert(key.clone(), value.take());
+                    false
+                });
+            let mut expanded = json!({"$defs":removed,"contract":contract});
+            deref_json_schema(&mut expanded);
+            expanded["contract"].take()
+        }
         fn constraints(value: Value) -> Value {
             use schemars::transform::{RecursiveTransform, Transform};
             use schemars::Schema;
@@ -722,10 +814,47 @@ mod tests {
             .transform(&mut root);
             root.to_value()
         }
-        assert_eq!(
-            constraints(schema.clone()),
-            constraints(expanded["contract"].take())
+        // Undo the two model-only changes before comparing every original constraint.
+        let mut actual = expand_private_definitions(schema.clone(), &original);
+        let mut expected = expand_private_definitions(original, schema);
+        let actions = actual.as_object_mut().unwrap().remove("oneOf").unwrap();
+        let mut commands = actions.as_array().unwrap().clone();
+        let answer = commands.remove(
+            commands
+                .iter()
+                .position(|branch| branch["properties"]["action"]["const"] == "present_answer")
+                .unwrap(),
         );
+        actual["anyOf"] = json!([answer, {"oneOf":commands}]);
+        let ops = actual["$defs"]["Op"]["oneOf"].as_array_mut().unwrap();
+        let edit = ops
+            .iter_mut()
+            .find(|op| op["properties"]["op"]["const"] == "edit_grid")
+            .unwrap();
+        let items = &mut edit["properties"]["edits"]["items"];
+        let grid = items["oneOf"].as_array().unwrap().clone();
+        assert_eq!(items, &json!({"oneOf":grid}));
+        *items = json!({"$ref":"#/$defs/Op"});
+        for op in &grid {
+            assert!(ops.contains(op));
+        }
+        for mut op in ops
+            .extract_if(.., |op| grid.contains(op))
+            .collect::<Vec<_>>()
+        {
+            for tag in op["properties"]["op"]["enum"].take().as_array().unwrap() {
+                op["properties"]["op"] = json!({"const":tag});
+                ops.push(op.clone());
+            }
+        }
+        assert_eq!(ops.len(), 16);
+        for contract in [&mut actual, &mut expected] {
+            contract["$defs"]["Op"]["oneOf"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|op| op["properties"]["op"]["const"].to_string());
+        }
+        assert_eq!(constraints(actual), constraints(expected));
         let catalog = schemars::schema_for!(aleph_protocol::workbench::catalog::Surface).to_value();
         for (name, definition) in catalog["$defs"].as_object().unwrap() {
             assert_eq!(&schema["$defs"][name], definition, "{name}");
@@ -736,6 +865,103 @@ mod tests {
             "{} bytes",
             encoded.len()
         );
+    }
+
+    #[test]
+    fn workspace_document_schema_survives_provider_adaptation() {
+        use crate::providers::protocols::openai_common::openai_strict_schema::{
+            deref_json_schema, ensure_openai_tool_envelope, ensure_property_types,
+            flatten_tool_schema_unions, lenient_multi_type_rewrite, normalize_strict_schema,
+            StrictResult,
+        };
+        use serde_json::json;
+
+        let schema = super::workspace_document_schema();
+        let mut shared = schema.clone();
+        flatten_tool_schema_unions(&mut shared);
+        let mut gemini = schema.clone();
+        crate::providers::gemini::schema::clean_schema_for_gemini(&mut gemini);
+        assert_eq!(
+            gemini["properties"]["action"]["enum"],
+            shared["properties"]["action"]["enum"]
+        );
+        assert_eq!(gemini["required"], json!(["action"]));
+        let gemini_ops = &gemini["properties"]["edit"]["properties"]["ops"]["items"]["properties"];
+        let outer = gemini_ops["op"]["enum"].as_array().unwrap();
+        assert_eq!(outer.len(), 16);
+        for op in schemars::schema_for!(crate::builtin_tools::workbench::WorkbenchArgs).to_value()
+            ["$defs"]["Op"]["oneOf"]
+            .as_array()
+            .unwrap()
+        {
+            assert!(outer.contains(&op["properties"]["op"]["const"]));
+        }
+        let inner = gemini_ops["edits"]["items"]["properties"]["op"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(inner.len(), 7);
+        for strict in [false, true] {
+            let mut params = schema.clone();
+            if strict
+                && matches!(
+                    normalize_strict_schema(&mut params, true),
+                    StrictResult::Incompatible { .. }
+                )
+            {
+                params = schema.clone();
+                lenient_multi_type_rewrite(&mut params);
+            }
+            ensure_openai_tool_envelope(&mut params);
+            if !strict {
+                assert_eq!(params["properties"], shared["properties"]);
+            }
+            let props = &params["properties"];
+            assert_eq!(params["required"], json!(["action"]));
+            let actions = props["action"]["enum"].as_array().unwrap();
+            assert_eq!(actions.len(), 8);
+            for branch in schema["oneOf"].as_array().unwrap() {
+                let fields = &branch["properties"];
+                assert!(actions.contains(&fields["action"]["const"]));
+                for field in fields.as_object().unwrap().keys() {
+                    assert!(props.get(field).is_some(), "{field}");
+                    assert!(gemini["properties"].get(field).is_some(), "{field}");
+                }
+            }
+            // A recursive edit would overflow the provider's reference expander.
+            assert!(!params["$defs"]["Op"].to_string().contains("#/$defs/Op"));
+            assert_eq!(params.to_string().matches("#/$defs/Op").count(), 1);
+            deref_json_schema(&mut params);
+            ensure_property_types(&mut params);
+            assert!(!params.to_string().contains("\"$ref\""));
+            let ops = params["properties"]["edit"]["properties"]["ops"]["items"]["oneOf"]
+                .as_array()
+                .unwrap();
+            let edit = ops
+                .iter()
+                .find(|op| op["properties"]["op"]["const"] == "edit_grid")
+                .unwrap();
+            let grid = edit["properties"]["edits"]["items"]["oneOf"]
+                .as_array()
+                .unwrap();
+            let names = grid
+                .iter()
+                .flat_map(|op| op["properties"]["op"]["enum"].as_array().unwrap())
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(names.len(), 7);
+            for name in [
+                "set_cell",
+                "set_style",
+                "paste",
+                "insert_row",
+                "delete_row",
+                "insert_column",
+                "delete_column",
+            ] {
+                assert!(names.contains(&json!(name)), "{name}");
+                assert!(inner.contains(&json!(name)), "{name}");
+            }
+        }
     }
 
     #[test]
