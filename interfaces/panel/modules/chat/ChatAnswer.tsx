@@ -99,8 +99,23 @@ export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOn
   const input = (id: string) => props.row().edits?.().get(id)?.text ?? initial(id);
   const layout = computed(() => {
     const components = new Map(block().components.map(item => [item.id, item]));
+    const children = new Map<string | undefined, string[]>();
+    for (const { id, parent } of block().layout) {
+      const siblings = children.get(parent);
+      if (siblings) siblings.push(id);
+      else children.set(parent, [id]);
+    }
+    // Keep one keyed list so moving a subtree preserves mounted editors.
+    const ordered: AnswerComponent[] = [];
+    function visit(parent?: string) {
+      for (const id of children.get(parent) ?? []) {
+        ordered.push(components.get(id)!);
+        visit(id);
+      }
+    }
+    visit();
     const tables = new Set<string>(), charts = new Set<string>();
-    const items = block().layout.map(item => components.get(item.id)!).filter(c => {
+    const items = ordered.filter(c => {
       if (c.type === "input" || c.type === "text") return true;
       const seen = c.type === "table" ? tables : charts;
       if (seen.has(c.reference)) return false;

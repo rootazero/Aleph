@@ -27835,6 +27835,46 @@ test("structured chat answer bounds repeated series, pages locally and clears on
   await app.waitFor("R255", { state: "gone" });
 });
 
+test("structured chat answer follows parent and sibling order while keeping input focus", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const stream = (revision: string, parent: string, reverse = false) => {
+    const { topic, data } = chatAnswerEvent(revision, false);
+    const roots = [{ id: "first" }, { id: "second" }];
+    const layout = [{ id: "count", parent }, { id: "detail", parent: "first" },
+      { id: "note", parent: "first" }, ...(reverse ? roots.reverse() : roots)];
+    const components = [data.block.components[0], ...["first", "second", "note", "detail"].map(id =>
+      ({ type: "text", id, text: `Section ${id}` }))];
+    return app.host.send("aleph.event", { topic, data: { ...data, block: { ...data.block, layout, components, series: [] } } });
+  };
+  const order = () => ["first", "second", "detail", "note", "count"].sort((a, b) => {
+    const top = (id: string) => app.layout(id === "count" ? "label:Quantity" : `text:Section ${id}`)!.y;
+    return top(a) - top(b);
+  });
+  await stream("1", "detail");
+  await app.waitFor("Section detail");
+  const initial = order();
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "423");
+  await stream("2", "second");
+  const moved = order();
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("42");
+  await stream("3", "second", true);
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("4");
+  expect([initial, moved, order()]).toEqual([
+    ["first", "detail", "count", "note", "second"],
+    ["first", "detail", "note", "second", "count"],
+    ["second", "count", "first", "detail", "note"],
+  ]);
+});
+
 test("structured chat answer updates plain text, reorders and keeps the trial through history", async () => {
   const { block, session_instance, run_id } = chatAnswerEvent("2", true).data;
   const snapshot = (complete: boolean) => {
