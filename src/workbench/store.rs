@@ -1,4 +1,6 @@
-use super::{office, playback::TradeRequest, Access, Action, Commit, WorkbenchError};
+use super::{
+    office, playback::TradeRequest, Access, Action, CatalogAccess, Commit, WorkbenchError,
+};
 use crate::utils::sqlite_open::open_sqlite_safe;
 use aleph_protocol::workbench::{
     catalog::Reference, Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind,
@@ -11,17 +13,7 @@ use std::path::Path;
 type Result<T> = std::result::Result<T, WorkbenchError>;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct CatalogAccess {
-    pub(crate) v1: bool,
-    pub(crate) v2: bool,
-}
-
 impl CatalogAccess {
-    pub(crate) fn allows(self, version: u32) -> bool {
-        aleph_protocol::workbench::catalog::can_present_catalog(version, self.v1, self.v2)
-    }
-
     fn check(self, document: &Document) -> Result<()> {
         match &document.body {
             Body::Surface(surface) if self.allows(surface.catalog_version) => Ok(()),
