@@ -16,7 +16,7 @@ from nsh_s2_shell import run as shell
 
 
 @contextmanager
-def paired_panel(web, core, folder, *, run=None, args=None, sends=None):
+def panel_fixture(web, core, folder, *, run=None, args=None, sends=None):
     mac = sys.platform == 'darwin'
     if mac and (not web.is_relative_to(adaptive.ROOT / 'target/qa') or not (web / 'source').is_dir()
                 or (web / 'source').is_symlink()):
@@ -48,27 +48,41 @@ def paired_panel(web, core, folder, *, run=None, args=None, sends=None):
             if text.count('[general]\nlanguage = "en"') != 1:
                 raise ValueError('隔离语言配置不符')
             config.write_text(text.replace('[general]\nlanguage = "en"', f'[general]\nlanguage = "{args.locale}"'))
-        gateway = subprocess.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
-                                    '--desktop-ipc', pipe, '--bind', '127.0.0.1', '--port', str(port),
-                                    '--desktop-shutdown-stdin', 'start'], cwd=root, env=env, stdin=subprocess.PIPE,
-                                   stdout=log, stderr=subprocess.STDOUT, creationflags=0 if mac else subprocess.CREATE_NO_WINDOW)
-        try:
-            if mac:
-                adaptive.mac.process(gateway.pid, server)
-                deadline = time.monotonic() + 120
-                while not Path(pipe).is_socket() or not (root / 'profile/data/tls/cert.pem').is_file():
-                    if gateway.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError('隔离 Gateway 未就绪')
-                    time.sleep(.05)
-            with shell.desktop_rpc(pipe, child=gateway, expected=identity['server_sha256'],
-                                   features=['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']):
-                with adaptive.web_client(gateway, server, root, env, port, folder, run, 'composition', **options) as panel:
-                    yield panel
-        finally:
+
+        @contextmanager
+        def launch(endpoint=pipe):
+            gateway = subprocess.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
+                                        '--desktop-ipc', endpoint, '--bind', '127.0.0.1', '--port', str(port),
+                                        '--desktop-shutdown-stdin', 'start'], cwd=root, env=env, stdin=subprocess.PIPE,
+                                       stdout=log, stderr=subprocess.STDOUT, creationflags=0 if mac else subprocess.CREATE_NO_WINDOW)
             try:
-                gateway.communicate(input=b'\n', timeout=60)
+                if mac:
+                    adaptive.mac.process(gateway.pid, server)
+                    deadline = time.monotonic() + 120
+                    while not Path(endpoint).is_socket() or not (root / 'profile/data/tls/cert.pem').is_file():
+                        if gateway.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError('隔离 Gateway 未就绪')
+                        time.sleep(.05)
+                with shell.desktop_rpc(endpoint, child=gateway, expected=identity['server_sha256'],
+                                       features=['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']) as rpc:
+                    yield gateway, rpc
             finally:
-                shell.stop(gateway)
+                try:
+                    gateway.communicate(input=b'\n', timeout=60)
+                finally:
+                    shell.stop(gateway)
+
+        def browser(gateway, **extra):
+            return adaptive.web_client(gateway, server, root, env, port, folder, run, 'composition', **options, **extra)
+
+        yield launch, browser, lambda: shell.pairing_ticket(server, root, env), Path(pipe)
+
+
+@contextmanager
+def paired_panel(web, core, folder, *, run=None, args=None, sends=None):
+    with panel_fixture(web, core, folder, run=run, args=args, sends=sends) as (launch, browser, _, _):
+        with launch() as (gateway, _), browser(gateway) as panel:
+            yield panel
 
 
 def check(panel, width):

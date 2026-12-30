@@ -2166,7 +2166,7 @@ def web_profile(root):
 
 @contextmanager
 def web_client(gateway, server, root, env, port, folder, run, group, *, viewport=None, locale='en-US',
-               native_ime=False, observe_sent=None):
+               native_ime=False, observe_sent=None, observe_socket=None, diagnostics=True):
     from nsh_s2_shell.run import pairing_ticket
     from playwright.sync_api import Error, sync_playwright
     certificate = root / 'profile/data/tls/cert.pem'
@@ -2193,6 +2193,8 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
                     raise RuntimeError('测试上下文初始页异常')
                 initial, page = page, context.new_page()
                 initial.close()
+            if observe_socket:
+                page.on('websocket', observe_socket)
             if observe_sent:
                 def observe(socket):
                     if socket.url.endswith('/v1/ws'):
@@ -2250,11 +2252,12 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
             panel.check()
             if sys.platform == 'darwin':
                 panel.align_chrome_viewport()
-                mac.screen(panel).save(folder / f'window-{panel.pid}.png')
+                if diagnostics:
+                    mac.screen(panel).save(folder / f'window-{panel.pid}.png')
             yield panel
             panel.check_input()
         except Error as exc:
-            if 'progress' in locals() and not page.is_closed():
+            if diagnostics and 'progress' in locals() and not page.is_closed():
                 progress['controls'] = [n['name'] for n in panel.tree() if n['name']][:25]
                 save(diag, progress)
                 page.screenshot(path=str(diag.with_suffix('.png')), mask=[page.locator('input,textarea')])
