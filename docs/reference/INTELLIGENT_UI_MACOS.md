@@ -78,7 +78,11 @@
 
 ### Windows-test 追加验证（12 月 30 日）
 
-通过 SSH 在独立工作树复核，证据在 `target/qa/m0/windows/`。`134e803fc6` 的 `win-unit.txt` 为 24 项全过，`win-workbench.txt` 为 202 项中 198 通过、4 项 POSIX 或 macOS 专用测试跳过。15 项 Windows 预检测试已计入，前次 macOS 跳过的五项 Windows 限定测试均通过。`host.txt` 另记 Web 宿主 64 项全过。未计入后续 Windows NSH 和 `e219de1947` 整套复测。
+通过 SSH 在独立工作树复核，证据在 `target/qa/m0/windows/`。`134e803fc6` 的 `win-unit.txt` 为 24 项全过，`win-workbench.txt` 为 202 项中 198 通过、4 项 POSIX 或 macOS 专用测试跳过。15 项 Windows 预检测试已计入，前次 macOS 跳过的五项 Windows 限定测试均通过。`host.txt` 另记 Web 宿主 64 项全过。
+
+`e219de1947` 复测按平台分列，与前批次不累加。Windows-test 的 `end-unit.txt`、`end-workbench.txt` 记录 Python 24 项全过，206 项中 202 通过、4 跳过。macOS 的 `target/qa/m0/after29-tests.log` 记录 Python 24 项全过，206 项中 201 通过、5 跳过，Web 宿主 64 项全过。
+
+Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1947`，仅 `qa/workbench/` 下的 `workspace_composition.py` 和 `test_workspace_composition.py` 有变化。`workspace-win.txt` 记录 101/101 通过，含 8 项组合测试，`workspace-win.exit` 为 0。`composition.txt` 匹配 0 项，无效。`e219de1947` 单独复跑这 8 项全部通过（`verified-ime.txt`），与 101 项重叠，不累加。NSH 仍有 `tooltip` 用法和在 effect 中写入信号等警告。
 
 较早的 `display.txt`（`8c8b2b6f4c`）显示 SSH 会话 0、控制台会话 1，显示设备为 Microsoft Basic Display Adapter。后续 `preflight.json` 仍为会话 0，DXGI 仅列出 Microsoft Basic Render Driver，无头 Chrome 使用 SwiftShader，合成为 `disabled_software`。预检退出码 1，`ready` 和 `performance_verified` 均为假。缺少可交互且硬件加速的桌面，Windows 性能验证受阻。见[预检和复现命令](../../qa/workbench/MACOS.md#windows-test-预检与测试)。
 

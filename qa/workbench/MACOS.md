@@ -203,12 +203,13 @@ python3 qa/workbench/macos_drag_probe.py target/qa/m0/candidate
 
 ## Windows-test 预检与测试
 
-2026 年 12 月 30 日通过 SSH 在 Windows-test 虚拟机用 Git bundle 对齐独立的 `.worktrees/intelligent-ui-macos`。从当前工作树根目录运行，先用 `git rev-parse HEAD` 核对提交。复现当次 Python 测试使用 `134e803fc6`，换提交后另存结果。环境为 Python 3.14.7、pywin32、Node 26.13.1、NSH 0.11.0、WinRT OCR `zh-Hans-CN`、Noto Sans SC、Python Playwright 1.58、`target/task20/node_modules` 下的 playwright-core 1.56.1 和 Chrome for Testing 145.0.7632.6。
+2026 年 12 月 30 日通过 SSH 在 Windows-test 虚拟机用 Git bundle 对齐独立的 `.worktrees/intelligent-ui-macos`。从当前工作树根目录运行，先用 `git rev-parse HEAD` 核对提交。Python 首批使用 `134e803fc6`，复测使用 `e219de1947`，分批保存结果。环境为 Python 3.14.7、pywin32、Node 26.13.1、NSH 0.11.0、WinRT OCR `zh-Hans-CN`、Noto Sans SC、Python Playwright 1.58、`target/task20/node_modules` 下的 playwright-core 1.56.1 和 Chrome for Testing 145.0.7632.6。
 
 仅在专用 QA PowerShell 进程中将 `LOCALAPPDATA` 指向独立目录，事先将同一受信测试版的完整浏览器文件放在该目录的 `Google\Chrome\Application` 下，供 Chrome 通道发现。本次未全局安装。下例使用工作树内的 `target\qa\windows-local`，若实际目录不同须对应修改。`--chrome` 只接受本机固定磁盘上的绝对路径，路径各级不得含重解析点。预检核对 Google Chrome 或 Google Chrome for Testing 的版本资源，不验证签名，也不能防止并发替换。只用来源可信、受控的文件。
 
 ```powershell
 git rev-parse HEAD
+$originalLocalAppData = $env:LOCALAPPDATA
 $env:LOCALAPPDATA = Join-Path $PWD 'target\qa\windows-local'
 $chrome = Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'
 python -B qa/workbench/windows_preflight.py --chrome $chrome
@@ -229,3 +230,15 @@ node --test interfaces/panel/web/host.test.mjs
 $hostCode = $LASTEXITCODE
 Write-Output "unit=$unitCode workbench=$workbenchCode host=$hostCode"
 ```
+
+在 `e219de1947` 复跑 NSH 前，先在上述会话中执行 `$env:LOCALAPPDATA = $originalLocalAppData`，或另开保留原 `LOCALAPPDATA` 的 PowerShell，回到工作树根目录。
+
+```powershell
+nsh test interfaces/panel/App.test.tsx --filter workspace
+$workspaceCode = $LASTEXITCODE
+nsh test interfaces/panel/App.test.tsx --filter 'Web workspace waits for Message composition'
+$imeCode = $LASTEXITCODE
+Write-Output "workspace=$workspaceCode ime=$imeCode"
+```
+
+逐条核对退出码为 0、匹配数非零且全部通过。工作区应命中 101 项，其中包含第二条命令的 8 项，不累加。匹配 0 项即使显示 0 失败也无效。保留 NSH 警告。
