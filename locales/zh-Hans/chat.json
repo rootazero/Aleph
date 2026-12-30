@@ -863,6 +863,7 @@
     "answer_open_latest": "打开最新表格",
     "answer_no_sheet": "暂无关联表格",
     "answer_save_new": "另存为新表格",
+    "answer_sheet_title": "回答中的表格 · {id}",
     "answer_back": "回到原消息",
     "answer_missing": "原消息不可用",
     "answer_factor": "请输入 0 到 10000 之间的整数。",

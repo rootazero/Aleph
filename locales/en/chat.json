@@ -876,6 +876,7 @@
     "answer_open_latest": "Open latest sheet",
     "answer_no_sheet": "No linked sheets",
     "answer_save_new": "Save as new sheet",
+    "answer_sheet_title": "Answer sheet · {id}",
     "answer_back": "Back to original message",
     "answer_missing": "Original message unavailable",
     "answer_factor": "Enter a whole number from 0 to 10000.",

@@ -27622,6 +27622,42 @@ function answerWorkspace(answers: Answers, writable = true, paths = workspacePat
   }, writable ? ["workbench.create", "workbench.apply"] : []);
 }
 
+for (const width of [390, 1320]) for (const [id, linked] of [
+  ["answer-" + "0123456789abcdef".repeat(4), false],
+  ["Quarterly financial statement and revenue forecast for the upcoming fiscal year", false],
+  ["linked-sheet", true],
+] as const) test(`workspace sheet title stays inside the picker button at ${width} for ${id}`, async () => {
+  const key = { ...answerSheetKey, id };
+  const app = await openChat(answerWorkspace({
+    "workbench.list": p => {
+      const query = p as { key?: unknown; source?: unknown };
+      return query.key || query.source ? { session_instance: "one", sheets: linked ? [{ key, source: answerSource, factor: 1 }] : [] }
+        : { session_instance: "one", keys: [key] };
+    },
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: { key, revision: "7",
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } } }),
+  }), { platform: "web", width, height: 844, reducedMotion: true });
+  await openChatView(app, "Sheets");
+  await app.press(id);
+  await app.waitFor("label:A 1");
+  if (linked) await app.waitFor("Back to original message");
+  expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(1);
+  const title = linked ? "Answer sheet · ed-sheet" : id;
+  const button = app.layout("id:workspace-title")!;
+  const heading = app.layout(`role:header[${title}]`)!;
+  expect(heading.x).toBeGreaterThanOrEqual(button.x);
+  expect(heading.width).toBeGreaterThan(0);
+  expect(heading.x + heading.width).toBeLessThanOrEqual(button.x + button.width);
+  await app.press("Pin");
+  await app.waitFor("Unpin");
+  await app.press("Follow");
+  await app.waitFor("Pin");
+  await app.press("label:More workspace actions");
+  await app.waitFor("Open");
+  await app.press("id:workspace-title");
+  await app.waitFor("label:Search workspace");
+});
+
 test("structured chat answer same saved sheet remains writable while reopening", async () => {
   const key = answerSheetKey, source = answerSource;
   const late = deferredReply<void>();
@@ -27808,6 +27844,7 @@ test("structured chat answer explicitly saves the trial once and returns from it
   expect(value).toBe("updated");
   expect(rpcParams(app, "workbench.apply")).toHaveLength(1);
   await app.waitFor("Back to original message");
+  expect(app.shows("id:workspace-title >> role:header[Answer sheet · ed-sheet]")).toBe(true);
   await app.press("Back to original message");
   await app.waitFor("label:A 1", { state: "gone" });
   expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(2);

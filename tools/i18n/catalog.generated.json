@@ -1157,6 +1157,9 @@
     "chat.panel.answer_saved_factor": {
       "factor": "string"
     },
+    "chat.panel.answer_sheet_title": {
+      "id": "string"
+    },
     "chat.panel.answer_trial": {
       "current": "string",
       "original": "string"

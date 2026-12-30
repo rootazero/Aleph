@@ -18,6 +18,7 @@ export type AnswerSheets = {
   canOpen(): boolean;
   current(row: AnswerRow): boolean;
   navigation(begin?: boolean): string;
+  setTitle(read: () => string | undefined): void;
   open(link: ResultLink): void;
   back(instance: string, source: Source): boolean;
 };
@@ -134,6 +135,7 @@ export function OriginalMessage(props: { actions: AnswerSheets; draft: Draft; t:
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && !!owner && owner === actions.owner() && draft.current() && draft.instance() === instance;
+  actions.setTitle(() => origin() && active() ? t("chat.panel.answer_sheet_title", { id: key.id.slice(-8) }) : undefined);
   async function check(jump: boolean) {
     if (!instance || !active() || busy()) return;
     const navigation = actions.navigation(jump);

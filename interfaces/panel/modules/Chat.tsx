@@ -3404,6 +3404,7 @@ export function Chat(props: {
     current: row => rows.get(row.key)?.() === row && keys().includes(row.key),
     canOpen: () => !workbench.pinned() && !workbench.pendingLeave() && !workbench.picking() &&
       (!workbench.loaded()?.sheet || workbench.loaded()?.sheet?.status() === "saved"),
+    setTitle: workbench.editorTitle.set,
     open: workbench.openResult,
     back(instance, source) {
       const matches = keys().filter(key => {

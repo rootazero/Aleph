@@ -945,6 +945,7 @@ export type Args = {
   "chat.panel.answer_rows": { "end": string, "start": string, "total": string };
   "chat.panel.answer_save_new": undefined;
   "chat.panel.answer_saved_factor": { "factor": string };
+  "chat.panel.answer_sheet_title": { "id": string };
   "chat.panel.answer_trial": { "current": string, "original": string };
   "chat.panel.appearance_appearance_commands_are_unavailable": undefined;
   "chat.panel.attach_files": undefined;
@@ -11818,6 +11819,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Created at ×" + String(args["factor"]) + " · May include later edits";
           case "zh-Hans": return "创建时倍率 ×" + String(args["factor"]) + " · 可能已有后续编辑";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.answer_sheet_title":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Answer sheet · " + String(args["id"]);
+          case "zh-Hans": return "回答中的表格 · " + String(args["id"]);
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.answer_trial":
