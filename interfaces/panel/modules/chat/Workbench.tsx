@@ -156,12 +156,18 @@ export function createWorkbench(ctx: Context) {
     return result;
   }
   let interaction = 0;
+  let intent = 0;
+  function navigation(begin = false) {
+    if (begin) ++intent;
+    return JSON.stringify([intent, revision, interaction, pinned()]);
+  }
   function interact() {
     ++interaction;
     if (scope) dispatch({ type: "interact", scope });
   }
   function pin(value: boolean) {
     if (!scope) return;
+    ++intent;
     dispatch({ type: "pin", scope, value });
     if (continuity?.workspace) continuity.workspace.pinned = pinned();
   }
@@ -355,6 +361,9 @@ export function createWorkbench(ctx: Context) {
     if (manual) ++revision;
     if (manual && !save(resume, discard)) return;
     const leavingAt = interaction;
+    const choice = intent, version = revision;
+    const superseded = () => choice !== intent || version !== revision;
+    const stillRequested = () => !superseded() && leavingAt === interaction && (!link?.current || link.current());
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
     if (begin.effect !== "keep" || !begin.request) return;
     if (manual) {
@@ -367,13 +376,24 @@ export function createWorkbench(ctx: Context) {
     let data: Read | null = null;
     let status = "denied";
     try {
-      data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
+      const active = loaded()?.sheet;
+      const reopen = key.kind === "sheet" && active && sameResource(active.key, key) && active.ownsMemory(origin.project)
+        ? () => active.reopen(() => stillRequested() && scope === origin && opening.get(id) === slot &&
+          loaded()?.sheet === active && (!link || active.instance() === link.instance) && active.ownsMemory(origin.project))
+        : undefined;
+      if (active && reopen) {
+        const actual = await reopen();
+        if (actual) data = { revision: actual, sheet: active };
+        else status = active.status() === "denied" ? "denied" : "failed";
+      } else {
+        data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
+      }
       // Coalesce notifications into the existing owner. Never mount the stale first read.
       while (slot.changed && data?.sheet && data.sheet.current() && scope === origin && opening.get(id) === slot) {
         const expected = slot.minimum;
         if (!slot.unversioned && covers(data.sheet.document()?.revision, expected)) break;
         slot.changed = slot.unversioned = false;
-        const actual = await data.sheet.recover(false, true);
+        const actual = await (reopen ? reopen() : data.sheet.recover(false, true));
         if (data.sheet.status() === "denied") { data = null; break; }
         // A failed refresh may leave a readable but obsolete document in the draft.
         if (!actual || (expected && !covers(actual, expected))) throw new Error("Sheet revision not confirmed");
@@ -386,9 +406,17 @@ export function createWorkbench(ctx: Context) {
     }
     if (opening.get(id) === slot) opening.delete(id);
     if (!sdk.active() || scope !== origin || !available(view)) return;
-    if (link?.current && (!link.current() || leavingAt !== interaction)) return;
-    if (restore && restoring !== restore) return;
     const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
+    const settle = (result: { status: string; revision?: string | number }, saved: boolean) =>
+      dispatch({ type: "resolve", scope: origin, key, request: begin.request, result,
+        activity: { compact: ctx.compact(), instance: identity ?? JSON.stringify([origin.connection, origin.project_generation]),
+          editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
+          fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
+    if ((manual && superseded()) || (link?.current && !stillRequested()) || (restore && restoring !== restore)) {
+      // Release only this pending request, without applying its result or capturing the new editor.
+      settle({ status: "failed" }, false);
+      return;
+    }
     if (link && status === "granted" && identity !== link.instance) status = "denied";
     if (restore && status === "granted" && identity !== restore.instance) status = "denied";
     // Discard belongs to this navigation only. A later edit must pass capture again.
@@ -405,11 +433,7 @@ export function createWorkbench(ctx: Context) {
       if (cache.design === design) design = undefined;
       cache.design = {};
     }
-    const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
-      result: blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status },
-      activity: { compact: ctx.compact(), instance: identity ?? JSON.stringify([origin.connection, origin.project_generation]),
-        editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
-        fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
+    const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
     if (blocked && result.effect === "explain") {
       interact();
       replaceLeave({ resume });
@@ -631,7 +655,7 @@ export function createWorkbench(ctx: Context) {
   }
   return { focusOnOpen, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
-    navigation: () => JSON.stringify([revision, interaction, pinned()]),
+    navigation,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },

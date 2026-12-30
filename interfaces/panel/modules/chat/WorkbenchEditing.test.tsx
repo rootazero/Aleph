@@ -80,6 +80,25 @@ function fake(invokeOnConnection: (method: string, params: any) => Promise<unkno
     connection: () => ({ subject: "a", endpoint: "ipc", state: "connected", workspace_v1: true }) } as unknown as PanelSdk;
 }
 
+test("same sheet reopen ignores a replacement memory and preserves its pending recovery", async () => {
+  const original: SheetMemory = { staged: [] };
+  let memory = original, reads = 0;
+  const sdk = fake(async () => {
+    if (++reads === 2) memory = { instance: "one", staged: [op("other draft")], base: "1" };
+    return presentation(String(reads));
+  });
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key, "project");
+  await draft.recover(false);
+  expect(draft.ownsMemory("other project")).toBe(false);
+  await draft.reopen(() => draft.ownsMemory("project"));
+  expect(reads).toBe(2);
+  expect(draft.document()?.revision).toBe("1");
+  expect(draft.ownsMemory("project")).toBe(false);
+  expect(memory.staged).toEqual([op("other draft")]);
+  expect(memory.owner).toBe(undefined);
+});
+
 test("conflict keeps local input until explicit reapply, external edits expire undo", async () => {
   let revision = 1;
   let text = "initial";

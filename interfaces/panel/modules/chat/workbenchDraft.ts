@@ -221,7 +221,8 @@ export async function readSheet(sdk: PanelSdk, key: ResourceKey, presentation: "
 export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const { endpoint, subject } = sdk.connection();
   const generation = sdk.workspaceGeneration();
-  const memory: SheetMemory = sdk.sheetMemory?.(key.session, JSON.stringify([project, key.kind, key.id])) ?? { staged: [] };
+  const memoryId = JSON.stringify([project, key.kind, key.id]);
+  const memory: SheetMemory = sdk.sheetMemory?.(key.session, memoryId) ?? { staged: [] };
   memory.view = key.kind;
   const owner = memory.owner = {};
   const current = () => memory.owner === owner && sdk.connection().endpoint === endpoint && sdk.connection().subject === subject &&
@@ -379,7 +380,9 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     }
   }
   async function refresh(receipt?: Receipt) {
-    const next = await readSheet(sdk, key, "editor");
+    return accept(await readSheet(sdk, key, "editor"), receipt);
+  }
+  function accept(next: Presentation, receipt?: Receipt) {
     if (!current()) return;
     const revision = next.document.revision;
     const previous = instance;
@@ -532,7 +535,20 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     blocked.set(undefined); status.set("saved");
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
-  return { key, document, selected, blocked, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
+  // A speculative reopen must neither block flush nor replace input typed during the read.
+  async function reopen(valid: () => boolean) {
+    const before = document();
+    const ready = () => current() && valid() && document() === before && status() === "saved";
+    if (!ready()) return;
+    try {
+      const next = await readSheet(sdk, key, "editor");
+      if (ready()) return accept(next);
+    } catch (error) {
+      if (ready()) failure(error);
+    }
+  }
+  const ownsMemory = (scope: string) => scope === project && current() && sdk.sheetMemory?.(key.session, memoryId) === memory;
+  return { key, document, selected, blocked, reopen, ownsMemory, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
     onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     select(row: string, column: string) {

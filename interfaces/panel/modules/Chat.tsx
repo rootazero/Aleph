@@ -3407,7 +3407,9 @@ export function Chat(props: {
         const row = rows.get(key)?.();
         return row?.kind === "answer" && matchesAnswer(row, instance, source);
       });
-      if (matches.length !== 1 || workbench.loaded()?.sheet?.instance() !== instance || workbench.pendingLeave()) return false;
+      if (matches.length !== 1 || !visibleKeys().includes(matches[0]) ||
+          workbench.loaded()?.sheet?.instance() !== instance || workbench.pendingLeave()) return false;
+      cleared.set(new Set());
       workbench.close();
       jumpUser.set({ key: matches[0] });
       return true;

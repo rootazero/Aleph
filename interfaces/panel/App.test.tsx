@@ -27622,6 +27622,155 @@ function answerWorkspace(answers: Answers, writable = true, paths = workspacePat
   }, writable ? ["workbench.create", "workbench.apply"] : []);
 }
 
+test("structured chat answer same saved sheet remains writable while reopening", async () => {
+  const key = answerSheetKey, source = answerSource;
+  const late = deferredReply<void>();
+  let reads = 0, value = "edited", revision = "7";
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: [{ key, source, factor: 3 }] }),
+    "workbench.get": async () => {
+      if (++reads === 2) await late.wait();
+      return { session_instance: "one", can_edit: true, document: { key, revision,
+        body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: value } } } } };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string; ops: { text: string }[] } };
+      value = edit.ops[0].text;
+      revision = "8";
+      return { key, revision, request_id: edit.request_id };
+    },
+  }), { platform: "web", width: 1760, reducedMotion: true });
+  for (let n = 0; n < 2; ++n) {
+    await app.waitFor("Continue analysis");
+    if (!app.shows("Open latest sheet")) await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    await app.press("Open latest sheet");
+    if (!n) await app.waitFor("label:A 1");
+  }
+  await app.waitUntil(() => late.hasStarted());
+  await app.clear("label:A 1");
+  await app.type("label:A 1", "second");
+  late.resolve();
+  await app.wait(200);
+  expect(app.value("label:A 1")).toBe("second");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Saved v8");
+  expect(value).toBe("second");
+  expect(rpcParams(app, "workbench.apply")).toHaveLength(1);
+});
+
+for (const first of [0, 1]) for (const copy of [false, true]) {
+  test(`structured chat answer last source wins after ${copy ? "copy" : "open"} with reply ${first} first`, async () => {
+    const { block, session_instance, revision } = chatAnswerEvent("2", true).data;
+    const sources = [answerSource, { ...answerSource, run_id: "r-2", block_id: "second", source_seq: "43" }];
+    const keys = [answerSheetKey, { ...answerSheetKey, id: "second-sheet" }];
+    const pending = [deferredReply<void>(), deferredReply<void>()];
+    const counts = [0, 0];
+    const app = await openChat(answerWorkspace({
+      "chat.history": () => ({ session_key: "s-1", session_instance, total: 3, messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" }, ...sources.map(source => ({
+        role: "assistant", content: "Estimate summary", run_id: source.run_id, source_seq: Number(source.source_seq),
+        answer: { session_instance, run_id: source.run_id, revision, block: { ...block, id: source.block_id } } }))] }),
+      "workbench.list": async p => {
+        const { source, key } = p as { source?: typeof answerSource; key?: typeof answerSheetKey };
+        const i = source?.block_id === "second" || key?.id === "second-sheet" ? 1 : 0;
+        if (source && ++counts[i] === 2) await pending[i].wait();
+        return { session_instance, sheets: [{ source: sources[i], key: keys[i], factor: 1 }] };
+      },
+      "workbench.create": async p => {
+        await pending[0].wait();
+        return { key: keys[0], revision: "1", request_id: (p as { request_id: string }).request_id };
+      },
+      "workbench.get": p => ({ session_instance, can_edit: true, document: { key: (p as { key: typeof answerSheetKey }).key,
+        revision: "7", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "edited" } } } } }),
+    }), { platform: "web", width: 1760, height: 1400, reducedMotion: true });
+    await app.waitUntil(() => app.count("Continue analysis") === 2);
+    for (const i of [0, 1]) await app.press(`Continue analysis >> nth=${i}`);
+    await app.waitUntil(() => app.count("Open latest sheet") === 2);
+    await app.press((copy ? "Save as new sheet" : "Open latest sheet") + " >> nth=0");
+    await app.waitUntil(() => pending[0].hasStarted());
+    await app.press("Open latest sheet >> nth=1");
+    await app.waitUntil(() => pending[1].hasStarted());
+    pending[first].resolve();
+    await app.wait(150);
+    pending[1 - first].resolve();
+    await app.waitFor("label:A 1");
+    await app.wait(150);
+    expect(rpcParams(app, "workbench.get").map(p => p.key)).toEqual([keys[1]]);
+    expect(rpcParams(app, "workbench.create")).toHaveLength(copy ? 1 : 0);
+  });
+}
+
+for (const backLast of [false, true]) for (const backFirst of [false, true]) {
+  test(`structured chat answer ${backLast ? "back" : "open"} wins with ${backFirst ? "back" : "open"} replying first`, async () => {
+    const key = answerSheetKey, source = answerSource;
+    const back = deferredReply<void>(), open = deferredReply<void>();
+    let lookups = 0, checks = 0;
+    const app = await openChat(answerWorkspace({
+      "workbench.list": async p => {
+        if ((p as { key?: unknown }).key) {
+          if (++checks === 2) await back.wait();
+        } else if (++lookups === 4) await open.wait();
+        return { session_instance: "one", sheets: [{ key, source, factor: 1 }] };
+      },
+    }), { platform: "web", width: 1760, reducedMotion: true });
+    await app.press("Continue analysis");
+    await app.press("Open latest sheet");
+    await app.waitFor("Back to original message");
+    await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    for (const jump of [!backLast, backLast]) {
+      await app.press(jump ? "Back to original message" : "Open latest sheet");
+      await app.waitUntil(() => (jump ? back : open).hasStarted());
+    }
+    (backFirst ? back : open).resolve();
+    await app.wait(150);
+    (backFirst ? open : back).resolve();
+    if (backLast) await app.waitFor("label:A 1", { state: "gone" });
+    else await app.waitUntil(() => rpcParams(app, "workbench.get").length === 2);
+    await app.wait(150);
+    expect(app.shows("label:A 1")).toBe(!backLast);
+    expect(rpcParams(app, "workbench.get")).toHaveLength(backLast ? 1 : 2);
+  });
+}
+
+for (const directoryLast of [false, true]) for (const directoryFirst of [false, true]) {
+  test(`structured chat answer ${directoryLast ? "directory" : "linked sheet"} choice wins with ${directoryFirst ? "read" : "lookup"} first`, async () => {
+    const independent = { ...answerSheetKey, id: "independent-sheet" };
+    const read = deferredReply<void>(), lookup = deferredReply<void>();
+    let lists = 0;
+    const app = await openChat(answerWorkspace({
+      "workbench.list": async p => {
+        const { source, key } = p as { source?: unknown; key?: unknown };
+        if (!source && !key) return { session_instance: "one", keys: [independent] };
+        if (source && ++lists === 2) await lookup.wait();
+        return { session_instance: "one", sheets: source ? [{ key: answerSheetKey, source, factor: 1 }] : [] };
+      },
+      "workbench.get": async p => {
+        const { key } = p as { key: typeof answerSheetKey };
+        if (key.id === independent.id) await read.wait();
+        return { session_instance: "one", can_edit: true, document: { key, revision: "7",
+          body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: key.id } } } } };
+      },
+    }), { platform: "web", width: 1760, reducedMotion: true });
+    await openChatView(app, "Sheets");
+    await app.waitFor(independent.id);
+    await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    for (const directory of [!directoryLast, directoryLast]) {
+      await app.press(directory ? independent.id : "Open latest sheet");
+      await app.waitUntil(() => (directory ? read : lookup).hasStarted());
+    }
+    (directoryFirst ? read : lookup).resolve();
+    await app.wait(150);
+    (directoryFirst ? lookup : read).resolve();
+    await app.waitFor("label:A 1");
+    await app.wait(150);
+    expect(app.value("label:A 1")).toBe(directoryLast ? independent.id : answerSheetKey.id);
+    expect(rpcParams(app, "workbench.get").map(p => p.key)).toEqual(directoryLast ? [independent] : [independent, answerSheetKey]);
+  });
+}
+
 test("structured chat answer explicitly saves the trial once and returns from its edited sheet", async () => {
   const key = answerSheetKey, source = answerSource;
   let created = false, value = "edited", revision = "7";
@@ -27732,10 +27881,16 @@ test("structured chat answer ignores late options after the multiplier changes",
   expect(rpcParams(app, "workbench.create")).toEqual([]);
 });
 
-test("structured chat answer returns from an independently reopened sheet on compact screens", async () => {
+for (const clear of [false, true]) test(`structured chat answer returns from an independently reopened sheet on compact screens (clear=${clear})`, async () => {
   const app = await openChat(answerWorkspace({ "workbench.list": p => (p as { key?: unknown }).key ?
     { session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] } :
     { session_instance: "one", keys: [answerSheetKey] } }), { platform: "web", width: 420, reducedMotion: true });
+  if (clear) {
+    await app.waitFor("label:Quantity");
+    await app.type("label:Message", "/clear");
+    await app.press("Send");
+    await app.waitFor("label:Quantity", { state: "gone" });
+  }
   await openChatView(app, "Sheets");
   await app.press("linked-sheet");
   await app.waitFor("Back to original message");

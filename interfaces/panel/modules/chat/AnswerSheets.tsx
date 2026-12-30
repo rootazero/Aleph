@@ -17,7 +17,7 @@ export type AnswerSheets = {
   project(): string | undefined;
   canOpen(): boolean;
   current(row: AnswerRow): boolean;
-  navigation(): string;
+  navigation(begin?: boolean): string;
   open(link: ResultLink): void;
   back(instance: string, source: Source): boolean;
 };
@@ -68,7 +68,7 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
   };
   async function choose(selected?: LinkedSheet) {
     if (busy() || !active() || (selected && !actions.canOpen())) return;
-    const navigation = actions.navigation();
+    const navigation = actions.navigation(!!selected);
     busy.set(true); failed.set(false);
     try {
       const sheets = await linked(sdk, session, session_instance, { source });
@@ -89,16 +89,17 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
     if (!options() || busy() || !active() || !writable() || !actions.canOpen()) return;
     const state = memory();
     if (!state) return;
-    const navigation = actions.navigation();
+    const navigation = actions.navigation(true);
     busy.set(true);
     // Core allocates the key. Replaying the same request is the receipt lookup before that key is known.
     const request_id = state.answerRequest ??= newIdempotencyKey();
     try {
       const receipt = await sdk.invokeOnConnection("workbench.create", { session, session_instance, presentation: "answer_sheet",
         source, request_id, ...(factor === null ? {} : { factor }) }) as Receipt;
-      if (!active() || !writable() || memory() !== state || state.answerRequest !== request_id) return;
+      if (state.answerRequest !== request_id) return;
       if (receipt?.request_id !== request_id || !sheetKey(receipt.key, session) || !isRevision(receipt.revision) || receipt.revision === "0") throw new Error("Invalid receipt");
       state.answerRequest = undefined;
+      if (!active() || !writable() || memory() !== state) return;
       if (actions.navigation() === navigation) open(receipt.key, true);
       else options.set(null);
     } catch { if (active()) retry.set(true); }
@@ -133,7 +134,7 @@ export function OriginalMessage(props: { actions: AnswerSheets; draft: Draft; t:
   const active = () => mounted && !!owner && owner === actions.owner() && draft.current() && draft.instance() === instance;
   async function check(jump: boolean) {
     if (!instance || !active() || busy()) return;
-    const navigation = actions.navigation();
+    const navigation = actions.navigation(jump);
     busy.set(true);
     try {
       const sheets = await linked(actions.sdk, key.session, instance, { key });
