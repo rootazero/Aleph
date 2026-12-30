@@ -170,6 +170,10 @@ impl ChatState {
             // A token can stale the status read without changing either owner.
             // Only the still-live local run may use that matching response.
             let active = history.active_run.as_ref() == Some(&run.id);
+            let same_instance = instance.is_some() && instance == self.answer_scope.instance();
+            // An idle read may precede registration. Only fresh evidence of a
+            // different owner can displace an authorized run before its first frame.
+            let displaced = !history.live_status_stale && history.active_run.is_some() && !active;
             run.answer = match std::mem::take(&mut run.answer) {
                 LiveAnswer::Waiting { answer, position }
                     if active && instance == Some(&answer.session_instance) =>
@@ -180,21 +184,33 @@ impl ChatState {
                         position,
                     }
                 }
-                visible @ LiveAnswer::Visible { .. }
-                    if active && instance.is_some() && instance == self.answer_scope.instance() =>
-                {
-                    visible
-                }
+                LiveAnswer::Visible {
+                    key,
+                    answer,
+                    position,
+                } if active && instance == Some(&answer.session_instance) => LiveAnswer::Visible {
+                    key,
+                    answer,
+                    position,
+                },
+                LiveAnswer::Empty if same_instance && !displaced => LiveAnswer::Empty,
                 LiveAnswer::Empty
                     if active
                         && instance.is_some()
-                        && (self.answer_scope.instance() == instance
-                            || matches!(self.answer_scope, AnswerScope::Unknown)) =>
+                        && matches!(self.answer_scope, AnswerScope::Unknown) =>
                 {
                     LiveAnswer::Empty
                 }
                 _ => LiveAnswer::Closed,
             };
+        }
+        // A stale status can confirm a waiting snapshot for the exact live run,
+        // but cannot grant a new instance to unrelated or future admissions.
+        if history.live_status_stale && instance.is_some() {
+            if self.answer_scope.instance().is_some() && self.answer_scope.instance() != instance {
+                self.answer_scope = AnswerScope::Unavailable;
+            }
+            return;
         }
         self.answer_scope = instance.map_or(AnswerScope::Unavailable, |id| {
             AnswerScope::Authorized(id.to_owned())

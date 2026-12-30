@@ -1466,6 +1466,25 @@ mod tests {
             "revision":"1","block":{"catalog_version":2,"id":"estimate","fallback":"total",
                 "complete":true,"layout":[{"id":"count"}],"inputs":{},"series":[],
                 "components":[{"type":"input","id":"count","label":"Quantity"}]}}});
+        let admission =
+            json!({"topic":"stream.run_accepted","data":{"run_id":"r","session_key":"s"}});
+        let mut replay = ChatModel::new();
+        replay.reset("s".into());
+        replay.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[
+                {"role":"assistant","content":"total","run_id":"r","source_seq":42}]}),
+            JsonValue::Null,
+        );
+        replay.accept(admission);
+        assert_eq!(replay.accept(event.clone())["upsert"], json!([]));
+        model.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[],"live_status_stale":true}),
+            JsonValue::Null,
+        );
+        model.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[],"active_run":"r"}),
+            JsonValue::Null,
+        );
         let patch = model.accept(event.clone());
         let row = &patch["upsert"][0];
         assert_eq!(row["kind"], "answer");

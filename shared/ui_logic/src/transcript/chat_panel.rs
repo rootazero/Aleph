@@ -39,6 +39,7 @@ pub struct ChatState {
     dropped_unconfirmed: bool,
     pending: Option<PendingSend>,
     last_ended: Option<String>,
+    intermediate_run: Option<String>,
     committed: Vec<Message>,
     replay: HashMap<String, ReplayDetail>,
     scrollback: Option<ScrollbackPage>,
@@ -390,6 +391,7 @@ impl ChatState {
             self.plan.reset(session.clone(), self.plan_generation);
             self.session = session;
         }
+        self.intermediate_run = None;
         self.apply_plan(PlanInput::RunStarted(run_id.clone()));
         let held = std::mem::take(&mut pending.held);
         let expired = now_ms.saturating_sub(pending.started_ms) > EARLY_AGE_MS;
@@ -483,14 +485,17 @@ impl ChatState {
                 && self.last_ended.as_ref() != Some(&frame.data.run_id)
                 && !self.committed.iter().any(|message| {
                     message.run_id.as_ref() == Some(&frame.data.run_id)
-                        && message
-                            .stamped_answer(&self.session, self.answer_scope.instance())
-                            .is_some()
+                        && message.role == "assistant"
+                        && (self.intermediate_run.as_ref() != Some(&frame.data.run_id)
+                            || message
+                                .stamped_answer(&self.session, self.answer_scope.instance())
+                                .is_some())
                 })
                 && !self.sealed.iter().any(|run| run.id == frame.data.run_id)
             {
                 // Core has admitted a successor. Preserve any predecessor rows
                 // that still await history, including after a missed terminal.
+                self.intermediate_run = None;
                 self.retain_live_preview(&mut patch, true);
                 self.apply_plan(PlanInput::RunStarted(frame.data.run_id.clone()));
                 self.live = Some(LiveRun::new(frame.data.run_id, now_ms, false));
@@ -582,6 +587,7 @@ impl ChatState {
 
     pub fn interrupt(&mut self) -> Value {
         let mut patch = Patch::default();
+        self.intermediate_run = None;
         self.answer_scope = AnswerScope::Unavailable;
         for run in self.live.iter_mut().chain(&mut self.sealed) {
             run.answer.close(&mut patch);
@@ -660,6 +666,7 @@ impl ChatState {
             run.fold.seal_chat_run(&run.id, 0);
             confirmed.push(run);
         }
+        self.intermediate_run = None;
         if !history.live_status_stale && self.live.is_none() && self.pending.is_none() {
             if let Some(id) = &history.active_run {
                 match self.sealed.iter().position(|run| &run.id == id) {
@@ -669,10 +676,13 @@ impl ChatState {
                             run.detached = false;
                         }
                     }
-                    None if Some(id) != self.last_ended.as_ref()
-                        && !assistant_runs.contains(id.as_str()) =>
-                    {
-                        self.live = Some(LiveRun::new(id.clone(), 0, true));
+                    None if Some(id) != self.last_ended.as_ref() => {
+                        if assistant_runs.contains(id.as_str()) {
+                            // Intermediate text needs an explicit admission before streaming resumes.
+                            self.intermediate_run = Some(id.clone());
+                        } else {
+                            self.live = Some(LiveRun::new(id.clone(), 0, true));
+                        }
                     }
                     _ => {}
                 }

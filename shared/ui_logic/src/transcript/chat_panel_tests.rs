@@ -1144,3 +1144,106 @@ fn chat_answer_replayed_admission_cannot_replace_a_committed_answer() {
     let snapshot = model.apply_history_details(vec![], Value::Null);
     assert_eq!(snapshot["rows"][0]["answer"], presented("2", true));
 }
+
+fn answer_admission() -> Value {
+    json!({"topic":"stream.run_accepted","data":{"run_id":"r","session_key":"s-1"}})
+}
+
+#[test]
+fn chat_answer_replayed_admission_cannot_upgrade_plain_or_budget_limited_history() {
+    for row in [
+        json!({"role":"assistant","content":"plain","run_id":"r"}),
+        json!({"role":"assistant","content":"fallback","run_id":"r","source_seq":42}),
+    ] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        model.replace_history(answer_history(None, json!([row])), Value::Null);
+        model.accept(answer_admission());
+        assert_eq!(model.accept(answer_event("1", false))["upsert"], json!([]));
+        assert_eq!(model.accept(text("r", 2, "late"))["upsert"], json!([]));
+    }
+}
+
+#[test]
+fn chat_answer_cancelled_plain_history_rejects_replay_after_another_run_ends() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+    model.accept(json!({"topic":"stream.run_complete","data":{"run_id":"r","seq":1,"summary":{"terminate_reason":"cancelled"}}}));
+    let rows = json!([{"role":"assistant","content":"partial","run_id":"r"}]);
+    model.replace_history(answer_history(Some("next"), rows), Value::Null);
+    model.accept(end("next", 1));
+    model.accept(answer_admission());
+    assert_eq!(model.accept(answer_event("1", false))["upsert"], json!([]));
+}
+
+#[test]
+fn chat_answer_active_intermediate_assistant_text_allows_admission() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let rows = json!([{"role":"assistant","content":"checking","run_id":"r"}]);
+    model.replace_history(answer_history(Some("r"), rows), Value::Null);
+    model.accept(answer_admission());
+    assert_eq!(
+        model.accept(text("r", 1, "result"))["upsert"][0]["kind"],
+        "text"
+    );
+    assert_eq!(
+        model.accept(answer_event("1", false))["upsert"][0]["kind"],
+        "answer"
+    );
+}
+
+#[test]
+fn chat_answer_late_idle_history_preserves_authorized_run_before_first_frame() {
+    for stale in [true, false] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        let mut idle = answer_history(None, json!([]));
+        model.replace_history(idle.clone(), Value::Null);
+        model.accept(answer_admission());
+        idle["live_status_stale"] = json!(stale);
+        model.replace_history(idle, Value::Null);
+        model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+        assert_eq!(
+            model.accept(answer_event("1", false))["upsert"][0]["kind"],
+            "answer"
+        );
+    }
+}
+
+#[test]
+fn chat_answer_stale_idle_history_cannot_grant_an_instance_before_admission() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let mut idle = answer_history(None, json!([]));
+    idle["live_status_stale"] = json!(true);
+    model.replace_history(idle, Value::Null);
+    model.accept(answer_admission());
+    let patch = model.accept(answer_event("1", false));
+    assert_eq!(patch["upsert"], json!([]));
+    assert_eq!(patch["requestAnswerHistory"], true);
+    let snapshot = model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+    assert_eq!(snapshot["rows"][0]["kind"], "answer");
+}
+
+#[test]
+fn chat_answer_stale_waiting_confirmation_does_not_authorize_the_next_run() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.accept(answer_admission());
+    model.accept(answer_event("1", false));
+    let mut page = answer_history(Some("r"), json!([]));
+    page["live_status_stale"] = json!(true);
+    let snapshot = model.replace_history(page, Value::Null);
+    assert_eq!(snapshot["rows"][0]["kind"], "answer");
+    model.accept(end("r", 1));
+    let mut admission = answer_admission();
+    admission["data"]["run_id"] = json!("next");
+    model.accept(admission);
+    let mut event = answer_event("1", false);
+    event["data"]["run_id"] = json!("next");
+    let patch = model.accept(event);
+    assert_eq!(patch["upsert"], json!([]));
+    assert_eq!(patch["requestAnswerHistory"], true);
+}
