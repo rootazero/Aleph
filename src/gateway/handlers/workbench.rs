@@ -8,7 +8,7 @@ use crate::{
         },
         router::SessionKey,
         server::connection::dispatch::{PanelShellGuard, PanelShellOrigin},
-        session_store::SessionStore,
+        session_store::{SessionStore, WorkbenchSession},
         visibility,
     },
     sandbox::shell_lifecycle::ShellEffectDenied,
@@ -397,6 +397,33 @@ struct ReviewRequest {
 }
 
 mod answer_sheet;
+#[cfg(test)]
+mod answer_sheet_authority_tests;
+
+struct AnswerSheetAuthority {
+    session: WorkbenchSession,
+    history: Option<(
+        Arc<dyn crate::session::store::SessionEventStore>,
+        crate::session::store::RetireGeneration,
+    )>,
+}
+
+impl AnswerSheetAuthority {
+    fn try_pin(&self, key: &SessionKey, actor: &str) -> Result<impl Sized + '_, Error> {
+        let live = self.session.try_pin_for_panel(actor).ok_or(Error::Denied)?;
+        // A reverse lookup without a link has no event-derived data to disclose.
+        let cut = match &self.history {
+            Some((events, generation)) => Some(
+                events
+                    .recovery_store()
+                    .and_then(|db| db.try_pin_retirement(key, *generation))
+                    .ok_or(Error::Denied)?,
+            ),
+            None => None,
+        };
+        Ok((live, cut))
+    }
+}
 
 fn answer_sheet_origin(origin: PanelShellOrigin) -> Result<PanelShellOrigin, Error> {
     if !origin.source_access().sheets || !origin.admits_chat_answer() {
@@ -875,7 +902,7 @@ async fn answer_guard<'a>(
     origin: &'a PanelShellOrigin,
     lease: &workbench::Lease,
     check: InstanceCheck<'_>,
-) -> Result<(String, PanelShellGuard<'a>), Error> {
+) -> Result<(String, PanelShellGuard<'a>, Option<WorkbenchSession>), Error> {
     let try_guard = || {
         lease.validate().map_err(unavailable)?;
         match origin.try_effect_guard() {
@@ -896,6 +923,27 @@ async fn answer_guard<'a>(
             let _ = ANSWER_BUSY.try_with(|busy| busy.notify_one());
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
+        if let InstanceCheck::VerifySheet(id, expected) = check {
+            let session = store
+                .capture_workbench_session(key, id)
+                .await
+                .ok_or(Error::Denied)?;
+            if session.meta.key != key.to_key_string() {
+                return Err(Error::Denied);
+            }
+            let live = authorize(
+                &session.meta,
+                origin.user_id().into(),
+                session.meta.key.clone(),
+            )?;
+            if live.project != expected.project || live.subject != expected.subject {
+                return Err(Error::Denied);
+            }
+            if let Some(guard) = try_guard()? {
+                return Ok((id.to_owned(), guard, Some(session)));
+            }
+            continue;
+        }
         // The deletion permit protects identity, but set_state can still stop a session.
         if delay.is_some() || !matches!(check, InstanceCheck::Checked(_)) {
             let meta = store
@@ -911,12 +959,7 @@ async fn answer_guard<'a>(
             {
                 return Err(Error::Denied);
             }
-            let live = authorize(&meta, origin.user_id().into(), meta.key.clone())?;
-            if let InstanceCheck::VerifySheet(_, expected) = check {
-                if live.project != expected.project || live.subject != expected.subject {
-                    return Err(Error::Denied);
-                }
-            }
+            authorize(&meta, origin.user_id().into(), meta.key.clone())?;
             // Only a live peer may create a missing instance. Drop its synchronous
             // guard before accessing the store, then reacquire for the effect.
             if instance.is_none() && try_guard()?.is_none() {
@@ -929,7 +972,7 @@ async fn answer_guard<'a>(
             instance = Some(current);
         }
         if let Some(guard) = try_guard()? {
-            return Ok((instance.ok_or(Error::Denied)?, guard));
+            return Ok((instance.ok_or(Error::Denied)?, guard, None));
         }
     }
     Err(Error::AuthorityBusy)
@@ -947,7 +990,7 @@ async fn answer_instance(
         return None;
     }
     let _permit = lease.enter().await;
-    let (instance, _guard) = answer_guard(store, key, origin, lease, InstanceCheck::Resolve)
+    let (instance, _guard, _) = answer_guard(store, key, origin, lease, InstanceCheck::Resolve)
         .await
         .ok()?;
     Some(instance)
@@ -1023,7 +1066,7 @@ impl crate::session::service::AnswerAuthority for AnswerCommit {
             .clone()
             .try_read_owned()
             .ok()?;
-        let (instance, _guard) = answer_guard(
+        let (instance, _guard, _) = answer_guard(
             self.store.as_ref(),
             key,
             &self.catalog.origin,
@@ -1036,7 +1079,7 @@ impl crate::session::service::AnswerAuthority for AnswerCommit {
     }
 
     async fn try_guard(&self) -> Option<Box<dyn crate::session::service::AnswerGuard + '_>> {
-        let (_, guard) = answer_guard(
+        let (_, guard, _) = answer_guard(
             self.store.as_ref(),
             &self.key,
             &self.catalog.origin,
@@ -1115,7 +1158,7 @@ pub(crate) async fn present_answer(
     let _permit = lease.enter().await;
     let bus = crate::gateway::event_emitter::gateway_event_bus()
         .ok_or_else(|| Error::Unavailable("event bus".into()))?;
-    let (_, _effect) = answer_guard(
+    let (_, _effect, _) = answer_guard(
         store.as_ref(),
         key,
         &catalog.origin,
@@ -1274,7 +1317,7 @@ async fn execute(
         if !key.is_interactive() {
             return Err(Error::Denied);
         }
-        let (instance, _authority) = answer_guard(
+        let (instance, _authority, _) = answer_guard(
             store.as_ref(),
             &key,
             origin.as_ref().ok_or(Error::Denied)?,
@@ -1352,9 +1395,9 @@ async fn execute(
             return Err(Error::Invalid);
         }
     }
-    let (guard, verified) = if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
+    let (guard, sheet_source) = if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
         // Never serialize unrelated workbench calls behind a full event-log read.
-        let (guard, verified) = if let Some(source) = source {
+        let (guard, verified, history) = if let Some(source) = source {
             drop(guard);
             let events =
                 crate::session::store::global_session_event_store().ok_or(Error::Denied)?;
@@ -1363,13 +1406,14 @@ async fn execute(
                 .await
                 .map_err(|_| Error::Unavailable("session history".into()))?;
             let verified = sheet.verify(&source, &snapshot.events, &access);
+            let generation = snapshot.cut.ok_or(Error::Denied)?.retirement_generation;
             drop(snapshot);
-            (lease.enter().await, verified)
+            (lease.enter().await, verified, Some((events, generation)))
         } else {
-            (guard, Ok(None))
+            (guard, Ok(None), None)
         };
         // Session deletion, replacement, stop and authority changes may race the log.
-        let _authority = answer_guard(
+        let (_, _authority, session) = answer_guard(
             store.as_ref(),
             &key,
             origin.as_ref().ok_or(Error::Denied)?,
@@ -1377,7 +1421,16 @@ async fn execute(
             InstanceCheck::VerifySheet(&sheet.instance, &access),
         )
         .await?;
-        (guard, verified?)
+        (
+            guard,
+            Some((
+                AnswerSheetAuthority {
+                    session: session.ok_or(Error::Denied)?,
+                    history,
+                },
+                verified?,
+            )),
+        )
     } else {
         (guard, None)
     };
@@ -1483,7 +1536,10 @@ async fn execute(
                     }
                 };
                 if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
-                    return sheet.execute(&mut documents, &access, verified.as_ref(), current);
+                    let (authority, verified) = sheet_source.as_ref().ok_or(Error::Denied)?;
+                    return sheet.execute(&mut documents, &access, verified.as_ref(), current, || {
+                        authority.try_pin(&key, &actor)
+                    });
                 }
                 if let (Some((visible, viewer)), Some(PanelRequest::Design { link, .. })) =
                     (design, &presentation)

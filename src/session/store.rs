@@ -1247,6 +1247,18 @@ impl continuity::RecoverySource for SqliteEventStore {
 }
 
 impl SqliteEventStore {
+    /// Serialize a short synchronous effect with retirement on this same store.
+    /// Never wait for the event writer while holding a workbench transaction.
+    pub(crate) fn try_pin_retirement(
+        &self,
+        id: &SessionId,
+        generation: RetireGeneration,
+    ) -> Option<impl Sized + '_> {
+        let key = session_id_to_string(id).ok()?;
+        let conn = self.conn.try_lock().ok()?;
+        (observation::retire_generation(&conn, &key).ok()? == generation).then_some(conn)
+    }
+
     // A committed run marker, not a later lookup by display key, binds a live
     // producer to its incarnation. Queue admission also checks the claimed run.
     pub(crate) async fn scope_for_run(
@@ -7196,6 +7208,34 @@ mod tests {
             |row| row.get::<_, Option<i64>>(0),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn answer_sheet_history_pin_excludes_rewind_and_rejects_old_cut() {
+        let store = make_store();
+        let sid = sample_session_id();
+        let at = now_ms();
+        store
+            .append(
+                &sid,
+                1,
+                &user_message(uuid::Uuid::new_v4(), "answer", at),
+                at,
+            )
+            .await
+            .unwrap();
+        let generation = store
+            .load_recovery_events(&sid)
+            .await
+            .unwrap()
+            .cut
+            .unwrap()
+            .retirement_generation;
+        let pin = store.try_pin_retirement(&sid, generation).unwrap();
+        assert!(store.conn.try_lock().is_err());
+        drop(pin);
+        assert_eq!(store.retire_from(&sid, 1).await.unwrap(), 1);
+        assert!(store.try_pin_retirement(&sid, generation).is_none());
     }
 
     #[tokio::test]

@@ -179,6 +179,16 @@ pub trait SessionStore: Send + Sync {
         Err(SessionStoreError::Unsupported)
     }
 
+    /// Capture an existing witness under the workbench deletion permit. Never mint one.
+    #[doc(hidden)]
+    async fn capture_workbench_session(
+        &self,
+        _key: &SessionKey,
+        _instance: &str,
+    ) -> Option<WorkbenchSession> {
+        None
+    }
+
     async fn get_metadata(
         &self,
         key: &SessionKey,
@@ -895,6 +905,50 @@ mod paginate_before_tests {
     }
 }
 
+#[doc(hidden)]
+pub struct WorkbenchSession {
+    pub(crate) meta: SessionMetadata,
+    backend: WorkbenchBackend,
+}
+
+enum WorkbenchBackend {
+    File(file_backend::ChannelShellSession),
+    Sqlite(std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, i64),
+}
+
+impl WorkbenchSession {
+    /// The caller has already authorized the captured owner and scope. Keep both
+    /// stable through the synchronous effect, including project membership.
+    pub(crate) fn try_pin_for_panel(&self, user: &str) -> Option<impl Sized + '_> {
+        if crate::gateway::visibility::effective_owner(&self.meta) != user {
+            return None;
+        }
+        match &self.backend {
+            WorkbenchBackend::File(session) => Some((Some(session.try_pin_for_panel(user)?), None)),
+            WorkbenchBackend::Sqlite(conn, id) => {
+                let held = conn.try_lock().ok()?;
+                let live = sqlite_backend::workbench_metadata(&held, &self.meta.key, *id)?;
+                if live.owner_user_id != self.meta.owner_user_id
+                    || live.scope_id != self.meta.scope_id
+                {
+                    return None;
+                }
+                let membership = match live
+                    .scope_id
+                    .as_deref()
+                    .and_then(crate::scope::ScopeId::parse)
+                {
+                    Some(crate::scope::ScopeId::Project(project)) => {
+                        Some(crate::projects::roster::try_pin_member(&project, user)?)
+                    }
+                    _ => None,
+                };
+                Some((None, Some((held, membership))))
+            }
+        }
+    }
+}
+
 /// `delete_messages_from_seq` — the projection half of `chat.rewind`. Both
 /// production backends must behave identically, so every case runs twice.
 #[cfg(test)]
@@ -1025,6 +1079,46 @@ mod delete_from_seq_tests {
         seed(&store).await;
         assert_eq!(store.delete_messages_from_seq(&key(), 99).await.unwrap(), 0);
         assert_eq!(contents(&store).await.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn answer_sheet_session_requires_existing_instance_and_rejects_stop() {
+        for open in [file_store, sqlite_store] {
+            let dir = TempDir::new().unwrap();
+            let store = open(&dir);
+            let key = SessionKey::main("answer-sheet");
+            crate::scope::with_scope(
+                Some(crate::scope::ScopeAttribution::personal("alice")),
+                store.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            assert!(store
+                .capture_workbench_session(&key, "wrong")
+                .await
+                .is_none());
+            assert!(
+                !file_backend::session_dir_for(dir.path(), &key.to_key_string())
+                    .join("workbench-instance")
+                    .exists()
+            );
+            let instance = store.workbench_instance(&key).await.unwrap();
+            assert!(store
+                .capture_workbench_session(&key, &format!("{instance}0"))
+                .await
+                .is_none());
+            let proof = store
+                .capture_workbench_session(&key, &instance)
+                .await
+                .unwrap();
+            assert!(proof.try_pin_for_panel("alice").is_some());
+            assert!(proof.try_pin_for_panel("bob").is_none());
+            store
+                .set_state(&key, crate::gateway::session_manager::SessionState::Stopped)
+                .await
+                .unwrap();
+            assert!(proof.try_pin_for_panel("alice").is_none());
+        }
     }
 
     #[test]

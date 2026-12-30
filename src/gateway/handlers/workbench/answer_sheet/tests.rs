@@ -2,15 +2,15 @@ use super::*;
 use crate::gateway::session_store::types::SessionMetadata;
 use crate::session::events::SessionEventRecord;
 
-fn params() -> Value {
+pub(in super::super) fn params() -> Value {
     json!({"session":"chat","session_instance":"one","source":{
         "source_seq":"2","run_id":"r","revision":"2","block_id":"estimate","series_id":"prices"}})
 }
 
-fn events() -> Vec<SessionEventRecord> {
+pub(in super::super) fn events(session: &str, instance: &str) -> Vec<SessionEventRecord> {
     let turn = uuid::Uuid::new_v4();
-    let answer = json!({"owner":"alice","session":"chat","answer":{
-        "session_instance":"one","run_id":"r","revision":"2","block":{
+    let answer = json!({"owner":"alice","session":session,"answer":{
+        "session_instance":instance,"run_id":"r","revision":"2","block":{
             "catalog_version":2,"id":"estimate","fallback":"price","complete":true,
             "layout":[{"id":"n"},{"id":"table"}],"components":[
                 {"type":"input","id":"n","label":"Quantity"},
@@ -68,7 +68,7 @@ fn answer_sheet_verified_copy_and_reverse_lookup() {
     p["factor"] = json!(3);
     let request = Request::parse("workbench.create", p.clone()).unwrap();
     let source = request.source(&db, &access).unwrap().unwrap();
-    let log = events();
+    let log = events("chat", "one");
     let answer = source.resolve(&log, &access, "one").unwrap();
     assert!(source.resolve(&log[..3], &access, "one").is_err());
     assert!(source.resolve(&log, &access, "old").is_err());
@@ -90,24 +90,28 @@ fn answer_sheet_verified_copy_and_reverse_lookup() {
             .is_err());
     }
     assert!(request
-        .execute(&mut db, &access, Some(&answer), || Err::<(), _>(
-            Error::Denied
-        ))
+        .execute(
+            &mut db,
+            &access,
+            Some(&answer),
+            || Ok(()),
+            || Err::<(), _>(Error::Denied)
+        )
         .is_err());
     assert!(db.list(&access).unwrap().is_empty());
     let receipt = request
-        .execute(&mut db, &access, Some(&answer), || Ok(()))
+        .execute(&mut db, &access, Some(&answer), || Ok(()), || Ok(()))
         .unwrap();
     assert_eq!(
         request
-            .execute(&mut db, &access, Some(&answer), || Ok(()))
+            .execute(&mut db, &access, Some(&answer), || Ok(()), || Ok(()))
             .unwrap(),
         receipt
     );
     assert_eq!(db.list(&access).unwrap().len(), 1);
     let query = Request::parse("workbench.list", params()).unwrap();
     let bound = query
-        .execute(&mut db, &access, Some(&answer), || Ok(()))
+        .execute(&mut db, &access, Some(&answer), || Ok(()), || Ok(()))
         .unwrap();
     assert_eq!(
         bound["sheets"][0],
@@ -124,7 +128,7 @@ fn answer_sheet_verified_copy_and_reverse_lookup() {
     assert!(stale.is_none());
     assert_eq!(
         reverse
-            .execute(&mut db, &access, stale.as_ref(), || Ok(()))
+            .execute(&mut db, &access, stale.as_ref(), || Ok(()), || Ok(()))
             .unwrap(),
         json!({"session_instance":"one","sheets":[]})
     );
@@ -132,10 +136,24 @@ fn answer_sheet_verified_copy_and_reverse_lookup() {
     let verified = source.resolve(&log, &access, "one").unwrap();
     assert_eq!(
         reverse
-            .execute(&mut db, &access, Some(&verified), || Ok(()))
+            .execute(&mut db, &access, Some(&verified), || Ok(()), || Ok(()))
             .unwrap(),
         bound
     );
+    // Even replay must prove the source again after acquiring the write lock.
+    for operation in [&request, &query, &reverse] {
+        assert!(matches!(
+            operation.execute(
+                &mut db,
+                &access,
+                Some(&verified),
+                || Ok(()),
+                || Err::<(), _>(Error::Denied)
+            ),
+            Err(Error::Denied)
+        ));
+    }
+    assert_eq!(db.list(&access).unwrap().len(), 1);
     assert!(db.prepare_deletion("chat", "one").unwrap());
     db.finish_deletion("chat").unwrap();
     assert!(reverse.source(&db, &access).unwrap().is_none());

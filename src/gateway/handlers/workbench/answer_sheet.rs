@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -159,13 +159,16 @@ impl Request {
         }
     }
 
-    pub(super) fn execute<G>(
+    pub(super) fn execute<G, P>(
         &self,
         db: &mut Store,
         access: &Access,
         verified: Option<&Verified>,
         current: impl FnOnce() -> Result<G, Error>,
+        pin_source: impl FnOnce() -> Result<P, Error>,
     ) -> Result<Value, Error> {
+        // Acquire both only at the Store boundary, after any wait for a writer.
+        let current = || Ok((current()?, pin_source()?));
         if let Some(copy) = &self.copy {
             let Verified { source, answer } = verified.ok_or(Error::Denied)?;
             let commit = db.create_answer_sheet(
