@@ -204,6 +204,11 @@ impl ChatModel {
         self.state.resume_composing()
     }
 
+    /// Binds cached selection notes to the shell grant before merging a history page.
+    pub fn bind_feedback_grant(&mut self, grant: String) {
+        self.state.bind_feedback_grant(grant);
+    }
+
     /// Returns the visible snapshot after reconciling committed history.
     pub fn replace_history(&mut self, history: JsonValue, details: JsonValue) -> JsonValue {
         self.state.replace_history(history, details)

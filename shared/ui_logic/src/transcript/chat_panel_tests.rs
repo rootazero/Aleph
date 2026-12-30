@@ -1646,3 +1646,38 @@ fn workspace_feedback_prepend_reread_and_interrupt_keep_scope() {
     assert_eq!(switched["rows"].as_array().unwrap().len(), 1);
     assert!(model.prepend_history(page, "b".into()).is_null());
 }
+
+#[test]
+fn workspace_feedback_retained_prefix_follows_sheet_grant() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let item = json!({"key":{"session":"s-1","kind":"sheet","id":"private-sheet"},
+        "session_instance":"one","revision":"7","component":"grid",
+        "range":{"type":"cells","rows":["r"],"columns":["c"]}});
+    let marked = json!({"message_id":"42","role":"user","content":"Older","workspace_feedback":{"version":1,"items":[item]}});
+    let mut tail = paged_history(
+        None,
+        json!([{"message_id":"50","role":"user","content":"Latest"}]),
+        None,
+        Some("b"),
+        "ready",
+    );
+    tail["session_instance"] = json!("one");
+    let mut page = paged_history(None, json!([marked.clone()]), Some("b"), Some("a"), "ready");
+    page["session_instance"] = json!("one");
+    model.bind_feedback_grant("first".into());
+    model.replace_history(tail.clone(), Value::Null);
+    let older = model.prepend_history(page, "b".into());
+    assert_eq!(older["rows"][0]["workspace_feedback"]["cells"], 1);
+    model.bind_feedback_grant("first".into());
+    let same = model.replace_history(tail.clone(), Value::Null);
+    assert_eq!(same["rows"], older["rows"]);
+    model.bind_feedback_grant("second".into());
+    tail["messages"][0]["workspace_feedback"] = marked["workspace_feedback"].clone();
+    let next = model.replace_history(tail, Value::Null);
+    assert_eq!(next["rows"][0]["key"], older["rows"][0]["key"]);
+    assert_eq!(next["rows"][0]["text"], "Older");
+    assert!(next["rows"][0].get("workspace_feedback").is_none());
+    assert_eq!(next["rows"][1]["workspace_feedback"]["cells"], 1);
+    assert_eq!(next["nextBefore"], "a");
+}

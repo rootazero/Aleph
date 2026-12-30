@@ -127,6 +127,8 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
+type HistoryRead = { history: History; grant: string | null };
+
 type Occupancy = { used?: number; window: number };
 
 type TextRow = {
@@ -940,8 +942,21 @@ export function Chat(props: {
     if (current.length > 0) replace(model.applyHistoryDetails(current, details) as Snapshot);
   };
 
+  // A child read starts while the workbench still belongs to its parent.
+  function historyGrant(key: string) {
+    const { endpoint, subject } = sdk.connection();
+    return sheetAvailable(sdk, key) ? JSON.stringify([endpoint, subject, sdk.generation, sdk.workspaceGeneration(),
+      key, sdk.sheetGrantGeneration()]) : null;
+  }
+  function bindHistoryGrant(key: string, { history, grant }: HistoryRead) {
+    const current = historyGrant(key);
+    model.bindFeedbackGrant(current ?? "");
+    if (current && current === grant) return history;
+    return { ...history, messages: history.messages.map(message => ({ ...message, workspace_feedback: null })) };
+  }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;
+    const grant = historyGrant(key);
     const history = (await sdk.invoke("chat.history", {
       session_key: key, limit: HISTORY_LIMIT, scrollback: {}, context_progress: true,
       ...(room ? { room_project_id: room } : {}),
@@ -956,7 +971,7 @@ export function Chat(props: {
     })) as History;
     if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
     if (taskId && sdk.active() && !reserved) reservedTask.set(false);
-    return history;
+    return { history, grant };
   };
 
   const workflowRevision = signal(0);
@@ -967,7 +982,7 @@ export function Chat(props: {
     }
     return false;
   }
-  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number, confirmation?: { run: string; hidden?: Signal<ChatRow>; pendingCommits: string[] }) => {
+  const load = async (terminalRun?: string, preparedHistory?: HistoryRead, correction?: number, confirmation?: { run: string; hidden?: Signal<ChatRow>; pendingCommits: string[] }) => {
     const answerRun = confirmation?.run;
     const key = sessionKey();
     if (!key) return;
@@ -978,9 +993,6 @@ export function Chat(props: {
     const deferred = !preparedHistory && deferredSessionOptionRefresh?.run &&
       (terminalRun === deferredSessionOptionRefresh.run || recovering()) ? deferredSessionOptionRefresh : null;
     if (deferred || recovering()) thinking.refresh();
-    const subject = sdk.connection().subject;
-    const workspaceGeneration = sdk.workspaceGeneration();
-    const sheetGrant = sdk.sheetGrantGeneration();
     const request = { pending: true };
     historyRequest = request;
     const recoveryRead = recovery.begin();
@@ -1004,11 +1016,12 @@ export function Chat(props: {
       const room = roomProjectId();
       const position = sdk.observationPosition();
       const cursor = !preparedHistory && position?.target === key ? position.cursor : null;
-      let history = preparedHistory ?? await readLatestHistory(key, room, cursor);
-      if (cursor && current() && history.run_observation?.status === "resync_required") {
+      let read = preparedHistory ?? await readLatestHistory(key, room, cursor);
+      if (cursor && current() && read.history.run_observation?.status === "resync_required") {
         sdk.rememberObservation(null);
-        history = await readLatestHistory(key, room, null);
+        read = await readLatestHistory(key, room, null);
       }
+      const { history } = read;
       if (planRequest) finishPlanRead(generation, planRequest, history);
       if (!valid() || (answerRun && answerRun !== activeRun())) return;
       const confirmed = readAgentBinding(history.session?.agent_binding);
@@ -1032,7 +1045,7 @@ export function Chat(props: {
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
       const snapshot = model.replaceHistory({
-        ...history,
+        ...bindHistoryGrant(key, read),
         live_status_stale: liveRevision !== revision,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
@@ -1076,8 +1089,7 @@ export function Chat(props: {
         historyError.set(null);
         recovering.set(false);
         // A session switch can finish activating the workbench during the history read.
-        feedbackOwner.set(subject && subject === sdk.connection().subject && workspaceGeneration === sdk.workspaceGeneration() &&
-          sheetGrant === sdk.sheetGrantGeneration() && workbench.scope()?.session === key ? sheetOwner() : null);
+        feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
         hidden = replace(snapshot, confirmation?.hidden);
         contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
@@ -1134,16 +1146,20 @@ export function Chat(props: {
     olderFailed.set(false);
     try {
       const room = roomProjectId();
+      const grant = historyGrant(key);
       const history = (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: { before },
         ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_invalid", args: undefined });
-      const snapshot = model.prependHistory(history, before) as Snapshot | null;
+      const snapshot = model.prependHistory(bindHistoryGrant(key, { history, grant }), before) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
-      replace(snapshot);
+      batch(() => {
+        feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
+        replace(snapshot);
+      });
       if (!snapshot.needsLatest) {
         historyResults.add(history.messages);
         void loadDetails(key, history.messages, false);
@@ -1418,7 +1434,7 @@ export function Chat(props: {
   const canChangeConversation = () => !composing() && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
     { name = null, preparedHistory, restoreDraft, fresh, newCommand }: {
-      name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean; newCommand?: () => boolean;
+      name?: string | null; preparedHistory?: HistoryRead; restoreDraft?: string; fresh?: boolean; newCommand?: () => boolean;
     } = {}, discard = false,
   ): boolean => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey())) return false;
@@ -1562,8 +1578,8 @@ export function Chat(props: {
       if ((data as { session_key?: string } | null)?.session_key === key) changed = true;
     });
     try {
-      const history = await readLatestHistory(key, null, null);
-      if (current() && switchConversation(key, false, { preparedHistory: history }) && changed) retryPlan();
+      const preparedHistory = await readLatestHistory(key, null, null);
+      if (current() && switchConversation(key, false, { preparedHistory }) && changed) retryPlan();
     } catch {
       if (current()) notice.set({ key: "chat.panel.subagent_unavailable", args: undefined });
     } finally {

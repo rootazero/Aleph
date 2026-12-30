@@ -44,6 +44,7 @@ pub struct ChatState {
     last_ended: Option<String>,
     intermediate_run: Option<IntermediateRun>,
     committed: Vec<Message>,
+    feedback_grant: String,
     replay: HashMap<String, ReplayDetail>,
     scrollback: Option<ScrollbackPage>,
     needs_latest: bool,
@@ -699,6 +700,16 @@ impl ChatState {
             self.finish_patch(&mut patch);
         }
         self.encode_patch(patch)
+    }
+
+    /// A new grant may reuse the transcript window, but never its selection notes.
+    pub fn bind_feedback_grant(&mut self, grant: String) {
+        if self.feedback_grant != grant {
+            for message in &mut self.committed {
+                message.workspace_feedback = None;
+            }
+            self.feedback_grant = grant;
+        }
     }
 
     pub fn replace_history(&mut self, history: Value, details: Value) -> Value {

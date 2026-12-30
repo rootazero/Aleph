@@ -29174,6 +29174,90 @@ for (const width of [390, 1320]) test(`history sheet reference stays on the subm
   expect(rpcParams(app, "chat.send")).toEqual([]);
 });
 
+const historySheetNote = "Sheet selection at send time · Ranges: 1 · Cells: 1";
+function historySheetFeedback(session: string) {
+  return { version: 1, items: [{ key: { ...answerSheetKey, session }, session_instance: "one", revision: "7",
+    component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] };
+}
+
+async function renewHistorySheetGrant(app: Awaited<ReturnType<typeof openChat>>, paths: string[][]) {
+  const [sheet] = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(150);
+  expect(app.shows(historySheetNote)).toBe(false);
+  paths.push(sheet);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(150);
+}
+
+for (const scenario of ["same grant", "regranted", "delayed"]) test(`history sheet reference retains a prefix · ${scenario}`, async () => {
+  const paths = workspacePaths.slice();
+  const pending = deferredReply<void>();
+  let tail = 0;
+  const app = await openChat(answerWorkspace({
+    "chat.history": async params => {
+      const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
+      if (!before) tail++;
+      if (before && scenario === "delayed") await pending.wait();
+      const id = before ? "42" : "50";
+      return { session_key: "s-1", session_instance: "one",
+        messages: [{ message_id: id, timestamp: "t" + id, role: "user", content: before ? "Read old" : "Earlier answer",
+          ...(before ? { workspace_feedback: historySheetFeedback("s-1") } : {}) },
+          ...!before && tail > 1 ? [{ message_id: "51", timestamp: "t51", role: "assistant", content: "Newest read" }] : []],
+        scrollback: { requested_before: before ?? null, next_before: before ? null : "boundary", status: "ready" } };
+    },
+  }, true, paths), { platform: "web", width: 1320, reducedMotion: true });
+  const click = app.press("Load older messages");
+  try {
+    if (scenario === "delayed") await pending.started;
+    else { await click; await app.waitFor(historySheetNote); }
+    if (scenario !== "same grant") await renewHistorySheetGrant(app, paths);
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("Newest read");
+  } finally {
+    pending.resolve();
+    await click;
+  }
+  await app.waitFor("Read old");
+  expect(app.shows(historySheetNote)).toBe(scenario === "same grant");
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+for (const scenario of ["latest", "child", "same grant child"]) test(`history sheet reference binds the pending read · ${scenario}`, async () => {
+  const paths = workspacePaths.slice();
+  const pending = deferredReply<void>();
+  const child = { node_id: "c-1", parent_id: null, depth: 1, root_session: "s-1", task: "Review the output",
+    lifecycle: "completed", started_at_ms: 1, elapsed_ms: 1, tool_count: 0, child_session: "child-1" };
+  const session = scenario === "latest" ? "s-1" : child.child_session;
+  let reads = 0;
+  const app = await openChat(answerWorkspace({
+    "subagent.tree": () => ({ nodes: [child] }),
+    "chat.history": async params => {
+      if ((params as { session_key: string }).session_key !== session || (++reads === 1 && scenario === "latest")) {
+        return { session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer" }] };
+      }
+      await pending.wait();
+      return { session_key: session, session_instance: "one", messages: [
+        { role: "user", content: "Read after pause", workspace_feedback: historySheetFeedback(session) }] };
+    },
+  }, true, paths), { platform: "web", width: 1320, reducedMotion: true });
+  const refresh = () => app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: session } });
+  if (scenario !== "latest") await app.press("label:Show subagents");
+  const read = scenario === "latest" ? refresh() : app.press(child.task);
+  try {
+    await pending.started;
+    if (scenario !== "same grant child") await renewHistorySheetGrant(app, paths);
+  } finally {
+    pending.resolve();
+    await read;
+  }
+  await app.waitFor("Read after pause");
+  expect(app.shows(historySheetNote)).toBe(scenario === "same grant child");
+  await refresh();
+  await app.waitFor(historySheetNote);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
 test("history sheet reference ignores a late reread after the same session key changes instance", async () => {
   const late = deferredReply<void>();
   let reads = 0;
