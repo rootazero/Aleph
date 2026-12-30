@@ -759,6 +759,7 @@ pub struct RunStatus {
 pub(crate) struct ActiveRun {
     // Only the executing task owns a checkout. This status snapshot must not retain it.
     pub(crate) request: RunRequest,
+    pub(crate) has_feedback: bool,
     pub(crate) owned_worktree: bool,
     pub(crate) state: RunState,
     pub(crate) started_at: chrono::DateTime<chrono::Utc>,

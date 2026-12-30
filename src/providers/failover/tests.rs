@@ -2111,6 +2111,95 @@ fn witness_payload<'a>(msgs: &'a [UnifiedMessage], session: &str) -> RequestPayl
 }
 
 #[tokio::test]
+async fn fallback_rechecks_turn_input_after_waiting_for_the_route_binding() {
+    use crate::session::{
+        continuity::binding,
+        store::{migrate_add_session_events, SqliteEventStore},
+        InProcessActorSessionService, SessionEvent, SessionEventStore, SessionId, SessionService,
+    };
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::Notify;
+
+    for streaming in [false, true] {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&db).unwrap();
+        let store = Arc::new(SqliteEventStore::new(db));
+        let service = Arc::new(InProcessActorSessionService::new(store.clone()));
+        let id = SessionId::main("fallback-selection");
+        let _handle = service.attach(id.clone()).await.unwrap();
+        let session = id.to_string();
+        let primary = ScriptProvider::err("primary", "HTTP 401 Unauthorized");
+        let fallback = ScriptProvider::ok("fallback");
+        let chain = build(
+            primary.clone(),
+            vec![],
+            vec![node("fallback", fallback.clone())],
+        );
+        let live = Arc::new(AtomicBool::new(true));
+        let reached = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let input: crate::context::turn_input::TurnInput = {
+            let (live, primary, reached, resume) = (
+                live.clone(),
+                primary.clone(),
+                reached.clone(),
+                resume.clone(),
+            );
+            Arc::new(move || {
+                let allowed = live.load(Ordering::SeqCst);
+                let pause = allowed && primary.call_count() > 0;
+                let (reached, resume) = (reached.clone(), resume.clone());
+                Box::pin(async move {
+                    if pause {
+                        reached.notify_one();
+                        resume.notified().await;
+                    }
+                    allowed.then(|| "private-A1".to_string())
+                })
+            })
+        };
+        let msgs = [UnifiedMessage::user("private-A1")];
+        let call = crate::context::turn_input::scope(Some(input), async {
+            let request = witness_payload(&msgs, &session);
+            if streaming {
+                chain
+                    .execute_streaming_dyn(request, &RecordingSink::default())
+                    .await
+            } else {
+                chain.process(request).await
+            }
+        });
+        binding::with_binding(service, &id, 1, "run", ("primary".into(), None), async {
+            tokio::pin!(call);
+            tokio::select! {
+                _ = reached.notified() => (),
+                _ = &mut call => panic!("fallback was never checked"),
+            }
+            // Complete the fallback pre-check and drive the walk up to the binding mutex.
+            binding::while_dial_locked(async {
+                resume.notify_one();
+                assert!(futures::poll!(&mut call).is_pending());
+                live.store(false, Ordering::SeqCst);
+            })
+            .await;
+            assert!(call.await.is_err());
+        })
+        .await;
+        assert!(store
+            .load_all_events(&id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|record| matches!(
+                &record.event, SessionEvent::RunModelBound {provider, ..} if provider == "fallback"
+            )));
+        assert_eq!(primary.call_count(), 1);
+        assert_eq!(fallback.call_count(), 0);
+        crate::providers::route_witness::clear(&session);
+    }
+}
+
+#[tokio::test]
 async fn a_run_served_entirely_by_the_fallback_still_reads_as_a_migration() {
     let session = "agent:witness-test:provider-migration";
     crate::providers::route_witness::clear(session);

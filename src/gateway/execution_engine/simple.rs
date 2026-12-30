@@ -204,6 +204,7 @@ impl SimpleExecutionEngine {
                 run_id.clone(),
                 ActiveRun {
                     request: request.clone(),
+                    has_feedback: crate::gateway::handlers::agent::AcceptedMessage::has_feedback(),
                     owned_worktree: false,
                     state: RunState::Running,
                     started_at: chrono::Utc::now(),

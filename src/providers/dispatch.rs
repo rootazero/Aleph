@@ -8,21 +8,37 @@ tokio::task_local! {
     static ATTEMPTS: mpsc::UnboundedSender<Grant>;
 }
 
-pub(crate) async fn before_provider(provider: &dyn super::AiProvider) -> crate::error::Result<()> {
+pub(crate) async fn before_provider(
+    provider: &dyn super::AiProvider,
+) -> crate::error::Result<Option<watch::Receiver<()>>> {
     let delegated = ATTEMPTS.try_with(|_| {
         provider.as_http_provider().is_some()
             || provider.as_ollama_provider().is_some()
             || provider.as_failover_provider().is_some()
     });
-    if !matches!(delegated, Ok(true)) {
+    if matches!(delegated, Ok(true)) {
+        return Ok(None);
+    }
+    acquire_attempt().await
+}
+
+// Preserve the original handoff grant across route persistence. A changed
+// subscription must go back through the scope's policy error path.
+pub(super) async fn after_dial(access: Option<watch::Receiver<()>>) -> crate::error::Result<()> {
+    crate::context::turn_input::read().await?;
+    if access.is_some_and(|lease| !matches!(lease.has_changed(), Ok(false))) {
         before_attempt().await?;
     }
     Ok(())
 }
 
 pub(super) async fn before_attempt() -> crate::error::Result<()> {
+    acquire_attempt().await.map(drop)
+}
+
+async fn acquire_attempt() -> crate::error::Result<Option<watch::Receiver<()>>> {
     let Ok(attempts) = ATTEMPTS.try_with(Clone::clone) else {
-        return crate::context::turn_input::read().await.map(drop);
+        return crate::context::turn_input::read().await.map(|_| None);
     };
     loop {
         let (grant, reply) = oneshot::channel();
@@ -32,7 +48,7 @@ pub(super) async fn before_attempt() -> crate::error::Result<()> {
             .map_err(|_| crate::error::AlephError::other("request dispatch cancelled"))?;
         crate::context::turn_input::read().await?;
         if matches!(access.has_changed(), Ok(false)) {
-            return Ok(());
+            return Ok(Some(access));
         }
         // A queued grant expired. The same subscription makes scope reject the next request.
     }
@@ -90,6 +106,28 @@ async fn revoked_grant_cannot_be_consumed_after_queueing() {
         };
         let result = scope(access, "revoked", verify, call).await;
         assert_eq!(result, if revoke { Err("revoked") } else { Ok(()) });
+    }
+}
+
+#[tokio::test]
+async fn route_binding_wait_keeps_the_original_handoff_grant() {
+    for revoke in [false, true] {
+        let (updates, access) = watch::channel(());
+        let checks = std::cell::Cell::new(0);
+        let verify = || async {
+            checks.set(checks.get() + 1);
+            Ok(())
+        };
+        let call = async {
+            let grant = acquire_attempt().await.unwrap();
+            if revoke {
+                updates.send_replace(());
+            }
+            after_dial(grant).await.unwrap();
+        };
+        let result = scope(access, "revoked", verify, call).await;
+        assert_eq!(result, if revoke { Err("revoked") } else { Ok(()) });
+        assert_eq!(checks.get(), 1);
     }
 }
 

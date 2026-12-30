@@ -86,6 +86,7 @@ pub(super) struct BusySibling {
     pub(super) model_override: Option<crate::gateway::model_override::ModelOverride>,
     /// Same argument, with file-writing consequences.
     pub(super) workspace_override: Option<crate::sandbox::context::ExecWorkspace>,
+    pub(super) has_feedback: bool,
     pub(super) owned_worktree: bool,
     /// Whether the sibling was admitted from a public telecom line. Only the
     /// presence matters (see [`fold_is_admissible`]); the provenance itself is
@@ -114,6 +115,7 @@ pub(super) async fn find_busy_sibling(
         metadata: run.request.metadata.clone(),
         model_override: run.request.model_override.clone(),
         workspace_override: run.request.workspace_override.clone(),
+        has_feedback: run.has_feedback,
         owned_worktree: run.owned_worktree,
         telecom_public: run.request.telecom_public.clone(),
         admitted_at: run.admitted_at,
@@ -708,7 +710,8 @@ fn fold_is_admissible(enabled: bool, request: &RunRequest, sibling: &BusySibling
 
     // A steering event carries TEXT AND NOTHING ELSE. Anything else the request
     // is asking for has to be deferred to the FIFO busy queue.
-    if carries_more_than_text(request) {
+    // A second user turn must not inherit the running turn's selection.
+    if sibling.has_feedback || carries_more_than_text(request) {
         return false;
     }
 
@@ -1084,6 +1087,7 @@ pub(super) mod tests {
             metadata: request.metadata.clone(),
             model_override: request.model_override.clone(),
             workspace_override: request.workspace_override.clone(),
+            has_feedback: false,
             owned_worktree: request.owns_worktree(),
             telecom_public: request.telecom_public.clone(),
             admitted_at: std::time::Instant::now(),
@@ -1212,6 +1216,7 @@ pub(super) mod tests {
             run_id.to_string(),
             ActiveRun {
                 request: run_request(session, "prior"),
+                has_feedback: false,
                 owned_worktree: false,
                 state,
                 started_at: chrono::Utc::now(),
@@ -1226,6 +1231,21 @@ pub(super) mod tests {
                 chunk_counter: AtomicU32::new(0),
             },
         )
+    }
+
+    #[tokio::test]
+    async fn steering_defers_plain_text_while_the_running_tool_has_selection_feedback() {
+        let next = run_request("s1", "follow up");
+        for has_feedback in [true, false] {
+            let (id, mut run) = active_run("r-old", "s1", RunState::Running);
+            run.current_tool = Some("workspace_document".into());
+            run.has_feedback = has_feedback;
+            let runs = RwLock::new(HashMap::from([(id, run)]));
+            let sibling = find_busy_sibling(&runs, &next.run_id, &next.session_key)
+                .await
+                .unwrap();
+            assert_eq!(fold_is_admissible(true, &next, &sibling), !has_feedback);
+        }
     }
 
     #[test]

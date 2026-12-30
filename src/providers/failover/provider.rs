@@ -1088,7 +1088,9 @@ impl FailoverProvider {
                                 }
                             }
                         }
-                        crate::providers::dispatch::before_provider(cand.provider.as_ref()).await?;
+                        let access =
+                            crate::providers::dispatch::before_provider(cand.provider.as_ref())
+                                .await?;
                         crate::providers::metering::check_attempt_budget()?;
                         let inner = RequestPayload {
                             messages: image_request.as_deref().unwrap_or(messages),
@@ -1148,6 +1150,7 @@ impl FailoverProvider {
                                 .map_err(|_| {
                                     AlephError::provider("cannot persist the run model binding")
                                 })?;
+                                crate::providers::dispatch::after_dial(access).await?;
                             }
                         }
                         let call = async {

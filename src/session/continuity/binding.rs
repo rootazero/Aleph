@@ -70,6 +70,13 @@ pub(crate) async fn before_dial(
 }
 
 #[cfg(test)]
+pub(crate) async fn while_dial_locked(future: impl Future<Output = ()>) {
+    let binding = BINDING.with(Arc::clone);
+    let _guard = binding.current.lock().await;
+    future.await;
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::{
