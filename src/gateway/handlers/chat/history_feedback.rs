@@ -1,0 +1,101 @@
+use crate::gateway::session_store::types::MessageRecord;
+use crate::session::events::{SessionEvent, SessionEventRecord, WORKSPACE_FEEDBACK_BLOCK};
+use crate::session::projection::parse_source_seq;
+use crate::workbench::Store;
+use aleph_protocol::workbench::selection::Selection;
+use serde::Deserialize;
+use std::collections::HashMap;
+
+// Independent of the transcript limit, which legacy history may omit.
+const MAX_HISTORY_FEEDBACK_BYTES: usize = 256 * 1024;
+
+pub(super) fn history_feedback(
+    events: &[SessionEventRecord],
+    page: &[MessageRecord],
+    owner: &str,
+    session: &str,
+    instance: &str,
+    shared: bool,
+) -> Vec<(usize, Selection)> {
+    let mut rows = HashMap::new();
+    for (index, row) in page.iter().enumerate() {
+        let Some(seq) = parse_source_seq(&row.id, session) else {
+            continue;
+        };
+        // Reject noncanonical numeric aliases accepted by the legacy parser.
+        if row.role == "user" && row.id.len() == session.len() + 1 + seq.to_string().len() {
+            rows.entry(seq)
+                .and_modify(|index| *index = None)
+                .or_insert(Some(index));
+        }
+    }
+    let mut scratch = Vec::new();
+    let mut picks = Vec::new();
+    let mut remaining = MAX_HISTORY_FEEDBACK_BYTES;
+    for record in events.iter().rev() {
+        if rows.is_empty() {
+            break;
+        }
+        let Some(Some(index)) = rows.remove(&record.seq) else {
+            continue;
+        };
+        let SessionEvent::UserMessage {
+            content,
+            author_user_id,
+            synthetic: false,
+            ..
+        } = &record.event
+        else {
+            continue;
+        };
+        let stamp = page[index]
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("author_user_id"));
+        match (author_user_id, stamp) {
+            (Some(author), Some(id)) if shared && author == owner && id.as_str() == Some(owner) => {
+            }
+            // Only an explicitly personal scope can adopt this row at disclosure.
+            (None, None) if !shared => {}
+            _ => continue,
+        }
+        let mut markers = content.blocks.iter().filter(|block| {
+            block.get("type").and_then(|value| value.as_str()) == Some(WORKSPACE_FEEDBACK_BLOCK)
+        });
+        let Some(marker) = markers.next().and_then(|block| block.as_object()) else {
+            continue;
+        };
+        if markers.next().is_some() || marker.len() != 2 {
+            continue;
+        }
+        let Some(raw) = marker.get("selection") else {
+            continue;
+        };
+        // Bound the raw marker before deserializing owned locator strings. Strict
+        // protocol decoding preserves every field and its canonical wire encoding.
+        scratch.resize(Store::MAX_SELECTION_BYTES, 0u8);
+        let mut writer = std::io::Cursor::new(scratch.as_mut_slice());
+        if serde_json::to_writer(&mut writer, raw).is_err() {
+            continue;
+        }
+        let Some(left) =
+            remaining.checked_sub(writer.position() as usize + br#","workspace_feedback":"#.len())
+        else {
+            continue;
+        };
+        let Ok(selection) = Selection::deserialize(raw) else {
+            continue;
+        };
+        if Store::validate_selection_locators(session, instance, &selection).is_err()
+            || selection.items.iter().any(|item| item.revision.0 == 0)
+        {
+            continue;
+        }
+        remaining = left;
+        picks.push((index, selection));
+    }
+    picks
+}
+
+#[cfg(test)]
+mod tests;

@@ -10,8 +10,7 @@ const MAX_BYTES: usize = 32 * 1024;
 
 fn check_axis(ids: &[String], available: &[String]) -> Result<()> {
     let available = axis(available)?;
-    let selected = axis(ids)?;
-    if !selected.is_subset(&available) {
+    if !ids.iter().all(|id| available.contains(id.as_str())) {
         return Err(Invalid);
     }
     Ok(())
@@ -38,6 +37,43 @@ impl Store {
         })
     }
 
+    pub(crate) const MAX_SELECTION_BYTES: usize = MAX_BYTES;
+
+    // History validates the submitted coordinates without resolving today's cells.
+    pub(crate) fn validate_selection_locators(
+        session: &str,
+        instance: &str,
+        selection: &Selection,
+    ) -> Result<()> {
+        if selection.version != 1
+            || instance.trim().is_empty()
+            || selection.items.is_empty()
+            || selection.items.len() > MAX_ITEMS
+        {
+            return Err(Invalid);
+        }
+        let mut remaining = MAX_CELLS;
+        for item in &selection.items {
+            if item.key.session != session
+                || item.key.kind != ResourceKind::Sheet
+                || item.session_instance != instance
+            {
+                return Err(Denied);
+            }
+            let rows = &item.range.rows;
+            let columns = &item.range.columns;
+            if item.key.id.trim().is_empty() || rows.is_empty() || columns.is_empty() {
+                return Err(Invalid);
+            }
+            remaining = remaining
+                .checked_sub(rows.len().checked_mul(columns.len()).ok_or(TooLarge)?)
+                .ok_or(TooLarge)?;
+            axis(rows)?;
+            axis(columns)?;
+        }
+        Ok(())
+    }
+
     // One read transaction for every locator. Only rendered cells leave this scope,
     // never formula sources, styles or the surrounding sheet.
     pub(crate) fn read_selection(
@@ -49,13 +85,7 @@ impl Store {
         if !self.source_access.sheets {
             return Err(Denied);
         }
-        if selection.version != 1
-            || instance.trim().is_empty()
-            || selection.items.is_empty()
-            || selection.items.len() > MAX_ITEMS
-        {
-            return Err(Invalid);
-        }
+        Self::validate_selection_locators(&access.session, instance, selection)?;
         let snapshot = self.db.unchecked_transaction()?;
         if snapshot.query_row(
             "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?)",
@@ -64,7 +94,6 @@ impl Store {
         )? {
             return Err(Denied);
         }
-        let mut remaining = MAX_CELLS;
         // Serialize into a fixed slice so JSON escaping cannot overrun the budget.
         let mut bytes = vec![0; MAX_BYTES];
         let mut cursor = std::io::Cursor::new(bytes.as_mut_slice());
@@ -73,18 +102,9 @@ impl Store {
             .serialize_seq(Some(selection.items.len()))
             .map_err(|_| TooLarge)?;
         for item in &selection.items {
-            if item.key.kind != ResourceKind::Sheet || item.session_instance != instance {
-                return Err(Denied);
-            }
             let scope = access.authorize(Action::Read, &item.key)?;
             let rows = &item.range.rows;
             let columns = &item.range.columns;
-            if rows.is_empty() || columns.is_empty() {
-                return Err(Invalid);
-            }
-            remaining = remaining
-                .checked_sub(rows.len().checked_mul(columns.len()).ok_or(TooLarge)?)
-                .ok_or(TooLarge)?;
             let doc = load(
                 &snapshot,
                 &scope,

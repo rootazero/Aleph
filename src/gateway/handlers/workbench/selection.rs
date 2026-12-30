@@ -2,6 +2,58 @@
 use super::*;
 use aleph_protocol::workbench::selection::Selection;
 
+impl TurnCatalog {
+    pub(in crate::gateway::handlers) fn history_selection_access(
+        &self,
+        meta: &crate::gateway::session_store::types::SessionMetadata,
+    ) -> Option<Access> {
+        if !self.origin.source_access().sheets
+            || !self.origin.admits_chat_answer()
+            || meta.owner_user_id.as_deref() != Some(self.origin.user_id())
+            || meta.scope_id.is_none()
+        {
+            return None;
+        }
+        authorize(meta, self.origin.user_id().into(), meta.key.clone()).ok()
+    }
+
+    // Keep the original generation, peer and membership pinned across the whole page.
+    pub(in crate::gateway::handlers) async fn with_history_selection(
+        &self,
+        store: &dyn SessionStore,
+        key: &SessionKey,
+        access: &Access,
+        disclose: impl FnOnce(),
+    ) -> bool {
+        let Ok(lease) = workbench::acquire() else {
+            return false;
+        };
+        if lease.lease != self.lease || key.to_key_string() != access.session {
+            return false;
+        }
+        let _permit = lease.enter().await;
+        let Ok((_, _authority, Some(session))) = answer_guard(
+            store,
+            key,
+            &self.origin,
+            &lease,
+            InstanceCheck::VerifySheet(&self.instance, access),
+        )
+        .await
+        else {
+            return false;
+        };
+        if self.history_selection_access(&session.meta).is_none() {
+            return false;
+        }
+        let Some(_live) = session.try_pin_for_panel(self.origin.user_id()) else {
+            return false;
+        };
+        disclose();
+        true
+    }
+}
+
 /// Persist only `source`. The rendered cells belong to this authorized read.
 pub(in crate::gateway::handlers) struct ResolvedSelection {
     pub(in crate::gateway::handlers) source: Selection,
@@ -350,6 +402,8 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             .unwrap(),
         (None, None)
     ));
+    use crate::session::store::SessionEventStore;
+    let events = crate::session::store::install_test_event_store();
     for with_media in [false, true] {
         use crate::session::reduction::{reduce_recovery_run, RunDisposition};
         let path = dir.path().join(format!("seed-{with_media}.sqlite"));
@@ -367,6 +421,33 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         else {
             panic!("expected one unanswered turn");
         };
+        if with_media {
+            for record in &snapshot.events {
+                events
+                    .append(&key, record.seq, &record.event, record.created_at_ms)
+                    .await
+                    .unwrap();
+            }
+            for seq in [user_seq, user_seq + 1] {
+                sessions
+                    .append_message(
+                        &key,
+                        crate::gateway::session_store::types::MessageRecord {
+                            id: crate::session::projection::row_id(&session, seq),
+                            role: "user".into(),
+                            content: request.input.clone(),
+                            timestamp: 1_700_000_000 + seq as i64,
+                            metadata: None,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            tool_call_id: None,
+                            tool_name: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
         assert_eq!(
             crate::gateway::resume_coordinator::selection_refusal(&snapshot.events, user_seq)
                 .unwrap()
@@ -374,6 +455,67 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             "workspace_feedback_requires_resubmission"
         );
     }
+    // Read the actual seeded user event behind an identical, unmarked tail row.
+    let history = |origin, scrollback| {
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "chat.history".into(),
+            id: Some(json!(1)),
+            params: Some(json!({"session_key":session,"limit":1,"scrollback":scrollback})),
+        };
+        PANEL_SHELL_ORIGIN.scope(
+            origin,
+            with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                Some(OWNER_USER_ID.into()),
+                crate::gateway::handlers::chat::handle_history(request, sessions.clone(), None),
+            ),
+        )
+    };
+    let tail = history(Some(peer.clone()), json!({})).await.result.unwrap();
+    assert!(tail["messages"][0].get("workspace_feedback").is_none());
+    let older = json!({"before":tail["scrollback"]["next_before"].as_str().unwrap()});
+    let original = history(Some(peer.clone()), older.clone())
+        .await
+        .result
+        .unwrap();
+    let row = &original["messages"][0];
+    assert_eq!(row["workspace_feedback"], json!(pick));
+    assert_eq!(row["content"], request.input);
+    assert!(row.get("source_seq").is_none() && row.get("blocks").is_none());
+    assert!(!row.to_string().contains("chosen"));
+    for extra in [Feature::WorkspaceSheetV1, Feature::WorkspaceCatalogV2] {
+        let limited = workbench_test_origin_with_features(
+            "limited",
+            vec![
+                Feature::LiveEvents,
+                Feature::ChatTranscript,
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV1,
+                extra,
+            ],
+        )
+        .await;
+        let result = history(Some(limited), older.clone()).await.result.unwrap();
+        assert_eq!(result["messages"][0]["content"], request.input);
+        assert!(result["messages"][0].get("workspace_feedback").is_none());
+    }
+    let legacy = history(None, older.clone()).await.result.unwrap();
+    assert!(legacy["messages"][0].get("workspace_feedback").is_none());
+    let catalog = TurnCatalog {
+        origin: peer.clone(),
+        lease: grant.lease.lease.clone(),
+        instance: instance.clone(),
+    };
+    let mut absent = meta.clone();
+    absent.scope_id = None;
+    assert!(catalog.history_selection_access(&absent).is_none());
+    absent = meta.clone();
+    absent.owner_user_id = None;
+    assert!(catalog.history_selection_access(&absent).is_none());
     let mut stale = pick.clone();
     stale.items[0].session_instance = "other".into();
     assert!(scoped(OWNER_USER_ID, stale).await.is_err());
@@ -387,6 +529,13 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         .await
         .unwrap();
     assert!(grant.lease.validate().is_ok());
+    assert!(
+        !catalog
+            .with_history_selection(sessions.as_ref(), &key, &access, || panic!(
+                "stopped history"
+            ))
+            .await
+    );
     assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_err());
     assert!(grant.resolve(&key, OWNER_USER_ID).await.is_err());
     sessions
@@ -394,7 +543,35 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         .await
         .unwrap();
     let active = scoped(OWNER_USER_ID, pick.clone()).await.unwrap();
+    let stale_catalog = TurnCatalog {
+        origin: peer.clone(),
+        lease: active.lease.lease.clone(),
+        instance: "file:old-instance".into(),
+    };
+    assert!(
+        !stale_catalog
+            .with_history_selection(sessions.as_ref(), &key, &access, || panic!(
+                "recreated history"
+            ))
+            .await
+    );
+    assert!(events.retire_from(&key, 1).await.unwrap() > 0);
+    let retired = history(Some(peer.clone()), older.clone())
+        .await
+        .result
+        .unwrap();
+    assert_eq!(retired["messages"][0]["content"], request.input);
+    assert!(retired["messages"][0].get("workspace_feedback").is_none());
     assert!(tree.revoke(&workbench::id()));
+    assert!(
+        !catalog
+            .with_history_selection(sessions.as_ref(), &key, &access, || panic!(
+                "revoked history"
+            ))
+            .await
+    );
+    let revoked = history(Some(peer.clone()), older).await.result.unwrap();
+    assert!(revoked["messages"][0].get("workspace_feedback").is_none());
     assert!(active.resolve(&key, OWNER_USER_ID).await.is_err());
     assert!(scoped(OWNER_USER_ID, pick).await.is_err());
     host.close_and_await().await;

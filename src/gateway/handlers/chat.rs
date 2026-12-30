@@ -14,6 +14,7 @@
 
 mod answers;
 pub mod feedback;
+mod history_feedback;
 pub(super) use answers::stamped_answer;
 
 use std::collections::{HashMap, HashSet};
@@ -211,6 +212,8 @@ pub struct EstimateParams {
 /// A chat message in the history
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_feedback: Option<aleph_protocol::workbench::selection::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<aleph_protocol::workbench::answer::PresentedAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1453,11 +1456,25 @@ pub async fn handle_history(
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
             let mut answers = HashMap::new();
+            let selection_access = catalog
+                .as_ref()
+                .and_then(|catalog| catalog.history_selection_access(&meta));
+            let mut feedback = Vec::new();
             let mut without_reply = None;
             session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
                         if let Some(catalog) = &catalog {
+                            if let Some(access) = &selection_access {
+                                feedback = history_feedback::history_feedback(
+                                    &snapshot.events,
+                                    &page.rows,
+                                    catalog.origin.user_id(),
+                                    &canonical,
+                                    &catalog.instance,
+                                    access.project.is_some(),
+                                );
+                            }
                             // Read durable row stamps before the direct-command repair below.
                             let stamps = page
                                 .rows
@@ -1552,6 +1569,7 @@ pub async fn handle_history(
                         None
                     };
                     ChatMessage {
+                        workspace_feedback: None,
                         answer: None,
                         author_agent_id: (m.role == "assistant")
                             .then(|| field("author_agent_id").map(String::from))
@@ -1636,9 +1654,27 @@ pub async fn handle_history(
                     super::observation::observe_runs(&session_key, observation).await;
             }
             if let Some(catalog) = catalog {
-                if catalog
-                    .answer_current(session_manager.as_ref(), &session_key)
-                    .await
+                let selections_current =
+                    if let Some(access) = selection_access.filter(|_| !feedback.is_empty()) {
+                        catalog
+                            .with_history_selection(
+                                session_manager.as_ref(),
+                                &session_key,
+                                &access,
+                                || {
+                                    for (index, selection) in feedback {
+                                        chat_messages[index].workspace_feedback = Some(selection);
+                                    }
+                                },
+                            )
+                            .await
+                    } else {
+                        false
+                    };
+                if selections_current
+                    || catalog
+                        .answer_current(session_manager.as_ref(), &session_key)
+                        .await
                 {
                     result["session_instance"] = json!(catalog.instance);
                     for message in &mut chat_messages {
@@ -2959,6 +2995,7 @@ mod tests {
     #[test]
     fn test_chat_message_serialization() {
         let message = ChatMessage {
+            workspace_feedback: None,
             answer: None,
             message_id: None,
             source_seq: None,
@@ -2987,6 +3024,7 @@ mod tests {
     #[test]
     fn test_chat_message_without_run_id() {
         let message = ChatMessage {
+            workspace_feedback: None,
             answer: None,
             message_id: None,
             source_seq: None,
