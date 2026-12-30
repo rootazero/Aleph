@@ -1,4 +1,5 @@
 """Cross archived hosts and Cores, then exercise explicit protocol grants separately."""
+import ast
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -8,10 +9,10 @@ import time
 from uuid import uuid4
 
 import adaptive
-from model_usage_gateway import paired_web_rpc, paired_web_session
+from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
 from nsh_s2_shell import run as shell
 from production_clients import CATALOG, build_client, check_catalog, verify_clients
-from workbench_dual import denied, require_live_peers, verify_withdrawal
+from workbench_dual import require_closed, require_live_peers, toggle, verify_withdrawal
 
 IPC, WEB = 'desktop_ipc', 'gateway:network'
 BASE = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']
@@ -22,7 +23,34 @@ def create(key, body, instance):
     return dict(document=dict(key=key, revision='0', body=body), request_id=str(uuid4()), session_instance=instance)
 
 
-def protocol(connect, home, pid, version, result):
+def catalog_denied(call, method, params, version, ceiling):
+    try:
+        call(method, params)
+    except Refused as error:
+        detail = error.args[0]
+    except RuntimeError as error:
+        prefix = f'{method} failed: '
+        assert str(error).startswith(prefix), error
+        detail = ast.literal_eval(str(error)[len(prefix):])
+    else:
+        raise AssertionError(f'{method} unexpectedly succeeded')
+    # The original Core validates unsupported versions after checking the v1 grant.
+    expected = (-32602, 'invalid workbench request') if (
+        method == 'workbench.create' and version == ceiling == 1
+    ) else (-32009, 'session not found')
+    assert (detail['code'], detail['message']) == expected, (method, version, ceiling, detail)
+
+
+def gateway_shutdown(server, home, pid, port, ipc, web, query, saved):
+    assert web('workbench.get', query) == saved
+    server_id = toggle(server, home, pid, port, ipc, False)
+    assert server_id == pid
+    assert require_closed(web, 'workbench.get', query) == 'ConnectionClosed'
+    assert ipc('workbench.get', query) == saved
+    return dict(capability=WEB, server_id=server_id, web='closed', ipc='read_back')
+
+
+def protocol(connect, home, pid, version, result, server, port):
     with ExitStack() as stack:
         peers = {}
         for offered in ([], CATALOG[1:], CATALOG[:1], CATALOG):
@@ -51,7 +79,7 @@ def protocol(connect, home, pid, version, result):
                         inputs={}, references=[])
             for call, ceiling, _, _ in peers.values():
                 if number > ceiling:
-                    denied(call, 'workbench.create', create(key, body, instance))
+                    catalog_denied(call, 'workbench.create', create(key, body, instance), version, ceiling)
             if number > version:
                 continue
             writer, reader = (ipc, web) if number == 1 else (web, ipc)
@@ -73,18 +101,34 @@ def protocol(connect, home, pid, version, result):
                     assert call('workbench.receipt', receipt) == done
                     assert call('workbench.apply', apply) == done
                 else:
-                    denied(call, 'workbench.get', query)
-                    denied(call, 'workbench.get', dict(key=key))
-                    denied(call, 'workbench.receipt', receipt)
-                    denied(call, 'workbench.apply', apply)
+                    catalog_denied(call, 'workbench.get', query, version, ceiling)
+                    catalog_denied(call, 'workbench.get', dict(key=key), version, ceiling)
+                    catalog_denied(call, 'workbench.receipt', receipt, version, ceiling)
+                    catalog_denied(call, 'workbench.apply', apply, version, ceiling)
                     write = dict(edit, base_revision='2', request_id=str(uuid4()),
                                  ops=[dict(op='set_input', id='name', value='hidden')])
-                    denied(call, 'workbench.apply', dict(apply, edit=write))
+                    catalog_denied(call, 'workbench.apply', dict(apply, edit=write), version, ceiling)
                 row.setdefault('list_get_receipt_retry', {})[number] = 'allowed' if visible else 'denied'
             verify_withdrawal(ipc, connect, home, {}, 'catalog', 'workbench.get', query,
                               lambda peer: peer('workbench.get', query), saved)
             assert writer('workbench.get', query) == saved
             result.setdefault('revoked_web_read_denied', []).append(number)
+
+        v1_ipc, v1_web = (peers[side, tuple(CATALOG[:1])][0] for side in (IPC, WEB))
+        key = dict(session=SESSION, kind='surface', id='catalog-1')
+        query = dict(key=key, presentation='editor')
+        result['v1_writes'] = []
+        for base, side, writer, reader in ((2, IPC, v1_ipc, v1_web), (3, WEB, v1_web, v1_ipc)):
+            request = str(uuid4())
+            edit = dict(key=key, base_revision=str(base), request_id=request,
+                        ops=[dict(op='set_input', id='name', value=side)])
+            done = writer('workbench.apply', dict(edit=edit, session_instance=instance))
+            assert done['revision'] == str(base + 1)
+            assert reader('workbench.receipt', dict(key=key, request_id=request)) == done
+            saved = reader('workbench.get', query)
+            assert saved['document']['revision'] == done['revision']
+            assert saved['document']['body']['inputs'] == {'name': side}
+            result['v1_writes'].append(dict(writer=side, revision=done['revision'], request_id=request))
 
         # Drain through a later event visible even to peers with no catalog access.
         marker = dict(session=SESSION, kind='sheet', id='matrix-end')
@@ -92,6 +136,7 @@ def protocol(connect, home, pid, version, result):
         assert ipc('workbench.create', create(marker, sheet, instance))['revision'] == '1'
         for call, ceiling, events, row in peers.values():
             row['events'] = drain_events(call, ceiling, events)
+        result['gateway_shutdown'] = gateway_shutdown(server, home, pid, port, v1_ipc, v1_web, query, saved)
 
 
 def drain_events(call, ceiling, events):
@@ -111,7 +156,11 @@ def drain_events(call, ceiling, events):
         events.clear()
         if ('matrix-end', '1') not in seen:
             time.sleep(.05)
-    assert seen == {('matrix-end', '1')} | {(f'catalog-{v}', r) for v in range(1, ceiling + 1) for r in ('1', '2')}
+    expected = {('matrix-end', '1')}
+    for version in range(1, ceiling + 1):
+        revisions = ('1', '2', '3', '4') if version == 1 else ('1', '2')
+        expected.update((f'catalog-{version}', revision) for revision in revisions)
+    assert seen == expected, (seen, expected)
     return sorted(seen)
 
 
@@ -161,7 +210,7 @@ def exercise(server, clients, version, out, result):
                     verify_clients(client, run, pipe, *session, catalog_version=version, env=env)
                     result['clients'].append(run['production'])
                 control('workspace.list', {})
-            protocol(connect, home, child.pid, version, result)
+            protocol(connect, home, child.pid, version, result, server, port)
         finally:
             shell.stop(child)
 

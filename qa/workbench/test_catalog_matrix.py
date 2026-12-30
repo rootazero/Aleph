@@ -1,7 +1,9 @@
 import json
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from websockets.exceptions import ConnectionClosed
 
 import adaptive
 import production_clients as clients
@@ -62,8 +64,47 @@ class CatalogMatrix(unittest.TestCase):
                         session_key=matrix.SESSION)
             return dict(params=dict(topic='workbench.changed', data=data))
 
-        valid = [event('catalog-1', '1'), event('catalog-1', '2'), event('matrix-end', '1')]
-        self.assertEqual(len(matrix.drain_events(lambda *_: None, 1, valid.copy())), 3)
-        for bad in [valid[1:], [event('catalog-2', '1'), *valid], [dict(valid[0], catalog_version=1), *valid]]:
+        valid = [event('catalog-1', str(r)) for r in range(1, 5)] + [event('matrix-end', '1')]
+        self.assertEqual(len(matrix.drain_events(lambda *_: None, 1, valid.copy())), 5)
+        for bad in [valid[1:], valid[:2] + valid[3:], valid[:3] + valid[4:], [event('catalog-2', '1'), *valid], [dict(valid[0], catalog_version=1), *valid]]:
             with self.assertRaises(AssertionError):
                 matrix.drain_events(lambda *_: None, 1, bad)
+
+    def test_catalog_denial_requires_specific_error(self):
+        hidden = dict(code=-32009, message='session not found')
+        invalid = dict(code=-32602, message='invalid workbench request')
+        for method in ('workbench.create', 'workbench.get', 'workbench.receipt', 'workbench.apply'):
+            for version, ceiling in ((1, 0), (1, 1), (2, 1), (2, 2)):
+                expected = invalid if method == 'workbench.create' and version == ceiling == 1 else hidden
+                for error in (hidden, invalid, dict(code=-32009, message='revision conflict'),
+                              dict(code=-32000, message='session not found'),
+                              dict(code=-32000, message='workbench storage unavailable'),
+                              dict(code=-32001, message='rate limited')):
+                    for exc in (matrix.Refused(error), RuntimeError(f'{method} failed: {error}')):
+                        call = Mock(side_effect=exc)
+                        if error == expected:
+                            matrix.catalog_denied(call, method, {}, version, ceiling)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                matrix.catalog_denied(call, method, {}, version, ceiling)
+
+    def test_gateway_shutdown_requires_closed_web_and_live_ipc(self):
+        saved = {'document': 'same'}
+        ipc, web = Mock(return_value=saved), Mock(return_value=saved)
+        with patch.object(matrix, 'toggle', return_value=42) as toggle:
+            def shutdown():
+                return matrix.gateway_shutdown('server', 'home', 42, 8000, ipc, web, {}, saved)
+
+            with self.assertRaises(AssertionError):
+                shutdown()
+            web.side_effect = [saved, ConnectionClosed(None, None)]
+            self.assertEqual(shutdown()['server_id'], 42)
+            toggle.assert_called_with('server', 'home', 42, 8000, ipc, False)
+            web.side_effect = [saved, ConnectionClosed(None, None)]
+            ipc.return_value = {}
+            with self.assertRaises(AssertionError):
+                shutdown()
+            toggle.side_effect = AssertionError('still enabled')
+            web.side_effect = None
+            with self.assertRaisesRegex(AssertionError, 'still enabled'):
+                shutdown()
