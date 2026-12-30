@@ -117,6 +117,22 @@ class AnswerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             qa.verify_native(complete, 1)
 
+    def test_answer_chart_accepts_only_known_host_action_or_legacy_table(self):
+        for web, text, role in [(True, 'Group', 'Group'), (False, 'AXStaticText', 'AXGroup')]:
+            for label, action in [('数值图', '继续分析'), ('Value chart', 'Continue analysis')]:
+                for value, table in [('0', qa.ZERO), ('3', qa.TABLE)]:
+                    prefix = [dict(role='Edit', name='Quantity')] + [dict(role=text, name=n) for n in table]
+                    button, group = dict(role='Button', name=action), dict(role='Group', name=action)
+                    chart = dict(role=role, name=label)
+                    known = [button, group] if web else [button]
+                    for extra in [[], known]:
+                        self.assertIs(qa.answer_chart(prefix + extra + [chart], web, value), chart)
+                    for extra in [[group], [button] if web else [button, group], known + [group],
+                                  [button | dict(name='Other'), *known[1:]], [group, button],
+                                  [button, group | dict(name='Other')], [dict(role=text, name=action)]]:
+                        with self.assertRaises(ValueError):
+                            qa.answer_chart(prefix + extra + [chart], web, value)
+
     def test_web_chart_requires_answer_table_and_own_visible_canvas(self):
         for label, width in [('数值图', 240), ('Value chart', 834)]:
             rows = [dict(role='Edit', name='Quantity')]

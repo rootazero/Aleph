@@ -1,4 +1,4 @@
-"""Run one isolated structured answer against a packaged macOS or paired Web release."""
+"""Run an isolated structured answer and optional Web sheet round trip against a packaged macOS or paired Web release."""
 import argparse
 import re
 import subprocess
@@ -11,6 +11,8 @@ from threading import Event, Lock
 from uuid import uuid4
 
 import adaptive as a
+import sheet_feedback as feedback
+from sheet_feedback import require
 from workspace_composition import Sends, open_sample, shell
 from nsh_s3_chat.fixture_provider import install
 
@@ -19,11 +21,6 @@ SESSION = 'agent:main:main:s120'
 SAMPLE = '固定工作空间内容'
 FAKE = '{"type":"input","id":"fake","label":"FakePrice"}'
 MARKDOWN = f'Plain Markdown **fixture** `{FAKE}`'
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def release(folder, web):
@@ -53,7 +50,9 @@ def block(complete):
 
 
 class Turn:
-    def __init__(self):
+    def __init__(self, sheet=False):
+        self.follow = 'Review-' + uuid4().hex[:12] if sheet else None
+        self.disclosures = []
         self.marker = 'qa' + uuid4().hex[:10]
         self.first, self.release = Event(), Event()
         self.ids, self.receipts = [], []
@@ -61,12 +60,21 @@ class Turn:
         self.active = self.failed = False
 
     def reply(self, body):
+        if self.follow:
+            messages = body.get('messages', [])
+            text = str(messages)
+            followup = self.follow in text and body.get('stream')
+            if followup or feedback.PREFIX in text or 'edited' in text:
+                self.disclosures.append(messages)
+            if followup:
+                return feedback.REPLY
         if not body.get('tools'):
             return 'Chat'
         return MARKDOWN if len(self.ids) == 3 and self.ids[-1] in str(body['messages']) else ''
 
     def __call__(self, messages, tools):
-        if self.marker not in str(messages) or 'workspace_document' not in tools:
+        if ((self.follow and self.follow in str(messages)) or self.marker not in str(messages)
+                or 'workspace_document' not in tools):
             return
         # Keep failures visible even when the HTTP handler runs in another thread.
         with self.lock:
@@ -212,6 +220,10 @@ def answer_chart(rows, web, value='3'):
     charts = [i for i, r in enumerate(rows) if r['role'] == chart_role and r['name'] in CHART_NAMES]
     require(len(fields) == len(charts) == 1, '缺少唯一的倍率控件或图表')
     table = rows[fields[0] + 1:charts[0]]
+    action = '继续分析' if rows[charts[0]]['name'] == '数值图' else 'Continue analysis'
+    suffix = [('Button', action)] + ([('Group', action)] if web else [])
+    if [(r['role'], r['name']) for r in table[-len(suffix):]] == suffix:
+        table = table[:-len(suffix)]
     require([(r['role'], r['name']) for r in table] == [(text_role, name) for name in (ZERO if value == '0' else TABLE)],
             '回答表格数值或图表位置不符')
     return rows[charts[0]]
@@ -344,7 +356,108 @@ def reveal(panel, field, value, target):
     require(target.evaluate(check_target, False) is False, '目标未完整显示在原会话内')
 
 
-def scenario(panel, rpc, turn, args, folder, run, host, package):
+SHEET_DRAFT = re.compile(r'^(?:Sheet|表格) · [^·]+ · A1:B2 · v2$')
+
+
+def selection_draft_ready(composer, draft):
+    return composer.is_visible() and composer.input_value() == 'Review' and draft.is_visible()
+
+
+def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
+    page = panel.page
+
+    def control(role, en, cn):
+        return page.get_by_role(role, name=cn if zh else en, exact=True)
+
+    def click(target):
+        wait_for(target.is_visible, '缺少可见的工作空间操作')
+        panel.check()
+        panel.click_locator(target)
+        panel.check()
+
+    def editor():
+        return rpc('workbench.list', dict(session=SESSION, presentation='editor'))
+
+    def document():
+        return rpc('workbench.get', dict(key=key))
+
+    answer = original[-1]
+    instance = answer['answer']['session_instance']
+    source = feedback.answer_source(answer)
+    trigger = control('button', 'Continue analysis', '继续分析')
+    cell = page.get_by_role('textbox', name='A 1', exact=True)
+    click(trigger)
+    create = control('button', 'Save as new sheet', '另存为新表格')
+    wait_for(create.is_visible, '未显示另存操作')
+    require(rpc('workbench.list', dict(session=SESSION)) == [], '确认前已创建工作空间')
+    click(create)
+    wait_for(cell.is_visible, '表格未打开')
+    state = editor()
+    key, = state['keys']
+    require(key['kind'] == 'sheet' and key['session'] == SESSION and state['session_instance'] == instance,
+            '新表格不在原会话')
+    created = document()
+    grid = created['body']
+    rows, columns = grid['rows'], grid['columns']
+    require(created['revision'] == '1' and len(rows) == 3 and len(columns) == 2
+            and [grid['cells'][r][c] for r in rows for c in columns] == list(TABLE), '建表数据与试算不符')
+    capture('created')
+    web_edit(panel, cell, 'A', 'edited')
+    web_focus(panel, cell, 'edited')
+    page.keyboard.press('Enter')
+    panel.check()
+    wait_for(lambda: document()['revision'] == '2', '未保存单元格')
+    saved = document()
+    require(saved['revision'] == '2' and saved['body']['cells'][rows[0]][columns[0]] == 'edited', 'A1 修改未持久化')
+    capture('saved')
+    click(control('button', 'Back to original message', '回到原消息'))
+    wait_for(lambda: not cell.is_visible() and trigger.is_visible(), '未回到原回答')
+    tree, _ = capture('returned')
+    web_body(page, tree, 2)
+    latest = control('button', 'Open latest sheet', '打开最新表格')
+    if not latest.is_visible():
+        click(trigger)
+    click(latest)
+    wait_for(cell.is_visible, '未重开表格')
+    require(cell.input_value() == 'edited' and document() == saved, '重开内容或版本变化')
+    capture('reopened')
+    click(cell)
+    click(control('button', 'Extend selection', '扩展选区'))
+    click(page.get_by_role('textbox', name='B 2', exact=True))
+    wait_for(lambda: 'A1:B2' in page.locator('body').inner_text(), '选区不符')
+    note = control('textbox', 'Selection note', '选区说明')
+    web_edit(panel, note, '', 'Review')
+    capture('selection')
+    click(control('button', 'Return selection to chat', '将选区带回对话'))
+    composer = control('textbox', 'Message', '消息')
+    draft = page.get_by_label(SHEET_DRAFT)
+    wait_for(lambda: selection_draft_ready(composer, draft), '选区草稿不符')
+    capture('returned-draft')
+    web_edit(panel, composer, 'Review', turn.follow)
+    capture('draft')
+    label = page.get_by_test_id('chat-transcript').get_by_test_id('chat-sheet-reference')
+    require(sends.count == 1 and not label.count() and document() == saved, '显式发送前已发送或改写表格')
+    web_focus(panel, composer, turn.follow)
+    click(control('button', 'Send', '发送'))
+    wait_for(page.get_by_text(feedback.REPLY, exact=True).first.is_visible, '未收到选区回复')
+    capture('reply')
+    wait_for(label.is_visible, '未显示选区历史计数')
+    parts = label.locator('span.nsh-run:visible').all_text_contents()
+    feedback.verify_label(parts, zh)
+    require(label.locator('..').get_by_text(turn.follow, exact=True).is_visible(), '历史计数不属于选区消息')
+    panel.check()
+    require(not composer.input_value() and document() == saved and editor()['keys'] == [key], '发送后草稿或资源不符')
+    capture('sent')
+    item = dict(key=key, component='grid', session_instance=instance, revision='2',
+                range=dict(type='cells', rows=rows[:2], columns=columns))
+    message = dict(type='workspace_feedback', text=turn.follow, selection=dict(version=1, items=[item]))
+    view = rpc('chat.history', dict(session_key=SESSION))
+    require(not view['active_run'] and not view['pending'], '选区轮次未结束')
+    feedback.verify_history(view['messages'], original, message)
+    return message, source
+
+
+def scenario(panel, rpc, turn, args, folder, run, host, package, sends):
     web = package is not None
     helper = folder / 'answer-input'
     page = panel.page if web else None
@@ -475,6 +588,12 @@ def scenario(panel, rpc, turn, args, folder, run, host, package):
         require(rpc('workbench.list', dict(session=SESSION)) == [], '意外写入工作空间')
     verify_stream(run['events'], version, run_id, instance)
     panel.check()
+    if turn.follow:
+        try:
+            return sheet_round_trip(panel, rpc, turn, zh, view['messages'], capture, wait_for, sends)
+        except feedback.CheckFailed:
+            capture('feedback-error')
+            raise
 
 
 def exercise(args, folder, run):
@@ -485,7 +604,9 @@ def exercise(args, folder, run):
     if not web:
         run['conditions'].update(a.mac.probe()('preflight'))
         a.mac.compile_helper(folder, [a.HERE / 'macos.swift', a.HERE / 'chat_answer.swift'], folder / 'answer-input')
-    turn = Turn()
+    turn = Turn(args.sheet_feedback)
+    changes = []
+
     frames, sends = [], Sends()
     run.update(receipts=turn.receipts, tool_ids=turn.ids, events=[], send_attempts=None, methods=[])
 
@@ -496,14 +617,15 @@ def exercise(args, folder, run):
         request = a.decode_frame(frame)
         method = request['method']
         run['methods'].append(method)
-        if method == 'chat.send' or method.startswith('workbench.') and method != 'workbench.list':
+        if (method == 'chat.send' or (turn.follow and method == 'chat.history')
+                or method.startswith('workbench.') and method != 'workbench.list'):
             frames.append(request)
 
     def observe(event):
         if event['method'] == 'stream.chat_answer':
             run['events'].append(event['params'])
-        elif event['method'] == 'workbench.changed' or event.get('params', {}).get('topic') == 'workbench.changed':
-            raise ValueError('意外工作空间变更')
+        a.record_event(changes, event)
+        require(turn.follow or not changes, '意外工作空间变更')
 
     with a.capture_paths(folder, 'answer') as (root, pipe), (folder / 'server.log').open('wb') as log, ExitStack() as stack:
         port = shell.fixture_port()
@@ -544,14 +666,26 @@ def exercise(args, folder, run):
                   a.mac_client(gateway, host, build, root, env, pipe, log, folder, run))
         with client as panel:
             try:
-                scenario(panel, rpc, turn, args, folder, run, host, package)
+                result = scenario(panel, rpc, turn, args, folder, run, host, package, sends)
             finally:
                 turn.release.set()
                 if web:
                     run['send_attempts'] = sends.count
+                    if turn.follow:
+                        run['changes'] = [data for _, data in changes]
+                        run['feedback_calls'] = len(turn.disclosures)
         if web:
-            require(not sends.invalid and sends.count == 1, 'Web 帧无效或发送次数不符')
-            verify_frames(frames, turn.marker)
+            require(not sends.invalid and sends.count == (2 if turn.follow else 1), 'Web 帧无效或发送次数不符')
+            if turn.follow:
+                message, source = result
+                verify_frames([f for f in frames if f['method'] == 'chat.send'][:1], turn.marker)
+                feedback.verify_frames(frames, run['changes'], message, source)
+                verify_stream(run['events'], 2, run['run_id'], message['selection']['items'][0]['session_instance'])
+            else:
+                verify_frames(frames, turn.marker)
+    if turn.follow:
+        feedback.verify_provider(turn.disclosures, message['selection']['items'][0])
+        run.update(feedback_calls=len(turn.disclosures), history_ranges=1, history_cells=4)
     turn.verify(args.version)
     require(gateway.returncode == 0, '隔离服务异常退出')
 
@@ -563,23 +697,29 @@ def main():
     parser.add_argument('--host', choices=('macos', 'web'), required=True)
     parser.add_argument('--width', type=int, choices=(390, 1320))
     parser.add_argument('--locale', choices=('en-US', 'zh-Hans'))
+    parser.add_argument('--sheet-feedback', action='store_true', help='Web v2 试算、建表、编辑和发送选区')
     args = parser.parse_args()
+    require(not args.sheet_feedback or (args.host == 'web' and args.version == 2), '表格选区场景仅限 Web v2')
     require(args.locale is None or args.host == 'web', '语言仅限 Web')
     args.locale = args.locale or 'en-US'
     require(sys.platform == 'darwin' and (args.width is None or args.host == 'web'), '仅 macOS，宽度仅限 Web')
     args.width = args.width or 1320
-    root = QA / 'm1'
+    root = QA / ('m2' if args.sheet_feedback else 'm1')
     require(root.resolve() == root, '输出目录不得重定向')
     root.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix='answer-', dir=root))
     print(folder, flush=True)
     run = dict(version=args.version, conditions=dict(host=args.host), diagnostic=True, passed=False, errors=[])
+    if args.sheet_feedback:
+        run['scenario'] = 'sheet-feedback'
     try:
         exercise(args, folder, run)
         run['automated_checks_passed'] = True
         run['passed'] = args.version == 1
     except Exception as error:
-        run['errors'].append(str(error))
+        run['errors'].append(feedback.safe_error(error) if args.sheet_feedback else str(error))
+        if args.sheet_feedback:
+            raise RuntimeError(run['errors'][-1]) from None
         raise
     finally:
         a.save(folder / 'report.json', run)
