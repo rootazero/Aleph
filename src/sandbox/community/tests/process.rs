@@ -440,6 +440,7 @@ async fn community_process_plugin_disable_and_uninstall_cancel_the_original_peer
 #[derive(Clone, Copy)]
 enum FirstWriteOrder {
     ExitAfterPathError,
+    ExitAfterTimeout,
     ExitBeforeWrite,
 }
 
@@ -462,10 +463,19 @@ where
         return Either::Left(send);
     };
     let pending = match order {
-        FirstWriteOrder::ExitAfterPathError => {
+        FirstWriteOrder::ExitAfterPathError | FirstWriteOrder::ExitAfterTimeout => {
             // Preserve the actual send result while the peer sees EOF on stdin.
             let result = send.await;
-            assert!(matches!(&result, Err(CommunityError::Unavailable)));
+            assert!(matches!(
+                (order, &result),
+                (
+                    FirstWriteOrder::ExitAfterPathError,
+                    Err(CommunityError::Unavailable)
+                ) | (
+                    FirstWriteOrder::ExitAfterTimeout,
+                    Err(CommunityError::TimedOut)
+                )
+            ));
             Either::Right(ready(result))
         }
         FirstWriteOrder::ExitBeforeWrite => {
@@ -534,6 +544,27 @@ mod contention {
     #[tokio::test]
     async fn first_write_path_error_survives_peer_exit_after_stdin_eof() {
         check_replaced_directories(Some(FirstWriteOrder::ExitAfterPathError)).await;
+    }
+
+    #[tokio::test]
+    async fn first_write_timeout_survives_peer_exit_after_stdin_eof() {
+        let f = peer("ok");
+        f.register();
+        let mut req = request(&f);
+        req.deadline = Instant::now() + Duration::from_secs(2);
+        FIRST_WRITE_ORDER.set(Some(FirstWriteOrder::ExitAfterTimeout));
+        let (result, _) =
+            wait_before_first_write(&f, req, Duration::from_millis(2200), || {}).await;
+        assert!(FIRST_WRITE_ORDER.take().is_none());
+        assert!(
+            matches!(result, Err(CommunityError::Sandbox(
+            SandboxError::Timeout { elapsed_ms, .. }
+        )) if elapsed_ms >= 2000),
+            "{result:?}"
+        );
+        assert!(!f._temp.path().join("request").exists());
+        reaped(&f, false);
+        assert!(f.store.resolve(&f.workspace).unwrap().is_some());
     }
 
     #[tokio::test]
