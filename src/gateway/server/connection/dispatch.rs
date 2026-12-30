@@ -1522,7 +1522,7 @@ pub(super) async fn dispatch_for_peer(
     }
     if matches!(
         req.method.as_str(),
-        "exec.approvals.pending" | "exec.approval.resolve"
+        "chat.history" | "exec.approvals.pending" | "exec.approval.resolve"
     ) || req.method.starts_with("exec.native.")
     {
         return PANEL_SHELL_ORIGIN

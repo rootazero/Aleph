@@ -231,6 +231,14 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                         .final_answer(&request, OWNER_USER_ID, &instance)
                         .unwrap()
                         .is_none());
+                    let stamp = || {
+                        crate::gateway::handlers::workbench::answer_stamp(
+                            Some(owners.sessions.as_ref()),
+                            &request,
+                            Some(&live),
+                        )
+                    };
+                    assert!(stamp().await.is_none());
                     for _ in 0..2 {
                         assert_eq!(
                             tool.call(command(answer.clone())).await.unwrap(),
@@ -254,6 +262,11 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                             .unwrap()
                             .block
                             .complete
+                    );
+                    check_answer_history(&owners.sessions, &request, stamp().await.unwrap()).await;
+                    assert!(
+                        events.try_recv().is_err(),
+                        "history must not replay a live answer"
                     );
                     let owned = tool.clone();
                     let args = command(create.clone());
@@ -297,6 +310,10 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     assert!(tool.call(command(list.clone())).await.is_err());
                     assert!(tool.call(command(get)).await.is_err());
                     assert!(tool.call(command(answer.clone())).await.is_err());
+                    assert!(
+                        stamp().await.is_none(),
+                        "the recreated session cannot receive the old answer"
+                    );
                     drop(live);
                     assert!(tool.call(command(answer.clone())).await.is_err());
                     assert_eq!(versions().await, json!([1]));
@@ -322,4 +339,97 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
         check,
     )
     .await;
+}
+
+async fn check_answer_history(
+    store: &Arc<dyn crate::gateway::session_store::SessionStore>,
+    request: &RunRequest,
+    stamp: Value,
+) {
+    use crate::gateway::{
+        handlers::chat::handle_history, protocol::JsonRpcRequest,
+        session_store::types::MessageRecord,
+    };
+    use crate::session::{events::SessionEvent, store::SessionEventStore};
+    let log = crate::session::store::install_test_event_store();
+    let key = &request.session_key;
+    let canonical = key.to_key_string();
+    let start = log.load_head_seq(key).await.unwrap() + 1;
+    let event = |v| serde_json::from_value::<SessionEvent>(v).unwrap();
+    let records = [
+        event(json!({"type":"run_started","run_id":request.run_id,"at":1})),
+        event(
+            json!({"type":"assistant_message","turn_id":uuid::Uuid::new_v4(),"content":{"text":"inline"},"at":2}),
+        ),
+        event(json!({"type":"run_finished","run_id":request.run_id,"outcome":"completed","at":3})),
+        crate::gateway::execution_engine::helpers::run_meta_event(
+            &request.run_id,
+            None,
+            Some(stamp.clone()),
+            4,
+        ),
+    ];
+    for (index, record) in records.iter().enumerate() {
+        log.append(key, start + index as u64, record, index as i64 + 1)
+            .await
+            .unwrap();
+    }
+    store
+        .append_message(
+            key,
+            MessageRecord {
+                id: crate::session::projection::row_id(&canonical, start + 1),
+                role: "assistant".into(),
+                content: "inline".into(),
+                timestamp: 1_700_000_000,
+                metadata: None,
+                input_tokens: 0,
+                output_tokens: 0,
+                tool_call_id: None,
+                tool_name: None,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .stamp_and_bill_in_range(
+            key,
+            start,
+            start + 3,
+            &json!({"run_id":request.run_id}),
+            None,
+        )
+        .await
+        .unwrap();
+    let read = |params| {
+        handle_history(
+            JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                method: "chat.history".into(),
+                params: Some(params),
+                id: Some(json!(1)),
+            },
+            store.clone(),
+            None,
+        )
+    };
+    for params in [
+        json!({"session_key":canonical}),
+        json!({"session_key":canonical,"scrollback":{},"limit":1}),
+    ] {
+        let page = read(params.clone()).await.result.unwrap();
+        assert_eq!(
+            page["session_instance"],
+            stamp["answer"]["session_instance"]
+        );
+        assert_eq!(page["messages"][0]["answer"], stamp["answer"]);
+        let legacy = PANEL_SHELL_ORIGIN
+            .scope(None, read(params))
+            .await
+            .result
+            .unwrap();
+        assert!(legacy.get("session_instance").is_none());
+        assert!(legacy["messages"][0].get("answer").is_none());
+        assert_eq!(legacy["messages"][0]["content"], "inline");
+    }
 }

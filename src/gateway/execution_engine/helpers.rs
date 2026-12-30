@@ -193,6 +193,7 @@ impl CompactionTarget {
 pub(super) fn run_meta_event(
     run_id: &str,
     occupancy: Option<RunContextOccupancy>,
+    answer: Option<serde_json::Value>,
     at: crate::session::events::Timestamp,
 ) -> crate::session::events::SessionEvent {
     let (gauge, cost_usd, cost_coverage, model, model_provider) = match occupancy {
@@ -210,6 +211,7 @@ pub(super) fn run_meta_event(
         None => ((None, None, None), None, None, None, None),
     };
     crate::session::events::SessionEvent::AssistantRunMeta {
+        answer,
         turn_id: uuid::Uuid::new_v4(),
         run_id: run_id.to_string(),
         author_agent_id: crate::gateway::handoff::AdmittedTurn::author(run_id),
@@ -248,6 +250,7 @@ pub(super) async fn stamp_run_meta(
     session_key: &crate::routing::session_key::SessionKey,
     run_id: &str,
     occupancy: Option<RunContextOccupancy>,
+    answer: Option<serde_json::Value>,
 ) {
     let Some(svc) = svc else {
         // Degraded, not missing: the harness holds its own service handle and
@@ -265,7 +268,7 @@ pub(super) async fn stamp_run_meta(
     if let Err(e) = svc
         .emit_event(
             session_key,
-            run_meta_event(run_id, occupancy, crate::session::events::now_ms()),
+            run_meta_event(run_id, occupancy, answer, crate::session::events::now_ms()),
         )
         .await
     {
@@ -1525,7 +1528,7 @@ mod stamp_run_meta_tests {
     async fn a_run_with_occupancy_emits_one_meta_naming_the_run() {
         let svc = crate::session::in_process::install_test_session_service();
         let key = SessionKey::ephemeral("stamp-some");
-        stamp_run_meta(Some(&*svc), &key, "run-7", Some(occupancy())).await;
+        stamp_run_meta(Some(&*svc), &key, "run-7", Some(occupancy()), None).await;
 
         let records = svc
             .get_events(&key, None, None)
@@ -1559,7 +1562,7 @@ mod stamp_run_meta_tests {
     async fn a_run_without_occupancy_emits_a_meta_with_no_gauge() {
         let svc = crate::session::in_process::install_test_session_service();
         let key = SessionKey::ephemeral("stamp-none");
-        stamp_run_meta(Some(&*svc), &key, "run-8", None).await;
+        stamp_run_meta(Some(&*svc), &key, "run-8", None, None).await;
 
         let records = svc
             .get_events(&key, None, None)
@@ -1600,7 +1603,7 @@ mod stamp_run_meta_tests {
     async fn a_refused_or_absent_service_returns_normally() {
         let refusing = super::super::tests::RefusingSessionService;
         let key = SessionKey::ephemeral("stamp-refused");
-        stamp_run_meta(Some(&refusing), &key, "run-9", Some(occupancy())).await;
-        stamp_run_meta(None, &key, "run-9", Some(occupancy())).await;
+        stamp_run_meta(Some(&refusing), &key, "run-9", Some(occupancy()), None).await;
+        stamp_run_meta(None, &key, "run-9", Some(occupancy()), None).await;
     }
 }

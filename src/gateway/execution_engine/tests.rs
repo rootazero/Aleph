@@ -4664,6 +4664,7 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
     };
     let result_match = at("let final_result = match result {");
     let ok_arm = at("Ok(_response) => {");
+    let answer = at("crate::gateway::handlers::workbench::answer_stamp(");
     let stamp = at("super::helpers::stamp_run_meta(");
     let continuation = at("super::goal_continuation::post_run(");
     let err_first_statement = at("let task_status = match e {");
@@ -4676,7 +4677,7 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
         panic!("expected fast and ordinary steering rescue calls");
     };
     assert!(
-        result_match < ok_arm && ok_arm < stamp && stamp < continuation,
+        result_match < ok_arm && ok_arm < answer && answer < stamp && stamp < continuation,
         "the Ok-arm anchors are in the order the source has them"
     );
     assert!(

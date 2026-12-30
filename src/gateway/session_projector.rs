@@ -1586,6 +1586,7 @@ pub(crate) mod tests {
     /// `AssistantMessage.usage` in the log the test pins.
     fn run_meta(tid: TurnId, run: &str) -> SessionEvent {
         SessionEvent::AssistantRunMeta {
+            answer: None,
             turn_id: tid,
             run_id: run.into(),
             author_agent_id: None,
@@ -1604,6 +1605,7 @@ pub(crate) mod tests {
     /// usage-less provider, or a run with no Think at all.
     fn run_meta_without_gauge(tid: TurnId, run: &str) -> SessionEvent {
         SessionEvent::AssistantRunMeta {
+            answer: None,
             turn_id: tid,
             run_id: run.into(),
             author_agent_id: None,
@@ -3226,7 +3228,11 @@ pub(crate) mod tests {
             run_author: None,
             bus: None,
         };
-        let meta_rec = rec(4, run_meta(tid, "run_a"));
+        let mut meta_rec = rec(4, run_meta(tid, "run_a"));
+        let SessionEvent::AssistantRunMeta { answer, .. } = &mut meta_rec.event else {
+            unreachable!()
+        };
+        *answer = Some(serde_json::json!({"answer":"private presentation"}));
         assert_eq!(
             project_event(&id, &meta_rec, &ctx).await,
             Projected::Stamped {
@@ -3239,6 +3245,8 @@ pub(crate) mod tests {
             "the second pass must recognise its own stamp"
         );
 
+        let rows = store.get_history(&id, None).await.unwrap();
+        assert!(rows[0].metadata.as_ref().unwrap().get("answer").is_none());
         let meta = store.get_metadata(&id).await.unwrap().unwrap();
         assert_eq!(
             (meta.input_tokens, meta.output_tokens),

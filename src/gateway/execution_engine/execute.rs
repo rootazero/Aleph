@@ -1296,11 +1296,18 @@ where
                 // assistant row": the meta still goes out, gauge-less, so the
                 // run_id join lands — the arms are in `stamp_run_meta`'s doc.
                 let svc = crate::session::service::global_session_service();
+                let answer = crate::gateway::handlers::workbench::answer_stamp(
+                    self.session_manager.as_deref(),
+                    &request,
+                    _user_turn.as_ref(),
+                )
+                .await;
                 super::helpers::stamp_run_meta(
                     svc.as_deref(),
                     &request.session_key,
                     &run_id,
                     occupancy,
+                    answer,
                 )
                 .await;
                 drop(_run_slot);

@@ -387,6 +387,7 @@ impl SimpleExecutionEngine {
                             &request.session_key,
                             &run_id,
                             None,
+                            None,
                         )
                         .await;
                     }

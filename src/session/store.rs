@@ -6521,6 +6521,7 @@ mod tests {
         let tid = uuid::Uuid::new_v4();
         let at = now_ms();
         let meta = |run: &str| SessionEvent::AssistantRunMeta {
+            answer: None,
             turn_id: tid,
             run_id: run.into(),
             author_agent_id: None,

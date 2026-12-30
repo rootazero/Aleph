@@ -235,7 +235,7 @@ impl FastPathJournal {
                 at,
             },
             // The receipt and the row it identifies must become durable together.
-            super::helpers::run_meta_event(&self.run_id, None, at),
+            super::helpers::run_meta_event(&self.run_id, None, None, at),
         ];
         self.svc.emit_batch(&self.session, events, None).await
     }

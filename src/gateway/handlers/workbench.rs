@@ -812,6 +812,94 @@ pub async fn prepare_catalog_session<T, E>(
     Ok((prepared, witness))
 }
 
+// The instance may be created by the file store. Resolve it only under the
+// deletion permit, after checking both session ownership and the live peer.
+async fn answer_instance(
+    store: &dyn SessionStore,
+    key: &SessionKey,
+    origin: &PanelShellOrigin,
+    lease: &workbench::Lease,
+) -> Option<String> {
+    if !origin.admits_chat_answer() || !key.is_interactive() || key.is_tool_operation() {
+        return None;
+    }
+    let _permit = lease.enter().await;
+    let meta = store.get_metadata(key).await.ok()??;
+    if meta.key != key.to_key_string()
+        || matches!(
+            meta.state,
+            Some(crate::gateway::session_manager::SessionState::Stopped)
+        )
+    {
+        return None;
+    }
+    authorize(&meta, origin.user_id().into(), meta.key.clone()).ok()?;
+    lease.validate().ok()?;
+    drop(origin.try_effect_guard().ok()?);
+    let instance = store.workbench_instance(key).await.ok()?;
+    lease.validate().ok()?;
+    drop(origin.try_effect_guard().ok()?);
+    (!instance.trim().is_empty()).then_some(instance)
+}
+
+pub(super) async fn history_answer_catalog(
+    store: &dyn SessionStore,
+    key: &SessionKey,
+) -> Option<TurnCatalog> {
+    let origin = crate::gateway::server::connection::dispatch::current_panel_shell_origin()?
+        .into_catalog_origin()?;
+    if origin.user_id() != crate::gateway::caller_identity::current_session_control_user()?
+        || !matches!(
+            current_caller_role().as_deref(),
+            Some("operator" | "member")
+        )
+        || !origin.admits_chat_answer()
+    {
+        return None;
+    }
+    let lease = workbench::acquire().ok()?;
+    let instance = answer_instance(store, key, &origin, &lease).await?;
+    Some(TurnCatalog {
+        origin,
+        lease: lease.lease,
+        instance,
+    })
+}
+
+impl TurnCatalog {
+    pub(super) async fn answer_current(&self, store: &dyn SessionStore, key: &SessionKey) -> bool {
+        let Ok(lease) = workbench::acquire() else {
+            return false;
+        };
+        lease.lease == self.lease
+            && answer_instance(store, key, &self.origin, &lease)
+                .await
+                .as_ref()
+                == Some(&self.instance)
+    }
+}
+
+pub(in crate::gateway) async fn answer_stamp(
+    store: Option<&dyn SessionStore>,
+    request: &crate::gateway::execution_engine::RunRequest,
+    live: Option<&crate::gateway::execution_engine::LiveUserTurn>,
+) -> Option<Value> {
+    use crate::gateway::execution_engine::LiveUserTurn;
+    let live = live?;
+    let turn = LiveUserTurn::lookup(&request.run_id, &request.session_key)?;
+    let catalog = LiveUserTurn::catalog(&turn)?;
+    let owner = catalog.origin.user_id();
+    let answer = live
+        .final_answer(request, owner, &catalog.instance)
+        .ok()??;
+    if !answer.is_valid_for(turn.root())
+        || !catalog.answer_current(store?, &request.session_key).await
+    {
+        return None;
+    }
+    Some(json!({"owner":owner,"session":turn.root(),"answer":answer}))
+}
+
 pub(crate) async fn present_answer(
     store: Arc<dyn SessionStore>,
     block: aleph_protocol::workbench::answer::AnswerBlock,

@@ -12,6 +12,8 @@
 //! - `chat.rewind` - Drop the conversation from a given event seq onward
 //!   (server half of edit-and-resend; the client then calls `chat.send`)
 
+mod answers;
+
 use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "handoff-bench")]
@@ -207,6 +209,8 @@ pub struct EstimateParams {
 /// A chat message in the history
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<aleph_protocol::workbench::answer::PresentedAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_agent_id: Option<String>,
     /// Stable projection row ID, emitted only on an opt-in history read.
@@ -1294,6 +1298,8 @@ pub async fn handle_history(
         return JsonRpcResponse::success(request.id, result);
     };
 
+    let catalog =
+        super::workbench::history_answer_catalog(session_manager.as_ref(), &session_key).await;
     // Pin the result before the page read. A finish racing the page must wait
     // for the next refresh, even if it already appears in the event log below.
     let events = crate::session::store::global_session_event_store();
@@ -1433,10 +1439,33 @@ pub async fn handle_history(
             // (criterion #8). A row this build cannot decode is not an
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
+            let mut answers = HashMap::new();
             let mut without_reply = None;
             session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
+                        if let Some(catalog) = &catalog {
+                            // Read durable row stamps before the direct-command repair below.
+                            let stamps = page
+                                .rows
+                                .iter()
+                                .filter(|m| m.role == "assistant")
+                                .filter_map(|m| {
+                                    let seq = crate::session::projection::parse_source_seq(
+                                        &m.id, &canonical,
+                                    )?;
+                                    let run = m.metadata.as_ref()?.get("run_id")?.as_str()?;
+                                    Some((seq, run))
+                                })
+                                .collect();
+                            answers = answers::history_answers(
+                                &snapshot.events,
+                                &stamps,
+                                catalog.origin.user_id(),
+                                &canonical,
+                                &catalog.instance,
+                            );
+                        }
                         without_reply = outcome.as_ref().and_then(|value| {
                             history_outcome_without_reply(
                                 &snapshot.events,
@@ -1480,7 +1509,7 @@ pub async fn handle_history(
                 },
                 None => None,
             };
-            let chat_messages: Vec<ChatMessage> = page
+            let mut chat_messages: Vec<ChatMessage> = page
                 .rows
                 .into_iter()
                 .map(|m| {
@@ -1510,6 +1539,7 @@ pub async fn handle_history(
                         None
                     };
                     ChatMessage {
+                        answer: None,
                         author_agent_id: (m.role == "assistant")
                             .then(|| field("author_agent_id").map(String::from))
                             .flatten(),
@@ -1545,7 +1575,6 @@ pub async fn handle_history(
                     .unwrap_or_default();
             let mut result = json!({
                     "session_key": params.session_key,
-                    "messages": chat_messages,
                     "durable_tool_history": true,
                     "count": count,
                     // Rows in the whole session; `count` is how many of them
@@ -1593,6 +1622,21 @@ pub async fn handle_history(
                 result["run_observation"] =
                     super::observation::observe_runs(&session_key, observation).await;
             }
+            if let Some(catalog) = catalog {
+                if catalog
+                    .answer_current(session_manager.as_ref(), &session_key)
+                    .await
+                {
+                    result["session_instance"] = json!(catalog.instance);
+                    for message in &mut chat_messages {
+                        if message.role == "assistant" {
+                            message.answer =
+                                message.source_seq.and_then(|seq| answers.remove(&seq));
+                        }
+                    }
+                }
+            }
+            result["messages"] = json!(chat_messages);
             JsonRpcResponse::success(request.id, result)
         }
         Err(e) => JsonRpcResponse::error(
@@ -2655,6 +2699,7 @@ mod tests {
                 at: 2,
             },
             SessionEvent::AssistantRunMeta {
+                answer: None,
                 turn_id: uuid::Uuid::new_v4(),
                 run_id: "rename".into(),
                 author_agent_id: None,
@@ -2901,6 +2946,7 @@ mod tests {
     #[test]
     fn test_chat_message_serialization() {
         let message = ChatMessage {
+            answer: None,
             message_id: None,
             source_seq: None,
             role: "assistant".to_string(),
@@ -2928,6 +2974,7 @@ mod tests {
     #[test]
     fn test_chat_message_without_run_id() {
         let message = ChatMessage {
+            answer: None,
             message_id: None,
             source_seq: None,
             role: "user".to_string(),
