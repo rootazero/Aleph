@@ -159,6 +159,8 @@ export function ChatAnswer(props: { row: () => DisplayRow; actions?: AnswerSheet
         const focus = () => { if (editor) release = props.onInputFocus?.(editor); };
         const finish = () => {
           release?.();
+          // Removing an unconfirmed row can dispatch blur after its signal is gone.
+          if (!props.row()) return;
           const current = trial();
           if (current && current.text !== current.accepted) change(current.accepted);
         };

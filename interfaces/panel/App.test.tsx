@@ -28584,6 +28584,45 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
+for (const result of ["stamp", "missing", "failed", "denied"]) test(`structured chat answer bridges the terminal stamp gap (${result})`, async () => {
+  const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
+  const answer = { block, revision, session_instance, run_id };
+  const messages: object[] = [{ role: "assistant", content: "Earlier answer" }];
+  let reads = 0;
+  const { handlers } = chatGateway({ "chat.history": () => {
+    if (messages.length > 1 && ++reads === 2) {
+      if (result === "failed" || result === "denied") return new FixtureRefusal(result, result === "denied" ? -32008 : -32090);
+      if (result === "stamp") messages[2] = { role: "assistant", content: "Final text", source_seq: 24, run_id, answer };
+    }
+    return { session_key: "s-1", session_instance, messages, total: messages.length };
+  } });
+  const app = await openChat(handlers, { platform: "macos", width: 1180, height: 800 });
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "321");
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.host.send("aleph.event", chunk("Final text", 1));
+  messages.push({ role: "user", content: "Estimate" }, { role: "assistant", content: "Final text", source_seq: 24 });
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
+  await app.wait(100);
+  expect(reads).toBe(1);
+  expect(app.count("label:Quantity")).toBe(1);
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("32");
+  await app.wait(600);
+  expect(reads).toBe(2);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+  expect(app.count("label:Quantity")).toBe(result === "stamp" ? 1 : 0);
+  if (result === "stamp") {
+    await app.keyboard.press("backspace");
+    expect(app.value("label:Quantity")).toBe("3");
+  }
+});
+
 for (const width of [1320, 390]) test(`structured chat answer keeps focus through tool history and final Markdown at ${width}`, async () => {
   const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
   const answer = { block, revision, session_instance, run_id };

@@ -194,6 +194,11 @@ impl ChatModel {
         self.state.accept(event)
     }
 
+    /// Drops unconfirmed answer controls when history could not be reconciled.
+    pub fn discard_sealed_answers(&mut self) -> JsonValue {
+        self.state.discard_sealed_answers()
+    }
+
     /// Marks the live suffix incomplete when the host reports an interruption.
     pub fn interrupt(&mut self) -> JsonValue {
         self.state.interrupt()

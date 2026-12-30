@@ -869,6 +869,93 @@ fn stamped() -> Value {
 }
 
 #[test]
+fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
+    for case in [
+        "stamp",
+        "missing",
+        "plain",
+        "other",
+        "revoked",
+        "stale",
+        "active",
+        "ordinary",
+        "wrong run",
+        "next",
+        "admitted",
+        "interrupted",
+        "hook",
+    ] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        model.replace_history(answer_history(Some("r"), json!([])), Value::Null);
+        let first = model.accept(answer_event("2", true));
+        let key = &first["upsert"][0]["key"];
+        if case == "hook" {
+            model.accept(json!({"topic":"stream.response_chunk","data":{"run_id":"r","seq":1,"is_final":true,"content":"stopped"}}));
+        } else {
+            model.accept(end("r", 1));
+        }
+        let mut page = answer_history(
+            None,
+            json!([{"role":"assistant","content":"different","source_seq":42}]),
+        );
+        page["terminal_run"] = json!("r");
+        match case {
+            "plain" => page["messages"][0]["run_id"] = json!("r"),
+            "other" => page["session_instance"] = json!("two"),
+            "revoked" => page["session_instance"] = Value::Null,
+            "stale" => page["live_status_stale"] = json!(true),
+            "active" => page["active_run"] = json!("next"),
+            "ordinary" => page["terminal_run"] = Value::Null,
+            "wrong run" => page["terminal_run"] = json!("other"),
+            _ => {}
+        }
+        let snapshot = model.replace_history(page.clone(), Value::Null);
+        let rows: Vec<_> = snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "answer")
+            .collect();
+        if !matches!(
+            case,
+            "stamp" | "missing" | "next" | "admitted" | "interrupted"
+        ) {
+            assert!(rows.is_empty(), "{case}");
+            continue;
+        }
+        assert_eq!(rows.len(), 1, "{case}");
+        assert_eq!(rows[0]["key"], *key);
+        assert!(rows[0]["source_seq"].is_null());
+        assert_eq!(snapshot["unconfirmedRuns"], json!(["r"]));
+        if matches!(case, "next" | "admitted" | "interrupted") {
+            let patch = match case {
+                "next" => model.begin_send("next".into(), 2),
+                "admitted" => model.accept(json!({"topic":"stream.run_accepted","data":{"run_id":"new","session_key":"s-1"}})),
+                _ => model.interrupt(),
+            };
+            assert_eq!(patch["remove"], json!([key]));
+            continue;
+        }
+        if case == "stamp" {
+            page["messages"] = json!([stamped()]);
+        }
+        let confirmed = model.replace_history(page, Value::Null);
+        let rows: Vec<_> = confirmed["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "answer")
+            .collect();
+        assert_eq!(rows.len(), usize::from(case == "stamp"));
+        if case == "stamp" {
+            assert_eq!(rows[0]["key"], *key);
+            assert_eq!(rows[0]["source_seq"], "42");
+        }
+    }
+}
+
+#[test]
 fn chat_answer_has_one_key_across_tool_text_revision_and_history() {
     let mut model = ChatState::default();
     model.reset("s-1".into());

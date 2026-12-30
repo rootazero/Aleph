@@ -203,8 +203,20 @@ impl ChatState {
                 run.sources = None;
             }
         }
+        // The terminal read can race the final assistant stamp. Consume this
+        // allowance once, keeping the live key without granting a source sequence.
         for run in &mut self.sealed {
-            run.answer = LiveAnswer::Closed;
+            let bridge = std::mem::take(&mut run.can_bridge_commit)
+                && same_instance
+                && !history.live_status_stale
+                && history.active_run.is_none()
+                && self.live.is_none()
+                && self.pending.is_none()
+                && history.terminal_run.as_ref() == Some(&run.id)
+                && !assistant_runs.contains(run.id.as_str());
+            if !bridge {
+                run.answer = LiveAnswer::Closed;
+            }
         }
         if let Some(run) = &mut self.live {
             let active = history.active_run.as_ref() == Some(&run.id);

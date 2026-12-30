@@ -67,6 +67,7 @@ struct LiveRun {
     id: String,
     fold: Transcript,
     answer: LiveAnswer,
+    can_bridge_commit: bool,
     intermediate_sources: HashSet<u64>,
     text_keys: HashMap<String, String>,
     omitted: HashSet<String>,
@@ -104,6 +105,7 @@ struct History {
     scrollback: Option<ScrollbackPage>,
     #[serde(default)]
     live_status_stale: bool,
+    terminal_run: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -408,6 +410,7 @@ impl ChatState {
         if self.live.is_some() || self.pending.is_some() {
             return encode(patch);
         }
+        self.close_sealed_answers(&mut patch);
         self.generation += 1;
         let pending = PendingSend {
             prompt: Prompt {
@@ -544,6 +547,7 @@ impl ChatState {
             {
                 // Core has admitted a successor. Preserve any predecessor rows
                 // that still await history, including after a missed terminal.
+                self.close_sealed_answers(&mut patch);
                 self.retain_live_preview(&mut patch, true);
                 self.apply_plan(PlanInput::RunStarted(frame.data.run_id.clone()));
                 let mut run = LiveRun::new(frame.data.run_id, now_ms, false);
@@ -647,6 +651,18 @@ impl ChatState {
         {
             patch.plan = Some(update);
         }
+    }
+
+    fn close_sealed_answers(&mut self, patch: &mut Patch) {
+        for run in &mut self.sealed {
+            run.answer.close(patch);
+        }
+    }
+
+    pub fn discard_sealed_answers(&mut self) -> Value {
+        let mut patch = self.patch();
+        self.close_sealed_answers(&mut patch);
+        self.encode_patch(patch)
     }
 
     pub fn interrupt(&mut self) -> Value {
@@ -1249,6 +1265,8 @@ impl ChatState {
                 run.answer.close(patch);
                 patch.request_answer_history = None;
             }
+            run.can_bridge_commit = frame.topic == "stream.run_complete"
+                && matches!(run.answer, LiveAnswer::Visible { .. });
             let stamp = data.plan_stamp.as_ref().unwrap_or(&summary["plan_stamp"]);
             patch.plan_input = Some(PlanInput::Terminal {
                 run_id: run.id.clone(),
@@ -1343,6 +1361,7 @@ impl LiveRun {
             id,
             fold,
             answer: LiveAnswer::Empty,
+            can_bridge_commit: false,
             intermediate_sources: HashSet::new(),
             text_keys: HashMap::new(),
             omitted: HashSet::new(),

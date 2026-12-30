@@ -1008,6 +1008,7 @@ export function Chat(props: {
     const readGeneration = fullHistoryGeneration;
     const valid = () => sdk.active() && readGeneration === fullHistoryGeneration && key === sessionKey();
     const current = () => valid() && recovery.current(recoveryRead) && request === historyRequest;
+    let reconciled = false;
     const rereadCommits = () => {
       setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
     };
@@ -1047,6 +1048,7 @@ export function Chat(props: {
       const snapshot = model.replaceHistory({
         ...bindHistoryGrant(key, read),
         live_status_stale: liveRevision !== revision,
+        terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
       latestHistoryRead = optionRequest;
@@ -1115,6 +1117,7 @@ export function Chat(props: {
           marker?.phase === "finished" && marker.run_id === run)));
       if (!answerRun && current() && confirmAnswer(snapshot, hidden, pendingCommits)) return;
       if (pendingCommits.length) rereadCommits();
+      reconciled = true;
     } catch (failure) {
       if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
@@ -1132,6 +1135,10 @@ export function Chat(props: {
       }
     } finally {
       request.pending = false;
+      // A failed read clears its recovery ticket before finally runs.
+      if (!reconciled && valid() && request === historyRequest && unconfirmed()) {
+        apply(model.discardSealedAnswers() as Patch);
+      }
       if (current()) loading.set(false);
     }
   };
