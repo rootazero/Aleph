@@ -55,7 +55,8 @@ pub struct ChatState {
 
 struct IntermediateRun {
     id: String,
-    sources: HashSet<Option<u64>>,
+    // A late replacement can invalidate the proof without revoking text admission.
+    sources: Option<HashSet<u64>>,
 }
 
 struct LiveRun {
@@ -522,16 +523,10 @@ impl ChatState {
                     .take()
                     .filter(|prior| prior.id == run.id)
                 {
-                    // An admission can arrive after a newer page replaced the
-                    // original active rows. Do not extend it to new sources.
-                    if self.committed.iter().any(|row| {
-                        row.role == "assistant"
-                            && row.run_id.as_ref() == Some(&run.id)
-                            && !confirmed.sources.contains(&row.source_seq)
-                    }) {
-                        run.answer = LiveAnswer::Unconfirmed;
+                    match confirmed.sources {
+                        Some(sources) => run.intermediate_sources = sources,
+                        None => run.answer = LiveAnswer::Unconfirmed,
                     }
-                    run.intermediate_sources = confirmed.sources.into_iter().flatten().collect();
                 }
                 self.live = Some(run);
             }
@@ -725,10 +720,7 @@ impl ChatState {
                             // Intermediate text needs an explicit admission before streaming resumes.
                             self.intermediate_run = Some(IntermediateRun {
                                 id: id.clone(),
-                                sources: history
-                                    .assistant_rows(id)
-                                    .map(|row| row.source_seq)
-                                    .collect(),
+                                sources: Some(history.intermediate_sources(id)),
                             });
                         } else {
                             self.live = Some(LiveRun::new(id.clone(), 0, true));

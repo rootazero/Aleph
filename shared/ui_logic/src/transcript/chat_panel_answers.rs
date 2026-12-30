@@ -159,10 +159,21 @@ impl LiveRun {
 }
 
 impl History {
-    pub(super) fn assistant_rows<'a>(&'a self, run: &'a str) -> impl Iterator<Item = &'a Message> {
+    fn assistant_rows<'a>(&'a self, run: &'a str) -> impl Iterator<Item = &'a Message> {
         self.messages
             .iter()
             .filter(move |row| row.role == "assistant" && row.run_id.as_deref() == Some(run))
+    }
+
+    pub(super) fn intermediate_sources(&self, run: &str) -> HashSet<u64> {
+        self.assistant_rows(run)
+            .filter_map(|row| row.source_seq)
+            .collect()
+    }
+
+    fn has_unconfirmed_source(&self, run: &str, sources: &HashSet<u64>) -> bool {
+        self.assistant_rows(run)
+            .any(|row| row.source_seq.is_none_or(|seq| !sources.contains(&seq)))
     }
 }
 
@@ -183,6 +194,14 @@ impl ChatState {
         let same_instance = instance.is_some() && instance == self.answer_scope.instance();
         if !history.live_status_stale || !same_instance {
             self.intermediate_run = None;
+        } else if let Some(run) = &mut self.intermediate_run {
+            if run
+                .sources
+                .as_ref()
+                .is_some_and(|sources| history.has_unconfirmed_source(&run.id, sources))
+            {
+                run.sources = None;
+            }
         }
         for run in &mut self.sealed {
             run.answer = LiveAnswer::Closed;
@@ -194,17 +213,11 @@ impl ChatState {
             // Only a fresh active slot can identify intermediate rows. A stale
             // page must account for every assistant row, including unnumbered ones.
             if active && !history.live_status_stale && instance.is_some() {
-                run.intermediate_sources = history
-                    .assistant_rows(&run.id)
-                    .filter_map(|row| row.source_seq)
-                    .collect();
+                run.intermediate_sources = history.intermediate_sources(&run.id);
             }
             let needs_confirmation = stale
                 && committed
-                && history.assistant_rows(&run.id).any(|row| {
-                    row.source_seq
-                        .is_none_or(|seq| !run.intermediate_sources.contains(&seq))
-                });
+                && history.has_unconfirmed_source(&run.id, &run.intermediate_sources);
             let displaced = !history.live_status_stale && history.active_run.is_some() && !active;
             run.answer = match std::mem::take(&mut run.answer) {
                 _ if displaced => LiveAnswer::Closed,

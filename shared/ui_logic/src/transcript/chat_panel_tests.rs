@@ -1376,8 +1376,10 @@ fn chat_answer_late_history_preserves_only_confirmed_intermediate_admission() {
                 allowed,
                 "{invalidation}"
             );
+            let patch = model.accept(answer_event("1", false));
+            assert_eq!(patch["upsert"], json!([]), "{invalidation}");
             assert_eq!(
-                model.accept(answer_event("1", false))["upsert"][0]["kind"] == "answer",
+                patch["requestAnswerHistory"] == true,
                 allowed,
                 "{invalidation}"
             );
@@ -1499,5 +1501,36 @@ fn chat_answer_late_source_before_admission_cannot_borrow_a_confirmed_sequence()
         let patch = model.accept(answer_event("1", false));
         assert_eq!(patch["upsert"][0]["kind"] == "answer", seq == Some(42));
         assert_eq!(patch["requestAnswerHistory"] == true, seq != Some(42));
+    }
+}
+
+#[test]
+fn chat_answer_unnumbered_intermediate_rows_need_fresh_confirmation_after_replacement() {
+    for replacement in [None, Some("checking"), Some("different")] {
+        let mut model = authorized_chat();
+        let mut row = json!({"role":"assistant","content":"checking","run_id":"r"});
+        model.replace_history(answer_history(Some("r"), json!([row])), Value::Null);
+        if let Some(content) = replacement {
+            row["content"] = json!(content);
+            let mut late = answer_history(None, json!([row]));
+            late["live_status_stale"] = json!(true);
+            model.replace_history(late, Value::Null);
+        }
+        model.accept(answer_admission());
+        let patch = model.accept(answer_event("1", false));
+        assert_eq!(
+            patch["upsert"][0]["kind"] == "answer",
+            replacement.is_none()
+        );
+        assert_eq!(patch["requestAnswerHistory"] == true, replacement.is_some());
+        let next = model.accept(answer_event("2", true));
+        assert!(next["requestAnswerHistory"].is_null());
+        assert_eq!(next["upsert"][0]["kind"] == "answer", replacement.is_none());
+        let fresh = model.replace_history(answer_history(Some("r"), json!([row])), Value::Null);
+        assert!(fresh["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["answer"] == presented("2", true)));
     }
 }

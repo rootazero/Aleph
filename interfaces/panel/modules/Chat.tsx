@@ -941,12 +941,14 @@ export function Chat(props: {
   };
 
   const workflowRevision = signal(0);
-  function confirmAnswer(state: RunState, hidden?: Signal<ChatRow>) {
+  function confirmAnswer(state: RunState, hidden?: Signal<ChatRow>, pendingCommits: string[] = []) {
     if (state.requestAnswerHistory && state.activeRun && !recovering()) {
-      void load(undefined, undefined, undefined, { run: state.activeRun, hidden });
+      void load(undefined, undefined, undefined, { run: state.activeRun, hidden, pendingCommits });
+      return true;
     }
+    return false;
   }
-  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number, confirmation?: { run: string; hidden?: Signal<ChatRow> }) => {
+  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number, confirmation?: { run: string; hidden?: Signal<ChatRow>; pendingCommits: string[] }) => {
     const answerRun = confirmation?.run;
     const key = sessionKey();
     if (!key) return;
@@ -972,6 +974,9 @@ export function Chat(props: {
     const readGeneration = fullHistoryGeneration;
     const valid = () => sdk.active() && readGeneration === fullHistoryGeneration && key === sessionKey();
     const current = () => valid() && recovery.current(recoveryRead) && request === historyRequest;
+    const rereadCommits = () => {
+      setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
+    };
     if (recovering()) historyError.set(null);
     try {
       const room = roomProjectId();
@@ -1066,19 +1071,22 @@ export function Chat(props: {
       flushSessionOptionRefresh();
       historyResults.add(messages);
       void loadDetails(key, messages, true);
-      if (!answerRun && current()) confirmAnswer(snapshot, hidden);
-      // A live terminal or a committed finish marker can arrive before the projected row.
-      if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
-          (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some((marker) =>
-            marker?.phase === "finished" && snapshot.unconfirmedRuns.includes(marker.run_id)))) {
-        setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
-      }
+      // Confirmation replaces this request, so it must also own any outstanding commit reread.
+      const pendingCommits = snapshot.unconfirmedRuns.filter(run => run === terminalRun ||
+        confirmation?.pendingCommits.includes(run) ||
+        (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some(marker =>
+          marker?.phase === "finished" && marker.run_id === run)));
+      if (!answerRun && current() && confirmAnswer(snapshot, hidden, pendingCommits)) return;
+      if (pendingCommits.length) rereadCommits();
     } catch (failure) {
       if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
         const denied = historyDenied(failure);
         if (answerRun && !denied) {
-          if (answerRun === activeRun()) report(failure);
+          if (answerRun === activeRun()) {
+            report(failure);
+            if (confirmation?.pendingCommits.length) rereadCommits();
+          }
           return;
         }
         recovery.clear();

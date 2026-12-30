@@ -27635,6 +27635,73 @@ for (const early of [false, true]) test(`structured chat answer binds first send
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
+for (const mode of ["pending", "offline", "committed", "denied", "superseded"]) {
+  test(`structured chat answer preserves predecessor reread (${mode})`, async () => {
+    const late = deferredReply<void>();
+    const confirmation = deferredReply<void>();
+    let reads = 0;
+    const { handlers } = chatGateway({ "chat.history": () => {
+      if (reads === 4 && mode === "offline") return new FixtureRefusal("Confirmation offline", -32090);
+      if (reads === 4 && mode === "denied") return new FixtureRefusal("History access denied", -32001);
+      const committed = reads >= 5 || (reads === 4 && mode === "committed");
+      const messages = [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+        ...(committed ? [{ role: "assistant", content: "Predecessor committed", run_id: "previous" }] : []),
+        ...(reads >= 3 ? [{ role: "assistant", content: "Checking prices", run_id: "r-1", source_seq: 42 }] : []),
+      ];
+      return { session_key: "s-1", session_instance: "one", total: messages.length, messages,
+        active_run: reads === 1 ? "previous" : reads === 3 ? null : "r-1",
+        run_observation: { status: reads === 1 ? "snapshot" : "changes", cursor: `cut-${reads}`,
+          markers: reads === 3 ? [{ phase: "finished", run_id: "previous" }] : [] },
+      };
+    } });
+    const base = handlers["aleph.rpc"];
+    const app = await openChat({ ...handlers, "aleph.rpc": async (call: Parameters<typeof base>[0]) => {
+      if (call.method === "chat.history") {
+        ++reads;
+        if (reads === 3) await late.wait();
+        if (reads === 4 && mode === "superseded") {
+          await confirmation.wait();
+          throw new Error("Obsolete confirmation");
+        }
+      }
+      return base(call);
+    } }, { clock: {}, reducedMotion: true });
+    await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { run_id: "previous", seq: 1, delta: "Working" } });
+    await app.waitFor("Working");
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "previous", seq: 2 } });
+    await app.waitFor("Unconfirmed turn");
+    await app.waitFor("Stop");
+    const refresh = app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    try {
+      await late.started;
+      await app.host.send("aleph.event", chatAnswerEvent("1", false));
+      await app.waitFor("label:Quantity");
+      expect(reads).toBe(3);
+    } finally {
+      late.resolve();
+    }
+    if (mode === "superseded") {
+      try {
+        await app.waitFor("Checking prices");
+        await confirmation.started;
+        await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+        await app.waitFor("Predecessor committed");
+      } finally {
+        confirmation.resolve();
+      }
+    }
+    await refresh;
+    await app.waitFor(mode === "denied" ? "History access denied" : mode === "offline" ? "Confirmation offline" : "Checking prices");
+    await app.wait(800);
+    expect(reads).toBe(mode === "denied" || mode === "committed" ? 4 : 5);
+    expect(app.shows("Predecessor committed")).toBe(mode !== "denied");
+    expect(app.shows("Obsolete confirmation")).toBe(false);
+    expect(app.shows("Unconfirmed turn")).toBe(false);
+    expect(rpcParams(app, "chat.send").length).toBe(0);
+  });
+}
+
 for (const mode of ["pending", "visible", "failed", "text only", -32000, -32001, -32008, -32009]) {
   test(`structured chat answer confirms late text once (${mode})`, async () => {
     const late = deferredReply<void>();
