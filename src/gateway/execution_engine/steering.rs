@@ -216,7 +216,8 @@ pub(super) fn find_steering_target(
 /// branch still cancels a sibling for an attachment-only or command-only
 /// message.
 fn carries_more_than_text(request: &RunRequest) -> bool {
-    !request.attachments.is_empty()
+    crate::gateway::handlers::agent::AcceptedMessage::has_feedback()
+        || !request.attachments.is_empty()
         || request
             .metadata
             .contains_key(crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY)

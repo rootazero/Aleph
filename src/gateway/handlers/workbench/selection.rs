@@ -8,11 +8,44 @@ pub(in crate::gateway::handlers) struct ResolvedSelection {
     pub(in crate::gateway::handlers) model_input: String,
 }
 
+/// A live queue entry retains the original connection and capability generation,
+/// never the cells returned by an earlier read.
+pub(in crate::gateway::handlers) struct SelectionGrant {
+    store: Arc<dyn SessionStore>,
+    key: SessionKey,
+    origin: PanelShellOrigin,
+    lease: workbench::Lease,
+    source: Selection,
+    project: Option<String>,
+}
+
+impl SelectionGrant {
+    pub(in crate::gateway::handlers) async fn resolve(
+        &self,
+        key: &SessionKey,
+        principal: &str,
+    ) -> Result<ResolvedSelection, Error> {
+        if key != &self.key || self.origin.user_id() != principal {
+            return Err(Error::Denied);
+        }
+        read_from(
+            self.store.as_ref(),
+            key,
+            self.source.clone(),
+            &self.origin,
+            &self.lease,
+            self.project.as_deref(),
+        )
+        .await
+    }
+}
+
 pub(in crate::gateway::handlers) async fn read_selection(
-    store: &dyn SessionStore,
-    key: &SessionKey,
+    store: Arc<dyn SessionStore>,
+    key: SessionKey,
     selection: Selection,
-) -> Result<ResolvedSelection, Error> {
+    project: Option<String>,
+) -> Result<SelectionGrant, Error> {
     let origin = crate::gateway::server::connection::dispatch::current_panel_shell_origin()
         .ok_or(Error::Denied)?;
     if crate::gateway::caller_identity::current_session_control_user().as_deref()
@@ -27,7 +60,24 @@ pub(in crate::gateway::handlers) async fn read_selection(
     }
     let origin = answer_sheet_origin(origin)?;
     let lease = workbench::acquire().map_err(unavailable)?;
-    read_from(store, key, selection, &origin, &lease).await
+    let source = read_from(
+        store.as_ref(),
+        &key,
+        selection,
+        &origin,
+        &lease,
+        project.as_deref(),
+    )
+    .await?
+    .source;
+    Ok(SelectionGrant {
+        store,
+        key,
+        origin,
+        lease,
+        source,
+        project,
+    })
 }
 
 async fn read_from(
@@ -36,6 +86,7 @@ async fn read_from(
     selection: Selection,
     origin: &PanelShellOrigin,
     lease: &workbench::Lease,
+    project: Option<&str>,
 ) -> Result<ResolvedSelection, Error> {
     if !key.is_interactive() || key.is_tool_operation() {
         return Err(Error::Denied);
@@ -57,6 +108,9 @@ async fn read_from(
         return Err(Error::Denied);
     }
     let mut access = authorize(&meta, origin.user_id().into(), session)?;
+    if access.project.as_deref() != project {
+        return Err(Error::Denied);
+    }
     access.actions = [Action::Read].into();
     let (_, _, witness) = answer_guard(
         store,
@@ -111,7 +165,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         tree.clone(),
     );
     host.mount_gateway_resources().unwrap();
-    let lease = workbench::Lease::capture(&host).unwrap();
+    crate::capability::projection_host::set_projection_host(host.clone());
     let dir = tempfile::tempdir().unwrap();
     let sessions = FileSessionStore::new(FileSessionStoreConfig {
         base_dir: dir.path().into(),
@@ -140,7 +194,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         ],
     )
     .await;
-    let origin = answer_sheet_origin(peer).unwrap();
+
     let source = json!({"session":session,"kind":"sheet","id":"qa-sheet"});
     let doc = serde_json::from_value(json!({
         "key": source, "revision":"0", "body":{
@@ -161,23 +215,144 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         "component":"grid", "range":{"type":"cells","rows":["r1"],"columns":["c1"]}
     }]}))
     .unwrap();
-    let read = |s| read_from(&sessions, &key, s, &origin, &lease);
-    assert!(read_selection(&sessions, &key, pick.clone()).await.is_err());
-    let resolved = read(pick.clone()).await.unwrap();
+    use crate::gateway::{
+        caller_identity::{CALLER_ROLE, CALLER_USER, CALLER_VERIFIED_USER},
+        server::connection::dispatch::PANEL_SHELL_ORIGIN,
+    };
+    let sessions = Arc::new(sessions);
+    let read = |s| read_selection(sessions.clone(), key.clone(), s, None);
+    assert!(read(pick.clone()).await.is_err());
+    let scoped = |id: &str, s| {
+        let user = Some(id.to_owned());
+        PANEL_SHELL_ORIGIN.scope(
+            Some(peer.clone()),
+            CALLER_ROLE.scope(
+                Some("operator".into()),
+                CALLER_USER.scope(user.clone(), CALLER_VERIFIED_USER.scope(user, read(s))),
+            ),
+        )
+    };
+    assert!(scoped("another", pick.clone()).await.is_err());
+    let grant = scoped(OWNER_USER_ID, pick.clone()).await.unwrap();
+    let resolved = grant.resolve(&key, OWNER_USER_ID).await.unwrap();
     assert_eq!(resolved.source, pick);
     assert!(resolved.model_input.contains("chosen"));
+    assert!(grant.resolve(&key, "another").await.is_err());
+    assert!(grant
+        .resolve(&SessionKey::main("other"), OWNER_USER_ID)
+        .await
+        .is_err());
+    use crate::gateway::{
+        caller_identity::with_verified_caller_identity,
+        execution_engine::LiveUserTurn,
+        handlers::{
+            agent::{accept_message, build_run_request, AcceptedMessage},
+            chat::feedback::decode_live_send,
+        },
+    };
+    let params = json!({"session_key":session, "channel":"gui:chat", "stream":true,
+        "idempotency_key":"selection-attempt", "message":{"type":"workspace_feedback",
+        "text":"Check A1", "selection":pick}});
+    let (accepted, request) = PANEL_SHELL_ORIGIN
+        .scope(
+            Some(peer.clone()),
+            with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                Some(OWNER_USER_ID.into()),
+                async {
+                    let mut foreign = params.clone();
+                    foreign["project_id"] = json!("foreign");
+                    assert!(decode_live_send(&foreign, sessions.clone()).await.is_err());
+                    let (decoded, pending) =
+                        decode_live_send(&params, sessions.clone()).await.unwrap();
+                    let store: Arc<dyn SessionStore> = sessions.clone();
+                    let request = build_run_request(
+                        uuid::Uuid::new_v4().to_string(),
+                        &key,
+                        decoded.agent,
+                        None,
+                        Some(&store),
+                        &Default::default(),
+                    )
+                    .await
+                    .unwrap();
+                    let accepted = accept_message(&request, &meta, None).unwrap();
+                    assert!(accepted.message_id().is_some());
+                    let pending = pending.unwrap();
+                    assert!(AcceptedMessage::default()
+                        .bind_feedback(pending, &request)
+                        .await
+                        .is_err());
+                    let (_, pending) = decode_live_send(&params, sessions.clone()).await.unwrap();
+                    let accepted = accepted
+                        .bind_feedback(pending.unwrap(), &request)
+                        .await
+                        .unwrap();
+                    assert!(accepted.message_id().is_none());
+                    (accepted, request)
+                },
+            ),
+        )
+        .await;
+    // The worker has no caller scope. Only this exact accepted turn can disclose cells.
+    accepted
+        .scope(async {
+            let live = LiveUserTurn::bind(&request).unwrap();
+            let mut changed = request.clone();
+            changed.input.push('!');
+            assert!(AcceptedMessage::check_queued_feedback(&changed)
+                .await
+                .is_err());
+            assert!(AcceptedMessage::feedback_context(&changed, false, None)
+                .await
+                .is_err());
+            assert!(AcceptedMessage::feedback_context(&request, true, None)
+                .await
+                .is_err());
+            let context = AcceptedMessage::feedback_context(&request, false, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(context.contains("chosen"));
+            assert_eq!(request.input, "Check A1");
+            assert!(!serde_json::to_string(&request.metadata)
+                .unwrap()
+                .contains("chosen"));
+            assert!(AcceptedMessage::feedback_context(&request, false, None)
+                .await
+                .is_err());
+            drop(live);
+        })
+        .await;
+    assert!(AcceptedMessage::feedback_context(&request, false, None)
+        .await
+        .unwrap()
+        .is_none());
     let mut stale = pick.clone();
     stale.items[0].session_instance = "other".into();
-    assert!(read(stale).await.is_err());
-    assert!(tree.revoke(&workbench::id()));
-    assert!(read(pick.clone()).await.is_err());
+    assert!(scoped(OWNER_USER_ID, stale).await.is_err());
+    let mut partial = pick.clone();
+    let mut invalid = pick.items[0].clone();
+    invalid.revision = serde_json::from_value(json!("2")).unwrap();
+    partial.items.push(invalid);
+    assert!(scoped(OWNER_USER_ID, partial).await.is_err());
     sessions
         .set_state(&key, SessionState::Stopped)
         .await
         .unwrap();
-    assert!(sessions
-        .capture_workbench_session(&key, &instance)
+    assert!(grant.lease.validate().is_ok());
+    assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_err());
+    assert!(grant.resolve(&key, OWNER_USER_ID).await.is_err());
+    sessions
+        .set_state(&key, SessionState::Active)
         .await
-        .is_none());
+        .unwrap();
+    let active = scoped(OWNER_USER_ID, pick.clone()).await.unwrap();
+    assert!(tree.revoke(&workbench::id()));
+    assert!(active.resolve(&key, OWNER_USER_ID).await.is_err());
+    assert!(scoped(OWNER_USER_ID, pick).await.is_err());
     host.close_and_await().await;
 }

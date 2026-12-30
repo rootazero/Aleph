@@ -1842,7 +1842,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // Cloned because this FlowRequest is rebuilt each retry
                 // iteration of the enclosing `loop` (mirrors
                 // `effective_user_input.clone()`).
-                transient_context: transient_context.clone(),
+                transient_context:
+                    crate::gateway::handlers::agent::AcceptedMessage::feedback_context(
+                        request,
+                        resume,
+                        transient_context.clone(),
+                    )
+                    .await?,
                 // Reasoning depth for this turn — resolved above, forwarded to
                 // the harness bridge, and finally stamped onto every
                 // `RequestPayload` in `think.rs`.

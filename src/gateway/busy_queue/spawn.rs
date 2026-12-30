@@ -133,8 +133,10 @@ where
 {
     let ticket =
         register_queue_ticket(&request, cfg.max_per_session).ok_or("Queue admission refused")?;
-    if !durable::QueuedRunPayload::from_request(&request, locale)
-        .is_some_and(durable::record_enqueued)
+    // A recovered queue entry could only replay the text without its live selection.
+    if !crate::gateway::handlers::agent::AcceptedMessage::has_feedback()
+        && !durable::QueuedRunPayload::from_request(&request, locale)
+            .is_some_and(durable::record_enqueued)
     {
         return Err("Could not persist queued input");
     }
@@ -331,13 +333,16 @@ fn spawn_registered_run<P, R, E>(
                     let token = cancellation.map(|c| c.token());
                     let mut attempt = || async {
                         let mut next = request.clone();
-                        if let Err(error) = super::check_pending_directory(
-                            &mut next,
-                            &agent,
-                            super::PendingDirectory::Live { loopback },
-                        )
-                        .await
-                        {
+                        let pending = async {
+                            crate::gateway::handlers::agent::AcceptedMessage::check_queued_feedback(&next).await?;
+                            super::check_pending_directory(
+                                &mut next,
+                                &agent,
+                                super::PendingDirectory::Live { loopback },
+                            )
+                            .await
+                        };
+                        if let Err(error) = pending.await {
                             let result = match cancellation {
                                 Some(c) => c.finish(Err(error)),
                                 None => Err(error),

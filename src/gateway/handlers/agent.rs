@@ -200,10 +200,13 @@ pub(crate) struct AuthenticatedMessage<'a> {
     _verified: (),
 }
 
+mod feedback;
+
 /// The live receipt has no wire representation. Only its opaque message ID
 /// crosses the transport. A queued worker captures the scope before spawning.
 #[derive(Clone, Default)]
 pub struct AcceptedMessage {
+    feedback: Option<Arc<feedback::TurnFeedback>>,
     turn: Option<Arc<crate::workflow::admission::UserTurn>>,
     is_retry: bool,
     catalog: Option<Arc<super::workbench::TurnCatalog>>,
@@ -213,6 +216,10 @@ tokio::task_local! { static ACCEPTED_MESSAGE: AcceptedMessage; }
 
 impl AcceptedMessage {
     pub fn message_id(&self) -> Option<String> {
+        // The legacy workflow receipt authenticates only text. It cannot retry feedback.
+        if self.feedback.is_some() {
+            return None;
+        }
         self.turn.as_ref().map(|turn| turn.message_id().to_owned())
     }
 
@@ -358,6 +365,7 @@ fn accept_message_with(
     };
     let turn = UserTurn::from_authenticated(proof, retry, &key).map_err(|e| e.to_string())?;
     Ok(AcceptedMessage {
+        feedback: None,
         turn: Some(Arc::new(turn)),
         is_retry: retry.is_some(),
         catalog: None,

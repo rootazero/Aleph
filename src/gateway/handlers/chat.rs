@@ -13,6 +13,7 @@
 //!   (server half of edit-and-resend; the client then calls `chat.send`)
 
 mod answers;
+pub mod feedback;
 pub(super) use answers::stamped_answer;
 
 use std::collections::{HashMap, HashSet};
@@ -858,6 +859,17 @@ pub async fn handle_send(
         );
     }
 
+    if request
+        .params
+        .as_ref()
+        .is_some_and(|p| p["message"].is_object())
+    {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Workspace feedback requires the real execution engine",
+        );
+    }
     if let Err(response) = admit_catalog_submission(&request, run_manager.session_store()).await {
         return response;
     }

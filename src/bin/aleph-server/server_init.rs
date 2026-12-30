@@ -396,26 +396,18 @@ where
         }
     };
     let reply = request.params.as_ref().unwrap_or(&Value::Null);
-    let decoded: ChatSendParams = match reply {
-        Value::Object(_) => match serde::Deserialize::deserialize(reply) {
-            Ok(p) => p,
-            Err(e) => {
-                return alephcore::gateway::JsonRpcResponse::error(
-                    request.id,
-                    INVALID_PARAMS,
-                    format!("Invalid params: {e}"),
-                );
-            }
-        },
-        _ => {
-            return alephcore::gateway::JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                "Missing or invalid params object",
-            );
+    let (decoded, feedback) = match alephcore::gateway::handlers::chat::feedback::decode_live_send(
+        reply,
+        session_manager.clone(),
+    )
+    .await
+    {
+        Ok(active) => active,
+        Err(error) => {
+            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
         }
     };
-
+    let has_feedback = feedback.is_some();
     if let Err(error) = decoded.validate_queue_params() {
         return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error);
     }
@@ -458,6 +450,18 @@ where
         ..
     } = decoded;
     let session_key_str = session_key.to_key_string();
+    if has_feedback
+        && (params.session_key.as_ref() != Some(&session_key_str)
+            || admission
+                .as_ref()
+                .is_some_and(|a| a.first_session().is_some()))
+    {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Workspace target changed",
+        );
+    }
 
     // P1 visibility chokepoint: a caller-supplied session_key that already
     // belongs to someone else must be refused before a run ever starts — a
@@ -478,7 +482,7 @@ where
     let rpc_id = request.id.clone();
     let send = |replay_answer| async move {
         if let (Some(teams), None, 0) = (
-            questions.0.as_deref(),
+            questions.0.as_deref().filter(|_| !has_feedback),
             queue_mode.as_ref(),
             attachment_count,
         ) {
@@ -525,6 +529,17 @@ where
         } else {
             let resolved_agent_id = session_key.agent_id().to_string();
             let agent_opt = agent_registry.get(&resolved_agent_id).await;
+            if has_feedback
+                && !agent_opt
+                    .as_ref()
+                    .is_some_and(|a| a.id() == resolved_agent_id)
+            {
+                return alephcore::gateway::JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Workspace agent unavailable",
+                );
+            }
             match agent_opt.or(agent_registry.get_default().await) {
                 Some(a) => a,
                 None => {
@@ -678,6 +693,19 @@ where
             }
         }
         let accepted = accepted.bind_workbench_catalog(witness);
+        let accepted = match feedback {
+            Some(pending) => match accepted.bind_feedback(pending, &run_request).await {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    return alephcore::gateway::JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        error,
+                    )
+                }
+            },
+            None => accepted,
+        };
         let message_id = accepted.message_id();
         let agent_binding = admission.as_ref().map(|a| a.binding());
         let registration_id = run_id.clone();
