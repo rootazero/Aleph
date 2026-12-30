@@ -93,6 +93,28 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(endpoints, ['g.sock', 'r.sock'])
         self.assertEqual(stopped, [1, 2])
 
+    def test_cleanup_failure_overrides_successful_probe(self):
+        @contextmanager
+        def failing_cleanup(dir):
+            yield dir
+            raise OSError('cleanup failed')
+
+        def succeed(web, folder, report, sends, trace):
+            report.update(complete=True, draft_result='same')
+
+        with temporary() as tmp, patch.object(probe.sys, 'platform', 'darwin'), \
+                patch.object(probe.sys, 'argv', ['probe', tmp]), patch.object(probe.adaptive, 'ROOT', Path(tmp)), \
+                patch.object(probe.tempfile, 'TemporaryDirectory', failing_cleanup), \
+                patch.object(probe, 'run_probe', side_effect=succeed), patch('builtins.print'):
+            root = Path(tmp) / 'target/qa'
+            root.mkdir(parents=True)
+            code = probe.main()
+            out, = root.iterdir()
+            report = json.loads((out / 'reconnect.json').read_text())
+            self.assertEqual(report['failure'], 'OSError')
+            self.assertEqual(report['draft_result'], 'same')
+            self.assertEqual((report['complete'], code), (False, 1))
+
     def test_failure_discards_temporary_logs_and_sensitive_exception(self):
         def fail(web, folder, *_):
             (folder / 'fixture.log').write_text('private')

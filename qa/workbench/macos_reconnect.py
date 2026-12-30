@@ -236,6 +236,7 @@ def main():
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             run_probe(args.web.resolve(), Path(tmp), report, sends, trace)
     except Exception as exc:
+        report['complete'] = False
         report['failure'] = type(exc).__name__
         frame = exc.__traceback__
         while frame:
