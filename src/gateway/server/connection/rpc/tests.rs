@@ -1515,6 +1515,157 @@ async fn panel_queue_mutations_require_a_key_and_replay_in_the_queue() {
     }
 }
 
+fn workspace_feedback() -> Value {
+    json!({"type":"workspace_feedback","text":"explain","selection":{"version":1,"items":[{
+        "key":{"session":"session","kind":"sheet","id":"sheet"},"revision":"1",
+        "session_instance":"live","component":"grid",
+        "range":{"type":"cells","rows":["r"],"columns":["c"]}
+    }]}})
+}
+
+#[tokio::test]
+async fn workspace_feedback_requires_a_stable_key_and_strict_message() {
+    let caller = peer("alice").snapshot().await.unwrap();
+    let request = |params| JsonRpcRequest::with_id("chat.send", Some(params), json!(1));
+    let message = workspace_feedback();
+    let query = json!({"workspace_feedback_recovery":message});
+    for body in [&message, &query] {
+        for params in [
+            json!({"message":body}),
+            json!({"message":body,"idempotency_key":" "}),
+        ] {
+            let error = prepare(&request(params), &caller, false).err().unwrap();
+            assert_eq!(error.error.unwrap().code, IDEMPOTENCY_KEY_REQUIRED);
+        }
+    }
+    for params in [
+        json!({"message":message,"catalog_submission":{}}),
+        json!({"message":query,"catalog_submission":{}}),
+        json!({"message":{"workspace_feedback_recovery":query}}),
+        json!({"message":{"workspace_feedback_recovery":message,"extra":1}}),
+        json!({"message":{"workspace_feedback_recovery":"text"}}),
+        json!({"message":{"catalog_recovery":"text"}}),
+        json!({"message":{"type":"workspace_feedback","text":"incomplete"}}),
+        json!({"message":[message]}),
+    ] {
+        let mut params = params;
+        params["idempotency_key"] = json!("id");
+        let error = prepare(&request(params), &caller, false).err().unwrap();
+        assert_eq!(error.error.unwrap().code, INVALID_PARAMS);
+    }
+    assert!(prepare(
+        &request(json!({"message":query.to_string()})),
+        &caller,
+        false
+    )
+    .is_ok());
+}
+
+#[tokio::test]
+async fn workspace_feedback_recovery_never_dispatches_or_reuses_other_chat_payloads() {
+    let mut handlers = HandlerRegistry::new();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = hits.clone();
+    handlers.register("chat.send", move |req| {
+        let marker = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        Box::pin(async move { JsonRpcResponse::success(req.id, json!({"marker":marker})) })
+    });
+    let gateway = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let alice = peer("alice");
+    let request = |key: &str, message: &Value| {
+        JsonRpcRequest::with_id(
+            "chat.send",
+            Some(json!({"message":message,"idempotency_key":key,"session_key":"session"})),
+            json!(1),
+        )
+    };
+    let message = workspace_feedback();
+    let query = json!({"workspace_feedback_recovery":message});
+    let recover = || request("id", &query);
+    let missing = invoke(&gateway, &alice, recover()).await;
+    assert_eq!(missing["error"]["code"], INVALID_PARAMS);
+    assert!(gateway.idempotency.is_empty());
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let send = || request("id", &message);
+    for req in [send(), send(), recover()] {
+        assert_eq!(
+            invoke(&gateway, &peer("alice"), req).await["result"]["marker"],
+            1
+        );
+    }
+    assert_eq!(
+        invoke(&gateway, &peer("bob"), recover()).await["error"],
+        missing["error"]
+    );
+    let mut changed = message.clone();
+    changed["selection"]["items"][0]["range"]["rows"] = json!(["other"]);
+    let mut other_session = recover();
+    other_session.params.as_mut().unwrap()["session_key"] = json!("other");
+    for req in [
+        request("id", &changed),
+        request("id", &json!({"workspace_feedback_recovery":changed})),
+        other_session,
+        request("id", &json!("explain")),
+        request("id", &json!(message.to_string())),
+        JsonRpcRequest::with_id(
+            "chat.send",
+            Some(json!({"message":"explain","catalog_submission":{},"idempotency_key":"id"})),
+            json!(1),
+        ),
+    ] {
+        assert_eq!(
+            invoke(&gateway, &alice, req).await["error"]["code"],
+            INVALID_PARAMS
+        );
+    }
+    assert_eq!(
+        invoke(
+            &gateway,
+            &alice,
+            request("plain", &json!(query.to_string()))
+        )
+        .await["result"]["marker"],
+        2
+    );
+    for body in [message, query, json!("changed")] {
+        assert_eq!(
+            invoke(&gateway, &alice, request("plain", &body)).await["error"]["code"],
+            INVALID_PARAMS
+        );
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn workspace_feedback_recovery_joins_but_never_restarts_a_cancelled_send() {
+    let mut handlers = HandlerRegistry::new();
+    handlers.register("chat.send", |req| {
+        assert_eq!(req.params.unwrap()["message"], workspace_feedback());
+        Box::pin(std::future::pending())
+    });
+    let gateway = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let alice = peer("alice");
+    let request = |message| {
+        JsonRpcRequest::with_id(
+            "chat.send",
+            Some(json!({"message":message,"idempotency_key":"id"})),
+            json!(1),
+        )
+    };
+    let recover = || request(json!({"workspace_feedback_recovery":workspace_feedback()}));
+    let mut producer = Box::pin(invoke(&gateway, &alice, request(workspace_feedback())));
+    assert!(matches!(futures::poll!(&mut producer), Poll::Pending));
+    let waiting = invoke(&gateway, &alice, recover());
+    tokio::pin!(waiting);
+    assert!(matches!(futures::poll!(&mut waiting), Poll::Pending));
+    drop(producer);
+    assert_eq!(waiting.await["error"]["code"], INTERNAL_ERROR);
+    assert_eq!(
+        invoke(&gateway, &alice, recover()).await["error"]["code"],
+        INVALID_PARAMS
+    );
+}
+
 #[tokio::test]
 async fn catalog_recovery_only_joins_the_original_principal_and_payload() {
     let fresh = || {
