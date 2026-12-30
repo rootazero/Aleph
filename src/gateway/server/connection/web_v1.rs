@@ -1171,7 +1171,8 @@ async fn serve(
                                 if peer.snapshot().await.is_none() {
                                     break;
                                 }
-                                writes.flush(wire_message(&frame, None, INTERNAL_ERROR, false)?).await?;
+                                let message = wire_message(&frame, None, INTERNAL_ERROR, false)?;
+                                writes.enqueue_chat_presentation(message)?.await.ok()?;
                                 continue;
                             }
                             Some(V1Event::Lost(warning)) => {

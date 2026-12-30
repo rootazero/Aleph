@@ -12,6 +12,7 @@ pub(super) struct Writes<T>(mpsc::Sender<Write<T>>);
 
 enum Pending<T> {
     Ready(T),
+    ChatPresentation(T),
     Plan(String),
 }
 
@@ -30,6 +31,11 @@ impl<T> Write<T> {
     ) -> Option<(T, oneshot::Sender<()>)> {
         let frame = match self.frame {
             Pending::Ready(frame) => frame,
+            Pending::ChatPresentation(frame) => {
+                // Dropping the ack on revocation stops the waiting Web request loop.
+                peer.snapshot().await?;
+                frame
+            }
             Pending::Plan(wire) => {
                 peer.snapshot().await?;
                 let EventVerdict::Send(wire) = admit_event(ctx, conn_id, None, wire).await else {
@@ -51,6 +57,10 @@ impl<T> Writes<T> {
 
     pub(super) fn enqueue(&self, frame: T) -> Option<oneshot::Receiver<()>> {
         self.push(Pending::Ready(frame))
+    }
+
+    pub(super) fn enqueue_chat_presentation(&self, frame: T) -> Option<oneshot::Receiver<()>> {
+        self.push(Pending::ChatPresentation(frame))
     }
 
     pub(super) fn enqueue_plan(&self, wire: String) -> Option<oneshot::Receiver<()>> {

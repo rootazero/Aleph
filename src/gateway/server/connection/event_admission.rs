@@ -807,6 +807,39 @@ mod tests {
         state
     }
 
+    #[tokio::test]
+    async fn web_chat_presentation_rechecks_device_at_dequeue() {
+        use super::super::{
+            dispatch::{CallerSnapshot, DispatchPeer},
+            reply_writer::Writes,
+        };
+
+        for changed in [true, false] {
+            let f = fixture(false);
+            let connections = &f.ctx.connections;
+            let start = CallerSnapshot::read(connections, "alice", false).await;
+            let peer = DispatchPeer::bound(connections.clone(), "alice".into(), start);
+            let (writes, mut replies) = Writes::queue(1);
+            assert!(peer.snapshot().await.is_some());
+            let ack = writes.enqueue_chat_presentation("presentation").unwrap();
+            if changed {
+                let mut table = connections.write().await;
+                table.get_mut("alice").unwrap().device_id = Some("replacement".into());
+            }
+            let item = replies.recv().await.unwrap();
+            let admitted = item.admit(&f.ctx, "alice", &peer, |_| unreachable!()).await;
+            if changed {
+                assert!(admitted.is_none(), "stale frame reached the Web sink");
+                assert!(ack.await.is_err());
+            } else {
+                let (frame, sent) = admitted.unwrap();
+                assert_eq!(frame, "presentation");
+                sent.send(()).unwrap();
+                ack.await.unwrap();
+            }
+        }
+    }
+
     struct Fixture {
         ctx: ConnectionContext,
         store: Arc<dyn SessionStore>,
