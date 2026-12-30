@@ -312,11 +312,16 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             assert!(AcceptedMessage::feedback_context(&request, true, None)
                 .await
                 .is_err());
-            let context = AcceptedMessage::feedback_context(&request, false, None)
+            let (context, marker) = AcceptedMessage::feedback_context(&request, false, None)
                 .await
-                .unwrap()
                 .unwrap();
-            assert!(context.contains("chosen"));
+            assert!(context.unwrap().contains("chosen"));
+            let marker = marker.unwrap();
+            assert_eq!(
+                marker,
+                json!({"type":"workspace_feedback", "selection":pick})
+            );
+            assert!(!marker.to_string().contains("chosen"));
             assert_eq!(request.input, "Check A1");
             assert!(!serde_json::to_string(&request.metadata)
                 .unwrap()
@@ -327,10 +332,12 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             drop(live);
         })
         .await;
-    assert!(AcceptedMessage::feedback_context(&request, false, None)
-        .await
-        .unwrap()
-        .is_none());
+    assert_eq!(
+        AcceptedMessage::feedback_context(&request, false, None)
+            .await
+            .unwrap(),
+        (None, None)
+    );
     let mut stale = pick.clone();
     stale.items[0].session_instance = "other".into();
     assert!(scoped(OWNER_USER_ID, stale).await.is_err());

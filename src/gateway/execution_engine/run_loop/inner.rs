@@ -1748,16 +1748,28 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .is_some();
             let resume_in_run = continuing || retry;
             let resume = resume_in_run || request.is_resume();
+            let (transient_context, feedback_marker) =
+                crate::gateway::handlers::agent::AcceptedMessage::feedback_context(
+                    request,
+                    resume,
+                    transient_context.clone(),
+                )
+                .await?;
             let flow_input = if resume_in_run {
                 state.resume_input()
             } else if resume {
                 crate::orchestrator::FlowInput::Resume
-            } else if pending_media.is_some() || !attachment_markers.is_empty() {
+            } else if pending_media.is_some()
+                || !attachment_markers.is_empty()
+                || feedback_marker.is_some()
+            {
                 // Prior turns already exist in the event log. Seed only this
-                // attachment turn, never append a second copy of history.
+                // marked turn, never append a second copy of history.
+                let mut blocks = attachment_markers.clone();
+                blocks.extend(feedback_marker);
                 let message = crate::session::events::MessageContent {
                     text: effective_user_input.clone(),
-                    blocks: attachment_markers.clone(),
+                    blocks,
                     thinking: None,
                     thinking_signature: None,
                 };
@@ -1842,13 +1854,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // Cloned because this FlowRequest is rebuilt each retry
                 // iteration of the enclosing `loop` (mirrors
                 // `effective_user_input.clone()`).
-                transient_context:
-                    crate::gateway::handlers::agent::AcceptedMessage::feedback_context(
-                        request,
-                        resume,
-                        transient_context.clone(),
-                    )
-                    .await?,
+                transient_context,
                 // Reasoning depth for this turn — resolved above, forwarded to
                 // the harness bridge, and finally stamped onto every
                 // `RequestPayload` in `think.rs`.

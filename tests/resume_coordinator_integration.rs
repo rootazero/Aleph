@@ -2288,8 +2288,24 @@ async fn seed_unanswered_with_carrier(
     sid: &SessionKey,
     carrier: Option<(Option<TurnId>, PersistedTelecomMarker)>,
 ) -> EventSeq {
-    let tid = TurnId::new_v4();
     let at = now_ms();
+    let events = unanswered_events(carrier, "pending", at);
+    let last = events.len() as EventSeq;
+    for (i, ev) in events.iter().enumerate() {
+        store
+            .append(sid, i as EventSeq + 1, ev, at + i as i64)
+            .await
+            .unwrap();
+    }
+    last
+}
+
+fn unanswered_events(
+    carrier: Option<(Option<TurnId>, PersistedTelecomMarker)>,
+    run_id: &str,
+    at: i64,
+) -> Vec<SessionEvent> {
+    let tid = TurnId::new_v4();
     let mut events = vec![SessionEvent::TurnStarted {
         turn_id: tid,
         trigger: alephcore::session::events::TurnTrigger::UserMessage,
@@ -2298,7 +2314,7 @@ async fn seed_unanswered_with_carrier(
     if let Some((bound, telecom_provenance)) = carrier {
         events.push(SessionEvent::SeedProvenance {
             execution: Some(Box::new(alephcore::session::events::SeedExecution {
-                run_id: "pending".into(),
+                run_id: run_id.into(),
                 workspace: alephcore::session::events::WorkspaceEvidence::NoWorkspace,
                 envelope: served(),
             })),
@@ -2312,14 +2328,114 @@ async fn seed_unanswered_with_carrier(
         });
     }
     events.push(seeded_user(tid, "hello?", at + 2));
-    let last = events.len() as EventSeq;
-    for (i, ev) in events.iter().enumerate() {
-        store
-            .append(sid, i as EventSeq + 1, ev, at + i as i64)
-            .await
-            .unwrap();
+    events
+}
+
+fn feedback_seed(sid: &SessionKey, selected: bool, started: bool) -> Vec<SessionEvent> {
+    let run_id = if selected { "selected" } else { "ordinary" };
+    let mut events = unanswered_events(
+        Some((None, PersistedTelecomMarker::Ordinary)),
+        run_id,
+        now_ms(),
+    );
+    // Multimodal seeding emits provenance before opening the turn.
+    events.swap(0, 1);
+    let marker = serde_json::json!({"type":"workspace_feedback", "selection":{"version":1,
+        "items":[{"key":{"session":sid.to_key_string(),"kind":"sheet","id":"sheet"},
+        "session_instance":"instance","revision":"1","component":"grid",
+        "range":{"type":"cells","rows":["r1"],"columns":["c1"]}}]}});
+    let Some(SessionEvent::UserMessage { content, .. }) = events.last_mut() else {
+        unreachable!()
+    };
+    if !selected || started {
+        content.text = marker.to_string();
+        content
+            .blocks
+            .push(serde_json::json!({"type":"text","text":marker.to_string()}));
     }
-    last
+    if selected {
+        content.blocks.push(marker);
+    }
+    if started {
+        events.push(SessionEvent::RunStarted {
+            workspace_evidence: Some(alephcore::session::events::WorkspaceEvidence::NoWorkspace),
+            run_id: run_id.into(),
+            at: now_ms(),
+            project_root: None,
+            envelope: Some(served()),
+            telecom_provenance: PersistedTelecomMarker::Ordinary,
+        });
+    }
+    events
+}
+
+async fn append_feedback_events(
+    store: &Arc<dyn SessionEventStore>,
+    sid: &SessionKey,
+    events: Vec<SessionEvent>,
+) {
+    let batch: Vec<_> = events.into_iter().map(|event| (event, now_ms())).collect();
+    store
+        .append_batch(sid, 1, &batch, None, Durability::Barrier)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn feedback_recovery_requires_resubmission_after_restart_before_and_after_run_started() {
+    for started in [false, true] {
+        let sid = SessionKey::main("feedback");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            migrate_add_session_events(&conn).unwrap();
+            let writer: Arc<dyn SessionEventStore> = Arc::new(SqliteEventStore::new(conn));
+            append_feedback_events(&writer, &sid, feedback_seed(&sid, true, started)).await;
+        }
+        // Reopen only durable events. No request, grant, or accepted turn survives.
+        let reader: Arc<dyn SessionEventStore> = Arc::new(SqliteEventStore::new(
+            rusqlite::Connection::open(&path).unwrap(),
+        ));
+        let (c, calls, _) = unanswered_coordinator(&reader, &sid).await;
+        for manual in [false, true] {
+            let report = if manual {
+                c.resume_session(&sid).await.unwrap()
+            } else {
+                c.resume_interrupted_runs().await
+            };
+            assert_eq!(report.resumed, 0, "{report:?}");
+            assert!(calls.lock().await.is_empty());
+            assert_eq!(report.refused.len(), 1, "{report:?}");
+            assert_eq!(
+                report.refused[0].1.reason(),
+                "workspace_feedback_requires_resubmission"
+            );
+            assert!(stamps(&reader, &sid).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn feedback_recovery_ignores_literal_json_attachments_and_closed_or_foreign_turns() {
+    for started in [false, true] {
+        let store = store();
+        let sid = SessionKey::main("ordinary");
+        let other = SessionKey::main("foreign");
+        append_feedback_events(&store, &other, feedback_seed(&other, true, true)).await;
+        let mut events = feedback_seed(&sid, true, true);
+        events.push(SessionEvent::RunFinished {
+            run_id: "selected".into(),
+            outcome: RunOutcome::Completed,
+            at: now_ms(),
+        });
+        events.extend(feedback_seed(&sid, false, started));
+        append_feedback_events(&store, &sid, events).await;
+        let (c, calls, _) = unanswered_coordinator(&store, &sid).await;
+        let report = c.resume_session(&sid).await.unwrap();
+        assert_eq!(report.resumed, 1, "{report:?}");
+        assert_eq!(calls.lock().await.len(), 1);
+    }
 }
 
 /// [`coordinator_with`] plus the session row `execute()` creates before

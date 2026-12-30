@@ -24,6 +24,33 @@ fn feedback_preserves_text_and_never_parses_typed_json() {
 }
 
 #[test]
+fn feedback_rejects_non_null_routing_and_payload_fields() {
+    let key = json!({"session":"agent:main:main","kind":"sheet","id":"sheet"});
+    for (field, value) in [
+        ("input", json!("replacement")),
+        ("queue_mode", json!("queue")),
+        ("interrupt_run_id", json!("running")),
+        ("retry_message_id", json!("retry")),
+        (
+            "catalog_submission",
+            json!({"key":key,"review":{"key":key,"message":"replacement",
+            "preview":{"action":"send_to_chat","recipient":"agent:main:main"}}}),
+        ),
+        ("reply_to_task_id", json!("task")),
+        ("agent_id", json!("other")),
+        (
+            "attachments",
+            json!([{"name":"feedback.json","mime_type":"application/json","data":"e30="}]),
+        ),
+        ("run_only", json!(true)),
+    ] {
+        let mut p = submission();
+        p[field] = value;
+        assert!(decode(&p).is_err(), "{field}");
+    }
+}
+
+#[test]
 fn feedback_cannot_be_downgraded_or_retargeted() {
     for field in [
         "input",

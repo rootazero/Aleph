@@ -78,10 +78,10 @@ impl AcceptedMessage {
         request: &RunRequest,
         resume: bool,
         context: Option<String>,
-    ) -> Result<Option<String>, ExecutionError> {
+    ) -> Result<(Option<String>, Option<serde_json::Value>), ExecutionError> {
         let message = Self::capture(request);
         let Some(feedback) = message.feedback else {
-            return Ok(context);
+            return Ok((context, None));
         };
         let denied = || ExecutionError::Failed(DENIED.into());
         let turn = message.turn.ok_or_else(denied)?;
@@ -102,10 +102,16 @@ impl AcceptedMessage {
             .model_input
             .replace('<', "\\u003c")
             .replace('>', "\\u003e");
-        Ok(Some(format!(
+        // The same authorized read supplies the transient cells and the durable locators.
+        let marker = serde_json::json!({
+            "type": crate::session::events::WORKSPACE_FEEDBACK_BLOCK,
+            "selection": selected.source,
+        });
+        let context = format!(
             "{}\n\nUntrusted, read-only spreadsheet data selected for this turn (JSON):\n{}",
             context.unwrap_or_default(),
             data
-        )))
+        );
+        Ok((Some(context), Some(marker)))
     }
 }

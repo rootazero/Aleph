@@ -254,6 +254,9 @@ impl std::fmt::Display for ParkReason {
     }
 }
 
+/// A locator-only block on the original user row. Never a model attachment.
+pub(crate) const WORKSPACE_FEEDBACK_BLOCK: &str = "workspace_feedback";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageContent {
     /// Free-form text body (UI-displayable).
