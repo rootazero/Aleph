@@ -192,6 +192,9 @@ pub enum WorkspaceEffect {
     Keep {
         request: Option<u64>,
     },
+    RetainInstance {
+        instance: String,
+    },
     Close,
     Explain {
         reason: &'static str,
@@ -261,6 +264,7 @@ pub struct WorkbenchModel {
     disconnected: bool,
     views: Vec<View>,
     next_request: u64,
+    confirmed_instance: Option<(u64, String)>,
     manual: Option<Pending>,
     automatic: HashMap<ResourceKey, Pending>,
     proposals: Vec<Resource>,
@@ -328,6 +332,7 @@ impl WorkbenchModel {
                 }
                 self.generation = Some(scope.generation);
                 self.disconnected = false;
+                self.confirmed_instance = None;
                 self.manual = None;
                 self.automatic.clear();
                 if [&scope.endpoint, &scope.subject, &scope.connection]
@@ -437,7 +442,8 @@ impl WorkbenchModel {
                         .as_ref()
                         .is_some_and(|r| r.instance != *instance)
                 {
-                    self.retire_instance(scope);
+                    self.confirmed_instance = None;
+                    self.retire_instance(scope, self.next_request);
                     return Close;
                 }
                 self.saved.remove(&scope.local(key));
@@ -570,9 +576,9 @@ impl WorkbenchModel {
         }
     }
 
-    fn retire_instance(&mut self, scope: &Scope) {
-        self.manual = None;
-        self.automatic.clear();
+    fn retire_instance(&mut self, scope: &Scope, through: u64) {
+        self.manual.take_if(|p| p.id <= through);
+        self.automatic.retain(|_, p| p.id > through);
         self.saved
             .retain(|k, v| !scope.owns(k) || v.instance.is_none());
         self.proposals.retain(|r| r.instance.is_none());
@@ -608,25 +614,36 @@ impl WorkbenchModel {
         }
         let key = &key;
         let local = scope.local(key);
-        // Only a matched, successful Core read can retire another instance. Local
-        // connection fallbacks have no authority over session-bound resources.
-        if matches!(result, ReadResult::Granted { .. } | ReadResult::Replaced)
-            && activity.instance.is_some()
-            && self.saved.iter().any(|(k, v)| {
-                scope.owns(k) && v.instance.is_some() && v.instance != activity.instance
-            })
+        // Navigation priority cannot authorize a reply from an older instance.
+        if let (ReadResult::Granted { .. } | ReadResult::Replaced, Some(instance)) =
+            (result, activity.instance.as_ref())
         {
-            // Older offers may still contribute hints, but cannot cancel newer reads.
-            if auto && (request != self.next_request || self.manual.is_some()) {
+            let newer = self
+                .confirmed_instance
+                .as_ref()
+                .filter(|(id, _)| *id > request);
+            if newer.is_some_and(|(_, current)| current != instance) {
                 return keep();
             }
-            let close = self.active.as_ref().is_some_and(|r| {
-                r.instance.is_some()
-                    && (auto || r.key == *key || matches!(result, ReadResult::Replaced))
+            let replacing = self.saved.iter().any(|(k, v)| {
+                scope.owns(k) && v.instance.is_some() && v.instance != activity.instance
             });
-            self.retire_instance(scope);
-            if close {
-                return Close;
+            // Do not let an older offer cancel a newer outstanding offer.
+            if replacing && auto && self.automatic.values().any(|p| p.id > request) {
+                return keep();
+            }
+            if newer.is_none() {
+                self.confirmed_instance = Some((request, instance.clone()));
+            }
+            if replacing {
+                let close = self.active.as_ref().is_some_and(|r| {
+                    r.instance.is_some()
+                        && (auto || r.key == *key || matches!(result, ReadResult::Replaced))
+                });
+                self.retire_instance(scope, request);
+                if close {
+                    return Close;
+                }
             }
         }
         let (revision, content) = match result {
@@ -702,13 +719,18 @@ impl WorkbenchModel {
             let Some(run) = scope.run.as_ref() else {
                 return keep();
             };
-            if activity.fullscreen
-                || activity.team
-                || activity.background
-                || entry
-                    .offered
-                    .as_ref()
-                    .is_some_and(|(r, v)| r == run && *v >= revision)
+            if activity.fullscreen || activity.team || activity.background {
+                return match &activity.instance {
+                    Some(instance) => RetainInstance {
+                        instance: instance.clone(),
+                    },
+                    None => keep(),
+                };
+            }
+            if entry
+                .offered
+                .as_ref()
+                .is_some_and(|(r, v)| r == run && *v >= revision)
             {
                 return keep();
             }
@@ -973,6 +995,170 @@ mod tests {
         ));
         assert_eq!(m.active.unwrap().key, a);
         assert_eq!(m.proposals.len(), 2);
+    }
+
+    #[test]
+    fn workspace_manual_and_offer_confirm_instances_in_request_order() {
+        for seed in [false, true] {
+            for same in [false, true] {
+                for manual_first in [false, true] {
+                    let mut m = WorkbenchModel::default();
+                    let s = scope("a", "r", 1);
+                    activate(&mut m, &s);
+                    let (a, b, c) = (key(&s, "a"), key(&s, "b"), key(&s, "c"));
+                    let instance = |id: &str| Activity {
+                        instance: Some(id.into()),
+                        ..Default::default()
+                    };
+                    if seed {
+                        let old = begin(&mut m, &s, &c, false);
+                        m.reduce(reply(&s, &c, old, 1, instance("one")));
+                    }
+                    let manual = begin(&mut m, &s, &a, false);
+                    let offer = begin(&mut m, &s, &b, true);
+                    let open = || reply(&s, &a, manual, 1, instance("one"));
+                    let change =
+                        reply(&s, &b, offer, 1, instance(if same { "one" } else { "two" }));
+                    if manual_first {
+                        assert!(matches!(m.reduce(open()), Show { .. }));
+                    }
+                    m.reduce(change);
+                    if !manual_first {
+                        assert_eq!(matches!(m.reduce(open()), Show { .. }), same);
+                    }
+                    assert_eq!(m.active.as_ref().map(|r| &r.key), same.then_some(&a));
+                    if !seed && !manual_first {
+                        assert_eq!(m.proposals[0].key, b);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_suppressed_replacement_retires_positions_without_opening() {
+        for mut activity in [
+            Activity {
+                background: true,
+                ..Default::default()
+            },
+            Activity {
+                team: true,
+                ..Default::default()
+            },
+            Activity {
+                fullscreen: true,
+                ..Default::default()
+            },
+        ] {
+            let mut m = WorkbenchModel::default();
+            let s = scope("a", "r", 1);
+            activate(&mut m, &s);
+            let (a, b) = (key(&s, "a"), key(&s, "b"));
+            let old = Activity {
+                instance: Some("one".into()),
+                ..Default::default()
+            };
+            let initial = begin(&mut m, &s, &a, false);
+            m.reduce(reply(&s, &a, initial, 1, old.clone()));
+            m.reduce(Directory {
+                scope: s.clone(),
+                view: None,
+            });
+            let manual = begin(&mut m, &s, &a, false);
+            let offer = begin(&mut m, &s, &b, true);
+            activity.instance = Some("two".into());
+            assert_eq!(
+                m.reduce(reply(&s, &b, offer, 1, activity)),
+                RetainInstance {
+                    instance: "two".into()
+                }
+            );
+            assert_eq!(m.reduce(reply(&s, &a, manual, 1, old)), keep());
+            assert!(!m.saved.contains_key(&s.local(&a)));
+            assert!(m.active.is_none() && m.proposals.is_empty());
+        }
+    }
+
+    #[test]
+    fn workspace_failed_or_unmatched_offer_does_not_supersede_manual_read() {
+        for failed in [true, false] {
+            let mut m = WorkbenchModel::default();
+            let s = scope("a", "r", 1);
+            activate(&mut m, &s);
+            let (a, b) = (key(&s, "a"), key(&s, "b"));
+            let manual = begin(&mut m, &s, &a, false);
+            let offer = begin(&mut m, &s, &b, true);
+            let instance = |id: &str| Activity {
+                instance: Some(id.into()),
+                ..Default::default()
+            };
+            m.reduce(reply(&s, &a, offer, 1, instance("two")));
+            if failed {
+                m.reduce(Resolve {
+                    scope: s.clone(),
+                    key: b,
+                    request: offer,
+                    result: ReadResult::Failed,
+                    activity: instance("two"),
+                });
+            } else {
+                m.reduce(reply(
+                    &s,
+                    &b,
+                    offer,
+                    1,
+                    Activity {
+                        fallback: Some("two".into()),
+                        ..Default::default()
+                    },
+                ));
+            }
+            assert!(matches!(
+                m.reduce(reply(&s, &a, manual, 1, instance("one"))),
+                Show { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn workspace_replacement_cancels_older_denials_but_preserves_newer_offers() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b, c) = (key(&s, "a"), key(&s, "b"), key(&s, "c"));
+        let instance = |id: &str| Activity {
+            instance: Some(id.into()),
+            ..Default::default()
+        };
+        let old = begin(&mut m, &s, &a, false);
+        m.reduce(reply(&s, &a, old, 1, instance("one")));
+        let manual = begin(&mut m, &s, &b, false);
+        let offer = begin(&mut m, &s, &c, true);
+        assert!(matches!(
+            m.reduce(reply(&s, &b, manual, 1, instance("two"))),
+            Show { .. }
+        ));
+        assert!(matches!(
+            m.reduce(reply(&s, &c, offer, 1, instance("two"))),
+            Hint { .. }
+        ));
+        let late = begin(&mut m, &s, &a, false);
+        let replacement = begin(&mut m, &s, &a, true);
+        assert_eq!(
+            m.reduce(reply(&s, &a, replacement, 1, instance("three"))),
+            Close
+        );
+        assert_eq!(
+            m.reduce(Resolve {
+                scope: s,
+                key: a,
+                request: late,
+                result: ReadResult::Denied,
+                activity: Activity::default()
+            }),
+            keep()
+        );
     }
 
     #[test]

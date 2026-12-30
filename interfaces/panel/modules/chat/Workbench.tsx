@@ -46,6 +46,7 @@ export type Viewport = { scroll: number; zoom: number; draft?: string; selection
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "show_directory"; view: ViewId }
   | { effect: "hint"; resource: Resource } | { effect: "keep"; request?: number }
+  | { effect: "retain_instance"; instance: string }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
@@ -327,6 +328,7 @@ export function createWorkbench(ctx: Context) {
   // Resuming a view respects its directory, while reopening the workspace rechecks the last object.
   type Location = { view: ViewId; key: ResourceKey; directory: boolean; instance?: string };
   let remembered: Location[] = [];
+  let suspended: { view: ViewId; instance?: string } | null = null;
   const last = (view: ViewId) => remembered.find(item => item.view === view);
   function remember(view: ViewId, key: ResourceKey, instance?: string) {
     // Keep the old one-slot-per-view budget. Evict only older siblings of a view.
@@ -338,6 +340,7 @@ export function createWorkbench(ctx: Context) {
     }
   }
   function retainInstance(identity: string) {
+    if (suspended?.instance && suspended.instance !== identity) suspended = null;
     remembered = remembered.filter(item => !item.instance || item.instance === identity);
     if (continuity?.workspace && continuity.workspace.instance !== identity) forget();
   }
@@ -445,6 +448,7 @@ export function createWorkbench(ctx: Context) {
     const blocked = manual && status === "granted" && !saved;
     const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
     if (result.effect === "keep") return;
+    if (result.effect === "retain_instance") return retainInstance(result.instance);
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     if (key.kind === "surface" && status === "denied") {
       const memory = catalogMemory(sdk, key.session, origin.project, key.id);
@@ -592,7 +596,6 @@ export function createWorkbench(ctx: Context) {
   }
   function activate() {
     let prior = "";
-    let suspended: ViewId | null = null;
     effect(() => {
       const state = sdk.connection();
       const workspace = views();
@@ -649,8 +652,14 @@ export function createWorkbench(ctx: Context) {
         }
         if (foreground && restoring) {
           void resolve(restoring.key, restoring.view, undefined, undefined, restoring);
-        } else if (!foreground && current() && saved) { suspended = current(); release(); }
-        else if (foreground && suspended) { const id = suspended; suspended = null; select(selectedTab(id)); }
+        } else if (!foreground && current() && saved) {
+          suspended = { view: current()!, instance: resource()?.instance };
+          release();
+        } else if (foreground && suspended) {
+          const { view } = suspended;
+          suspended = null;
+          select(selectedTab(view));
+        }
       });
     });
     cleanup(() => { newSession = undefined; replaceLeave(null); save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
