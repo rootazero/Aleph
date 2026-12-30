@@ -1556,6 +1556,21 @@ mod tests {
         ExecApprovalManager::cleanup_expired_locked(&mut pending, &manager.session_listings);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_slow_delivery_cannot_extend_a_finite_card() {
+        let manager = ExecApprovalManager::new();
+        for delivery in [2, 6] {
+            let (id, rx, timeout) =
+                manager.register_pending(manager.create(&mock_request(), 5_000));
+            let start = tokio::time::Instant::now();
+            tokio::time::advance(Duration::from_secs(delivery)).await;
+            let response = manager.await_human_reply(id.clone(), rx, timeout).await;
+            assert!(response.decision.is_none());
+            assert!(start.elapsed() <= Duration::from_millis(delivery.max(5) * 1000 + 2));
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+        }
+    }
+
     #[tokio::test]
     async fn approval_budget_expired_while_waiting_for_registry_is_never_inserted() {
         let manager = ExecApprovalManager::new();

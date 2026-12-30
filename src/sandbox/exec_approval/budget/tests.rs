@@ -30,6 +30,30 @@ async fn queued_reply_or_expiry_ends_free_time_before_the_next_poll() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn queued_answer_is_consumed_even_when_no_execution_budget_remains() {
+    let start = Instant::now();
+    let stamp = Arc::new(ReplyTime::new());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let consumed = std::cell::Cell::new(false);
+    let mut call = std::pin::pin!(measure(start, start + SECOND, async {
+        wait_for_reply(&stamp, None, rx).await.unwrap();
+        consumed.set(true);
+        assert!(expired());
+    }));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(call.as_mut().poll(&mut cx).is_pending());
+    advance(SECOND * 2).await;
+    stamp.set(Instant::now()).unwrap();
+    tx.send(()).unwrap();
+    advance(SECOND * 2).await;
+    assert_eq!(
+        call.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Failure::Timeout(SECOND * 2)))
+    );
+    assert!(consumed.get());
+}
+
+#[tokio::test(start_paused = true)]
 async fn extending_a_maximal_deadline_fails_closed() {
     let start = Instant::now();
     let (mut low, mut high) = (0_u64, u64::MAX);

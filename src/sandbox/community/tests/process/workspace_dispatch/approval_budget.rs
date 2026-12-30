@@ -320,34 +320,60 @@ async fn approval_budget_cached_session_cannot_publish_after_non_yielding_prepar
 
 #[tokio::test]
 async fn approval_budget_does_not_exempt_scheduling_after_a_queued_answer() {
-    let (chain, mut events) = Chain::new(HUMAN, 0, Confirm::default());
-    let run = chain.execute(request(&chain.f).command, Duration::from_secs(3));
-    tokio::pin!(run);
-    let id = tokio::select! {
-        id = requested(&mut events) => id,
-        output = &mut run => panic!("finished before approval: {output:?}"),
-    };
-    advance(10).await;
-    assert!(chain
-        .manager
-        .resolve(&id, ApprovalDecisionType::AllowOnce, None));
-    // Do not poll the command until well after the reply was delivered.
-    advance(4).await;
-    let error = run.await.unwrap_err();
-    assert!(
-        matches!(
-            error,
-            SandboxError::Timeout {
-                elapsed_ms: 4000..7000,
-                ..
-            }
-        ),
-        "{error:?}"
-    );
-    assert!(
-        matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalExpired { approval_id, .. }) if approval_id == id)
-    );
-    chain.assert_no_dispatch();
+    for decision in [ApprovalDecisionType::AllowOnce, ApprovalDecisionType::Deny] {
+        let (chain, mut events) = Chain::new(
+            HUMAN,
+            0,
+            Confirm {
+                elevation_only: true,
+                ..Default::default()
+            },
+        );
+        let command = request(&chain.f).command;
+        let run = chain.execute(command.clone(), Duration::from_secs(3));
+        tokio::pin!(run);
+        let id = tokio::select! {
+            id = requested(&mut events) => id,
+            output = &mut run => panic!("finished before approval: {output:?}"),
+        };
+        advance(10).await;
+        assert!(chain.manager.resolve_with_reason(
+            &id,
+            decision,
+            None,
+            Some("operator refusal".into())
+        ));
+        // Do not poll the command until well after the reply was delivered.
+        advance(4).await;
+        let error = run.await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SandboxError::Timeout {
+                    elapsed_ms: 4000..7000,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(
+            matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalResolved { approval_id, decision: actual, .. }) if approval_id == id && actual == decision)
+        );
+        if decision == ApprovalDecisionType::Deny {
+            let retry = timeout(
+                Duration::from_secs(3),
+                chain.execute(command, Duration::from_secs(5)),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(retry, Err(SandboxError::CapabilityDenied { ref reason }) if reason.contains("previously denied")),
+                "{retry:?}"
+            );
+        }
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        chain.assert_no_dispatch();
+    }
 }
 
 #[tokio::test]
