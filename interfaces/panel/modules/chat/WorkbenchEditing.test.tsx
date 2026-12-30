@@ -512,6 +512,7 @@ for (const { width, resume, replace } of [
         await app.press("Retry");
       }
       await app.waitFor("Saved v2");
+      await app.waitFor("label:A 1");
       expect(reads - before).toBe(resume === "manual stale" ? 4 : retry ? 3 : 2);
       expect(app.value("label:A 1")).toBe("fresh");
       expect(attempted).toBe(0);

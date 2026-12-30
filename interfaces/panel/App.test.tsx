@@ -29356,6 +29356,58 @@ for (const action of ["Bold", "Italic", "revoke", "grant", "read only", "no appl
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
+for (const reply of ["success", "failure"]) test(`sheet selection ignores late ${reply} after undo`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "weekly" };
+  const pending = deferredReply<void>();
+  let revision = 1, reads = 0, delay = false;
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": async () => {
+      ++reads;
+      const captured = String(revision);
+      if (delay) {
+        await pending.wait();
+        if (reply === "failure") throw new Error("Late read failure");
+      }
+      return { session_instance: "one", can_edit: true, document: { key, revision: captured,
+        body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "A" } } } } };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string } };
+      return { key, revision: String(++revision), request_id: edit.request_id };
+    },
+  }, ["workbench.apply", "workbench.create"]), { platform: "web", width: 1320, reducedMotion: true });
+  await app.type("label:Message", "Unsent");
+  await openChatView(app, "Sheets");
+  await app.press("weekly");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1", "");
+  await app.compose("label:Selection note", "Review");
+  await app.submit("label:Selection note");
+  await app.press("Bold");
+  await app.waitFor("Saved v2");
+  delay = true;
+  await app.press("Return selection to chat");
+  await app.waitUntil(() => pending.hasStarted());
+  delay = false;
+  await app.press("Undo");
+  await app.waitFor("Saved v3");
+  const before = reads;
+  pending.resolve();
+  await app.waitUntil(() => app.enabled("Return selection to chat"));
+  expect(reads).toBe(before);
+  expect(app.shows("Read failed")).toBe(false);
+  expect(app.shows("Sheet changed. Refresh selection.")).toBe(false);
+  expect(app.value("label:Selection note")).toBe("Review");
+  expect(app.value("label:Message")).toBe("Unsent");
+  await app.press("Return selection to chat");
+  await app.waitFor("Sheet · weekly · A 1 · v3");
+  expect(reads).toBe(before + 1);
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+  expect(rpcCalls(app, "workbench.apply")).toBe(2);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("sheet selection keeps the linked sheet ID out of the label and sends only the edited note", async () => {
   const key = { ...answerSheetKey, id: "answer-" + "0123456789abcdef".repeat(4) };
   const app = await openChat(answerWorkspace({

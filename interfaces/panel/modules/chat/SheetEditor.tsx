@@ -322,13 +322,16 @@ export function SheetPane(props: Props) {
     if (mode === "feedback" && (!range || composingNote())) return;
     if (!ready() || !revision || !draft.current()) return;
     const stillCurrent = () => active() && draft.current() && (mode !== "feedback" ||
-      (token === update && selection === draft.selected() && anchor === draft.anchor() && description === note() && !composingNote()));
+      (token === update && draft.document()?.revision === revision &&
+        selection === draft.selected() && anchor === draft.anchor() && description === note() && !composingNote()));
     const feedback = mode === "feedback" ? props.beginFeedback?.() : undefined;
     busy.set(true);
     try {
       const result = await readSheet(sdk, draft.key, mode === "preview" ? mode : "editor");
       if (!stillCurrent()) return;
-      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update || (mode === "feedback" && draft.selectionRevision() !== revision) || result.document.revision !== revision || draft.document()?.revision !== revision || draft.status() !== "saved") {
+      if (!result.session_instance || result.session_instance !== draft.instance() || token !== update ||
+          (mode === "feedback" ? draft.selectionRevision() !== revision : draft.document()?.revision !== revision) ||
+          result.document.revision !== revision || draft.status() !== "saved") {
         message.set({ key: "chat.panel.sheet_editor_sheet_changed_refresh_selection", args: undefined });
         await draft.recover(false); return;
       }
