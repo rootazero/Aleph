@@ -26429,16 +26429,25 @@ test("TeamsRunActivity reloads private Workflow receipts on each return and igno
   let version = 0;
   const snapshot = (id: number) => ({ includes_teams: true, runs: [{ kind: "workflow", team_id: "release", session: "s-1",
     name: "Weekly report", run_id: `weekly-${id}`, steps: [{ task_id: "write", step_id: "draft", subject: "Draft summary", status: "pending" }] }] });
+  const late = snapshot(3);
+  let returned = false;
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: revoked ? [] : [{ id: "release", name: "Release team" }] }),
     "teams.chat.history": () => ({ items: [] }),
     "workflow.list_runs": params => {
-      if ((params as { session?: string }).session !== "s-1" || revoked) return { runs: [] };
+      if ((params as { session?: string }).session !== "s-1") return { runs: [] };
+      if (revoked) return { runs: [{ ...late.runs[0], team_id: undefined, run_id: "personal" }] };
       return delay ? previous.wait() : snapshot(version);
     },
-    "workflow.pending": () => ({ pending: [] }),
-    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+    "workflow.pending": () => ({ includes_teams: true, pending: [] }),
+    "swarm.list_runs": () => ({ includes_teams: true, runs: [] }), "swarm.pending": () => ({ includes_teams: true, pending: [] }),
   });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async call => {
+    const reply = await rpc(call);
+    if (reply.result === late) returned = true;
+    return reply;
+  };
   const app = await openChat(handlers);
   const reads = () => rpcParams(app, "workflow.list_runs").filter(params => params.session === "s-1").length;
   await app.waitFor("label:View task weekly-0 write");
@@ -26453,13 +26462,22 @@ test("TeamsRunActivity reloads private Workflow receipts on each return and igno
   }
   delay = true;
   const refresh = app.press("Refresh progress");
+  let readsAfterRevocation: number;
   try {
     await previous.started;
     revoked = true;
     await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release" } });
-    await app.waitFor("label:View task weekly-2 write", { state: "gone" });
-  } finally { previous.resolve(snapshot(3)); await refresh; }
+    // team.changed clears rows immediately. Only the new personal snapshot proves the refresh finished.
+    await app.waitFor("Workflow · Weekly report · personal");
+    readsAfterRevocation = reads();
+    expect(app.shows("label:View task weekly-2 write")).toBe(false);
+  } finally { previous.resolve(late); await refresh; }
+  await app.waitUntil(() => returned);
+  // Let NSH settle the reply without triggering another activity read.
+  await app.host.send("test.settle");
+  expect(reads()).toBe(readsAfterRevocation);
   expect(app.shows("label:View task weekly-3 write")).toBe(false);
+  expect(app.shows("Workflow · Weekly report · personal")).toBe(true);
   expect(app.shows("label:View task weekly-2 write")).toBe(false);
 });
 
