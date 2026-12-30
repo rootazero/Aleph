@@ -298,9 +298,6 @@ impl ChannelApprovalBridge {
             None => register(),
         };
 
-        if crate::sandbox::exec_approval::budget::expired() {
-            return ApprovalOutcome::Unavailable.into();
-        }
         // The receiver owns registration cleanup by generation. Only a published
         // mirror needs a terminal event, even when this future is dropped.
         let Some((generation, expiry)) = rx.reply_timing() else {
@@ -316,6 +313,9 @@ impl ChannelApprovalBridge {
             delivery: delivery.as_ref(),
         };
         let mut announce = || {
+            if budget::expired() {
+                return;
+            }
             self.announce_request(
                 &record_id,
                 &record_session_key,
@@ -336,15 +336,38 @@ impl ChannelApprovalBridge {
         // guarded request recheck the source before publishing either frame.
         let mut early = None;
         let sent = budget::during_delivery(&generation, async {
+            let prompt = self.deliver_routed(
+                channel_id,
+                conversation_id,
+                action,
+                &record_id,
+                delivery.as_ref(),
+            );
+            tokio::pin!(prompt);
+            let notify = std::future::poll_fn(|cx| {
+                use std::task::Poll;
+                if !budget::expired() {
+                    return std::future::Future::poll(prompt.as_mut(), cx);
+                }
+                // The final poll must contend on the same lock as resolution.
+                // Never resume the transport after expiry. Without an answer
+                // leave the command timeout to terminate this pending future.
+                if approval_manager.finish_delivery(&record_id, &generation, false) {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Pending
+                }
+            });
             tokio::select! {
                 biased;
                 resolved = &mut wait => {
                     early = Some(resolved);
                     None
                 }
-                sent = self.deliver_routed(channel_id, conversation_id, action, &record_id, delivery.as_ref()) => sent,
+                sent = notify => sent,
             }
-        }).await;
+        })
+        .await;
         if early.is_none()
             && !approval_manager.finish_delivery(&record_id, &generation, sent.is_some())
         {

@@ -178,7 +178,7 @@ impl Finalization {
             // account for a completed write even when the caller drops out.
             let attempt = job
                 .with_current(
-                    move || active.check().is_ok(),
+                    move || Ok(active.check()?),
                     move || {
                         // Both the lock wait and a retry after WouldBlock can
                         // invalidate the paths and consume the adapter budget.
@@ -207,13 +207,8 @@ impl Finalization {
             // Interruption belongs to the lock wait only if the predicate
             // actually stopped it. A refused operation also closes stdin and
             // may trigger peer-exit cancellation before this task resumes.
-            let attempt = attempt.map_err(|error| {
-                if error.is::<super::state::WaitInterrupted>() {
-                    control.check().err().unwrap_or(Unavailable)
-                } else {
-                    Unavailable
-                }
-            })??;
+            let attempt = attempt
+                .map_err(|error| error.downcast::<CommunityError>().unwrap_or(Unavailable))??;
             let (line, progress);
             (input, prepared, line, progress) = attempt;
             let Some(written) = self.record_write(progress)? else {
@@ -298,7 +293,7 @@ impl CommunityRegistry {
             let guard = control.clone();
             let job = registry
                 .with_lock(
-                    move || guard.check().is_ok(),
+                    move || Ok(guard.check()?),
                     move |store, locked| store.begin_locked(&selection, locked),
                 )
                 .await
@@ -331,7 +326,10 @@ impl CommunityRegistry {
             let until = finish.deadline();
             registry
                 .with_lock(
-                    move || Instant::now() < until,
+                    move || {
+                        anyhow::ensure!(Instant::now() < until, "cleanup timed out");
+                        Ok(())
+                    },
                     move |_, locked| job.finish_locked(finish.cleanup, locked),
                 )
                 .await
@@ -461,7 +459,7 @@ async fn run(
     let approved = paths.clone();
     let mut child = job
         .with_current(
-            move || active.check().is_ok(),
+            move || Ok(active.check()?),
             move || {
                 guard.check()?;
                 check_paths(&approved)?;

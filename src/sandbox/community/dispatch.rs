@@ -126,7 +126,7 @@ impl CommunityRegistry {
     /// Never leave a blocking registry waiter behind after a cancelled tool call.
     pub(crate) async fn resolve_for_approval(&self, root: PathBuf) -> Result<Option<Selection>> {
         self.with_lock(
-            || true,
+            || Ok(()),
             move |registry, locked| registry.resolve_locked(&root, &locked.state),
         )
         .await
@@ -225,7 +225,7 @@ impl Dispatch {
     }
 
     pub(super) async fn check_current_async(&self) -> Result<()> {
-        self.with_current(|| true, || ()).await
+        self.with_current(|| Ok(()), || ()).await
     }
 
     /// The operation must be nonblocking. Revocation and the first byte of
@@ -233,7 +233,7 @@ impl Dispatch {
     /// processes. A successful check returned to Tokio is not a write permit.
     pub(super) async fn with_current<T: Send + 'static>(
         &self,
-        active: impl Fn() -> bool + Clone + Send + 'static,
+        active: impl Fn() -> Result<()> + Clone + Send + 'static,
         operation: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T> {
         let selection = self.selection.clone();

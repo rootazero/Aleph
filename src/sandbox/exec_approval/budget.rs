@@ -171,14 +171,14 @@ pub(crate) async fn measure<T>(
                     return result.map(|output| Ok((output, start, end)));
                 }
                 // Check the *current* registration after observing expiry.
-                // An accepted reply gets one poll to record the decision.
+                // A delivery gets one poll to serialize withdrawal with the
+                // manager and consume any decision committed under its lock.
                 // All publication and dispatch checks remain expired.
                 if result.is_pending()
                     && CLOCK.with(|cell| {
-                        cell.borrow()
-                            .waiting
-                            .iter()
-                            .any(|(reply, _)| reply.get().is_some())
+                        cell.borrow().waiting.iter().any(|(reply, phase)| {
+                            matches!(phase, Phase::Delivery) || reply.get().is_some()
+                        })
                     })
                 {
                     let _ = action.as_mut().poll(cx);

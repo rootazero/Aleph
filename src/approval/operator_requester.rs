@@ -591,14 +591,11 @@ impl OperatorApprovalRequester {
             let Some((generation, _)) = rx.reply_timing() else {
                 return Err(ApprovalOutcome::Unavailable.into());
             };
-            // Registration can block on the manager's write lock.
-            if crate::sandbox::exec_approval::budget::expired() {
-                return Err(ApprovalOutcome::Unavailable.into());
-            }
-
             // Do not park a card that reached no subscriber. A pending-list
             // decision accepted during publication still wins over failure.
-            let sent = matches!(self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
+            let expired = crate::sandbox::exec_approval::budget::expired();
+            let sent = !expired
+                && matches!(self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
                 approval_id: approval_id.clone(),
                 session_key: frame_session_key.clone(),
                 channel_id,
@@ -610,6 +607,9 @@ impl OperatorApprovalRequester {
                     .manager
                     .finish_delivery(&approval_id, &generation, false)
             {
+                if expired {
+                    return Err(ApprovalOutcome::Unavailable.into());
+                }
                 tracing::warn!(id = %approval_id, "ApprovalRequested could not reach an operator");
                 return Err(Self::deny_unavailable());
             }
@@ -647,7 +647,10 @@ impl OperatorApprovalRequester {
         // channel + the Panel, never persisted to the transcript). Best-effort:
         // only when we have a gateway run to target; publish failures are
         // non-fatal and must not derail the approval.
-        if let Some(t) = turn.as_ref().filter(|_| publication.is_none()) {
+        if let Some(t) = turn
+            .as_ref()
+            .filter(|_| publication.is_none() && !crate::sandbox::exec_approval::budget::expired())
+        {
             if !t.run_id.is_empty() {
                 let notice = format!("⏳ 正在等待管理员授权运行工具 `{tool_name}`…");
                 if let Err(e) = self
