@@ -113,13 +113,17 @@ async fn pending_delivery_can_serialize_with_a_resolver_at_expiry() {
         if expired() {
             // The manager's lock, not a lock-free peek, decides this race.
             checked.set(true);
+            let _ = std::pin::pin!(advance(SECOND))
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
             return Poll::Ready(());
         }
         Poll::Pending
     });
     let result = measure(start, start + SECOND, during_delivery(&stamp, transport)).await;
-    assert!(matches!(result, Err(Failure::Timeout(_))));
     assert!(checked.get());
+    assert_eq!(result.unwrap_err(), Failure::Timeout(start.elapsed()));
+    assert!(start.elapsed() >= SECOND * 2);
 }
 
 #[tokio::test(start_paused = true)]

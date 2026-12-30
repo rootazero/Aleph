@@ -183,7 +183,7 @@ pub(crate) async fn measure<T>(
                 {
                     let _ = action.as_mut().poll(cx);
                 }
-                Poll::Ready(Err(Failure::Timeout(now - start)))
+                Poll::Ready(Err(Failure::Timeout(start.elapsed())))
             })
             .await
         })
