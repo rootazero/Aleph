@@ -244,6 +244,7 @@ pub struct RegisteredApprovalReceiver {
     receiver: oneshot::Receiver<Option<ApprovalDecisionType>>,
     generation: Option<Arc<ReplyTime>>,
     cleanup: Option<PendingRegistration>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 struct PendingRegistration {
@@ -638,6 +639,7 @@ impl ExecApprovalManager {
         // the record was created. `expires_at_ms == 0` is the no-expiry
         // sentinel: the caller waits indefinitely (notify + wait, ruled
         // 2026-08-28).
+        let registered = tokio::time::Instant::now();
         let now_ms = now_ms_or_warn();
         let timeout = if record.expires_at_ms == 0 {
             None
@@ -646,6 +648,8 @@ impl ExecApprovalManager {
             Some(Duration::from_millis(remaining_ms))
         };
 
+        // Lock acquisition and prompt delivery consume the same card lifetime.
+        let deadline = timeout.map(|t| registered.checked_add(t).unwrap_or(registered));
         let (tx, rx) = oneshot::channel();
         let id = record.id.clone();
 
@@ -672,6 +676,7 @@ impl ExecApprovalManager {
                         receiver: rx,
                         generation: None,
                         cleanup: None,
+                        deadline,
                     },
                     timeout,
                     None,
@@ -704,6 +709,7 @@ impl ExecApprovalManager {
                 receiver: rx,
                 generation: Some(generation.clone()),
                 cleanup,
+                deadline,
             },
             timeout,
             Some(generation),
@@ -719,9 +725,10 @@ impl ExecApprovalManager {
         timeout: Option<Duration>,
     ) -> ResolvedDecision {
         let generation = rx.generation.clone();
+        let deadline = rx.deadline;
         let wait = self.await_registered(id, rx, timeout);
         match generation {
-            Some(id) => budget::wait_for_reply(&id, timeout, wait).await,
+            Some(id) => budget::wait_for_reply(&id, deadline, wait).await,
             None => wait.await,
         }
     }
@@ -741,8 +748,18 @@ impl ExecApprovalManager {
     ) -> ResolvedDecision {
         let generation = rx.generation.clone();
         // `None` = the no-expiry sentinel: wait indefinitely (notify + wait).
-        let result = match timeout {
-            Some(t) => tokio::time::timeout(t, rx).await,
+        let deadline = match (rx.deadline, timeout) {
+            (Some(end), Some(t)) => Some(
+                tokio::time::Instant::now()
+                    .checked_add(t)
+                    .unwrap_or(end)
+                    .min(end),
+            ),
+            (end, None) => end,
+            (None, Some(t)) => tokio::time::Instant::now().checked_add(t),
+        };
+        let result = match deadline {
+            Some(end) => tokio::time::timeout_at(end, rx).await,
             None => Ok(rx.await),
         };
 

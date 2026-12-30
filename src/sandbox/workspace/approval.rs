@@ -95,9 +95,16 @@ impl WorkspaceSandbox {
         // From here the call is parked on a person: the card can sit on
         // a screen for minutes, and everything the earlier cwd check
         // observed goes stale the moment we yield.
+        let mut just_paused = false;
         let response = self
             .approval_gate
-            .request_approval_for_action(&action)
+            .request_approval_at(&action, None, || {
+                just_paused = denial_ledger::global().record_denial(
+                    &led_key,
+                    &fingerprint,
+                    DenialReason::UserRejected,
+                );
+            })
             .await;
         // The approval ledger and the grant lock may both suspend. Never
         // publish a session elevation using an earlier admission check.
@@ -163,14 +170,8 @@ impl WorkspaceSandbox {
                 .await;
             }
             ApprovalOutcome::Denied | ApprovalOutcome::Timeout | ApprovalOutcome::Unavailable => {
-                // Remember the refusal so the next blind retry of this
-                // exact elevation is short-circuited above. A `Timeout`
-                // (an expired card) and an `Unavailable` (nobody was
-                // ever asked) are passed but dropped by the ledger —
-                // see `DenialLedger::record_denial`. The mapping is the
-                // confirm gate's, not a second copy: spelling it inline
-                // is how both gates ended up filing "the transport
-                // failed" as "the user said no".
+                // Only a human refusal was committed before the audit write.
+                // Keep transport failures distinct in the user-facing reason.
                 let reason_kind =
                     DenialReason::for_refusal(outcome).unwrap_or(DenialReason::UserRejected);
                 // Capture the circuit-breaker trip edge and mirror the
@@ -185,8 +186,6 @@ impl WorkspaceSandbox {
                 // injected `result_store`, so it purges via the
                 // process-global one — `led_key` is the read path's scope
                 // string byte-for-byte.
-                let just_paused =
-                    denial_ledger::global().record_denial(&led_key, &fingerprint, reason_kind);
                 if just_paused {
                     if let Some(store) = crate::tools::result_store::global_tool_result_store() {
                         crate::tools::result_store::ToolResultStore::for_session(
@@ -283,7 +282,10 @@ pub(super) async fn confirm_command(
         },
     )
     .await;
-    let outcome = gate.request_approval_at(&action, publication).await.outcome;
+    let outcome = gate
+        .request_approval_at(&action, publication, || {})
+        .await
+        .outcome;
     emit_for_ambient_call(
         &command.session_id,
         &command.tool_name,

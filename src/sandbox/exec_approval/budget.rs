@@ -40,7 +40,7 @@ pub(in crate::sandbox) fn expired_elapsed() -> Option<Duration> {
 
 pub(crate) async fn wait_for_reply<T>(
     generation: &Arc<ReplyTime>,
-    timeout: Option<Duration>,
+    expires: Option<Instant>,
     reply: impl Future<Output = T>,
 ) -> T {
     struct Waiting<'a>(&'a Arc<ReplyTime>);
@@ -55,7 +55,6 @@ pub(crate) async fn wait_for_reply<T>(
     }
     let _waiting = CLOCK
         .try_with(|cell| {
-            let expires = timeout.and_then(|t| Instant::now().checked_add(t));
             cell.borrow_mut()
                 .waiting
                 .push((generation.clone(), expires));
@@ -72,7 +71,7 @@ pub(crate) enum Failure {
 }
 
 impl Clock {
-    fn resume(&mut self, since: Instant) -> Result<(), Failure> {
+    fn resume(&mut self, since: Instant) -> Result<bool, Failure> {
         let now = Instant::now();
         // Overlapping waits exclude their union, never the sum. A reply
         // already in the queue when delivery finished excludes nothing.
@@ -92,7 +91,7 @@ impl Clock {
         let wait = until.saturating_duration_since(since);
         self.end = self.end.checked_add(wait).ok_or(Failure::Overflow)?;
         self.start = self.start.checked_add(wait).ok_or(Failure::Overflow)?;
-        Ok(())
+        Ok(self.waiting.iter().any(|(reply, _)| reply.get().is_some()))
     }
 }
 
@@ -112,11 +111,17 @@ pub(crate) async fn measure<T>(
             let timer = tokio::time::sleep_until(end);
             tokio::pin!(action, timer);
             poll_fn(|cx| {
-                if let Some(since) = parked.take() {
-                    CLOCK.with(|cell| cell.borrow_mut().resume(since))?;
-                }
-                if let Some(elapsed) = expired_elapsed() {
-                    return Poll::Ready(Err(Failure::Timeout(elapsed)));
+                // A decision already delivered belongs to the card even if
+                // scheduling exhausted the command. Allow one poll to consume
+                // it. Grant and publication checks still see the expired clock.
+                let delivered = match parked.take() {
+                    Some(since) => CLOCK.with(|cell| cell.borrow_mut().resume(since))?,
+                    None => false,
+                };
+                if !delivered {
+                    if let Some(elapsed) = expired_elapsed() {
+                        return Poll::Ready(Err(Failure::Timeout(elapsed)));
+                    }
                 }
                 let result = action.as_mut().poll(cx);
                 CLOCK.with(|cell| {

@@ -12,7 +12,7 @@ async fn queued_reply_or_expiry_ends_free_time_before_the_next_poll() {
     for answered in [true, false] {
         let start = Instant::now();
         let stamp = Arc::new(ReplyTime::new());
-        let wait = wait_for_reply(&stamp, Some(SECOND * 3), pending::<()>());
+        let wait = wait_for_reply(&stamp, Some(start + SECOND * 3), pending::<()>());
         let mut call = std::pin::pin!(measure(start, start + SECOND, wait));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
