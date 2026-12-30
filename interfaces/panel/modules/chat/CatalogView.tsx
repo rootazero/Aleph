@@ -4,7 +4,7 @@ import { covers, createReadQueue, isRevision, type Change } from "./workspaceRea
 import { PanelAction } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { WorkspaceComposition, currentSource, type CatalogControls } from "./WorkspaceComposition";
+import { WorkspaceComposition, currentSource, indexComposition, type CatalogControls } from "./WorkspaceComposition";
 import type { CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMemory } from "./workbenchDraft";
 
 type SourceKey = { session: string; kind: "sheet" | "simulation" | "document" | "design_draft" | "evidence"; id: string };
@@ -239,6 +239,24 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     return { ...read, document: { ...read.document, body: { ...body, references } },
       sources: read.sources.filter(source => !invalidSources.has(source.id)) };
   }
+  function validMoves(read: CatalogRead, ops: CatalogOp[]) {
+    const body = read.document.body;
+    if (body.kind !== "surface" || !ops.some(op => op.op === "move_component")) return ops;
+    const index = indexComposition(body, read.sources);
+    return ops.filter(op => op.op !== "move_component" || index.canMove(op.id));
+  }
+  function publish(read: CatalogRead) {
+    const visible = hideInvalidSources(read);
+    state.set(visible);
+    const local = memory?.catalog;
+    // Never change the payload of an outstanding idempotent request.
+    if (!local || local.pending || visible.document.body.kind !== "surface") return;
+    const ops = validMoves(visible, local.ops);
+    if (ops.length !== local.ops.length) {
+      local.ops = ops;
+      return { body: visible.document.body, ops };
+    }
+  }
   function notify(event: Change) {
     const read = state();
     if (!current()) return;
@@ -251,7 +269,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       for (const ref of body.references) if (matches(ref.key, event) && !covers(ref.revision, event.revision)) {
         invalidateSource(ref.id, event);
       }
-      state.set(hideInvalidSources(read));
+      const pruned = publish(read);
+      if (pruned && !conflict()) draft()?.restore(pruned.body, pruned.ops);
     }
     scheduled.push(event);
     frame ??= requestAnimationFrame(() => {
@@ -354,7 +373,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       batch(() => {
         pending.set(!!local.pending); attempt.set(local.unknownSend);
         conflict.set(local.revision !== revision);
-        state.set(hideInvalidSources(read));
+        publish(read);
         if (body.kind !== "surface" || (body.catalog_version !== 1 && body.catalog_version !== 2)) {
           draft.set(null);
           message.set({ key: "chat.panel.catalog_unsupported", args: { version: String(body.catalog_version) } });
@@ -384,9 +403,13 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     if (!current()) { queue.dispose(); clear(); message.set({ key: "chat.panel.catalog_changed", args: undefined }); }
     else if (!writable()) draft()?.invalidate();
   });
+  function invalidMove() {
+    const read = state(), ops = memory?.catalog?.ops;
+    return !!read && !!ops && validMoves(read, ops).length !== ops.length;
+  }
   async function save() {
     const editor = draft(), read = state(), local = memory?.catalog;
-    if (!editor || !read || !local || !writable() || conflict() || !local.ops.length || editor.busy()) return;
+    if (!editor || !read || !local || !writable() || conflict() || !local.ops.length || editor.busy() || invalidMove()) return;
     editor.invalidate(); editor.busy.set(true);
     const request_id = local.pending ??= newIdempotencyKey();
     pending.set(true);
@@ -493,7 +516,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       <CatalogView interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
         readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
-      <If when={d().dirty()}><PanelAction label={pending() ? props.panel.t("chat.panel.catalog_retry") : props.panel.t("chat.panel.catalog_save")} disabled={!writable() || d().busy()} onPress={() => void save()} /></If>
+      <If when={d().dirty()}><PanelAction label={pending() ? props.panel.t("chat.panel.catalog_retry") : props.panel.t("chat.panel.catalog_save")} disabled={!writable() || d().busy() || invalidMove()} onPress={() => void save()} /></If>
       <If when={d().preview()}>{p => <View class="gap-2">
         <Text class="font-bold text-foreground">{p().action === "save_inputs" ? props.panel.t("chat.panel.catalog_save_to") : props.panel.t("chat.panel.catalog_send_to")} · {p().recipient}</Text>
         <Text class="text-foreground">{JSON.stringify(p().fields, null, 2)}</Text>

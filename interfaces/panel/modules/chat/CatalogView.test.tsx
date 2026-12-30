@@ -661,13 +661,20 @@ test("composition reorder preserves state across repeated projections and clears
   await app.type("label:Name", "private");
   const value = app.value("label:Name");
   await app.compose("label:Name", "zhong");
-  fixture.body = { ...fixture.body, layout: [...surface.layout].reverse() };
-  for (let i = 0; i < 2; i++) {
-    const before = fixture.reads.length;
+  for (const reversed of [true, false]) {
+    fixture.body = { ...fixture.body, layout: reversed ? [...surface.layout].reverse() : surface.layout };
     await change();
-    await app.waitUntil(() => fixture.reads.length > before);
+    await app.waitUntil(() => {
+      const name = app.layout("label:Name"), button = app.layout("Review · Go");
+      return !!name && !!button && (reversed ? name.y > button.y : name.y < button.y);
+    });
     expect(app.value("label:Name")).toBe(value);
   }
+  // NSH ends marked text without committing a candidate. Check the focused input before targeting it again.
+  await app.keyboard.press("Backspace");
+  expect(app.value("label:Name")).toBe(value!.slice(0, -1));
+  await app.compose("label:Name", "");
+  expect(fixture.edits).toEqual([]);
   state.editable = false;
   state.revision = "2";
   await change();
@@ -736,4 +743,69 @@ test("catalogDraft never restores a private input into a replacement control", (
     [{ op: "set_input", id: "name", value: "private" }]);
   expect(draft.inputs()).toEqual({});
   expect(draft.dirty()).toBe(false);
+});
+
+test("composition drops revoked grid moves and preserves independent edits", async () => {
+  const fixture = await survey(540);
+  const { app, state, ref, change, edits } = fixture;
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = { ...surface, catalog_version: 2, references: [ref], layout: [{ id: "grid" }, ...surface.layout],
+    components: [{ id: "grid", type: "embed", role: "grid", reference: ref.id }, ...surface.components] };
+  await app.press("survey");
+  await app.waitFor("42");
+  await app.press("下移 >> nth=0");
+  await app.waitFor("保存输入和布局");
+  await app.type("label:Name", "draft");
+  const value = app.value("label:Name");
+  ref.available = false;
+  await change("sheet", "data");
+  await app.waitFor("来源权限或版本已变化，数据已隐藏");
+  expect(app.count("下移")).toBe(2);
+  expect(app.count("上移")).toBe(2);
+  await app.press("保存输入和布局");
+  await app.waitFor("按原请求重试保存");
+  expect(edits).toEqual([[{ op: "set_input", id: "name", value }]]);
+});
+
+test("composition chart falls back when the selected symbol disappears", async () => {
+  const fixture = await survey();
+  const { app, state, ref, change } = fixture;
+  state.unsupported = false;
+  fixture.body = { ...surface, references: [ref], layout: [{ id: "chart" }],
+    components: [{ id: "chart", type: "chart", reference: ref.id }] };
+  await app.press("survey");
+  await app.waitFor("BBB");
+  await app.press("BBB");
+  await app.waitFor("1700000120 · 7");
+  fixture.rows = [["CCC", "1700000180", "11"], ["DDD", "1700000240", "13"]];
+  await change();
+  await app.waitFor("1700000180 · 11");
+  expect(app.shows("1700000240 · 13")).toBe(false);
+});
+
+test("composition blocks a revoked grid retry until its receipt resolves", async () => {
+  const fixture = await survey(540);
+  const { app, state, ref, change, requests, receipts } = fixture;
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = { ...surface, catalog_version: 2, references: [ref], layout: [{ id: "grid" }, { id: "name" }],
+    components: [{ id: "grid", type: "embed", role: "grid", reference: ref.id }, surface.components[0]] };
+  await app.press("survey");
+  await app.waitFor("42");
+  await app.press("下移");
+  await app.press("保存输入和布局");
+  await app.waitFor("按原请求重试保存");
+  expect(app.enabled("按原请求重试保存")).toBe(true);
+  const release = fixture.hold();
+  ref.available = false;
+  await change("sheet", "data");
+  await app.waitFor("来源权限或版本已变化，数据已隐藏");
+  expect(app.enabled("按原请求重试保存")).toBe(false);
+  release();
+  await app.waitFor("survey · v2");
+  expect(requests.length).toBe(1);
+  expect(receipts).toEqual(requests);
 });

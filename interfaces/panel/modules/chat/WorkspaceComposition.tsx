@@ -57,7 +57,11 @@ export function indexComposition(surface: Surface, sources: CurrentSource[]) {
     if (!supported(component, surface.catalog_version, link?.ref)) { blocked = true; continue; }
     items.set(component.id, { component, ...link });
   }
-  return { items, blocked: blocked || surface.layout.some(item => !items.has(item.id)) };
+  function canMove(id: string) {
+    const item = items.get(id);
+    return !!item && (!item.ref || !!item.source);
+  }
+  return { items, canMove, blocked: blocked || surface.layout.some(item => !items.has(item.id)) };
 }
 
 function SourceView(props: { t: Translator; reference: Reference; source?: CurrentSource; chart: boolean; readOnly: boolean; refresh?(id: string, revision: string): void }) {
@@ -72,7 +76,7 @@ function SourceView(props: { t: Translator; reference: Reference; source?: Curre
       open: value, high: value, low: value, close: value, volume: "0" }];
   }));
   const symbols = computed(() => [...new Set(series().map(bar => bar.symbol))]);
-  const symbol = () => symbols().includes(selected()) ? selected() : symbols()[0];
+  const symbol = computed(() => symbols().includes(selected()) ? selected() : symbols()[0]);
   function Chart() {
     const viewport = signal<Viewport>({ end: null, count: 30 });
     return <TradeChart t={props.t} series={true} bars={series().filter(bar => bar.symbol === symbol())} viewport={viewport()} lines={[]} limit="" readOnly={true}
@@ -117,6 +121,10 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
   const layout = () => draft()?.layout() ?? props.surface.layout;
   const inputs = () => draft()?.inputs() ?? props.surface.inputs;
   const locked = () => props.readOnly || !props.surface.complete || !draft() || draft()?.busy() === true;
+  const movable = (id: string) => !locked() && index().canMove(id);
+  function move(item: Surface["layout"][number], index: number) {
+    if (movable(item.id) && index >= 0 && index < layout().length) draft()?.stage({ op: "move_component", ...item, index });
+  }
   const canReview = () => !locked() && !draft()?.dirty() && !index().blocked;
   function ItemView(p: { item: Item }) {
     const c = p.item.component;
@@ -166,8 +174,8 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
     <If when={!layout().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_empty")}</Text></If>
     <Each of={layout()} key={x => x.id}>{(item, position) => <View class="gap-1">
       <View class="flex-row flex-wrap items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground">{item().parent ? item().parent + " / " : ""}{item().id}</Text>
-        <If when={!locked() && index().items.has(item().id)}><PanelAction label={props.t("chat.panel.catalog_up")} disabled={position() === 0} onPress={() => draft()?.stage({ op: "move_component", ...item(), index: position() - 1 })} />
-          <PanelAction label={props.t("chat.panel.catalog_down")} disabled={position() === layout().length - 1} onPress={() => draft()?.stage({ op: "move_component", ...item(), index: position() + 1 })} /></If>
+        <If when={movable(item().id)}><PanelAction label={props.t("chat.panel.catalog_up")} disabled={position() === 0} onPress={() => move(item(), position() - 1)} />
+          <PanelAction label={props.t("chat.panel.catalog_down")} disabled={position() === layout().length - 1} onPress={() => move(item(), position() + 1)} /></If>
       </View>
       <If when={!index().items.has(item().id)}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
       <Each of={index().items.has(item().id) ? [index().items.get(item().id)!] : []} key={identity}>{entry => <ItemView item={entry()} />}</Each>
