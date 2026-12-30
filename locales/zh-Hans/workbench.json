@@ -29,6 +29,7 @@
     "result_changed": "引用 v{original} · 当前 v{current}",
     "sheet_reference": "表格 · {id} · {cell} · v{revision}",
     "canvas_reference": "画布 · {id} · {shape} · v{revision}",
+    "selection_unsupported": "当前服务不支持表格选区。草稿已保留，移除选区后即可发送消息。",
     "selection_separate": "请将表格选区和说明单独发送。草稿和附件已保留。",
     "selection_unavailable": "选区已失效，请重新选择。",
     "cannot_open_this_resource": "无法打开此资源",

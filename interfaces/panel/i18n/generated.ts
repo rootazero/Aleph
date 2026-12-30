@@ -5020,6 +5020,7 @@ export type Args = {
   "workbench.panel.search_workspace": undefined;
   "workbench.panel.selection_separate": undefined;
   "workbench.panel.selection_unavailable": undefined;
+  "workbench.panel.selection_unsupported": undefined;
   "workbench.panel.sheet_reference": { "cell": string, "id": string, "revision": string };
   "workbench.panel.sheets": undefined;
   "workbench.panel.simulated_trading": undefined;
@@ -40347,6 +40348,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "This selection is no longer available. Select it again.";
           case "zh-Hans": return "选区已失效，请重新选择。";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.selection_unsupported":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This service does not support sheet selections. Your draft was kept. Remove the selection to send the message.";
+          case "zh-Hans": return "当前服务不支持表格选区。草稿已保留，移除选区后即可发送消息。";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.sheet_reference":

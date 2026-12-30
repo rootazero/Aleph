@@ -28980,7 +28980,11 @@ test("controller sheet A1:B2 sends full actual range and untouched user text", a
   expect(rpcParams(app,"workbench.apply")).toEqual([]);
 });
 
-for (const scenario of ["late note", "changed instance", "unknown", "refused", "old server", "new session", "revoked", "mixed", "late success", "changed project", "new text"]) test(`sheet selection protects draft · ${scenario}`, async () => {
+for (const scenario of [
+  "late note", "changed instance", "unknown", "refused", "old server", "new session", "revoked", "mixed", "late success",
+  "changed project", "new text", "remove", "no changes", "late refused", "late legacy", "late file", "late same",
+  "unknown refused", "missing", "legacy", "different code", "late switch", "late project", "late revoked",
+]) test(`sheet selection protects draft · ${scenario}`, async () => {
   const key = { session: "s-1", kind: "sheet", id: "weekly" };
   const document = { key, revision: "1", body: { kind: "sheet", rows: ["r1", "r2"], columns: ["c1", "c2"], cells: {} } };
   let instance = "one", delay = false, project = false;
@@ -28994,6 +28998,10 @@ for (const scenario of ["late note", "changed instance", "unknown", "refused", "
     },
   });
   const base = handlers["aleph.rpc"];
+  const late = scenario.startsWith("late ") && scenario !== "late note";
+  const legacy = "Invalid params: invalid type: map, expected a string";
+  const unsupported = "This service does not support sheet selections. Your draft was kept. Remove the selection to send the message.";
+  const refused = { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
   let sends = 0;
   const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
     if (call.method === "panel.capabilities.snapshot" && project) {
@@ -29001,14 +29009,23 @@ for (const scenario of ["late note", "changed instance", "unknown", "refused", "
       if (!response.result || typeof response.result !== "object") return response;
       return { result: { ...response.result, project_context: { project_id: "other", generation: 1 } } };
     }
-    if (call.method === "chat.send" && ++sends === 1) {
-      if (scenario === "late success") {
+    if (call.method === "chat.send") {
+      ++sends;
+      if (sends === 2 && scenario === "missing") {
         await pending.wait();
+        return { error: { code: -32602, message: "Original chat receipt unavailable. Check conversation history before submitting again." } };
+      }
+      if (sends === 2 && scenario === "unknown refused") return refused;
+      if (sends !== 1) return base(call);
+      if (late) await pending.wait();
+      if (scenario === "different code") return { error: { code: -32001, message: legacy } };
+      if (scenario === "legacy" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
+      if (scenario === "late success") {
         return base(call);
       }
       if (scenario === "old server") return { error: { code: -32602, message: "Invalid structured chat message" } };
-      if (scenario === "unknown") return { error: { code: -32090, message: "disconnected" } };
-      return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+      if (scenario.startsWith("unknown") || scenario === "missing") return { error: { code: -32090, message: "disconnected" } };
+      return refused;
     }
     return base(call);
   } }, { platform: "web", width: 1320, height: 844, reducedMotion: true });
@@ -29069,28 +29086,129 @@ for (const scenario of ["late note", "changed instance", "unknown", "refused", "
     return;
   }
   if (scenario === "changed instance") instance = "two";
+  const remove = "label:Remove Sheet · weekly · A1:B2 · v1";
+  const restore = "label:Restore failed draft";
+  const unavailable = "This selection is no longer available. Select it again.";
+  await app.waitFor(remove);
+  delay = scenario === "remove";
   if (scenario === "unknown") await app.keyboard.press("Enter");
   else await app.press("Send");
+  if (late || delay) {
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      if (delay) {
+        await app.press(remove);
+        await app.waitFor(remove, { state: "gone" });
+      } else if (scenario === "late switch") {
+        await app.press("label:Start new conversation");
+        await app.type("label:Message", "Next draft");
+      } else if (scenario === "late project" || scenario === "late revoked") {
+        project = scenario === "late project";
+        const removed = project ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+        await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+        await app.wait(150);
+        if (removed.length) {
+          paths.push(...removed);
+          await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+          await app.wait(150);
+        }
+      } else if (scenario === "late file") {
+        app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+        await app.press("label:Attach files");
+        await app.waitFor("note.txt");
+      } else {
+        await app.type("label:Message", "Next draft");
+        await app.submit("label:Message");
+        if (scenario === "late same") await app.clear("label:Message");
+      }
+    } finally {
+      delay = false;
+      pending.resolve();
+    }
+  }
+  if (scenario === "late switch" || scenario === "late project" || scenario === "late revoked") {
+    await app.wait(350);
+    expect(sends).toBe(1);
+    expect(app.shows(restore)).toBe(false);
+    expect(app.shows(remove)).toBe(false);
+    expect(app.value("label:Message")).toBe(scenario === "late switch" ? "Next draft" : "");
+    if (scenario === "late switch") {
+      await app.press("label:Open chat Release notes");
+      await app.waitFor(restore);
+      expect(app.shows(remove)).toBe(false);
+    }
+    return;
+  }
+  if (scenario === "remove") {
+    await app.wait(350);
+    expect(sends).toBe(0);
+    expect(app.shows(remove)).toBe(false);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    return;
+  }
   if (scenario === "late success") {
-    await app.waitUntil(() => pending.hasStarted());
-    await app.type("label:Message", "Next draft");
-    await app.submit("label:Message");
-    pending.resolve();
     await app.waitFor("Stop");
     expect(sends).toBe(1);
     expect(app.value("label:Message")).toBe("Next draft");
+    expect(app.shows(restore)).toBe(false);
     return;
   }
-  if (scenario === "unknown") {
+  if (scenario.startsWith("unknown") || scenario === "missing") {
     await app.waitFor("Check receipt");
     expect(sends).toBe(1);
+    await app.type("label:Message", "Next draft");
     await app.press("Check receipt");
     await app.waitUntil(() => sends === 2);
     const [first, second] = rpcParams(app, "chat.send");
     expect(second).toEqual({ ...first, message: { workspace_feedback_recovery: first.message } });
+    if (scenario === "missing") {
+      try {
+        expect(app.enabled("label:Dismiss send notice")).toBe(false);
+        expect(app.enabled("Check receipt")).toBe(false);
+      } finally {
+        pending.resolve();
+      }
+      await app.waitUntil(() => app.enabled("Check receipt"));
+      await app.press("Check receipt");
+      await app.waitUntil(() => sends === 3);
+      expect(rpcParams(app, "chat.send")[2]).toEqual(second);
+    }
+    await app.waitFor("Check receipt", { state: "gone" });
+    if (scenario !== "unknown refused") {
+      expect(app.value("label:Message")).toBe("Next draft");
+      await app.press("Send");
+      await app.waitFor("Stop");
+      expect(sends).toBe(scenario === "missing" ? 4 : 3);
+      const next = rpcParams(app, "chat.send")[sends - 1];
+      expect(next.message).toBe("Next draft");
+      expect(next.idempotency_key === first.idempotency_key).toBe(false);
+      return;
+    }
+  }
+  if (late || scenario === "unknown refused") {
+    await app.waitFor(restore);
+    await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
+    expect(app.shows(remove)).toBe(false);
+    const file = scenario === "late file";
+    expect(app.value("label:Message")).toBe(file || scenario === "late same" ? "" : "Next draft");
+    expect(app.enabled(restore)).toBe(scenario === "late same");
+    if (file) {
+      expect(app.shows("note.txt")).toBe(true);
+      await app.press("label:Remove note.txt");
+    } else if (scenario !== "late same") await app.clear("label:Message");
+    await app.press(restore);
+    await app.waitFor(remove);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    expect(app.shows(restore)).toBe(false);
+    expect(sends).toBe(scenario === "unknown refused" ? 2 : 1);
+    await app.press("Send");
+    await app.waitFor("Stop");
+    const calls = rpcParams(app, "chat.send");
+    expect(calls[sends - 1].message).toEqual(calls[0].message);
+    expect(calls[sends - 1].idempotency_key === calls[0].idempotency_key).toBe(false);
     return;
   }
-  await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : "This selection is no longer available. Select it again.");
+  await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : scenario === "legacy" ? unsupported : scenario === "different code" ? legacy : unavailable);
   expect(sends).toBe(scenario === "changed instance" || scenario === "revoked" || project ? 0 : 1);
   expect(app.value("label:Message")).toBe("Unsent\nReview");
   await app.press("label:Remove Sheet · weekly · A1:B2 · v1");

@@ -16,7 +16,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
 import { sessions as worktreeSessions, type Snapshot as WorktreeSnapshot } from "./worktrees/selection";
-import { readAgentBinding, type AgentBinding, AUTH_REQUIRED, AUTH_FAILED, HOST_UNAVAILABLE, PERMISSION_DENIED, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { readAgentBinding, selectionDenied, type FeedbackRequest, type AgentBinding, AUTH_REQUIRED, AUTH_FAILED, HOST_UNAVAILABLE, PERMISSION_DENIED, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
@@ -1987,7 +1987,13 @@ export function Chat(props: {
     try {
       // Older Gateways require a string message and cannot dispatch this lookup as a new turn.
       await sdk.sendChat({ ...params, message: { [lookup]: params.message } }, lease, target);
-    } catch {
+    } catch (failure) {
+      if (lookup === "workspace_feedback_recovery" && selectionDenied(failure)) {
+        if (sdk.active() && epoch === conversationEpoch && key === sessionKey()) {
+          notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+        }
+        return "refused";
+      }
       return "unknown";
     }
     // The receipt may name a finished run. Only history can tell us which run is active.
@@ -1996,11 +2002,20 @@ export function Chat(props: {
   }
   const recoverCatalogSend = (request: CatalogSend) =>
     recoverStructuredSend(catalogParams(request), request.binding ?? null, "catalog_recovery");
+  const feedbackMatches = (request: FeedbackRequest) => request.owner === sheetOwner() && workbench.available("sheet") &&
+    request.binding?.revision === binding()?.revision && request.binding?.agent_id === binding()?.agent_id;
   const feedbackLookup = () => {
     const request = sdk.feedbackRequest(sessionKey());
-    return request && request.owner === sheetOwner() && workbench.available("sheet") &&
-      request.binding?.revision === binding()?.revision && request.binding?.agent_id === binding()?.agent_id ? request : undefined;
+    return request && feedbackMatches(request) ? request : undefined;
   };
+  const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(feedbackMatches);
+  const canRestoreFeedback = () => canRecoverDraft() && !targetBlocked() && !sdk.chatSendUnknown(sessionKey());
+  function restoreFeedback() {
+    const key = sessionKey(), request = failedFeedback();
+    if (!key || !request || !canRestoreFeedback()) return;
+    sdk.restoreFeedbackDraft(key, request);
+    focusComposer();
+  }
   function checkFeedbackReceipt() {
     const request = feedbackLookup();
     if (request) void recoverStructuredSend(request.params, request.binding, "workspace_feedback_recovery");
@@ -2058,9 +2073,12 @@ export function Chat(props: {
     if (room && !retry?.catalogRequest) params.project_id = room;
     if (taskId) params.worktree_id = taskId;
     if (feedback) params.message = feedback;
+    const request = feedback && owner ? { params, owner, binding: submittedBinding, text: submittedText, files: submittedFiles } : undefined;
     const lease = sdk.acquireChatSend(key, {
       attempt: feedback ? String(params.idempotency_key) : retry?.catalogRequest?.idempotency_key,
-      feedback: feedback && owner ? { params, owner, binding: submittedBinding } : undefined,
+      feedback: request,
+      canRestoreFeedback: request && (() => sdk.active() && submittedEpoch === conversationEpoch && key === sessionKey() &&
+        feedbackMatches(request) && !composing() && !attachments.picking()),
       text: canvasAttachments ? "" : preserveDraft ? text : submittedText,
       files: canvasAttachments ? [] : submittedFiles,
       binding: desktopHost && key && !projectConversation() ? submittedBinding : null,
@@ -2215,7 +2233,11 @@ export function Chat(props: {
       if (sendIsStale()) return "refused";
       if (!queueMode) apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
-        if (feedback && failure.code === -32602 && failure.message === "Workspace selection unavailable or expired") {
+        if (feedback && failure.code === -32602 && failure.message === "Invalid params: invalid type: map, expected a string") {
+          notice.set({ key: "workbench.panel.selection_unsupported", args: undefined });
+          return "refused";
+        }
+        if (feedback && selectionDenied(failure)) {
           notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
           return "refused";
         }
@@ -3869,13 +3891,16 @@ export function Chat(props: {
             }}</Each>
           </Scroll>
         </If>
+        <If when={!fullscreen() && failedFeedback()}>
+          <PanelAction tone="quiet" label={props.t("chat.panel.restore_failed_draft")} disabled={!canRestoreFeedback()} onPress={restoreFeedback} />
+        </If>
         <If when={!fullscreen() && sdk.chatSendUnknown(sessionKey())}>
           <View class="flex-row items-center gap-2">
             <PanelStatus message={props.t("chat.panel.send_unknown")} />
             <If when={feedbackLookup()}>
               <PanelAction label={props.t("chat.panel.team_check_receipt")} disabled={sending()} onPress={checkFeedbackReceipt} />
             </If>
-            <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.dismiss_send_notice")} onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label={props.t("chat.panel.dismiss")} />
+            <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.dismiss_send_notice")} disabled={sending() && !!feedbackLookup()} onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label={props.t("chat.panel.dismiss")} />
           </View>
         </If>
         <If when={!fullscreen()}>

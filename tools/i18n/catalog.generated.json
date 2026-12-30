@@ -6491,6 +6491,7 @@
     "workbench.panel.search_workspace": {},
     "workbench.panel.selection_separate": {},
     "workbench.panel.selection_unavailable": {},
+    "workbench.panel.selection_unsupported": {},
     "workbench.panel.sheet_reference": {
       "cell": "string",
       "id": "string",

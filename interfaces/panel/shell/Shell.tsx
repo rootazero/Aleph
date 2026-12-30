@@ -33,7 +33,7 @@ import { isNativeDesktop } from "./windowBackground";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type OfflineReader, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type OfflineReader, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess, selectionDenied } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
@@ -548,7 +548,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           }
           for (const id of [...drafts, current]) {
             const state = chatComposers.get(composerKey(id));
-            if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), state);
+            if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), { ...state, failedFeedback: undefined });
           }
           chatComposers.clear();
           for (const [key, state] of retained) chatComposers.set(key, state);
@@ -767,7 +767,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         const submitting = chatSendFiles.get(key);
         const files = submitting ? state.files.filter((file) => !submitting.some((entry) => entry.id === (file as { id: number }).id)) : state.files;
         const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
-        chatComposers.set(key, { ...state, files, revision });
+        chatComposers.set(key, { ...state, files, revision, failedFeedback: previous?.failedFeedback });
       } else chatComposers.delete(key);
     },
     observationPosition(module) {
@@ -778,6 +778,18 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (position) observationPositions.set(module, position);
       else observationPositions.delete(module);
     },
+    restoreFeedbackDraft(sessionKey, request) {
+      const id = sends.composerId(sessionKey);
+      const key = composerKey(id);
+      const current = chatComposers.get(key);
+      if (connection().state !== "connected" || sends.chatSendPending(id) || sends.chatSendUnknown(id) ||
+          !current?.failedFeedback?.includes(request) || current.text || current.files.length) return;
+      chatComposers.set(key, {
+        ...current, text: request.text, files: request.files, revision: (current.revision ?? 0) + 1,
+        failedFeedback: current.failedFeedback.filter(item => item !== request),
+      });
+      composerSettlements.get(key)?.update(value => value + 1);
+    },
     chatAttachmentReservations(sessionKey) {
       if (isolatedTaskSession(sessionKey)) return [];
       const key = composerKey(sends.composerId(sessionKey));
@@ -787,6 +799,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     acquireChatSend(sessionKey, submitted) {
       if (isolatedTaskSession(sessionKey)) return null;
       const id = sends.composerId(sessionKey);
+      const lookup = submitted.attempt && !submitted.feedback ? sends.feedbackRequest(id) : undefined;
       const finishSend = this.beginChatSend(id, submitted.attempt, submitted.feedback);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
@@ -794,9 +807,12 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
-      chatSendFiles.set(key, submitted.files);
       const revision = composer.revision ?? 0;
-      chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      // Sheet preflight is cancellable. The composer owns the selection until dispatch.
+      if (!submitted.feedback) {
+        chatSendFiles.set(key, submitted.files);
+        chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      }
       let clearRevision: number | null = null;
       let done = false;
       const lease: ChatSendLease = {
@@ -805,10 +821,15 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           const current = chatComposers.get(key);
           if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
             clearRevision = revision + 1;
-            chatComposers.set(key, { ...current, text: "", revision: clearRevision });
+            if (submitted.feedback) {
+              sends.dispatchFeedback(id);
+              chatSendFiles.set(key, submitted.files);
+            }
+            chatComposers.set(key, { ...current, text: "", revision: clearRevision,
+              files: submitted.feedback ? [] : current.files });
           }
         },
-        finish(outcome, acknowledgedKey) {
+        finish(outcome, acknowledgedKey, refusal) {
           if (done) return;
           done = true;
           pendingDrafts.delete(lease);
@@ -843,7 +864,17 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
               composerSettlements.get(target)?.update((value) => value + 1);
             });
           }
-          if (current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
+          // A missing receipt is inconclusive. Only a replayed selection denial settles the original send.
+          const denied = lookup && selectionDenied(refusal) ? lookup : undefined;
+          const failed = denied ?? (clearRevision !== null && outcome === "refused" ? submitted.feedback : undefined);
+          if (current && failed) {
+            if (current.revision === clearRevision && !current.text && !current.files.length && submitted.canRestoreFeedback?.()) {
+              chatComposers.set(key, { ...current, text: failed.text, files: failed.files,
+                binding: submitted.binding, revision: current.revision + 1 });
+            } else {
+              chatComposers.set(key, { ...current, failedFeedback: [failed, ...(current.failedFeedback ?? [])] });
+            }
+          } else if (!submitted.feedback && current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             const restoreTarget = (restoreText && submitted.text.length > 0) || submitted.files.length > 0;
@@ -858,7 +889,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             if (restored) for (const memory of tasks.values()) memory.drafts.get(sessionKey)?.set(restored.text);
           }
           composerSettlements.get(key)?.update((value) => value + 1);
-          finishSend(outcome === "unknown", outcome === "refused");
+          finishSend(outcome === "unknown", outcome === "refused" && !denied);
         },
       };
       if (sessionKey === null) pendingDrafts.add(lease);

@@ -211,6 +211,7 @@ function standIn() {
     chatComposer: () => null,
     researchDrafts: () => null,
     rememberChatComposer: () => {},
+    restoreFeedbackDraft: () => {},
     acquireChatSend: () => null,
     observationPosition: () => null,
     rememberObservation: () => {},
@@ -1012,18 +1013,47 @@ test("transportInterrupted requires a disconnected host with a subject and endpo
 });
 
 
+test("sheet feedback interrupted before dispatch has no unknown receipt", () => {
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  const id = sends.composerId("s");
+  const request = { params: { idempotency_key: "first" }, owner: "same", binding: null, text: "note", files: [] };
+  const finish = sends.beginChatSend(id, "first", request)!;
+  expect(sends.chatSendPending(id)).toBe(true);
+  generation++;
+  sends.reconnect(true);
+  finish(true);
+  expect(sends.chatSendUnknown(sends.composerId("s"))).toBe(false);
+  const next = sends.composerId("s");
+  sends.beginChatSend(next, "first", request);
+  sends.dispatchFeedback(next);
+  generation++;
+  sends.reconnect(true);
+  expect(sends.chatSendUnknown(sends.composerId("s"))).toBe(true);
+  expect(sends.feedbackRequest(sends.composerId("s"))).toBe(undefined);
+});
+
 test("sheet feedback lookup follows one attempt and never crosses a connection generation", () => {
   let generation = 1;
   const sends = createChatSends(() => generation, () => true, () => {});
   const id = sends.composerId("s");
-  const request = { params: { idempotency_key: "first" }, owner: "same", binding: null };
+  const request = { params: { idempotency_key: "first" }, owner: "same", binding: null, text: "review", files: [] };
   const finish = sends.beginChatSend(id, "first", request)!;
   expect(sends.beginChatSend(id, "first")).toBe(null);
   finish(true);
   expect(sends.feedbackRequest(id)).toBe(request);
   expect(sends.feedbackRequest(sends.composerId("other"))).toBe(undefined);
-  sends.beginChatSend(id, "first")!(false, true);
+  const missing = sends.beginChatSend(id, "first")!;
+  sends.dismissChatSendUnknown(id);
+  expect(sends.beginChatSend(id, "first")).toBe(null);
+  missing(false, true);
   expect(sends.feedbackRequest(id)).toBe(request);
+  const found = sends.beginChatSend(id, "first")!;
+  found(false);
+  found(true);
+  expect(sends.feedbackRequest(id)).toBe(undefined);
+  expect(sends.chatSendUnknown(id)).toBe(false);
+  sends.beginChatSend(id, "first", request)!(true);
   generation++;
   sends.reconnect(true);
   expect(sends.feedbackRequest(sends.composerId("s"))).toBe(undefined);
