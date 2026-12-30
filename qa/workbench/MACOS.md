@@ -270,7 +270,7 @@ Write-Output "workbench=$workbenchRustCode bridge=$bridgeCode"
 
 ## 结构化回答复测
 
-版本与历史结果见 [M1 开发记录](../../docs/reference/INTELLIGENT_UI_ANSWERS.md)。在干净工作树使用 `d730cb6b83` 的观测器，沿用上面的 Bash、NSH Web 组件、Python 环境、Node、Swift、系统 Chrome 与测试桌面权限。Python 测试还调用 Node，矩阵依赖 `websockets`，像素检查依赖 Pillow。保留 `PYTHONPATH`，不要关闭 Python 断言。运行完整 `qa/workbench` 套件时，另记依赖 Windows Chrome、OCR、Noto Sans SC 或 UIA 的跳过项。先跑不启动宿主的检查。
+版本与历史结果见 [M1 开发记录](../../docs/reference/INTELLIGENT_UI_ANSWERS.md)。在干净工作树检出 `8129a54e53` 后运行下列检查。该提交修正了文档测试所检查的链接，观测脚本沿用 `d730cb6b83`，下方两套生产归档的版本不变。继续使用上面的 Bash、NSH Web 组件、Python 环境、Node、Swift、系统 Chrome 与测试桌面权限。Python 测试还调用 Node，矩阵依赖 `websockets`，像素检查依赖 Pillow。保留 `PYTHONPATH`，不要关闭 Python 断言。运行完整 `qa/workbench` 套件时，另记依赖 Windows Chrome、OCR、Noto Sans SC 或 UIA 的跳过项。先跑不启动宿主的检查。
 
 ```bash
 export RUSTC_WRAPPER='' CARGO_BUILD_JOBS=2 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
