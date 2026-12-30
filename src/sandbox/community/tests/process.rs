@@ -551,7 +551,9 @@ mod contention {
         let f = peer("ok");
         f.register();
         let mut req = request(&f);
-        req.deadline = Instant::now() + Duration::from_secs(2);
+        // The public execute() clock starts after f.select(). Use its own
+        // relative budget so selecting the fixture cannot shorten this wait.
+        req.command.timeout = Some(Duration::from_secs(2));
         FIRST_WRITE_ORDER.set(Some(FirstWriteOrder::ExitAfterTimeout));
         let (result, _) =
             wait_before_first_write(&f, req, Duration::from_millis(2200), || {}).await;
