@@ -12,3 +12,4 @@ pub mod fabric;
 /// never disagree about what counts as a read, a write, or a success.
 pub(crate) mod file_ops;
 pub mod retrieval;
+pub(crate) mod turn_input;

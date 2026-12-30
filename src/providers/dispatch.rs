@@ -14,7 +14,7 @@ pub(crate) async fn before_provider(provider: &dyn super::AiProvider) -> crate::
             || provider.as_ollama_provider().is_some()
             || provider.as_failover_provider().is_some()
     });
-    if matches!(delegated, Ok(false)) {
+    if !matches!(delegated, Ok(true)) {
         before_attempt().await?;
     }
     Ok(())
@@ -22,7 +22,7 @@ pub(crate) async fn before_provider(provider: &dyn super::AiProvider) -> crate::
 
 pub(super) async fn before_attempt() -> crate::error::Result<()> {
     let Ok(attempts) = ATTEMPTS.try_with(Clone::clone) else {
-        return Ok(());
+        return crate::context::turn_input::read().await.map(drop);
     };
     loop {
         let (grant, reply) = oneshot::channel();
@@ -30,6 +30,7 @@ pub(super) async fn before_attempt() -> crate::error::Result<()> {
         let access = reply
             .await
             .map_err(|_| crate::error::AlephError::other("request dispatch cancelled"))?;
+        crate::context::turn_input::read().await?;
         if matches!(access.has_changed(), Ok(false)) {
             return Ok(());
         }
@@ -89,5 +90,38 @@ async fn revoked_grant_cannot_be_consumed_after_queueing() {
         };
         let result = scope(access, "revoked", verify, call).await;
         assert_eq!(result, if revoke { Err("revoked") } else { Ok(()) });
+    }
+}
+
+#[tokio::test]
+async fn provider_retry_rechecks_turn_input_with_or_without_handoff() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    for handoff in [false, true] {
+        let live = Arc::new(AtomicBool::new(true));
+        let source = live.clone();
+        let input: crate::context::turn_input::TurnInput = Arc::new(move || {
+            let allowed = source.load(Ordering::SeqCst);
+            Box::pin(async move { allowed.then(|| "private-A1".to_owned()) })
+        });
+        let attempts = async {
+            before_attempt().await.unwrap();
+            live.store(false, Ordering::SeqCst);
+            assert!(before_attempt().await.is_err());
+        };
+        crate::context::turn_input::scope(Some(input), async {
+            if handoff {
+                let (_updates, access) = watch::channel(());
+                scope(access, (), || async { Ok(()) }, attempts)
+                    .await
+                    .unwrap();
+            } else {
+                attempts.await;
+            }
+        })
+        .await;
+        before_attempt().await.unwrap();
     }
 }

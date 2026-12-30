@@ -1748,13 +1748,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .is_some();
             let resume_in_run = continuing || retry;
             let resume = resume_in_run || request.is_resume();
-            let (transient_context, feedback_marker) =
-                crate::gateway::handlers::agent::AcceptedMessage::feedback_context(
-                    request,
-                    resume,
-                    transient_context.clone(),
-                )
-                .await?;
+            let (turn_input, feedback_marker) =
+                crate::gateway::handlers::agent::AcceptedMessage::feedback_context(request, resume)
+                    .await?;
             let flow_input = if resume_in_run {
                 state.resume_input()
             } else if resume {
@@ -1854,7 +1850,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // Cloned because this FlowRequest is rebuilt each retry
                 // iteration of the enclosing `loop` (mirrors
                 // `effective_user_input.clone()`).
-                transient_context,
+                transient_context: transient_context.clone(),
                 // Reasoning depth for this turn — resolved above, forwarded to
                 // the harness bridge, and finally stamped onto every
                 // `RequestPayload` in `think.rs`.
@@ -1956,6 +1952,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     attempt < MAX_FALLBACK_ATTEMPTS,
                     chat_cancellation,
                 );
+                let dispatch = crate::context::turn_input::PENDING.scope(turn_input, dispatch);
                 let listen = async {
                     while changes.changed().await.is_ok() {
                         super::super::shell_native::wake_online(&tool_service, &cancel_token).await;

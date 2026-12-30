@@ -1430,6 +1430,10 @@ impl Orchestrator {
         let exec_workspace = crate::sandbox::context::current_exec_workspace_binding();
         let fs_scope = crate::tools::fs_scope::current();
         let pending_media = crate::gateway::media::current_pending_media();
+        let turn_input = crate::context::turn_input::PENDING
+            .try_with(Clone::clone)
+            .ok()
+            .flatten();
         let skill_turn = crate::skill::provider::current_turn();
 
         let owns_checkout = exec_workspace
@@ -1544,6 +1548,7 @@ impl Orchestrator {
                 crate::tools::directory_transition::scope(directory_turn, harness_run);
             let harness_run =
                 crate::gateway::i18n::with_delivery_locale(delivery_locale, harness_run);
+            let harness_run = crate::context::turn_input::scope(turn_input, harness_run);
             let outcome = std::panic::AssertUnwindSafe(crate::skill::provider::with_prepared_turn(
                 skill_turn,
                 harness_run,

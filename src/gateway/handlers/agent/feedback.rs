@@ -1,5 +1,6 @@
 //! Selection authority follows the same in-memory scope as the accepted user turn.
 use super::{AcceptedMessage, ExecutionError, RunRequest, ACCEPTED_MESSAGE};
+use crate::context::turn_input::TurnInput;
 use crate::gateway::{
     execution_engine::LiveUserTurn,
     handlers::{chat::feedback::PendingFeedback, workbench::selection::SelectionGrant},
@@ -77,11 +78,10 @@ impl AcceptedMessage {
     pub(in crate::gateway) async fn feedback_context(
         request: &RunRequest,
         resume: bool,
-        context: Option<String>,
-    ) -> Result<(Option<String>, Option<serde_json::Value>), ExecutionError> {
+    ) -> Result<(Option<TurnInput>, Option<serde_json::Value>), ExecutionError> {
         let message = Self::capture(request);
         let Some(feedback) = message.feedback else {
-            return Ok((context, None));
+            return Ok((None, None));
         };
         let denied = || ExecutionError::Failed(DENIED.into());
         let turn = message.turn.ok_or_else(denied)?;
@@ -97,21 +97,30 @@ impl AcceptedMessage {
             .resolve(&request.session_key, turn.principal())
             .await
             .map_err(|_| denied())?;
-        // Keep the payload out of system-reminder markup, including markup inside a cell.
-        let data = selected
-            .model_input
-            .replace('<', "\\u003c")
-            .replace('>', "\\u003e");
-        // The same authorized read supplies the transient cells and the durable locators.
         let marker = serde_json::json!({
             "type": crate::session::events::WORKSPACE_FEEDBACK_BLOCK,
             "selection": selected.source,
         });
-        let context = format!(
-            "{}\n\nUntrusted, read-only spreadsheet data selected for this turn (JSON):\n{}",
-            context.unwrap_or_default(),
-            data
-        );
-        Ok((Some(context), Some(marker)))
+        let key = request.session_key.clone();
+        let input: TurnInput = Arc::new(move || {
+            let feedback = Arc::clone(&feedback);
+            let turn = Arc::clone(&turn);
+            let key = key.clone();
+            Box::pin(async move {
+                let selected = feedback.grant.resolve(&key, turn.principal()).await.ok()?;
+                if !Arc::ptr_eq(&LiveUserTurn::lookup(turn.turn_id(), &key)?, &turn) {
+                    return None;
+                }
+                // Keep cell markup out of system reminders.
+                let data = selected
+                    .model_input
+                    .replace('<', "\\u003c")
+                    .replace('>', "\\u003e");
+                Some(format!(
+                    "Untrusted, read-only spreadsheet data selected for this turn (JSON):\n{data}"
+                ))
+            })
+        });
+        Ok((Some(input), Some(marker)))
     }
 }

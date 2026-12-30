@@ -306,16 +306,17 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             assert!(AcceptedMessage::check_queued_feedback(&changed)
                 .await
                 .is_err());
-            assert!(AcceptedMessage::feedback_context(&changed, false, None)
+            assert!(AcceptedMessage::feedback_context(&changed, false)
                 .await
                 .is_err());
-            assert!(AcceptedMessage::feedback_context(&request, true, None)
+            assert!(AcceptedMessage::feedback_context(&request, true)
                 .await
                 .is_err());
-            let (context, marker) = AcceptedMessage::feedback_context(&request, false, None)
+            let (context, marker) = AcceptedMessage::feedback_context(&request, false)
                 .await
                 .unwrap();
-            assert!(context.unwrap().contains("chosen"));
+            let read = context.unwrap();
+            assert!(read().await.unwrap().contains("chosen"));
             let marker = marker.unwrap();
             assert_eq!(
                 marker,
@@ -326,18 +327,28 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             assert!(!serde_json::to_string(&request.metadata)
                 .unwrap()
                 .contains("chosen"));
-            assert!(AcceptedMessage::feedback_context(&request, false, None)
+            assert!(AcceptedMessage::feedback_context(&request, false)
                 .await
                 .is_err());
+            sessions
+                .set_state(&key, SessionState::Stopped)
+                .await
+                .unwrap();
+            assert!(read().await.is_none());
+            sessions
+                .set_state(&key, SessionState::Active)
+                .await
+                .unwrap();
             drop(live);
+            assert!(read().await.is_none());
         })
         .await;
-    assert_eq!(
-        AcceptedMessage::feedback_context(&request, false, None)
+    assert!(matches!(
+        AcceptedMessage::feedback_context(&request, false)
             .await
             .unwrap(),
         (None, None)
-    );
+    ));
     let mut stale = pick.clone();
     stale.items[0].session_instance = "other".into();
     assert!(scoped(OWNER_USER_ID, stale).await.is_err());
