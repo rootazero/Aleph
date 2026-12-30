@@ -29054,7 +29054,84 @@ test("sheet selection never interprets a pasted JSON string as attached evidence
   expect(rpcParams(app, "workbench.get")).toEqual([]);
 });
 
-for (const scenario of ["draft", "remounted", "receipt", "changed", "unrelated"]) test(`sheet selection lifetime · ${scenario}`, async () => {
+type SheetRefreshOrder = "sequential" | "first" | "last";
+type InitialSheetGrant = "revoked" | "same" | "other project" | "other connection" | "invalid";
+
+async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, width = 1320) {
+  const gates = [deferredReply<void>(), deferredReply<void>()];
+  const returned = [false, false];
+  let initial: InitialSheetGrant | undefined;
+  let reads = 0, disk = OVERVIEW_LAYOUT;
+  const host = { ...handlers,
+    "aleph.connection": () => ({ ...handlers["aleph.connection"](), durable_layout_storage: true }),
+    "aleph.layout.read": () => disk,
+    "aleph.layout.write": ({ value }: { value: string }) => { disk = value; return null; },
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      const reply = await handlers["aleph.rpc"](call);
+      if (!initial || call.method !== "panel.capabilities.snapshot") return reply;
+      const index = reads++;
+      const snapshot = reply.result as { revision: number; declarations: { source_revision: number }[];
+        project_context: { project_id: string | null; generation: number } };
+      // A distinct tab in the saved layout proves which snapshot the shell committed.
+      const tab = `refresh${index}`;
+      const marker = { ...COMMUNITY_TAB, descriptor: { ...COMMUNITY_TAB.descriptor,
+        key: { ...COMMUNITY_TAB.descriptor.key, tab_id: tab }, entry: `./tabs/community.fixture/1.0.0/${tab}.js` } };
+      snapshot.declarations.push(marker);
+      snapshot.revision += index + 1;
+      for (const row of snapshot.declarations) row.source_revision = snapshot.revision;
+      if (index === 0 && initial === "other project") snapshot.project_context = { project_id: "other", generation: 1 };
+      if (index === 0 && initial === "invalid") marker.source_revision++;
+      await gates[index].wait();
+      returned[index] = true;
+      return reply;
+    },
+  };
+  const app = await openChat(host, { platform: "web", width, height: 844, reducedMotion: true });
+  async function refreshGrants(paths: string[][], order: SheetRefreshOrder = "sequential", grant: InitialSheetGrant = "revoked") {
+    initial = grant;
+    const change = () => app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    const release = async (index: number, committed: boolean) => {
+      gates[index].resolve();
+      await app.waitUntil(() => returned[index]);
+      if (committed) await app.waitUntil(() => disk.includes(`refresh${index}`));
+    };
+    const [sheet] = grant === "same" ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    const first = change();
+    try {
+      await app.waitUntil(() => gates[0].hasStarted());
+      if (order === "sequential") {
+        await release(0, true);
+        await app.waitFor("id:chat-sheet-reference", { state: "gone" });
+      }
+      if (sheet) paths.push(sheet);
+      const second = grant === "other connection"
+        ? app.host.send("aleph.connection", { ...host["aleph.connection"](), subject: "a".repeat(32) })
+        : change();
+      await app.waitUntil(() => gates[1].hasStarted());
+      if (order === "first") await release(0, false);
+      await release(1, true);
+      if (grant === "other connection") {
+        await openModuleTab(app, "Sessions");
+        await app.press("label:Open chat Release notes");
+        await app.waitFor("id:chat-sheet-reference");
+      }
+      if (order === "last") await release(0, false);
+      await Promise.all([first, second]);
+      expect(reads).toBe(2);
+      expect(disk.includes("refresh0")).toBe(order === "sequential");
+    } finally {
+      initial = undefined;
+      for (const gate of gates) gate.resolve();
+    }
+  }
+  return { app, refreshGrants };
+}
+
+for (const [scenario, order, grant] of [
+  ["draft"], ["remounted"], ["receipt"], ["changed", "last", "same"], ["unrelated", "last", "same"],
+  ["draft", "first"], ["draft", "last"], ["receipt", "first"], ["receipt", "last"],
+  ["draft", "last", "same"], ["remounted", "last", "same"],
+] as const) test(`sheet selection lifetime · ${scenario} ${order ?? "sequential"} ${grant ?? "revoked"}`, async () => {
   const paths = workspacePaths.slice();
   const keys = ["weekly", "monthly"].map(id => ({session: "s-1", kind: "sheet", id}));
   const pending = deferredReply<void>();
@@ -29069,10 +29146,10 @@ for (const scenario of ["draft", "remounted", "receipt", "changed", "unrelated"]
     },
   });
   let sends = 0;
-  const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
+  const { app, refreshGrants } = await openSheetGrantChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
     if (call.method === "chat.send" && ++sends === 1 && scenario === "receipt") return { error: { code: -32090, message: "disconnected" } };
     return handlers["aleph.rpc"](call);
-  } }, { platform: "web", width: 1320, height: 844, reducedMotion: true });
+  } });
   await app.type("label:Message", "Keep me");
   const batch = scenario === "changed" || scenario === "unrelated";
   for (const {id} of batch ? keys : keys.slice(0, 1)) {
@@ -29085,8 +29162,7 @@ for (const scenario of ["draft", "remounted", "receipt", "changed", "unrelated"]
     await app.waitFor(`Sheet · ${id} · A 1 · v1`);
   }
   if (batch) {
-    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-    await app.wait(150);
+    await refreshGrants(paths, order, grant);
     delay = true;
     const submitted = app.press("Send");
     try {
@@ -29113,41 +29189,44 @@ for (const scenario of ["draft", "remounted", "receipt", "changed", "unrelated"]
       await app.waitFor("Check receipt");
     }
     if (scenario === "remounted") await app.press("label:Settings");
-    const [sheet] = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
-    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-    await app.wait(150);
-    paths.push(sheet);
-    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-    await app.wait(150);
+    await refreshGrants(paths, order, grant);
     if (scenario === "remounted") {
       await app.press("label:Settings");
       await app.waitFor("Sheet · weekly · A 1 · v1");
     }
     if (scenario === "receipt") {
-      expect(app.shows("Check receipt")).toBe(false);
+      await app.waitFor("Check receipt", { state: "gone" });
       expect(sends).toBe(1);
       return;
     }
     await app.press("Send");
+    if (grant === "same") {
+      await app.waitFor("Stop");
+      expect(sends).toBe(1);
+      return;
+    }
   }
-  await app.wait(200);
-  expect(sends).toBe(0);
   await app.waitFor("This selection is no longer available. Select it again.");
+  expect(sends).toBe(0);
   expect(app.value("label:Message")).toBe(batch ? "Keep me\nweekly\nmonthly" : "Keep me\nweekly");
 });
 
-for (const width of [390, 1320]) test(`history sheet reference stays on the submitted prompt · ${width}`, async () => {
+for (const [width, order, grant] of [
+  [390, "sequential", "revoked"], [1320, "sequential", "revoked"], [1320, "first", "revoked"], [1320, "last", "revoked"],
+  [1320, "first", "same"], [1320, "last", "same"], [1320, "last", "other project"], [1320, "last", "invalid"],
+  [1320, "last", "other connection"],
+] as const) test(`history sheet reference stays on the submitted prompt · ${width} ${order} ${grant}`, async () => {
   const paths = workspacePaths.slice();
   const text = "Review the original figures";
   const selection = { version: 1, items: [{ key: answerSheetKey, session_instance: "one", revision: "7", component: "grid",
     range: { type: "cells", rows: ["private-row", "r2"], columns: ["c1", "c2"] } }] };
-  const app = await openChat(answerWorkspace({
+  const { app, refreshGrants } = await openSheetGrantChat(answerWorkspace({
     "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
       { role: "user", content: text, workspace_feedback: selection },
       { role: "user", content: text },
       { role: "assistant", content: "Earlier answer", workspace_feedback: selection },
     ] }),
-  }, true, paths), { platform: "web", width, reducedMotion: true });
+  }, true, paths), width);
   const note = "Sheet selection at send time · Ranges: 1 · Cells: 4";
   await app.waitFor(note);
   expect(app.count(`text:${note}`)).toBe(1);
@@ -29158,15 +29237,16 @@ for (const width of [390, 1320]) test(`history sheet reference stays on the subm
   await app.press("label:Copy message >> nth=0");
   expect(app.clipboard()).toBe(text);
   expect(rpcParams(app, "chat.history").length).toBe(reads);
-  const [sheet] = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
-  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-  await app.waitFor(note, { state: "gone" });
+  await refreshGrants(paths, order, grant);
   expect(app.count(`text:${text}`)).toBe(2);
-  paths.push(sheet);
-  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-  await app.wait(150);
-  expect(app.shows(note)).toBe(false);
-  expect(rpcParams(app, "chat.history").length).toBe(reads);
+  if (grant === "other connection") expect(rpcParams(app, "chat.history").length).toBeGreaterThan(reads);
+  else expect(rpcParams(app, "chat.history").length).toBe(reads);
+  if (grant !== "revoked") {
+    await app.press("label:Copy message >> nth=0");
+    expect(app.shows(note)).toBe(true);
+    return;
+  }
+  await app.waitFor(note, { state: "gone" });
   await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
   await app.waitFor(note);
   expect(rpcParams(app, "chat.history").length).toBeGreaterThan(reads);
@@ -29180,21 +29260,11 @@ function historySheetFeedback(session: string) {
     component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] };
 }
 
-async function renewHistorySheetGrant(app: Awaited<ReturnType<typeof openChat>>, paths: string[][]) {
-  const [sheet] = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
-  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-  await app.wait(150);
-  expect(app.shows(historySheetNote)).toBe(false);
-  paths.push(sheet);
-  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-  await app.wait(150);
-}
-
 for (const scenario of ["same grant", "regranted", "delayed"]) test(`history sheet reference retains a prefix · ${scenario}`, async () => {
   const paths = workspacePaths.slice();
   const pending = deferredReply<void>();
   let tail = 0;
-  const app = await openChat(answerWorkspace({
+  const { app, refreshGrants } = await openSheetGrantChat(answerWorkspace({
     "chat.history": async params => {
       const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
       if (!before) tail++;
@@ -29206,12 +29276,12 @@ for (const scenario of ["same grant", "regranted", "delayed"]) test(`history she
           ...!before && tail > 1 ? [{ message_id: "51", timestamp: "t51", role: "assistant", content: "Newest read" }] : []],
         scrollback: { requested_before: before ?? null, next_before: before ? null : "boundary", status: "ready" } };
     },
-  }, true, paths), { platform: "web", width: 1320, reducedMotion: true });
+  }, true, paths));
   const click = app.press("Load older messages");
   try {
     if (scenario === "delayed") await pending.started;
     else { await click; await app.waitFor(historySheetNote); }
-    if (scenario !== "same grant") await renewHistorySheetGrant(app, paths);
+    if (scenario !== "same grant") await refreshGrants(paths);
     await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
     await app.waitFor("Newest read");
   } finally {
@@ -29230,7 +29300,7 @@ for (const scenario of ["latest", "child", "same grant child"]) test(`history sh
     lifecycle: "completed", started_at_ms: 1, elapsed_ms: 1, tool_count: 0, child_session: "child-1" };
   const session = scenario === "latest" ? "s-1" : child.child_session;
   let reads = 0;
-  const app = await openChat(answerWorkspace({
+  const { app, refreshGrants } = await openSheetGrantChat(answerWorkspace({
     "subagent.tree": () => ({ nodes: [child] }),
     "chat.history": async params => {
       if ((params as { session_key: string }).session_key !== session || (++reads === 1 && scenario === "latest")) {
@@ -29240,13 +29310,13 @@ for (const scenario of ["latest", "child", "same grant child"]) test(`history sh
       return { session_key: session, session_instance: "one", messages: [
         { role: "user", content: "Read after pause", workspace_feedback: historySheetFeedback(session) }] };
     },
-  }, true, paths), { platform: "web", width: 1320, reducedMotion: true });
+  }, true, paths));
   const refresh = () => app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: session } });
   if (scenario !== "latest") await app.press("label:Show subagents");
   const read = scenario === "latest" ? refresh() : app.press(child.task);
   try {
     await pending.started;
-    if (scenario !== "same grant child") await renewHistorySheetGrant(app, paths);
+    if (scenario !== "same grant child") await refreshGrants(paths);
   } finally {
     pending.resolve();
     await read;

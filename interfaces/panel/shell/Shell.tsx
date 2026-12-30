@@ -404,11 +404,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
 
   const workspacePending = signal(false);
   const sheetGrantGeneration = signal(0);
+  const sheetGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
   function publishSnapshot(next: PanelView) {
-    const granted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
-    // A pending reload hides views temporarily. Only compare committed projections.
     batch(() => {
-      if (granted(view()) !== granted(next)) sheetGrantGeneration.update(value => value + 1);
+      if (sheetGranted(view()) !== sheetGranted(next)) sheetGrantGeneration.update(value => value + 1);
       view.set(next);
     });
   }
@@ -430,6 +429,22 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   let snapshotRequest = 0;
   let projectGeneration = 0;
   let snapshotRevision = 0;
+  function snapshotGuard(owner: number) {
+    const request = snapshotRequest, projectAtStart = projectGeneration, revisionAtStart = snapshotRevision;
+    return (next: unknown) => {
+      if (owner !== generation()) return false;
+      if (request === snapshotRequest) return true;
+      // A superseded response can revoke an old grant, but never publish a view.
+      // Validate against the revision at dispatch, even if a newer grant arrived first.
+      if (next != null && projectGeneration === projectAtStart && sheetGranted(view())) {
+        const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
+        if (!observed.projectionError && observed.projectGeneration === projectAtStart && !sheetGranted(observed)) {
+          sheetGrantGeneration.update(value => value + 1);
+        }
+      }
+      return false;
+    };
+  }
   function project(next: unknown, stored: string | null): PanelView {
     const made = projectPanelView(next, stored, connection(), projectGeneration, snapshotRevision);
     if (!made.projectionError && next != null) {
@@ -439,9 +454,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     return made;
   }
   const load = async (loading: number, room?: ProjectRoom) => {
-    const request = ++snapshotRequest;
+    ++snapshotRequest;
+    const canPublish = snapshotGuard(loading);
     workspacePending.set(true);
-    const current = () => loading === generation() && request === snapshotRequest && (!room || room.current());
     let next: unknown = null;
     let failure: MessageRef | null = null;
     try {
@@ -449,6 +464,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     } catch (error) {
       failure = { key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } };
     }
+    const current = () => canPublish(next) && (!room || room.current());
     if (!current()) return;
     const state = connection();
     const key = PanelModel.layoutKey(state.endpoint, state.subject);
@@ -1225,10 +1241,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
-      const request = snapshotRequest;
+      const canPublish = snapshotGuard(selected.generation);
       try {
         const next = await rpc("panel.capabilities.snapshot", {});
-        if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
+        if (!canPublish(next) || disposed) return;
         const current = view();
         if (!current || current.layout.active !== selected.slot.key) return;
         const made = project(next, current.stored);
@@ -1239,7 +1255,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           if (made.projectionError) notice.set({ key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } });
         }
       } catch (error) {
-        if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
+        if (!canPublish(null) || disposed) return;
         const current = view();
         if (!current || current.layout.active !== selected.slot.key) return;
         snapshot = null;
