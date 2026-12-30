@@ -53,6 +53,8 @@ class Turn:
     def __init__(self, sheet=False):
         self.follow = 'Review-' + uuid4().hex[:12] if sheet else None
         self.disclosures = []
+        self.feedback_start = 0
+        self.history = WebHistory()
         self.marker = 'qa' + uuid4().hex[:10]
         self.first, self.release = Event(), Event()
         self.ids, self.receipts = [], []
@@ -61,12 +63,8 @@ class Turn:
 
     def reply(self, body):
         if self.follow:
-            messages = body.get('messages', [])
-            text = str(messages)
-            followup = self.follow in text and body.get('stream')
-            if followup or feedback.PREFIX in text or 'edited' in text:
-                self.disclosures.append(messages)
-            if followup:
+            self.disclosures.append(body)
+            if self.follow in str(body.get('messages', [])) and body.get('stream'):
                 return feedback.REPLY
         if not body.get('tools'):
             return 'Chat'
@@ -363,6 +361,36 @@ def selection_draft_ready(composer, draft):
     return composer.is_visible() and composer.input_value() == 'Review' and draft.is_visible()
 
 
+class WebHistory:
+    def __init__(self):
+        self.expected = None
+        self.matched = False
+
+    def reopen(self, rows):
+        self.expected = rows
+
+    def listen(self, socket):
+        if self.expected is None or not socket.url.endswith('/v1/ws'):
+            return
+        pending = set()
+
+        def sent(frame):
+            request = a.decode_frame(frame)
+            if request.get('method') == 'chat.history' and request['params'].get('session_key') == SESSION:
+                pending.add(request['id'])
+
+        def received(frame):
+            reply = a.decode_frame(frame)
+            if reply.get('id') in pending:
+                pending.remove(reply['id'])
+                if ('error' not in reply and isinstance(reply.get('result'), dict)
+                        and reply['result'].get('messages') == self.expected):
+                    self.matched = True
+
+        socket.on('framesent', sent)
+        socket.on('framereceived', received)
+
+
 def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
     page = panel.page
 
@@ -438,22 +466,34 @@ def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
     label = page.get_by_test_id('chat-transcript').get_by_test_id('chat-sheet-reference')
     require(sends.count == 1 and not label.count() and document() == saved, '显式发送前已发送或改写表格')
     web_focus(panel, composer, turn.follow)
+    turn.feedback_start = len(turn.disclosures)
     click(control('button', 'Send', '发送'))
     wait_for(page.get_by_text(feedback.REPLY, exact=True).first.is_visible, '未收到选区回复')
+
+    def check_reference():
+        wait_for(label.is_visible, '未显示选区历史计数')
+        parts = label.locator('span.nsh-run:visible').all_text_contents()
+        feedback.verify_label(parts, zh)
+        require(label.locator('..').get_by_text(turn.follow, exact=True).is_visible(), '历史计数不属于选区消息')
+        panel.check()
+        require(not composer.input_value() and document() == saved and editor()['keys'] == [key], '发送后草稿或资源不符')
+
+    check_reference()
     capture('reply')
-    wait_for(label.is_visible, '未显示选区历史计数')
-    parts = label.locator('span.nsh-run:visible').all_text_contents()
-    feedback.verify_label(parts, zh)
-    require(label.locator('..').get_by_text(turn.follow, exact=True).is_visible(), '历史计数不属于选区消息')
-    panel.check()
-    require(not composer.input_value() and document() == saved and editor()['keys'] == [key], '发送后草稿或资源不符')
-    capture('sent')
     item = dict(key=key, component='grid', session_instance=instance, revision='2',
                 range=dict(type='cells', rows=rows[:2], columns=columns))
     message = dict(type='workspace_feedback', text=turn.follow, selection=dict(version=1, items=[item]))
     view = rpc('chat.history', dict(session_key=SESSION))
     require(not view['active_run'] and not view['pending'], '选区轮次未结束')
     feedback.verify_history(view['messages'], original, message)
+    turn.history.reopen(view['messages'])
+    panel.check()
+    page.reload()
+    panel.check()
+    open_sample(panel, zh)
+    wait_for(lambda: turn.history.matched, '重开后未收到与本机会话一致的 Web 历史')
+    check_reference()
+    capture('sent')
     return message, source
 
 
@@ -618,7 +658,7 @@ def exercise(args, folder, run):
         method = request['method']
         run['methods'].append(method)
         if (method == 'chat.send' or (turn.follow and method == 'chat.history')
-                or method.startswith('workbench.') and method != 'workbench.list'):
+                or method.startswith('workbench.') and (turn.follow or method != 'workbench.list')):
             frames.append(request)
 
     def observe(event):
@@ -662,7 +702,8 @@ def exercise(args, folder, run):
                                                     expected=build['server_sha256'], features=features))
         require(set(features) <= set(rpc.hello['features']), '缺少所需协议')
         client = (a.web_client(gateway, server, root, env, port, folder, run, 'composition',
-                               viewport=dict(width=args.width, height=844), locale=args.locale, observe_sent=sent) if web else
+                               viewport=dict(width=args.width, height=844), locale=args.locale, observe_sent=sent,
+                               observe_socket=turn.history.listen if turn.follow else None) if web else
                   a.mac_client(gateway, host, build, root, env, pipe, log, folder, run))
         with client as panel:
             try:
@@ -672,20 +713,23 @@ def exercise(args, folder, run):
                 if web:
                     run['send_attempts'] = sends.count
                     if turn.follow:
-                        run['changes'] = [data for _, data in changes]
-                        run['feedback_calls'] = len(turn.disclosures)
+                        run['change_count'] = len(changes)
+                        run['feedback_calls'] = len(turn.disclosures) - turn.feedback_start
         if web:
             require(not sends.invalid and sends.count == (2 if turn.follow else 1), 'Web 帧无效或发送次数不符')
             if turn.follow:
                 message, source = result
                 verify_frames([f for f in frames if f['method'] == 'chat.send'][:1], turn.marker)
-                feedback.verify_frames(frames, run['changes'], message, source)
+                feedback.verify_frames(frames, [data for _, data in changes], message, source)
                 verify_stream(run['events'], 2, run['run_id'], message['selection']['items'][0]['session_instance'])
             else:
                 verify_frames(frames, turn.marker)
     if turn.follow:
-        feedback.verify_provider(turn.disclosures, message['selection']['items'][0])
-        run.update(feedback_calls=len(turn.disclosures), history_ranges=1, history_cells=4)
+        for body in turn.disclosures[:turn.feedback_start]:
+            feedback.check_extra_data(body)
+        calls = turn.disclosures[turn.feedback_start:]
+        feedback.verify_provider(calls, message['selection']['items'][0], turn.follow)
+        run.update(feedback_calls=len(calls), web_history_matched=turn.history.matched, history_ranges=1, history_cells=4)
     turn.verify(args.version)
     require(gateway.returncode == 0, '隔离服务异常退出')
 
@@ -722,6 +766,10 @@ def main():
             raise RuntimeError(run['errors'][-1]) from None
         raise
     finally:
+        if args.sheet_feedback:
+            for key in ('changes', 'events', 'receipts', 'methods'):
+                if key in run:
+                    run[key + '_count'] = len(run.pop(key))
         a.save(folder / 'report.json', run)
 
 

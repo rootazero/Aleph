@@ -1,5 +1,6 @@
 """Evidence checks for the paired Web answer-to-sheet round trip."""
 import json
+import re
 
 PREFIX = 'spreadsheet data selected for this turn (JSON):'
 REPLY = 'Reviewed successfully'
@@ -29,17 +30,28 @@ def verify_frames(frames, changes, message, source):
     item, = message['selection']['items']
     key, instance = item['key'], item['session_instance']
     session = key['session']
-    writes = [f for f in frames if f['method'] not in ('workbench.get', 'chat.history')]
+    base = dict(session=session, session_instance=instance, presentation='answer_sheet')
+    writes = []
+    for frame in frames:
+        method, params = frame['method'], frame['params']
+        if method == 'workbench.get':
+            require(params == dict(key=key, presentation='editor'), '读取表格资源或范围不符')
+        elif method == 'workbench.list':
+            require(params in (base | dict(source=source), base | dict(key=key)), '查询关联表格范围不符')
+        elif method != 'chat.history':
+            writes.append(frame)
     require([f['method'] for f in writes] == ['chat.send', 'workbench.create', 'workbench.apply', 'chat.send'],
             '发送或工作空间写入次数、顺序不符')
     first, create, update, second = [f['params'] for f in writes]
-    require(create.get('factor') == 3 and create.get('presentation') == 'answer_sheet'
-            and create.get('session') == session and create.get('source') == source
-            and create.get('session_instance') == instance, '建表参数或来源不符')
-    edit = update['edit']
-    require(update.get('session_instance') == instance and edit.get('key') == key and edit.get('base_revision') == '1'
-            and edit.get('ops') == [dict(op='set_cell', row_id=item['range']['rows'][0],
-                                         column_id=item['range']['columns'][0], text='edited')], '保存目标或编辑操作不符')
+    create_id, edit_id = create.get('request_id'), update.get('edit', {}).get('request_id')
+    require(create_id != edit_id and all(isinstance(value, str) and re.fullmatch(
+        r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', value)
+        for value in (create_id, edit_id)), '建表或修改请求标识不符')
+    require(create == base | dict(source=source, factor=3, request_id=create_id)
+            and type(create['factor']) is int, '建表参数或来源不符')
+    op = dict(op='set_cell', row_id=item['range']['rows'][0], column_id=item['range']['columns'][0], text='edited')
+    edit = dict(key=key, base_revision='1', request_id=edit_id, ops=[op])
+    require(update == dict(session_instance=instance, edit=edit), '保存目标或编辑操作不符')
     expected = [dict(session_key=session, kind='sheet', id=key['id'], revision=r) for r in ('1', '2')]
     require(changes == expected, '工作空间变更资源、版本或次数不符')
     keys = [p.get('idempotency_key') for p in (first, second)]
@@ -53,24 +65,51 @@ def verify_frames(frames, changes, message, source):
                 for f in frames[frames.index(writes[-1]) + 1:]), '发送后未观察到 Panel 重读会话')
 
 
-def texts(node):
+def check_extra_data(node):
     if isinstance(node, str):
-        yield node
-    elif isinstance(node, (list, dict)):
-        for child in node.values() if isinstance(node, dict) else node:
-            yield from texts(child)
+        require(PREFIX not in node and 'edited' not in node, '选区数据重复披露')
+        # A provider text block can embed a JSON row alongside ordinary prose.
+        end = 0
+        for start in re.finditer(r'[\[{]', node):
+            if start.start() < end:
+                continue
+            try:
+                data, end = json.JSONDecoder().raw_decode(node, start.start())
+            except json.JSONDecodeError:
+                continue
+            check_extra_data(data)
+    elif isinstance(node, (dict, list)):
+        values = node.values() if isinstance(node, dict) else node
+        # Compare sibling cells, not isolated labels or numbers from the old tool input.
+        cells = {str(v) for v in values if isinstance(v, (str, int, float))}
+        require(not any(pair <= cells for pair in ({'C', '90'}, {'B', '120'}, {'A', '60'})), '模型收到额外表格行')
+        for child in values:
+            check_extra_data(child)
 
 
-def verify_provider(calls, item):
+def verify_provider(calls, item, follow):
     require(len(calls) == 1, '选区模型请求次数不符')
+    body, = calls
+    messages = body.get('messages', [])
+    require(body.get('stream') is True and any(m.get('role') == 'user' and follow in str(m.get('content'))
+                                               for m in messages), '选区请求缺少随访标记')
+    check_extra_data({k: v for k, v in body.items() if k != 'messages'})
     found = []
-    for text in texts(calls):
-        if PREFIX in text:
-            before, data = text.split(PREFIX, 1)
-            selected, end = json.JSONDecoder().raw_decode(data.lstrip())
-            found.append(selected)
-            text = before + data.lstrip()[end:]
-        require(PREFIX not in text and 'edited' not in text, '选区数据重复披露')
+    for message in messages:
+        if message.get('role') != 'user':
+            check_extra_data(message)
+            continue
+        check_extra_data({k: v for k, v in message.items() if k != 'content'})
+        content = message['content']
+        for part in content if isinstance(content, list) else [content]:
+            if isinstance(part, dict) and part.get('type') == 'text':
+                check_extra_data({k: v for k, v in part.items() if k != 'text'})
+                part = part['text']
+            if isinstance(part, str) and PREFIX in part:
+                before, data = part.split(PREFIX, 1)
+                found.append(json.loads(data))
+                part = before
+            check_extra_data(part)
     require(found == [[dict(source=item, values=[['edited', '60'], ['B', '120']])]], '模型收到的选区或值不符')
 
 
@@ -81,10 +120,17 @@ def verify_history(rows, original, message):
             and tail[0].get('workspace_feedback') == message['selection']
             and tail[1]['role'] == 'assistant' and tail[1]['content'] == REPLY
             and not any('answer' in row for row in tail), '选区历史或回复不符')
-    metadata = {'role', 'content', 'timestamp', 'message_id', 'source_seq', 'run_id', 'author_user_id',
-                'author_agent_id', 'context_tokens', 'context_window', 'total_tokens'}
-    require(set(tail[0]) <= metadata | {'workspace_feedback'} and set(tail[1]) <= metadata
-            and all('edited' not in text and PREFIX not in text for text in texts(tail)), '选区值进入后续历史')
+    strings = {'role', 'content', 'timestamp', 'message_id', 'run_id', 'author_user_id', 'author_agent_id'}
+    bits = dict(source_seq=64, context_tokens=32, context_window=32, total_tokens=64)
+    for row in tail:
+        for key, value in row.items():
+            if key == 'workspace_feedback' and row is tail[0]:
+                continue
+            if key in bits:
+                require(type(value) is int and 0 <= value < 2 ** bits[key], '历史计数类型或范围不符')
+            else:
+                require(key in strings and isinstance(value, str), '历史消息字段或类型不符')
+                check_extra_data(value)
 
 
 def verify_label(parts, zh):
