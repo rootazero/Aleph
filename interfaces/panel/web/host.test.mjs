@@ -1967,3 +1967,64 @@ test("transportInterrupted belongs only to the authenticated socket on abnormal 
   socket().drop();
   assert.equal((await state()).transportInterrupted, undefined);
 });
+
+test("transportInterrupted requires a complete compatible system.hello result", async () => {
+  const unexpected = [];
+  const check = async (name, change, eligible = false) => {
+    const { player, env, socket } = harness();
+    const host = await createHost(player, env);
+    const peer = socket();
+    peer.open();
+    const greeting = hello();
+    change(greeting.result);
+    peer.reply(greeting);
+    peer.drop();
+    const state = await host.call("aleph.connection");
+    if ((state.transportInterrupted === true) !== eligible) unexpected.push(name);
+  };
+  for (const field of Object.keys(hello().result)) {
+    await check(`missing ${field}`, result => delete result[field]);
+  }
+  for (const [field, values] of Object.entries({
+    server: [null, {}, { name: 1, version: "v" }, { name: " ", version: "v" }, { name: "s", version: "" }, { name: "s", version: false }],
+    connection_id: [null, 1, " "],
+    protocol: [null, {}, { major: 2, minor: 0 }, { major: "1", minor: 0 }, ...[1, -1, 0.5, "0", null].map(minor => ({ major: 1, minor }))],
+    features: [null, [null], ["future"], ["live_events", "live_events"], ["chat_transcript"], ["workspace_v1", "workspace_catalog_v2"], ["workspace_catalog_v1", "workspace_catalog_v2"]],
+    first_ai_required: [null, 1, "true"],
+  })) {
+    for (const value of values) await check(`${field} ${JSON.stringify(value)}`, result => { result[field] = value; });
+  }
+  for (const field of ["max_message_bytes", "max_inflight_requests"]) {
+    const overflow = field === "max_message_bytes" ? 2 ** 53 : 2 ** 32;
+    for (const value of [undefined, null, "2048", 0, -1, 0.5, overflow]) {
+      await check(`${field} ${value}`, result => { result.limits[field] = value; });
+    }
+  }
+  await check("empty grant", result => { result.features = []; }, true);
+  await check("compatible extensions", result => {
+    result.features = JSON.parse(helloPayload(1)).params.features;
+    result.first_ai_required = true;
+    result.future = { optional: true };
+    result.server.future = true;
+  }, true);
+  assert.deepEqual(unexpected, []);
+});
+
+test("a late valid hello cannot qualify a legacy online connection for offline retention", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  const lateHello = socket().onmessage;
+  const lateClose = socket().onclose;
+  await host.call("aleph.connect", null);
+  const current = socket();
+  current.open();
+  lateHello({ data: encodeFrame(JSON.stringify(hello()), golden.max_payload).buffer });
+  const legacy = hello();
+  delete legacy.result.server;
+  current.reply(legacy);
+  lateClose({ code: 1006 });
+  assert.equal((await host.call("aleph.connection")).state, "connected");
+  current.drop();
+  assert.equal((await host.call("aleph.connection")).transportInterrupted, undefined);
+});

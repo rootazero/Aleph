@@ -365,17 +365,37 @@ export function decodeFrame(bytes, maxPayload) {
 }
 
 /** The first request on every socket. Key order is part of the golden vector. */
+const HELLO_PROTOCOL = { major: 1, minor: 0 };
+const HELLO_FEATURES = ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_trade_v1", "workspace_trade_time_v1"];
+
 export function helloPayload(id) {
   return JSON.stringify({
     jsonrpc: "2.0",
     id,
     method: "system.hello",
     params: {
-      protocol: { major: 1, minor: 0 },
+      protocol: HELLO_PROTOCOL,
       client: { name: "aleph-panel", version: "0.1.0", platform: "web", ui_runtime: "nsh" },
-      features: ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_trade_v1", "workspace_trade_time_v1"],
+      features: HELLO_FEATURES,
     },
   });
+}
+
+// Only offline retention requires a complete grant. The live connection accepts legacy replies.
+function permitsOfflineRetention(message) {
+  const { protocol, server, connection_id, features, limits, subject, first_ai_required } = message.result;
+  const nonblank = value => typeof value === "string" && value.trim().length > 0;
+  const granted = new Set(features);
+  return message.jsonrpc === "2.0" && !("method" in message) && !("error" in message) &&
+    protocol?.major === HELLO_PROTOCOL.major && Number.isInteger(protocol.minor) &&
+    protocol.minor >= 0 && protocol.minor <= HELLO_PROTOCOL.minor &&
+    nonblank(server?.name) && nonblank(server.version) && nonblank(connection_id) && nonblank(subject) &&
+    (first_ai_required === undefined || typeof first_ai_required === "boolean") &&
+    Number.isSafeInteger(limits.max_message_bytes) && limits.max_message_bytes > 0 &&
+    Number.isInteger(limits.max_inflight_requests) && limits.max_inflight_requests > 0 && limits.max_inflight_requests <= 0xffffffff &&
+    granted.size === features.length && features.every(feature => HELLO_FEATURES.includes(feature)) &&
+    (!granted.has("chat_transcript") || granted.has("live_events")) &&
+    (!granted.has("workspace_catalog_v2") || (granted.has("workspace_v1") && granted.has("workspace_catalog_v1")));
 }
 
 const failure = (code, message, data) => ({ error: { code, message, ...(data === undefined ? {} : { data }) } });
@@ -858,8 +878,7 @@ async function initializeHost(player, env) {
       toolPresentationGranted = live_events && features.includes("chat_transcript");
       chatAnswerGranted = toolPresentationGranted && features.includes("workspace_v1") &&
         features.includes("workspace_catalog_v1") && features.includes("workspace_catalog_v2");
-      if (message.jsonrpc !== "2.0" || "method" in message || "error" in message ||
-          typeof message.result.subject !== "string" || !message.result.subject.trim()) interruptionBlocked = true;
+      if (!permitsOfflineRetention(message)) interruptionBlocked = true;
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
