@@ -182,6 +182,18 @@ type Snapshot = RunState & Scrollback & {
 };
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
+export function submitComposer(
+  os: typeof platform.os, composing: Signal<boolean>, finishDirectMention: () => void, send: () => void,
+) {
+  // GTK submits only after its input method declines Enter. IBus can
+  // commit text without reporting the end of preedit to JS.
+  if (os === "linux") {
+    composing.set(false);
+    finishDirectMention();
+  } else if (composing()) return;
+  send();
+}
+
 export function Chat(props: {
   t: Translator;
   welcome?: () => "chat" | "tools" | undefined;
@@ -3627,12 +3639,7 @@ export function Chat(props: {
                 else if (canForceInsert()) void forceInsert();
                 else if (!activeRun()) showAndFocusSessions(false);
               }}
-              onSubmit={() => {
-                // GTK submits only after its input method declines Enter. IBus
-                // can commit the text without reporting the end of preedit to JS.
-                if (platform.os === "linux") { composing.set(false); finishDirectMention(); }
-                void send();
-              }}
+              onSubmit={() => submitComposer(platform.os, composing, finishDirectMention, send)}
               multiline
               submitBehavior="submit"
               onLayout={({ bounds }) => inputWidth.set(bounds.size.width)}

@@ -1,3 +1,5 @@
+import { signal } from "nsh";
+import { submitComposer } from "./modules/Chat";
 import { createTranslator } from "./i18n";
 import { designSelectionFixture } from "./modules/chat/designSelectionFixture";
 // The shell's flows against a stand-in embedding host: `aleph.rpc` answers
@@ -24347,14 +24349,28 @@ test("desktop composer keeps its draft and send action when the window narrows",
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this compact draft" });
 });
 
+test("desktop composer confirms a candidate before the next Return sends it", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.compose("label:Message", "你好");
+  expect(app.value("label:Message")).toBe("");
+  await app.submit("label:Message");
+  expect(app.value("label:Message")).toBe("你好");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("你好");
+});
+
 test("desktop composer leaves uncommitted input method text out of sends", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.compose("label:Message", "nihao");
   expect(app.value("label:Message")).toBe("");
-  await app.submit("label:Message");
-  expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.compose("label:Message", "");
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.paste("label:Message", { text: "你好" });
   await app.press("label:Send");
   expect(rpcParams(app, "chat.send")).toHaveLength(1);
@@ -25414,10 +25430,6 @@ test("stop aborts the running reply", async () => {
   expect(rpcParams(app, "chat.abort")[0]).toEqual({ run_id: "r-1", session_key: "s-1" });
 });
 
-// Return in the middle of a composition is the platform's (the input method
-// commits the candidate); the harness's `submit` focuses the input first,
-// which commits, so that case is checked on a real Mac. Here: a composition
-// that ended must not leave the composer refusing to send.
 test("an ended composition does not block sending", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
@@ -25452,6 +25464,42 @@ test("GTK can submit committed text after a missing composition-end event", asyn
   const app = await openChat(handlers, { platform: "linux" });
   await app.type("label:Message", "中国");
   await app.compose("label:Message", "zhongguo");
+  expect(app.enabled("Send")).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(0);
+
+  // Headless Return always ends preedit. Invoke the same handler directly
+  // with the stale flag and read the committed value from the live input.
+  const composing = signal(true);
+  const sent: (string | null)[] = [];
+  let finished = false;
+  submitComposer("linux", composing, () => {
+    expect(composing()).toBe(false);
+    finished = true;
+  }, () => {
+    expect(finished).toBe(true);
+    sent.push(app.value("label:Message"));
+  });
+  expect(sent).toEqual(["中国"]);
+});
+
+test("non-Linux submit waits for composition to end", () => {
+  const composing = signal(true);
+  const events: string[] = [];
+  const submit = () => submitComposer("macos", composing, () => events.push("finish"), () => events.push("send"));
+  submit();
+  expect(composing()).toBe(true);
+  expect(events).toEqual([]);
+  composing.set(false);
+  submit();
+  expect(events).toEqual(["send"]);
+});
+
+test("GTK sends the committed draft once after normal composition cancellation", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "linux" });
+  await app.type("label:Message", "中国");
+  await app.compose("label:Message", "zhongguo");
+  await app.compose("label:Message", "");
   expect(rpcParams(app, "chat.send").length).toBe(0);
   await app.submit("label:Message");
   await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
