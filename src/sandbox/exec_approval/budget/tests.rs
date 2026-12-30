@@ -3,6 +3,32 @@ use std::future::pending;
 use tokio::time::{advance, sleep};
 const SECOND: Duration = Duration::from_secs(1);
 
+async fn human_reply<T>(reply: impl Future<Output = T>) -> T {
+    wait_for_reply(&Arc::new(ReplyTime::new()), None, reply).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_reply_or_expiry_ends_free_time_before_the_next_poll() {
+    for answered in [true, false] {
+        let start = Instant::now();
+        let stamp = Arc::new(ReplyTime::new());
+        let wait = wait_for_reply(&stamp, Some(SECOND * 3), pending::<()>());
+        let mut call = std::pin::pin!(measure(start, start + SECOND, wait));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        advance(SECOND * 2).await;
+        if answered {
+            stamp.set(Instant::now()).unwrap();
+        }
+        advance(SECOND * 3).await;
+        let elapsed = if answered { SECOND * 3 } else { SECOND * 2 };
+        assert_eq!(
+            call.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Failure::Timeout(elapsed)))
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn extending_a_maximal_deadline_fails_closed() {
     let start = Instant::now();
@@ -43,7 +69,10 @@ async fn equal_deadline_does_not_start_or_park() {
     let due = measure(start, start, async { panic!("already due") }).await;
     assert_eq!(due.unwrap_err(), Failure::Timeout(Duration::ZERO));
     let due = measure(start, start + SECOND, async {
-        advance(SECOND).await;
+        // Poll advance only once: cross the boundary without yielding to measure.
+        let _ = std::pin::pin!(advance(SECOND))
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
         assert!(expired());
         human_reply(pending::<()>()).await;
     })
@@ -91,7 +120,10 @@ async fn resume_then_expire_without_a_second_park() {
     let start = Instant::now();
     let elapsed = measure(start, start + SECOND, async {
         human_reply(sleep(SECOND)).await;
-        advance(SECOND).await;
+        let _ = std::pin::pin!(advance(SECOND))
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(expired());
         human_reply(pending::<()>()).await;
     })
     .await

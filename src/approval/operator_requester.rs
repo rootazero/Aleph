@@ -694,10 +694,9 @@ impl OperatorApprovalRequester {
         // ago is exactly the "notification about something that already
         // happened" this whole ruling exists to stop.
         let resolved = {
-            let wait = crate::sandbox::exec_approval::budget::human_reply(
-                self.manager
-                    .await_registered(card.approval_id.clone(), rx, timeout),
-            );
+            let wait = self
+                .manager
+                .await_human_reply(card.approval_id.clone(), rx, timeout);
             match crate::approval::reminder_schedule(timeout).filter(|_| publication.is_none()) {
                 None => wait.await,
                 Some(schedule) => {

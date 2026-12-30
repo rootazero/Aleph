@@ -196,6 +196,7 @@ impl WorkspaceSandbox {
         &self,
         request: ForegroundCommand<'_>,
     ) -> Result<ForegroundResult, SandboxError> {
+        let started = Instant::now();
         let root = self.command_root(&request.command);
         let Some(binding) = self.binding(&root)? else {
             return Ok(self.execute(request.into_native()).await.into());
@@ -224,7 +225,6 @@ impl WorkspaceSandbox {
                     .map(std::time::Duration::from_secs)
             })
             .unwrap_or(self.default_timeout);
-        let started = Instant::now();
         let deadline = started
             .checked_add(budget)
             .ok_or_else(|| unsupported("deadline"))?;

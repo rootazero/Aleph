@@ -3,6 +3,7 @@
 //! Provides async approval flow with timeout and event broadcasting.
 
 use crate::gateway::i18n::Locale;
+use crate::sandbox::exec_approval::budget::{self, ReplyTime};
 use crate::sync_primitives::{Arc, RwLock};
 use std::collections::HashMap;
 use std::future::Future;
@@ -241,14 +242,14 @@ pub struct ResolvedDecision {
 /// A refused duplicate has no token and can never clean up a pending entry.
 pub struct RegisteredApprovalReceiver {
     receiver: oneshot::Receiver<Option<ApprovalDecisionType>>,
-    generation: Option<Arc<()>>,
+    generation: Option<Arc<ReplyTime>>,
     cleanup: Option<PendingRegistration>,
 }
 
 struct PendingRegistration {
     pending: Arc<RwLock<HashMap<String, PendingEntry>>>,
     id: String,
-    generation: Arc<()>,
+    generation: Arc<ReplyTime>,
     armed: bool,
 }
 
@@ -310,7 +311,7 @@ struct PendingEntry {
     operator_once: bool,
     /// Allocation identity captured under the registration lock. An old guard
     /// cannot own a later registration just because it reused the same id.
-    generation: Arc<()>,
+    generation: Arc<ReplyTime>,
 }
 
 /// Exact-registration cleanup for the independent operator approval only.
@@ -319,7 +320,7 @@ struct PendingEntry {
 pub(crate) struct OperatorApprovalRegistration<'a> {
     manager: &'a ExecApprovalManager,
     id: String,
-    generation: Arc<()>,
+    generation: Arc<ReplyTime>,
 }
 
 impl OperatorApprovalRegistration<'_> {
@@ -360,6 +361,13 @@ impl Drop for OperatorApprovalRegistration<'_> {
 }
 
 impl PendingEntry {
+    fn complete(&mut self, decision: Option<ApprovalDecisionType>) {
+        if let Some(sender) = self.sender.take() {
+            let _ = self.generation.set(tokio::time::Instant::now());
+            let _ = sender.send(decision);
+        }
+    }
+
     /// Shared boundary for owner text replies, originator metadata and channel
     /// callbacks. The internal independent flag and legacy wire flag both count.
     fn is_operator_only(&self) -> bool {
@@ -623,7 +631,7 @@ impl ExecApprovalManager {
         String,
         RegisteredApprovalReceiver,
         Option<Duration>,
-        Option<Arc<()>>,
+        Option<Arc<ReplyTime>>,
     ) {
         // Use remaining time from now, not the full original timeout window.
         // This prevents granting a full timeout if the wait begins long after
@@ -648,11 +656,16 @@ impl ExecApprovalManager {
         let generation = {
             let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
             Self::cleanup_expired_locked(&mut pending, &self.session_listings);
-            if pending.contains_key(&id) {
+            let duplicate = pending.contains_key(&id);
+            if duplicate || budget::expired() {
+                // Check under the same lock as insertion, after the sweep:
+                // a timed-out caller must never become visible to a resolver.
                 // Preserve the original waiter. A closed receiver is the
                 // existing API's non-decision failure signal, not a panic or
                 // a new approval capability. The operator API returns None.
-                warn!(id = %id, "Duplicate approval id rejected; existing entry retained");
+                if duplicate {
+                    warn!(id = %id, "Duplicate approval id rejected; existing entry retained");
+                }
                 return (
                     id,
                     RegisteredApprovalReceiver {
@@ -664,7 +677,7 @@ impl ExecApprovalManager {
                     None,
                 );
             }
-            let generation = Arc::new(());
+            let generation = Arc::new(ReplyTime::new());
             pending.insert(
                 id.clone(),
                 PendingEntry {
@@ -695,6 +708,22 @@ impl ExecApprovalManager {
             timeout,
             Some(generation),
         )
+    }
+
+    /// Only trusted Core surfaces call this after delivery. The generic
+    /// registration API cannot suspend a command on behalf of a requester.
+    pub(crate) async fn await_human_reply(
+        &self,
+        id: String,
+        rx: RegisteredApprovalReceiver,
+        timeout: Option<Duration>,
+    ) -> ResolvedDecision {
+        let generation = rx.generation.clone();
+        let wait = self.await_registered(id, rx, timeout);
+        match generation {
+            Some(id) => budget::wait_for_reply(&id, timeout, wait).await,
+            None => wait.await,
+        }
     }
 
     /// Await a previously [`register_pending`](Self::register_pending)ed
@@ -1024,9 +1053,7 @@ impl ExecApprovalManager {
 
         // Callers proved the receiver is still open under this same lock
         // (`is_live`), so the send delivers — no silent drop to a zombie.
-        if let Some(sender) = entry.sender.take() {
-            let _ = sender.send(Some(decision));
-        }
+        entry.complete(Some(decision));
     }
 
     /// Cascade a **session-wide answer** — a standing grant or a refusal — to
@@ -1465,9 +1492,7 @@ impl ExecApprovalManager {
         // "no decision" — semantically the same path a sweep would take,
         // with the cascade and the decision stamp suppressed.
         let mut entry = pending.remove(id).expect("just checked live");
-        if let Some(sender) = entry.sender.take() {
-            let _ = sender.send(None);
-        }
+        entry.complete(None);
         true
     }
 
@@ -1496,9 +1521,7 @@ impl ExecApprovalManager {
 
             if expired || dead_waiter {
                 // Send None to waiter
-                if let Some(sender) = entry.sender.take() {
-                    let _ = sender.send(None);
-                }
+                entry.complete(None);
                 debug!(id = %id, "Cleaned up expired approval");
                 false
             } else {
@@ -1531,6 +1554,34 @@ mod tests {
     fn cleanup_expired(manager: &ExecApprovalManager) {
         let mut pending = manager.pending.write().unwrap_or_else(|e| e.into_inner());
         ExecApprovalManager::cleanup_expired_locked(&mut pending, &manager.session_listings);
+    }
+
+    #[tokio::test]
+    async fn approval_budget_expired_while_waiting_for_registry_is_never_inserted() {
+        let manager = ExecApprovalManager::new();
+        let record = manager.create(&mock_request(), 0);
+        let id = record.id.clone();
+        let (ready, locked) = std::sync::mpsc::channel();
+        let holder = manager.pending.clone();
+        let owner = std::thread::spawn(move || {
+            let _guard = holder.write().unwrap();
+            ready.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        locked.recv().unwrap();
+        let start = tokio::time::Instant::now();
+        let mut attempted = false;
+        let result = budget::measure(start, start + Duration::from_millis(100), async {
+            let (_, rx, _) = manager.register_pending(record);
+            attempted = true;
+            assert!(rx.generation.is_none());
+            assert!(!manager.pending.read().unwrap().contains_key(&id));
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+        })
+        .await;
+        owner.join().unwrap();
+        assert!(attempted);
+        assert!(matches!(result, Err(budget::Failure::Timeout(_))));
     }
 
     fn mock_request() -> ApprovalRequest {

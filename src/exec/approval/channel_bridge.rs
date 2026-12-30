@@ -329,10 +329,9 @@ impl ChannelApprovalBridge {
         }
 
         let rx = mirror.pending.take().expect("registered before delivery");
-        let resolved = crate::sandbox::exec_approval::budget::human_reply(
-            approval_manager.await_registered(record_id.clone(), rx, wait_timeout),
-        )
-        .await;
+        let resolved = approval_manager
+            .await_human_reply(record_id.clone(), rx, wait_timeout)
+            .await;
         let mut publish = || {
             if let Some(decision) = resolved.decision {
                 self.publish_mirror(

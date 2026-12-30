@@ -319,6 +319,103 @@ async fn approval_budget_cached_session_cannot_publish_after_non_yielding_prepar
 }
 
 #[tokio::test]
+async fn approval_budget_does_not_exempt_scheduling_after_a_queued_answer() {
+    let (chain, mut events) = Chain::new(HUMAN, 0, Confirm::default());
+    let run = chain.execute(request(&chain.f).command, Duration::from_secs(3));
+    tokio::pin!(run);
+    let id = tokio::select! {
+        id = requested(&mut events) => id,
+        output = &mut run => panic!("finished before approval: {output:?}"),
+    };
+    advance(10).await;
+    assert!(chain
+        .manager
+        .resolve(&id, ApprovalDecisionType::AllowOnce, None));
+    // Do not poll the command until well after the reply was delivered.
+    advance(4).await;
+    let error = run.await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            SandboxError::Timeout {
+                elapsed_ms: 4000..7000,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalExpired { approval_id, .. }) if approval_id == id)
+    );
+    chain.assert_no_dispatch();
+}
+
+#[tokio::test]
+async fn approval_budget_final_source_check_cannot_cache_an_expired_elevation() {
+    use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+    struct SlowCommit(AtomicUsize);
+    impl ShellSubmission for SlowCommit {
+        fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 2 {
+                std::thread::sleep(Duration::from_millis(800));
+            }
+            send();
+        }
+    }
+    let (chain, mut events) = Chain::new(
+        AUTO,
+        0,
+        Confirm {
+            elevation_only: true,
+            ..Default::default()
+        },
+    );
+    let command = request(&chain.f).command;
+    let source = Arc::new(SlowCommit(AtomicUsize::new(0)));
+    let error = SHELL_SUBMISSION
+        .scope(
+            Some(source.clone()),
+            chain.execute(command.clone(), Duration::from_millis(500)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(source.0.load(Ordering::SeqCst), 3);
+    assert!(
+        matches!(
+            error,
+            SandboxError::Timeout {
+                elapsed_ms: 800..,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    // A cached elevation would bypass the approval gate on the retry.
+    chain.assert_no_dispatch();
+    let retry = Arc::new(SlowCommit(AtomicUsize::new(0)));
+    let error = SHELL_SUBMISSION
+        .scope(
+            Some(retry.clone()),
+            chain.execute(command, Duration::from_millis(500)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(retry.0.load(Ordering::SeqCst), 3);
+    assert!(
+        matches!(
+            error,
+            SandboxError::Timeout {
+                elapsed_ms: 800..,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    chain.assert_no_dispatch();
+}
+
+#[tokio::test]
 async fn approval_budget_drop_and_shutdown_retire_operator_requests_and_reject_late_replies() {
     for shutdown in [false, true] {
         let (chain, mut events) = Chain::new(HUMAN, 0, Confirm::default());

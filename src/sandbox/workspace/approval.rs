@@ -103,11 +103,12 @@ impl WorkspaceSandbox {
         // publish a session elevation using an earlier admission check.
         let outcome = if response.outcome.is_approved() {
             let mut granted = ws.granted_elevations.write().await;
-            super::prepare::check_budget()?;
             crate::sandbox::context::with_shell_submission(|| {
+                super::prepare::check_budget()?;
                 granted.insert((authorization, normalized_caps));
-                response.outcome
+                Ok::<_, SandboxError>(response.outcome)
             })
+            .transpose()?
             .unwrap_or(ApprovalOutcome::Unavailable)
         } else {
             response.outcome
