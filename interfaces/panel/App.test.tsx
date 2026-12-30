@@ -29333,6 +29333,117 @@ async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, wi
     readCount: () => reads, saved: (index: number) => disk.includes(`refresh${index}`) };
 }
 
+for (const [kind, view, field, width, boundary] of [
+  ["sheet", "Sheets", "A 1", 1320, "recreated"], ["document", "Documents", "Paragraph", 540, "recreated"],
+  ["sheet", "Sheets", "A 1", 1320, "denied"], ["sheet", "Sheets", "A 1", 1320, "reopened"],
+  ["sheet", "Sheets", "A 1", 1320, "revoked"], ["document", "Documents", "Paragraph", 1320, "session changes"],
+] as const) test(`workspace recent ${kind} returns once then expires when ${boundary}`, async () => {
+  const keys = ["weekly", "budget"].map(id => ({ session: "s-1", kind, id }));
+  let instance = "one";
+  const paths = workspacePaths.slice();
+  let denied = false;
+  const handlers = projectedChat(paths, {
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 1 }, { key: "s-2", label: "Beta notes", message_count: 1 },
+    ], count: 2 }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+    },
+    "workbench.list": () => ({ session_instance: instance, keys }),
+    "workbench.get": params => {
+      const { key } = params as { key: typeof keys[number] };
+      const text = instance === "one" ? key.id : "replacement";
+      const body = kind === "sheet" ? { kind, rows: ["r"], columns: ["c"], cells: { r: { c: text } } }
+        : { kind, blocks: [{ kind: "paragraph", id: "p", text }] };
+      return { session_instance: instance, can_edit: true, document: { key, revision: "1", body } };
+    },
+  });
+  const { app, refreshGrants } = await openSheetGrantChat({ ...handlers,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => denied && call.method === "workbench.get"
+      ? { error: { code: -32008, message: "Access denied" } } : handlers["aleph.rpc"](call),
+  }, width);
+  const recent = (id: string) => `label:Workspace views >> label:${id} · ${view}`;
+  await app.type("label:Message", "草稿");
+  for (const { id } of keys) {
+    await openChatView(app, view);
+    await app.press(id);
+    await app.waitUntil(() => app.value(`label:${field}`) === id);
+  }
+  await app.press("Pin");
+  await app.waitFor("Unpin");
+  let reads = rpcCalls(app, "workbench.get");
+  for (const id of ["weekly", "budget", "weekly"]) {
+    await app.press("id:workspace-title");
+    await app.waitFor("label:Workspace views");
+    expect(app.count(recent("budget"))).toBe(1);
+    expect(app.count(recent("weekly"))).toBe(1);
+    expect(rpcCalls(app, "workbench.get")).toBe(reads);
+    await app.press(recent(id));
+    await app.waitUntil(() => app.value(`label:${field}`) === id);
+    expect(rpcCalls(app, "workbench.get")).toBe(++reads);
+  }
+  if (boundary === "reopened") {
+    await app.press("id:workspace-close");
+    instance = "two";
+    await app.press("label:Open workspace");
+    await app.waitUntil(() => app.value(`label:${field}`) === "replacement");
+    await app.press("id:workspace-title");
+    expect(rpcCalls(app, "workbench.get")).toBe(reads + 1);
+    expect(rpcParams(app, "workbench.get").at(-1)).toMatchObject({ key: keys[0] });
+  } else if (boundary === "recreated" || boundary === "denied") {
+    if (boundary === "recreated") instance = "two";
+    else denied = true;
+    await app.press("id:workspace-title");
+    await app.press(recent("budget"));
+    await app.waitFor("Cannot open this resource");
+    expect(rpcCalls(app, "workbench.get")).toBe(reads + 1);
+    await app.press("id:workspace-title");
+  } else {
+    await openChatView(app, "Files");
+    if (boundary === "session changes") {
+      await app.press("label:Open chat Beta notes");
+      await app.waitFor("Beta answer");
+    } else await refreshGrants(paths);
+    await app.press(app.shows("label:Open workspace") ? "label:Open workspace" : "id:workspace-title");
+    expect(rpcCalls(app, "workbench.get")).toBe(reads);
+  }
+  await app.waitFor("label:Workspace views");
+  expect(app.shows(recent("budget"))).toBe(false);
+  expect(app.shows(recent("weekly"))).toBe(boundary === "denied" || boundary === "reopened");
+  await app.press("id:workspace-close");
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe(boundary === "session changes" ? "" : "草稿");
+  expect(rpcParams(app, "workbench.apply")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
+test("workspace recent limits old sheets while keeping distinguishable suffixes and full search labels", async () => {
+  const keys = Array.from({ length: workspacePaths.length + 1 }, (_, index) => ({
+    session: "s-1", kind: "sheet", id: `approved-sheet-from-answer-${String(index).padStart(10, "0")}`,
+  }));
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys }),
+    "workbench.get": params => {
+      const { key } = params as { key: typeof keys[number] };
+      return { session_instance: "one", can_edit: true, document: { key, revision: "1",
+        body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: key.id } } } } };
+    },
+  }), { width: 1320, platform: "web", reducedMotion: true });
+  for (const { id } of keys) {
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitUntil(() => app.value("label:A 1") === id);
+  }
+  await app.press("id:workspace-title");
+  await app.type("label:Search workspace", "from-answer");
+  expect(app.shows(`label:Workspace views >> label:${keys[0].id} · Sheets`)).toBe(false);
+  for (const { id } of keys.slice(1)) {
+    expect(app.shows(`label:Workspace views >> label:${id} · Sheets`)).toBe(true);
+    expect(app.shows(`text:approved…${id.slice(-10)} · Sheets`)).toBe(true);
+  }
+});
+
 for (const [scenario, order, grant] of [
   ["draft"], ["remounted"], ["receipt"], ["changed", "last", "same"], ["unrelated", "last", "same"],
   ["draft", "first"], ["draft", "last"], ["receipt", "first"], ["receipt", "last"],

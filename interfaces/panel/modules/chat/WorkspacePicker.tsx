@@ -5,12 +5,19 @@ import { PanelAction, PanelInput, PanelStatus } from "../../ui";
 import type { ResourceKey } from "./Workbench";
 
 export type WorkspaceTab = ViewId | "context";
-export type PickerItem = { id: WorkspaceTab; label: string; key?: ResourceKey };
+export type PickerItem = { id: WorkspaceTab; label: string; key?: ResourceKey; instance?: string };
 
 export function pickerItems(items: readonly PickerItem[], query: string): PickerItem[] {
   const term = query.trim().toLowerCase();
   return items.filter(item => item.label.toLowerCase().includes(term))
     .sort((a, b) => Number(!!b.key) - Number(!!a.key));
+}
+
+function displayLabel(item: PickerItem) {
+  const id = item.key?.id;
+  if (!id || id.length <= 24 || !item.label.startsWith(id)) return item.label;
+  const chars = Array.from(id);
+  return `${chars.slice(0, 8).join("")}…${chars.slice(-10).join("")}${item.label.slice(id.length)}`;
 }
 
 export function WorkspacePicker(props: {
@@ -27,7 +34,7 @@ export function WorkspacePicker(props: {
     <Scroll class="flex-1 min-h-0" scrollbar>
       <Each of={matches()} key={item => JSON.stringify([item.id, item.key])}>{item =>
         <PanelAction tone="quiet" class="items-start" accessibilityLabel={item().label} onPress={() => props.choose(item())}>
-          <Text class="truncate text-foreground">{item().label}</Text>
+          <Text class="truncate text-foreground">{displayLabel(item())}</Text>
         </PanelAction>}
       </Each>
       <If when={!matches().length}><PanelStatus message={props.items.length ? props.t("workbench.panel.no_matches") : props.t("workbench.panel.no_views")} /></If>

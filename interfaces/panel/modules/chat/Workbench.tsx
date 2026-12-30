@@ -293,7 +293,7 @@ export function createWorkbench(ctx: Context) {
     newSession = undefined;
     release();
     contextSelected.set(false);
-    remembered.clear();
+    remembered = [];
     opener = null;
     ctx.onReset();
   }
@@ -325,14 +325,29 @@ export function createWorkbench(ctx: Context) {
     ctx.onShow();
   }
   // Resuming a view respects its directory, while reopening the workspace rechecks the last object.
-  const remembered = new Map<ViewId, { key: ResourceKey; directory: boolean; recordInstance?: string }>();
+  type Location = { view: ViewId; key: ResourceKey; directory: boolean; instance?: string };
+  let remembered: Location[] = [];
+  const last = (view: ViewId) => remembered.find(item => item.view === view);
+  function remember(view: ViewId, key: ResourceKey, instance?: string) {
+    // Keep the old one-slot-per-view budget. Evict only older siblings of a view.
+    remembered = remembered.filter(item => !sameResource(item.key, key) &&
+      (item.view !== view || (view !== "trade" && view !== "browser")));
+    remembered.unshift({ view, key, directory: false, instance });
+    if (remembered.length > Object.keys(labels).length) {
+      remembered.splice(remembered.findLastIndex(item => item !== last(item.view)), 1);
+    }
+  }
+  function removeLocation(key: ResourceKey) {
+    remembered = remembered.filter(item => !sameResource(item.key, key));
+    if (sameResource(continuity?.workspace?.key, key)) forget();
+  }
   function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }, discard = false) {
     const view = tab === "context" ? "files" : tab;
     if (!scope || !available(view) || (tab === "context" && !ctx.fullTranscript())) return;
     if (!save(next => directory(tab, browser, next), discard)) return;
     const result = dispatch({ type: "directory", scope, view });
     if (result.effect !== "show_directory") return;
-    const previous = remembered.get(result.view);
+    const previous = last(result.view);
     if (previous) previous.directory = true;
     forget();
     batch(() => {
@@ -434,6 +449,12 @@ export function createWorkbench(ctx: Context) {
       cache.design = {};
     }
     const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
+    const reopening = manual && !current() && sameResource(last(view)?.key, key);
+    if (identity && result.effect !== "keep") {
+      // A new Core session instance invalidates every location from the old one.
+      remembered = remembered.filter(item => !item.instance || item.instance === identity);
+      if (continuity?.workspace && continuity.workspace.instance !== identity) forget();
+    }
     if (blocked && result.effect === "explain") {
       interact();
       replaceLeave({ resume });
@@ -441,12 +462,8 @@ export function createWorkbench(ctx: Context) {
     }
     if (restore) restoring = undefined;
     if (result.effect === "close" || result.effect === "explain") {
-      const reopening = manual && !current() && remembered.get(view)?.key.id === key.id;
       if (result.effect === "close") closeUnavailable();
-      if (status === "denied") {
-        if (remembered.get(view)?.key.id === key.id) remembered.delete(view);
-        if (continuity?.workspace?.view === view && continuity.workspace.key.id === key.id) forget();
-      }
+      if (status === "denied") removeLocation(key);
       if (reopening) pick();
       if (!run) {
         error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
@@ -462,8 +479,7 @@ export function createWorkbench(ctx: Context) {
     sheet?.onInvalidated(() => {
       if (!scope || loaded()?.sheet !== sheet) return;
       if (dispatch({ type: "revoke_resource", scope, key }).effect !== "close") return;
-      remembered.delete(view);
-      forget();
+      removeLocation(key);
       closeUnavailable();
       error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
     });
@@ -478,8 +494,7 @@ export function createWorkbench(ctx: Context) {
       design = writable && cache ? (cache.design ??= {}) : undefined;
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
-      remembered.delete(result.resource.view);
-      remembered.set(result.resource.view, { key: result.resource.key, directory: false, recordInstance: data.recordInstance });
+      remember(result.resource.view, result.resource.key, identity);
       if (link && (key.kind === "simulation" || referenceState(link.ref, String(data.revision)) === "changed")) data.originalRevision = link.ref.revision;
       // The authorized trade reader is already mounted. Preserve its drafts and viewer lease.
       if (listed && key.kind === "simulation") {
@@ -496,8 +511,8 @@ export function createWorkbench(ctx: Context) {
   }
   function rememberBrowser(id: string | null) {
     if (!scope?.session || current() !== "browser") return;
-    remembered.delete("browser");
-    if (id) remembered.set("browser", { key: { kind: "webpage", session: scope.session, id }, directory: false });
+    if (id) remember("browser", { kind: "webpage", session: scope.session, id });
+    else remembered = remembered.filter(item => item.view !== "browser");
   }
   function openBrowser(origin: Scope | null, id: string, tabs: BrowserWorkspaceTab[]) {
     if (!origin || origin !== scope) return;
@@ -523,16 +538,16 @@ export function createWorkbench(ctx: Context) {
     void resolve(link.ref.key, undefined, undefined, undefined, undefined, undefined, false, undefined, link);
   }
   function openResource(key: ResourceKey, preferred?: ViewId): void {
-    const record = remembered.get("trade");
-    if (key.kind === "simulation" && record?.recordInstance && sameResource(record.key, key)) {
-      return openResult({ ref: { type: "object", key }, instance: record.recordInstance });
+    const record = last("trade");
+    if (key.kind === "simulation" && record?.instance && sameResource(record.key, key)) {
+      return openResult({ ref: { type: "object", key }, instance: record.instance });
     }
     void resolve(key, preferred);
   }
   function offerResource(key: ResourceKey, runId: string, seq?: number): void { void resolve(key, undefined, runId, undefined, undefined, seq); }
   function select(view: WorkspaceTab) {
     if (view === "context") return directory(view);
-    const previous = remembered.get(view);
+    const previous = last(view);
     if (previous && !previous.directory) openResource(previous.key, view);
     else directory(view);
   }
@@ -553,20 +568,20 @@ export function createWorkbench(ctx: Context) {
   function toggle() {
     if (open()) return close();
     opener = null;
-    for (const [view, { key }] of [...remembered].reverse()) {
+    for (const { view, key } of remembered) {
       if (available(view)) return openResource(key, view);
     }
     pick();
   }
   function recent(): PickerItem[] {
     const result: PickerItem[] = [];
-    function add(view: ViewId, key: ResourceKey) {
-      if (available(view) && key.session === scope?.session && !result.some(item => item.id === view && item.key?.id === key.id)) {
-        result.push({ id: view, label: `${key.id} · ${labels[view][0](ctx.t)}`, key });
+    function add(view: ViewId, key: ResourceKey, instance?: string) {
+      if (available(view) && key.session === scope?.session && !result.some(item => sameResource(item.key, key))) {
+        result.push({ id: view, label: `${key.id} · ${labels[view][0](ctx.t)}`, key, instance });
       }
     }
     for (const proposal of [...proposals()].reverse()) add(proposal.view, proposal.key);
-    for (const [view, { key }] of [...remembered].reverse()) add(view, key);
+    for (const { view, key, instance } of remembered) add(view, key, instance);
     return result;
   }
   function activate() {
@@ -599,7 +614,7 @@ export function createWorkbench(ctx: Context) {
           restoring = undefined;
           // The shell temporarily projects no views while refreshing capabilities. Keep only the search in the same foreground scope.
           closeUnavailable(connected && foreground && !changed && picking() && !workspace.length);
-          remembered.clear();
+          remembered = [];
           suspended = null;
           if (connected) { scope = null; ctx.onReset(); }
           activation.set(null);
@@ -615,13 +630,14 @@ export function createWorkbench(ctx: Context) {
         const change = dispatch({ type: session ? "switch" : "switch_library", scope, workspace });
         activation.set(scope);
         retry.set(null);
-        for (const view of remembered.keys()) if (!available(view)) remembered.delete(view);
+        remembered = remembered.filter(item => available(item.view));
+        if (continuity?.workspace && !available(continuity.workspace.view)) forget();
         if (change.effect === "close" || (current() && !available(current()!))) closeUnavailable();
         if (ready && session && foreground && !continuity) {
           continuity = sdk.sheetMemory?.(session, JSON.stringify(["workspace", next.endpoint, next.subject, next.project])) ?? undefined;
           const recent = continuity?.workspace;
           if (recent && available(recent.view)) {
-            remembered.set(recent.view, { key: recent.key, directory: false });
+            remember(recent.view, recent.key, recent.instance);
             if (recent.open && !current() && !suspended) restoring = recent;
           } else if (recent) forget();
         }
@@ -695,7 +711,8 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
   ];
   function choose(item: PickerItem) {
     if (controller.visible()) controller.cancelPicker();
-    if (item.key) controller.openResource(item.key, item.id === "context" ? undefined : item.id);
+    if (item.key && item.instance) controller.openResult({ ref: { type: "object", key: item.key }, instance: item.instance });
+    else if (item.key) controller.openResource(item.key, item.id === "context" ? undefined : item.id);
     else controller.directory(item.id);
   }
   const shown = () => controller.visible() !== null || controller.picking();
