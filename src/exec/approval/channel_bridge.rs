@@ -817,6 +817,7 @@ mod tests {
     struct StubChannel {
         info: ChannelInfo,
         state: ChannelState,
+        queue_only: bool,
         capability: Arc<dyn crate::gateway::channel_approval::ChannelApprovalCapability>,
     }
 
@@ -833,6 +834,7 @@ mod tests {
                     capabilities: ChannelCapabilities::default(),
                 },
                 state: ChannelState::new(8),
+                queue_only: false,
                 capability,
             }
         }
@@ -849,7 +851,7 @@ mod tests {
         fn approval_capability(
             &self,
         ) -> Option<Arc<dyn crate::gateway::channel_approval::ChannelApprovalCapability>> {
-            Some(self.capability.clone())
+            (!self.queue_only).then(|| self.capability.clone())
         }
         async fn start(&mut self) -> ChannelResult<()> {
             Ok(())
@@ -858,7 +860,13 @@ mod tests {
             Ok(())
         }
         fn send(&self, _message: OutboundMessage) -> SendOperation {
+            let queue_only = self.queue_only;
             Box::pin(async move {
+                if queue_only {
+                    return Err(crate::gateway::channel::ChannelError::RateLimited {
+                        retry_after_secs: 1,
+                    });
+                }
                 Ok(SendResult {
                     message_id: MessageId::new("m"),
                     timestamp: chrono::Utc::now(),
@@ -944,6 +952,109 @@ mod tests {
         assert_eq!(task.await.unwrap(), ApprovalOutcome::Unavailable);
         assert!(cap.last_approval_id.lock().unwrap().is_none());
         assert!(mirrors.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_mirror_answer_survives_blocked_delivery_and_late_poll() {
+        use crate::sandbox::exec_approval::budget::{measure, Failure};
+        for decision in [ApprovalDecisionType::AllowOnce, ApprovalDecisionType::Deny] {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let registry = registry_with_stub(Arc::new(StubCapability {
+                delivery_pause: Some((entered.clone(), Arc::new(tokio::sync::Notify::new()))),
+                ..StubCapability::new()
+            }))
+            .await;
+            let bus = Arc::new(GatewayEventBus::new());
+            let mut events = bus.subscribe_typed();
+            let bridge = ChannelApprovalBridge::for_test_with_bus(registry, bus);
+            let manager = ExecApprovalManager::new();
+            let (action, channel, conversation) = (action(), channel_id(), conversation_id());
+            let start = tokio::time::Instant::now();
+            let request = measure(
+                start,
+                start + Duration::from_secs(1),
+                bridge.request_for_tool(
+                    &manager,
+                    &action,
+                    &channel,
+                    &conversation,
+                    "telegram:dm:user-1",
+                    Some("user-1"),
+                    10_000,
+                ),
+            );
+            tokio::pin!(request);
+            tokio::select! {
+                _ = entered.notified() => {},
+                _ = &mut request => panic!("delivery should be blocked"),
+            }
+            let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
+                events.try_recv().unwrap()
+            else {
+                panic!("missing mirror")
+            };
+            assert!(manager.resolve(&approval_id, decision, None));
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(
+                matches!(request.await, Err(Failure::Timeout(elapsed)) if elapsed >= Duration::from_secs(2))
+            );
+            assert!(
+                matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalResolved {approval_id: id, decision: actual, ..}) if id == approval_id && actual == decision)
+            );
+            assert!(events.try_recv().is_err());
+            assert!(manager.list_pending().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_plain_text_without_delivery_keeps_charging() {
+        use crate::gateway::{
+            channel_registry::SendRetryPolicy,
+            delivery_queue::{DeliveryQueueConfig, DeliveryStore},
+        };
+        use crate::sandbox::exec_approval::budget::{measure, Failure};
+        let store =
+            Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+        let registry = Arc::new(
+            ChannelRegistry::new()
+                .with_delivery_store(store.clone())
+                .with_send_retry_policy(SendRetryPolicy {
+                    max_rate_limit_retries: 0,
+                    ..Default::default()
+                }),
+        );
+        let mut stub = StubChannel::new(Arc::new(StubCapability::new()));
+        stub.queue_only = true;
+        registry.register(Box::new(stub)).await;
+        let bridge = ChannelApprovalBridge::new(registry);
+        let manager = ExecApprovalManager::new();
+        let (action, channel, conversation) = (action(), channel_id(), conversation_id());
+        let start = tokio::time::Instant::now();
+        let mut request = Box::pin(measure(
+            start,
+            start + Duration::from_secs(1),
+            bridge.request_for_tool(
+                &manager,
+                &action,
+                &channel,
+                &conversation,
+                "telegram:dm:user-1",
+                Some("user-1"),
+                0,
+            ),
+        ));
+        tokio::select! {
+            _ = &mut request => panic!("a queued request must remain answerable"),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {},
+        }
+        assert_eq!(store.len().unwrap(), 1);
+        let id = manager.list_pending()[0].record.id.clone();
+        let result = timeout(Duration::from_secs(2), request)
+            .await
+            .expect("retry is chargeable");
+        assert!(matches!(result, Err(Failure::Timeout(_))));
+        assert!(manager.list_pending().is_empty());
+        assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
     }
 
     #[tokio::test]
