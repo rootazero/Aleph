@@ -458,6 +458,8 @@ async fn run(
         let (mut input, exited) = {
             let writing = Control { cancel: control.cancel.child_token(), ..control.clone() };
             let send = finish.send_execution(job, &writing, input, prepared);
+            #[cfg(all(test, unix))]
+            let send = super::tests::process::order_first_write(&mut child, send).await;
             tokio::pin!(send);
             tokio::select! {
                 biased;

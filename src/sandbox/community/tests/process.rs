@@ -437,6 +437,52 @@ async fn community_process_plugin_disable_and_uninstall_cancel_the_original_peer
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy)]
+enum FirstWriteOrder {
+    ExitAfterPathError,
+    ExitBeforeWrite,
+}
+
+#[cfg(unix)]
+thread_local! {
+    static FIRST_WRITE_ORDER: std::cell::Cell<Option<FirstWriteOrder>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+pub(in crate::sandbox::community) async fn order_first_write<F, T>(
+    child: &mut tokio::process::Child,
+    send: F,
+) -> futures::future::Either<F, std::future::Ready<Result<T, CommunityError>>>
+where
+    F: std::future::Future<Output = Result<T, CommunityError>>,
+{
+    use futures::future::Either;
+    use std::future::ready;
+    let Some(order) = FIRST_WRITE_ORDER.take() else {
+        return Either::Left(send);
+    };
+    let pending = match order {
+        FirstWriteOrder::ExitAfterPathError => {
+            // Preserve the actual send result while the peer sees EOF on stdin.
+            let result = send.await;
+            assert!(matches!(&result, Err(CommunityError::Unavailable)));
+            Either::Right(ready(result))
+        }
+        FirstWriteOrder::ExitBeforeWrite => {
+            child.start_kill().unwrap();
+            Either::Left(send)
+        }
+    };
+    // Tokio caches the exit status, so the biased select polls a ready exit first.
+    let status = timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("peer did not exit before first-write selection")
+        .unwrap();
+    assert!(!status.success());
+    pending
+}
+
+#[cfg(unix)]
 mod contention {
     use super::*;
     use std::sync::mpsc;
@@ -482,6 +528,30 @@ mod contention {
 
     #[tokio::test]
     async fn first_write_rechecks_working_directory_and_policy_root_after_contention() {
+        check_replaced_directories(None).await;
+    }
+
+    #[tokio::test]
+    async fn first_write_path_error_survives_peer_exit_after_stdin_eof() {
+        check_replaced_directories(Some(FirstWriteOrder::ExitAfterPathError)).await;
+    }
+
+    #[tokio::test]
+    async fn first_write_peer_exit_before_send_is_protocol_error() {
+        let f = peer("ok");
+        f.register();
+        FIRST_WRITE_ORDER.set(Some(FirstWriteOrder::ExitBeforeWrite));
+        let result = run(&f, request(&f)).await;
+        assert!(FIRST_WRITE_ORDER.take().is_none());
+        assert!(!f._temp.path().join("request").exists());
+        assert!(
+            matches!(result, Err(CommunityError::Protocol)),
+            "{result:?}"
+        );
+        reaped(&f, false);
+    }
+
+    async fn check_replaced_directories(order: Option<FirstWriteOrder>) {
         for replace_policy_root in [false, true] {
             let f = peer("ok");
             f.register();
@@ -492,6 +562,7 @@ mod contention {
             let mut req = request(&f);
             req.policy_root = root.clone();
             req.cwd = cwd.clone();
+            FIRST_WRITE_ORDER.set(order);
             let (result, _) = wait_before_first_write(&f, req, Duration::from_millis(120), || {
                 if replace_policy_root {
                     // Move the original cwd back so only the policy root changes.
@@ -504,6 +575,7 @@ mod contention {
                 }
             })
             .await;
+            assert!(FIRST_WRITE_ORDER.take().is_none());
             assert!(
                 !f._temp.path().join("request").exists(),
                 "execution after directory replacement"

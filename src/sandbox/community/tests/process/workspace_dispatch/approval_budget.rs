@@ -1,0 +1,326 @@
+use super::*;
+use crate::approval::{guardian_requester::GuardianApprovalRequester, OperatorApprovalRequester};
+use crate::exec::{ApprovalDecisionType, ExecApprovalManager};
+use crate::gateway::{event_bus::GatewayEventBus, events::GatewayEventFrame};
+use crate::providers::MockProvider;
+use crate::sandbox::hooks::{SandboxBeforeHook, SandboxHookContext, SandboxHookResult};
+use tokio::sync::broadcast::{error::TryRecvError, Receiver};
+
+const AUTO: &str = r#"{"risk":"low","allow":true,"rationale":"read-only"}"#;
+const HUMAN: &str = r#"{"risk":"high","allow":false,"rationale":"needs review"}"#;
+
+async fn advance(seconds: u64) {
+    // Timing out during advance drops the hook before it resumes.
+    struct Resume;
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+    tokio::time::pause();
+    let _resume = Resume;
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+}
+
+#[derive(Default)]
+struct Confirm {
+    calls: AtomicUsize,
+    preparation_secs: u64,
+    block_second_call: bool,
+    elevation_only: bool,
+}
+
+#[async_trait::async_trait]
+impl SandboxBeforeHook for Confirm {
+    async fn before(&self, _: SandboxHookContext<'_>) -> SandboxHookResult {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.block_second_call && call == 1 {
+            // Cross the deadline in one poll, before a cached session can ask for approval.
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        if self.preparation_secs > 0 {
+            advance(self.preparation_secs).await;
+        }
+        if self.elevation_only {
+            return SandboxHookResult::Allow;
+        }
+        SandboxHookResult::Confirm {
+            reason: "confirm".into(),
+        }
+    }
+}
+
+struct Chain {
+    f: Fixture,
+    sandbox: WorkspaceSandbox,
+    provider: Arc<SandboxProvider>,
+    manager: Arc<ExecApprovalManager>,
+    confirm: Arc<Confirm>,
+    native: Arc<Native>,
+}
+
+impl Chain {
+    fn new(verdict: &str, delay_ms: u64, confirm: Confirm) -> (Self, Receiver<GatewayEventFrame>) {
+        let f = peer("ok");
+        f.register();
+        f.select();
+        let manager = Arc::new(ExecApprovalManager::new());
+        let bus = Arc::new(GatewayEventBus::new());
+        let events = bus.subscribe_typed();
+        let operator = OperatorApprovalRequester::new(manager.clone(), bus);
+        let mut model = MockProvider::new(verdict);
+        if delay_ms > 0 {
+            model = model.with_delay(Duration::from_millis(delay_ms));
+        }
+        let guardian = GuardianApprovalRequester::new(Arc::new(model), Arc::new(operator));
+        let provider = SandboxProvider::new(Default::default());
+        let native = Arc::new(Native::default());
+        let confirm = Arc::new(confirm);
+        let sandbox = WorkspaceSandbox::new(
+            f._temp.path().join("sessions"),
+            native.clone(),
+            Arc::new(ApprovalGate::new(Some(Arc::new(guardian)))),
+            SandboxHooks::new().with_before(confirm.clone()),
+        )
+        .with_registry(f.store.clone())
+        .with_community(SandboxConfig::default(), provider.clone());
+        (
+            Self {
+                f,
+                sandbox,
+                provider,
+                manager,
+                confirm,
+                native,
+            },
+            events,
+        )
+    }
+
+    async fn execute(
+        &self,
+        command: SandboxCommand,
+        budget: Duration,
+    ) -> Result<SandboxOutput, SandboxError> {
+        let mut command = command;
+        // Confirmation is summary-only. Only a fully parsed elevation reaches the judge.
+        if self.confirm.elevation_only || command.capabilities.network == NetworkPolicy::AllowAll {
+            command.program = "echo".into();
+            command.args = vec!["sample".into()];
+            command.capabilities.network = NetworkPolicy::AllowAll;
+        }
+        command.timeout = Some(budget);
+        with_exec_workspace(
+            Some(self.f.workspace.clone()),
+            self.sandbox
+                .execute_foreground(crate::sandbox::ForegroundCommand {
+                    command,
+                    mode: Mode::Bash,
+                    pass_env: &[],
+                }),
+        )
+        .await
+        .output
+    }
+
+    fn remaining_ms(&self) -> u64 {
+        let CoreFrame::Execute(sent) =
+            serde_json::from_slice(&fs::read(self.f._temp.path().join("request")).unwrap())
+                .unwrap()
+        else {
+            panic!()
+        };
+        sent.remaining_ms.get()
+    }
+
+    fn assert_no_dispatch(&self) {
+        assert_eq!(self.native.0.load(Ordering::SeqCst), 0);
+        assert!(!self.f._temp.path().join("pid").exists());
+        assert!(!self.f._temp.path().join("request").exists());
+        assert!(self.manager.list_pending().is_empty());
+    }
+}
+
+async fn requested(events: &mut Receiver<GatewayEventFrame>) -> String {
+    let GatewayEventFrame::ApprovalRequested { approval_id, .. } = events.recv().await.unwrap()
+    else {
+        panic!("expected a new operator request");
+    };
+    approval_id
+}
+
+async fn answer(
+    chain: &Chain,
+    events: &mut Receiver<GatewayEventFrame>,
+    decision: ApprovalDecisionType,
+    wait_secs: u64,
+) {
+    let id = requested(events).await;
+    assert_eq!(chain.manager.list_pending().len(), 1);
+    if wait_secs > 0 {
+        advance(wait_secs).await;
+    }
+    assert!(chain.manager.resolve(&id, decision, None));
+    assert!(
+        matches!(events.recv().await.unwrap(), GatewayEventFrame::ApprovalResolved { approval_id, decision: actual, .. } if approval_id == id && actual == decision)
+    );
+}
+
+#[tokio::test]
+async fn approval_budget_slow_auto_review_expires_before_dispatch() {
+    let (chain, mut events) = Chain::new(
+        AUTO,
+        5_000,
+        Confirm {
+            elevation_only: true,
+            ..Default::default()
+        },
+    );
+    let error = timeout(
+        Duration::from_secs(3),
+        chain.execute(request(&chain.f).command, Duration::from_millis(500)),
+    )
+    .await
+    .expect("must interrupt the model")
+    .unwrap_err();
+    assert!(
+        matches!(error, SandboxError::Timeout { elapsed_ms, .. } if elapsed_ms >= 500),
+        "{error:?}"
+    );
+    assert_eq!(chain.confirm.calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    chain.assert_no_dispatch();
+}
+
+#[tokio::test]
+async fn approval_budget_fast_auto_review_reduces_adapter_deadline() {
+    let (chain, mut events) = Chain::new(
+        AUTO,
+        200,
+        Confirm {
+            elevation_only: true,
+            ..Default::default()
+        },
+    );
+    let output = timeout(
+        Duration::from_secs(8),
+        chain.execute(request(&chain.f).command, Duration::from_secs(5)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!((200..5_000).contains(&output.duration_ms), "{output:?}");
+    assert!(chain.remaining_ms() <= 4_800);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    assert!(chain.manager.list_pending().is_empty());
+}
+
+#[tokio::test]
+async fn approval_budget_human_confirmation_and_elevation_pause_only_the_execution_clock() {
+    let (chain, mut events) = Chain::new(
+        HUMAN,
+        200,
+        Confirm {
+            preparation_secs: 2,
+            ..Default::default()
+        },
+    );
+    let elevated = || {
+        let mut command = request(&chain.f).command;
+        command.capabilities.network = NetworkPolicy::AllowAll;
+        command
+    };
+    let error = chain
+        .execute(elevated(), Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, SandboxError::Timeout { elapsed_ms, .. } if elapsed_ms >= 2_000),
+        "{error:?}"
+    );
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    chain.assert_no_dispatch();
+    let (result, ()) = timeout(Duration::from_secs(55), async {
+        tokio::join!(chain.execute(elevated(), Duration::from_secs(10)), async {
+            for _ in 0..2 {
+                answer(&chain, &mut events, ApprovalDecisionType::AllowOnce, 20).await;
+            }
+        })
+    })
+    .await
+    .unwrap();
+    let output = result.unwrap();
+    assert!((2_200..10_000).contains(&output.duration_ms), "{output:?}");
+    assert!(chain.remaining_ms() <= 7_800);
+    assert!(chain.manager.list_pending().is_empty());
+}
+
+#[tokio::test]
+async fn approval_budget_cached_session_cannot_publish_after_non_yielding_preparation() {
+    let (chain, mut events) = Chain::new(
+        HUMAN,
+        0,
+        Confirm {
+            block_second_call: true,
+            ..Default::default()
+        },
+    );
+    let first = request(&chain.f).command;
+    let mut second = request(&chain.f).command;
+    second.session_id = first.session_id.clone();
+    assert!(second.cwd.is_none());
+    // Warm the session without granting anything or starting the adapter.
+    let (denied, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            chain.execute(first, Duration::from_secs(4)),
+            answer(&chain, &mut events, ApprovalDecisionType::Deny, 0)
+        )
+    })
+    .await
+    .unwrap();
+    assert!(denied.is_err());
+    chain.assert_no_dispatch();
+    // Keep the receiver open but never answer a second request.
+    let error = timeout(
+        Duration::from_secs(2),
+        chain.execute(second, Duration::from_millis(200)),
+    )
+    .await
+    .expect("expired preparation must not park on operator input")
+    .unwrap_err();
+    assert!(
+        matches!(error, SandboxError::Timeout { elapsed_ms, .. } if elapsed_ms >= 400),
+        "{error:?}"
+    );
+    assert_eq!(chain.confirm.calls.load(Ordering::SeqCst), 2);
+    assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+    chain.assert_no_dispatch();
+}
+
+#[tokio::test]
+async fn approval_budget_drop_and_shutdown_retire_operator_requests_and_reject_late_replies() {
+    for shutdown in [false, true] {
+        let (chain, mut events) = Chain::new(HUMAN, 0, Confirm::default());
+        let id = timeout(Duration::from_secs(5), async {
+            let run = chain.execute(request(&chain.f).command, Duration::from_secs(10));
+            tokio::pin!(run);
+            let id = tokio::select! {
+                id = requested(&mut events) => id,
+                result = &mut run => panic!("finished before operator input: {result:?}"),
+            };
+            assert_eq!(chain.manager.list_pending().len(), 1);
+            if shutdown {
+                chain.provider.seal_admission();
+                assert!(matches!(run.await, Err(SandboxError::Disabled)));
+            }
+            id
+        })
+        .await
+        .unwrap();
+        chain.assert_no_dispatch();
+        assert!(!chain
+            .manager
+            .resolve(&id, ApprovalDecisionType::AllowOnce, None));
+        chain.assert_no_dispatch();
+    }
+}
