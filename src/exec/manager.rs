@@ -1594,6 +1594,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn committed_decision_is_readable_before_the_resolver_wakes_the_receiver() {
+        let manager = ExecApprovalManager::new();
+        let (id, mut rx, _) = manager.register_delivery(manager.create(&mock_request(), 10_000));
+        let (stamp, _) = rx.reply_timing().unwrap();
+        // Freeze completion after the commit but before the channel wake-up.
+        let denial = Some(ApprovalDecisionType::Deny);
+        stamp.set((tokio::time::Instant::now(), denial)).unwrap();
+        assert!(matches!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(Pin::new(&mut rx).poll(&mut cx), Poll::Ready(Ok(d)) if d == denial));
+        drop(rx);
+        assert!(manager.get_pending(&id).is_none());
+    }
+
+    #[tokio::test]
     async fn failed_delivery_cannot_discard_an_answer_or_accept_a_late_one() {
         let manager = ExecApprovalManager::new();
         for early in [true, false] {
