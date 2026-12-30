@@ -61,6 +61,81 @@ fn compact_tool_schema<T: schemars::JsonSchema>() -> serde_json::Value {
         .to_value()
 }
 
+// Keep Surface's shared definitions verbatim and inline only standalone, single-use refs.
+fn workspace_document_schema() -> serde_json::Value {
+    use aleph_protocol::workbench::{answer::AnswerBlock, catalog::Surface};
+    use schemars::transform::{RecursiveTransform, Transform};
+    use schemars::{JsonSchema, Schema};
+    use serde_json::Value;
+
+    fn compact(schema: &mut Schema, keep_description: bool) {
+        RecursiveTransform(|node: &mut Schema| {
+            if !keep_description {
+                node.remove("description");
+            }
+            if node.get("type").and_then(Value::as_str) == Some("integer") {
+                node.remove("format");
+            }
+            if node.get("const").is_some_and(Value::is_string)
+                && node.get("type").and_then(Value::as_str) == Some("string")
+            {
+                node.remove("type");
+            }
+        })
+        .transform(schema);
+    }
+
+    let mut root = schemars::schema_for!(crate::builtin_tools::workbench::WorkbenchArgs);
+    root.remove("$schema");
+    root.remove("title");
+    let mut single_use = HashMap::new();
+    RecursiveTransform(|node: &mut Schema| {
+        if let Some(path) = node.get("$ref").and_then(Value::as_str) {
+            // Siblings must remain attached to the reference.
+            single_use
+                .entry(path.to_owned())
+                .and_modify(|only| *only = false)
+                .or_insert_with(|| node.as_object().is_some_and(|obj| obj.len() == 1));
+        }
+    })
+    .transform(&mut root);
+
+    let catalog = schemars::schema_for!(Surface).to_value();
+    let mut inline = HashMap::new();
+    let Some(Value::Object(mut defs)) = root.remove("$defs") else {
+        return root.to_value();
+    };
+    compact(&mut root, false);
+    defs.retain(|name, definition| {
+        if catalog["$defs"].get(name).is_some() {
+            return true;
+        }
+        let Ok(schema): Result<&mut Schema, _> = definition.try_into() else {
+            return true;
+        };
+        // Keep the inline answer's decimal input defaults in the model contract.
+        compact(schema, name == AnswerBlock::schema_name().as_ref());
+        let path = format!("#/$defs/{name}");
+        if single_use.get(&path) == Some(&true) && schema.get("$ref").is_none() {
+            inline.insert(path, schema.clone());
+            return false;
+        }
+        true
+    });
+    root.insert("$defs".into(), Value::Object(defs));
+    RecursiveTransform(|node: &mut Schema| {
+        if let Some(target) = node
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|path| inline.remove(path))
+        {
+            *node = target;
+        }
+    })
+    .transform(&mut root);
+    root.to_value()
+}
+
 // Keep the wire command as the source of truth. Actions with identical payloads
 // can share one branch because the required discriminator keeps them disjoint.
 fn worktree_manage_schema() -> serde_json::Value {
@@ -159,7 +234,7 @@ impl BuiltinToolRegistry {
             "workspace_document",
             crate::builtin_tools::workbench::WorkbenchTool::DESCRIPTION,
             crate::builtin_tools::workbench::WorkbenchTool::MAX_RESULT_TOKENS,
-            tool_schema::<crate::builtin_tools::workbench::WorkbenchArgs>("workspace_document"),
+            workspace_document_schema(),
         );
         reg(
             tools,
@@ -574,6 +649,93 @@ mod tests {
         }
         assert!(expected.is_empty());
         assert_eq!(compact["$defs"], original["$defs"]);
+    }
+
+    #[test]
+    fn workspace_document_schema_preserves_model_calls() {
+        use crate::builtin_tools::workbench::WorkbenchArgs;
+        use serde_json::{json, Value};
+
+        let mut tools = HashMap::new();
+        BuiltinToolRegistry::register_core_tools(&mut tools);
+        let schema = tools["workspace_document"]
+            .parameters_schema
+            .as_ref()
+            .unwrap();
+        let original = schemars::schema_for!(WorkbenchArgs).to_value();
+        let validator = jsonschema::validator_for(schema).unwrap();
+        let mut create = json!({"action":"create", "request_id":"r", "document":{
+            "key":{"session":"s","kind":"surface","id":"a"},"revision":"0",
+            "body":{"kind":"surface","catalog_version":1,"surface_kind":"form",
+                "layout":[],"components":[],"inputs":{},"references":[],"complete":false}}});
+        for version in [1, 2, 3] {
+            create["document"]["body"]["catalog_version"] = json!(version);
+            assert_eq!(validator.is_valid(&create), version <= 2);
+            if version <= 2 {
+                serde_json::from_value::<WorkbenchArgs>(create.clone()).unwrap();
+            }
+        }
+        let mut answer = json!({"action":"present_answer","block":{
+            "catalog_version":2,"id":"a","fallback":"answer","complete":true,
+            "layout":[{"id":"t"}],"components":[{"type":"text","id":"t","text":"hello"}],
+            "inputs":{},"series":[]}});
+        assert!(validator.is_valid(&answer));
+        serde_json::from_value::<WorkbenchArgs>(answer.clone()).unwrap();
+        answer["block"]["components"][0]["type"] = json!("unknown");
+        assert!(!validator.is_valid(&answer));
+        assert!(serde_json::from_value::<WorkbenchArgs>(answer).is_err());
+
+        // Expand only the removed definitions. Shared and recursive refs (Op) must stay intact.
+        use crate::providers::protocols::openai_common::openai_strict_schema::deref_json_schema;
+        let encoded = schema.to_string();
+        let guidance = &original["$defs"]["AnswerBlock"]["properties"]["inputs"]["description"];
+        assert!(encoded.contains(&guidance.to_string()));
+        let mut expected = original;
+        let mut removed = serde_json::Map::new();
+        expected["$defs"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, value| {
+                if schema["$defs"].get(key).is_some() {
+                    return true;
+                }
+                removed.insert(key.clone(), value.take());
+                false
+            });
+        let mut expanded = json!({"$defs":removed,"contract":expected});
+        deref_json_schema(&mut expanded);
+        fn constraints(value: Value) -> Value {
+            use schemars::transform::{RecursiveTransform, Transform};
+            use schemars::Schema;
+            let mut root = Schema::try_from(value).unwrap();
+            root.remove("$schema");
+            root.remove("title");
+            RecursiveTransform(|node: &mut Schema| {
+                node.remove("description");
+                if node.get("type") == Some(&json!("integer")) {
+                    node.remove("format");
+                }
+                if node.get("const").is_some_and(Value::is_string) && node.get("type").is_none() {
+                    node.insert("type".into(), json!("string"));
+                }
+            })
+            .transform(&mut root);
+            root.to_value()
+        }
+        assert_eq!(
+            constraints(schema.clone()),
+            constraints(expanded["contract"].take())
+        );
+        let catalog = schemars::schema_for!(aleph_protocol::workbench::catalog::Surface).to_value();
+        for (name, definition) in catalog["$defs"].as_object().unwrap() {
+            assert_eq!(&schema["$defs"][name], definition, "{name}");
+        }
+        // Existing tool size plus remaining registry headroom (121,632 of 123,238 bytes).
+        assert!(
+            encoded.len() <= 12_047 + (123_238 - 121_632),
+            "{} bytes",
+            encoded.len()
+        );
     }
 
     #[test]
