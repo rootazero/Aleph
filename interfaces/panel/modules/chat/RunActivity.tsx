@@ -74,23 +74,31 @@ export function RunActivity(props: {
       if (current()) { rows.set([]); unavailable.set(true); }
     }
   }
+  const activityIdentity = () => {
+    const { state, subject } = sdk.connection();
+    return [sdk.connectionScope(), state, subject, props.session, props.projectId, props.team?.id] as const;
+  };
+  let identity: ReturnType<typeof activityIdentity> | undefined;
   effect(() => {
-    props.session; props.projectId; props.team?.id; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
+    const next = activityIdentity();
+    props.revision;
     untracked(() => {
-      ++epoch;
-      retries.clear();
-      ++read;
-      uncertain = undefined;
-      rows.set([]);
-      busy.set(false);
-      failure.set("");
-      cancel.set("");
-      unavailable.set(false);
+      // Reset before issuing the first read, regardless of effect scheduling order.
+      if (!identity || next.some((value, index) => value !== identity?.[index])) {
+        identity = next;
+        ++epoch;
+        retries.clear();
+        ++read;
+        uncertain = undefined;
+        targets = [];
+        rows.set([]);
+        busy.set(false);
+        failure.set("");
+        cancel.set("");
+        unavailable.set(false);
+      }
+      void refresh();
     });
-  });
-  effect(() => {
-    props.session; props.projectId; props.team?.id; props.revision; sdk.connectionScope(); sdk.connection().state; sdk.connection().subject;
-    untracked(() => void refresh());
   });
   const off = sdk.on("team.", ({ topic }) => {
     if (topic === "team.changed" || topic === `team.${props.team?.id}.system` || topic.startsWith(`team.${props.team?.id}.task.`)) {

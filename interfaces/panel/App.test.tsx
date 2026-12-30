@@ -26374,6 +26374,47 @@ test("TeamsRunActivity private Workflow targets its team and keeps the receipt i
   expect(rpcCalls(app, "workflow.confirm")).toBe(1);
 });
 
+test("TeamsRunActivity reloads private Workflow receipts on each return and ignores a late result after revocation", async () => {
+  const previous = deferredReply<unknown>();
+  let revoked = false;
+  let delay = false;
+  let version = 0;
+  const snapshot = (id: number) => ({ includes_teams: true, runs: [{ kind: "workflow", team_id: "release", session: "s-1",
+    name: "Weekly report", run_id: `weekly-${id}`, steps: [{ task_id: "write", step_id: "draft", subject: "Draft summary", status: "pending" }] }] });
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: revoked ? [] : [{ id: "release", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.list_runs": params => {
+      if ((params as { session?: string }).session !== "s-1" || revoked) return { runs: [] };
+      return delay ? previous.wait() : snapshot(version);
+    },
+    "workflow.pending": () => ({ pending: [] }),
+    "swarm.list_runs": () => ({ runs: [] }), "swarm.pending": () => ({ pending: [] }),
+  });
+  const app = await openChat(handlers);
+  const reads = () => rpcParams(app, "workflow.list_runs").filter(params => params.session === "s-1").length;
+  await app.waitFor("label:View task weekly-0 write");
+  for (const next of [1, 2]) {
+    await app.press("label:Release team");
+    await app.waitFor("label:Back to conversation");
+    const before = reads();
+    version = next;
+    await app.press("label:Back to conversation");
+    await app.waitFor(`label:View task weekly-${next} write`);
+    expect(reads() > before).toBe(true);
+  }
+  delay = true;
+  const refresh = app.press("Refresh progress");
+  try {
+    await previous.started;
+    revoked = true;
+    await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release" } });
+    await app.waitFor("label:View task weekly-2 write", { state: "gone" });
+  } finally { previous.resolve(snapshot(3)); await refresh; }
+  expect(app.shows("label:View task weekly-3 write")).toBe(false);
+  expect(app.shows("label:View task weekly-2 write")).toBe(false);
+});
+
 test("TeamsRunActivity restores an unresolved command before retrying with its original request", async () => {
   const runs = new Set<string>();
   let reads = 0;
