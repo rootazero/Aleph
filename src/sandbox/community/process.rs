@@ -59,6 +59,24 @@ pub enum CommunityError {
 use CommunityError::*;
 type Result<T> = std::result::Result<T, CommunityError>;
 
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn first_write_requires_at_least_one_whole_millisecond_at_submission() {
+    let guard = Control {
+        submission: None,
+        cancel: CancellationToken::new(),
+        shutdown: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_millis(1),
+    };
+    assert_eq!(guard.remaining_ms().unwrap().get(), 1);
+    tokio::time::advance(Duration::from_nanos(1)).await;
+    assert!(Instant::now() < guard.deadline);
+    assert!(matches!(
+        guard.submit_write(|| panic!("unexpected write")),
+        Err(TimedOut)
+    ));
+}
+
 #[derive(Clone)]
 struct Control {
     submission: Option<std::sync::Arc<dyn crate::sandbox::context::ShellSubmission>>,
@@ -85,6 +103,19 @@ impl Control {
             return Err(TimedOut);
         }
         Ok(())
+    }
+
+    fn remaining_ms(&self) -> Result<NonZeroU64> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX)).ok_or(TimedOut)
+    }
+
+    fn submit_write<T>(&self, write: impl FnOnce() -> T) -> Result<T> {
+        self.submit(|| {
+            self.check()?;
+            self.remaining_ms()?;
+            Ok(write())
+        })
     }
 
     async fn interrupted(&self) -> CommunityError {
@@ -155,17 +186,12 @@ impl Finalization {
                         let CoreFrame::Execute(execution) = &mut prepared.frame else {
                             return Err(Protocol);
                         };
-                        let remaining = guard.deadline.saturating_duration_since(Instant::now());
-                        execution.remaining_ms =
-                            NonZeroU64::new(remaining.as_millis().try_into().unwrap_or(u64::MAX))
-                                .ok_or(TimedOut)?;
+                        execution.remaining_ms = guard.remaining_ms()?;
                         let line = transport::encode(&prepared.frame)?;
                         check_paths(&prepared.paths)?;
                         guard.check()?;
-                        let result = guard.submit(|| {
-                            guard.check()?;
-                            Ok(transport::try_write(&mut input, &line))
-                        })?;
+                        let result =
+                            guard.submit_write(|| transport::try_write(&mut input, &line))?;
                         Ok((input, prepared, line, result))
                     },
                 )
