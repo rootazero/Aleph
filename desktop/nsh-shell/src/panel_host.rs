@@ -1563,18 +1563,21 @@ mod tests {
 
     #[test]
     fn remote_target_takes_precedence_over_any_local_override() {
+        #[cfg(not(windows))]
         let socket = std::env::temp_dir().join("aleph.sock");
+        #[cfg(windows)]
+        let socket = PathBuf::from(r"\\.\pipe\aleph-panel-test");
         let remote = "wss://gw.example/ws";
         let remote_target = Target::resolve(Some(remote), Some(socket.clone().into()));
         assert_eq!(remote_target, Target::Remote(remote.into()));
         assert!(!remote_target.uses_desktop_ipc());
-        #[cfg(all(unix, feature = "embedded-core"))]
+        #[cfg(all(any(unix, windows), feature = "embedded-core"))]
         {
             let bundled = Target::resolve(None, None);
             assert_eq!(bundled, Target::Bundled);
             assert!(bundled.uses_desktop_ipc());
         }
-        #[cfg(not(all(unix, feature = "embedded-core")))]
+        #[cfg(not(all(any(unix, windows), feature = "embedded-core")))]
         assert!(matches!(
             Target::resolve(None, None),
             Target::Unavailable(_)
@@ -1583,12 +1586,16 @@ mod tests {
             Target::resolve(None, Some("aleph.sock".into())),
             Target::Unavailable(_)
         ));
-        if cfg!(unix) {
-            assert_eq!(
-                Target::resolve(None, Some(socket.clone().into())),
-                Target::Local(socket)
-            );
-        }
+        #[cfg(windows)]
+        assert!(matches!(
+            Target::resolve(None, Some(r"\\remote\pipe\aleph-panel-test".into())),
+            Target::Unavailable(_)
+        ));
+        #[cfg(any(unix, windows))]
+        assert_eq!(
+            Target::resolve(None, Some(socket.clone().into())),
+            Target::Local(socket)
+        );
 
         let host = HostChannel::default();
         let handle = Handle::start(
