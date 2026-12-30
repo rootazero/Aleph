@@ -146,3 +146,73 @@ fn selection_cell_count_is_cumulative() {
         Err(TooLarge)
     ));
 }
+
+#[test]
+fn selection_caps_markup_escaped_json_at_exact_byte_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path().join("workbench.db")).unwrap();
+    let mut doc = document();
+    let label = "<行>\"\\\u{0003}";
+    let value = "<汉>\\\"\n\u{0007}\\u003c".repeat(100);
+    let Body::Sheet(grid) = &mut doc.body else {
+        unreachable!()
+    };
+    grid.rows = vec![label.into()];
+    grid.cells
+        .insert(label.into(), [("c".into(), value.clone())].into());
+    db.create(&access(), doc, "new").unwrap();
+    let mut pick = selection();
+    pick.items[0].range.rows = vec![label.into()];
+    let expected = json!([{"source": pick.items[0], "values": [[value]]}]);
+    let escaped = expected
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
+    let mut instance = format!("live{}", "a".repeat(MAX_BYTES + 1 - escaped.len()));
+    pick.items[0].session_instance = instance.clone();
+    assert!(matches!(
+        db.read_selection(&access(), &instance, &pick),
+        Err(TooLarge)
+    ));
+    instance.pop();
+    pick.items[0].session_instance = instance.clone();
+    let output = db.read_selection(&access(), &instance, &pick).unwrap();
+    assert_eq!(output.len(), MAX_BYTES);
+    assert!(!output.contains(['<', '>']));
+    assert_eq!(
+        serde_json::from_str::<Value>(&output).unwrap(),
+        json!([{"source": pick.items[0], "values": [[value]]}])
+    );
+}
+
+#[test]
+fn selection_rejects_expanded_markup_but_accepts_equal_size_chinese() {
+    for value in ["汉".repeat(30), "<>".repeat(45)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(dir.path().join("workbench.db")).unwrap();
+        let mut doc = document();
+        let Body::Sheet(grid) = &mut doc.body else {
+            unreachable!()
+        };
+        grid.rows = (0..MAX_CELLS).map(|i| format!("r{i}")).collect();
+        let mut pick = selection();
+        pick.items[0].range.rows = grid.rows.clone();
+        grid.cells = grid
+            .rows
+            .iter()
+            .map(|r| (r.clone(), [("c".into(), value.clone())].into()))
+            .collect();
+        db.create(&access(), doc, "new").unwrap();
+        let result = db.read_selection(&access(), "live", &pick);
+        if value.contains('<') {
+            assert!(matches!(result, Err(TooLarge)));
+        } else {
+            let output = result.unwrap();
+            assert!(output.len() <= MAX_BYTES);
+            assert_eq!(
+                serde_json::from_str::<Value>(&output).unwrap()[0]["values"],
+                json!(vec![vec![value]; MAX_CELLS])
+            );
+        }
+    }
+}

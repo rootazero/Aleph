@@ -8,6 +8,29 @@ const MAX_ITEMS: usize = 8;
 const MAX_CELLS: usize = 256;
 const MAX_BYTES: usize = 32 * 1024;
 
+// Escape markup inside the same byte budget as the rest of the model input.
+struct SelectionFormatter;
+
+impl serde_json::ser::Formatter for SelectionFormatter {
+    fn write_string_fragment<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> std::io::Result<()> {
+        let mut start = 0;
+        for (index, bracket) in fragment.match_indices(['<', '>']) {
+            writer.write_all(&fragment.as_bytes()[start..index])?;
+            writer.write_all(if bracket == "<" {
+                br"\u003c"
+            } else {
+                br"\u003e"
+            })?;
+            start = index + 1;
+        }
+        writer.write_all(&fragment.as_bytes()[start..])
+    }
+}
+
 fn check_axis(ids: &[String], available: &[String]) -> Result<()> {
     let available = axis(available)?;
     if !ids.iter().all(|id| available.contains(id.as_str())) {
@@ -97,7 +120,8 @@ impl Store {
         // Serialize into a fixed slice so JSON escaping cannot overrun the budget.
         let mut bytes = vec![0; MAX_BYTES];
         let mut cursor = std::io::Cursor::new(bytes.as_mut_slice());
-        let mut serializer = serde_json::Serializer::new(&mut cursor);
+        let mut serializer =
+            serde_json::Serializer::with_formatter(&mut cursor, SelectionFormatter);
         let mut output = serializer
             .serialize_seq(Some(selection.items.len()))
             .map_err(|_| TooLarge)?;

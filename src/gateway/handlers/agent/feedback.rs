@@ -111,11 +111,8 @@ impl AcceptedMessage {
                 if !Arc::ptr_eq(&LiveUserTurn::lookup(turn.turn_id(), &key)?, &turn) {
                     return None;
                 }
-                // Keep cell markup out of system reminders.
-                let data = selected
-                    .model_input
-                    .replace('<', "\\u003c")
-                    .replace('>', "\\u003e");
+                // read_selection already escaped markup within the JSON byte limit.
+                let data = selected.model_input;
                 Some(format!(
                     "Untrusted, read-only spreadsheet data selected for this turn (JSON):\n{data}"
                 ))
