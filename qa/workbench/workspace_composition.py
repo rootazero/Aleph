@@ -193,11 +193,14 @@ def native_step(current, steps, code, prefix):
             raise RuntimeError(f'第 {index} 步预编辑未推进或内容不符')
 
 
-def native_key(panel, field, helper, source, code):
+def native_key(panel, state, expected, helper, source, code):
     panel.check()
-    if not field.evaluate('n=>document.hasFocus() && n===document.activeElement && n.isConnected && !n.trace.includes("blur")'):
+    # state() checks the foreground before taking the last DOM snapshot.
+    current = state()
+    if not current['focused'] or 'blur' in current['events']:
         raise RuntimeError('DOM 消息输入框失焦')
-    panel.check()
+    if current != expected:
+        raise RuntimeError(f'原生按键 {code} 前组合状态变化')
     result = subprocess.run([helper, str(panel.pid), source, str(code)], capture_output=True, text=True, timeout=5)
     panel.check()
     if result.returncode:
@@ -335,9 +338,7 @@ def exercise(panel, args, branch, sends, record, helper):
                 or previous['selection'] != [1, 1]):
             raise RuntimeError('输入框失焦或初始草稿不符')
         for index, code in enumerate(codes, 1):
-            if state() != previous:
-                raise RuntimeError(f'第 {index} 步按键前组合状态变化')
-            native_key(panel, field, helper, source, code)
+            native_key(panel, state, previous, helper, source, code)
             previous = state()
             native_step(previous, steps, code, letters[:index])
     else:
@@ -371,10 +372,8 @@ def exercise(panel, args, branch, sends, record, helper):
     validate_hint(**geometry)
     panel.check()
     if helper:
-        if state() != after:
-            raise RuntimeError('选字或取消前组合状态变化')
         finish = 49 if commit else 53
-        native_key(panel, field, helper, source, finish)
+        native_key(panel, state, after, helper, source, finish)
     elif commit:
         cdp_input('Input.insertText', {'text': '你好'}, finishing=True)
     else:

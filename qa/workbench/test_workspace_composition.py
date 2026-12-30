@@ -185,10 +185,10 @@ class WorkspaceComposition(unittest.TestCase):
             ime.keys('com.apple.keylayout.ABC')
 
     def test_no_key_after_focus_loss(self):
-        panel, field = Mock(), Mock()
+        panel, state = Mock(), Mock()
         panel.check.side_effect = RuntimeError('blur')
         with patch('workspace_composition.subprocess.run') as run, self.assertRaisesRegex(RuntimeError, 'blur'):
-            ime.native_key(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
+            ime.native_key(panel, state, {}, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
         run.assert_not_called()
 
     def test_mixed_release_stops_before_server_or_browser(self):
@@ -206,12 +206,25 @@ class WorkspaceComposition(unittest.TestCase):
             build.assert_called_once_with(archive / 'source', 'abc', archive / 'source' / ime.adaptive.WEB_DIR)
             start.assert_not_called()
 
-    def native_sequence(self, source, branch, change=None):
+    def native_sequence(self, source, branch, change=None, *, late_change=None, checks=None):
         expected = '草你好容' if branch == 'commit' else '草容'
         with temporary() as tmp, patch.object(ime.subprocess, 'check_output', return_value=source), \
-                patch.object(ime, 'native_key') as key:
+                patch.object(ime.subprocess, 'run', return_value=Mock(returncode=0)) as key:
             panel, record = self.cdp_panel(tmp, expected)
             field = panel.page.get_by_role.return_value.element_handle.return_value
+            changed = False
+
+            def check():
+                nonlocal changed
+                if late_change and panel.check.call_count == late_change[0]:
+                    changed = True
+
+            panel.check.side_effect = check
+            if checks is not None:
+                def post(*args, **kwargs):
+                    checks.append(panel.check.call_count)
+                    return Mock(returncode=0)
+                key.side_effect = post
             drafts = ['', 'n', 'ni', 'ni h'] + (['ni hc'] if source.endswith('Shuangpin') else ['ni ha', 'ni hao'])
             def evaluate(*_):
                 step = key.call_count
@@ -222,13 +235,16 @@ class WorkspaceComposition(unittest.TestCase):
                              keys=['keydown', 'keyup'] * step)
                 if change and (step, panel.screen.called) == change[:2]:
                     state.update(change[2])
+                if changed:
+                    for name, value in late_change[1].items():
+                        state[name] = state[name] + value if name in ('events', 'keys') else value
                 return state
             field.evaluate.side_effect = evaluate
             args = ime.arguments(['archive', '390', '--native-ime'])
-            with self.assertRaises(RuntimeError) if change else contextlib.nullcontext():
+            with self.assertRaises(RuntimeError) if change or late_change else contextlib.nullcontext():
                 ime.exercise(panel, args, branch, Mock(), record, 'helper')
             panel.capture_session.send.assert_not_called()
-            return [c.args[-1] for c in key.call_args_list], record
+            return [int(c.args[0][-1]) for c in key.call_args_list], record
 
     def test_native_trace_checks_codes_and_redacts_unexpected_keys_on_reuse(self):
         subprocess.run(['node', '-e', f"""
@@ -262,6 +278,21 @@ class WorkspaceComposition(unittest.TestCase):
                     self.assertEqual(sent, codes + [finish])
                     self.assertEqual(len(record['steps']), len(sent))
 
+    def test_native_stops_on_last_panel_check_change(self):
+        source = 'com.apple.inputmethod.SCIM.Shuangpin'
+        for branch in ('commit', 'cancel'):
+            # Locate the last foreground check for each post without hard-coding check counts.
+            checks = []
+            codes, _ = self.native_sequence(source, branch, checks=checks)
+            for index in (0, 1, len(codes) - 1):
+                for change in (dict(keys=['unexpected', 'keyup']), dict(events=['blur']),
+                               dict(events=['compositionupdate']), dict(draft='草private容'),
+                               dict(selection=[0, 0]), dict(focused=False)):
+                    with self.subTest(branch=branch, index=index, change=change):
+                        sent, record = self.native_sequence(source, branch, late_change=(checks[index], change))
+                        self.assertEqual(sent, codes[:index])
+                        self.assertNotIn('private', str(record))
+
     def test_native_stops_at_missing_extra_or_stale_step(self):
         pair = ['keydown', 'keyup']
         for branch in ('commit', 'cancel'):
@@ -287,17 +318,18 @@ class WorkspaceComposition(unittest.TestCase):
         field.evaluate.return_value = dict(focused=True, events=[], draft='草容', keys=[], selection=[1, 1])
         args = ime.arguments(['m0/release', '390', '--native-ime'])
         with patch.object(ime.subprocess, 'check_output', return_value='com.apple.inputmethod.SCIM.Shuangpin'), \
-                patch.object(ime, 'native_key', side_effect=RuntimeError('AX refused')) as key, \
+                patch.object(ime.subprocess, 'run', return_value=Mock(returncode=1, stdout='AX refused')) as key, \
                 self.assertRaisesRegex(RuntimeError, 'AX refused'):
             ime.exercise(panel, args, 'commit', Mock(), {}, 'helper')
-        key.assert_called_once_with(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 45)
+        key.assert_called_once_with(['helper', str(panel.pid), 'com.apple.inputmethod.SCIM.Shuangpin', '45'],
+                                    capture_output=True, text=True, timeout=5)
         panel.capture_session.send.assert_not_called()
 
     def test_native_dom_focus_loss_prevents_post(self):
-        panel, field = Mock(), Mock()
-        field.evaluate.return_value = False
+        panel, state = Mock(), Mock()
+        state.return_value = dict(focused=False, events=[])
         with patch.object(ime.subprocess, 'run') as run, self.assertRaisesRegex(RuntimeError, 'DOM'):
-            ime.native_key(panel, field, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
+            ime.native_key(panel, state, {}, 'helper', 'com.apple.inputmethod.SCIM.Shuangpin', 49)
         run.assert_not_called()
 
     def test_only_web_v1_requests_count_as_traffic(self):
