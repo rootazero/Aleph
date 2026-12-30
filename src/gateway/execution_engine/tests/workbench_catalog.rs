@@ -21,6 +21,15 @@ use crate::{
 use aleph_protocol::system_hello::Feature;
 use serde_json::{json, Value};
 
+// Build each large future in its own frame so nested task-local scopes only move a
+// pinned pointer on the default Windows test stack.
+#[inline(never)]
+fn boxed_scenario<F: std::future::Future<Output = ()>>(
+    build: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<F>> {
+    Box::pin(build())
+}
+
 #[tokio::test]
 async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
     if !crate::utils::test_process::in_fresh_test_process().await {
@@ -40,7 +49,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
     let temp = tempfile::tempdir().unwrap();
     let owners = panel_test_owners(&temp, Arc::new(AgentRegistry::new()));
     let user = OWNER_USER_ID.to_string();
-    let check = async {
+    let check = boxed_scenario(|| async {
         let key = SessionKey::main("catalog-test");
         let session = owners.sessions.get_or_create(&key).await.unwrap();
         let mut request = gate_test_request(&key, &uuid::Uuid::new_v4().to_string());
@@ -155,10 +164,10 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                 assert_ne!(owners.sessions.workbench_instance(&key).await.unwrap(), old);
             }
             let message = message.bind_workbench_catalog(witness);
-            let run = async {
+            let run = boxed_scenario(|| async {
                 let live = LiveUserTurn::bind(&request).unwrap();
                 let grant = LiveUserTurn::grant(&request).unwrap();
-                let check_tool = async {
+                let check_tool = boxed_scenario(|| async {
                     if matches!(case, Case::RecreateBeforeBind) {
                         assert!(tool.call(command(list.clone())).await.is_err());
                         assert!(tool.call(command(create.clone())).await.is_err());
@@ -328,11 +337,11 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     drop(live);
                     assert!(tool.call(command(answer.clone())).await.is_err());
                     assert_eq!(versions().await, json!([1]));
-                };
+                });
                 TURN_CONTEXT
                     .scope(context.clone(), USER_GRANT.scope(Some(grant), check_tool))
                     .await;
-            };
+            });
             PANEL_SHELL_ORIGIN
                 .scope(
                     Some(origin.clone()),
@@ -340,7 +349,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                 )
                 .await;
         }
-    };
+    });
     with_verified_caller_identity(
         Some("operator".into()),
         Some(user.clone()),
