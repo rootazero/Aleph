@@ -1,5 +1,6 @@
 //! Built-in conversation workspace declarations shared by Core and legacy clients.
 
+pub mod answer;
 pub mod catalog;
 pub mod trade;
 

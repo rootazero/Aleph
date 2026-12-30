@@ -2,7 +2,7 @@
 use super::{ResourceKey, ResourceKind, Revision};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Serialize)]
 pub struct ActionPreview {
@@ -26,6 +26,49 @@ pub const CATALOG_VERSION: u32 = 1;
 pub const COMPOSITION_VERSION: u32 = 2;
 pub const MAX_COMPONENTS: usize = 256;
 pub const MAX_DEPTH: usize = 8;
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+pub fn valid_layout(components: &[Component], layout: &[Placement]) -> bool {
+    if components.len() > MAX_COMPONENTS || layout.len() != components.len() {
+        return false;
+    }
+    let mut ids = HashSet::new();
+    for component in components {
+        let id = component.id();
+        if !valid_id(id) || !ids.insert(id) {
+            return false;
+        }
+    }
+    let mut parents = HashMap::new();
+    for node in layout {
+        if !ids.contains(node.id.as_str())
+            || parents.insert(&node.id, node.parent.as_ref()).is_some()
+        {
+            return false;
+        }
+    }
+    // A bounded walk rejects both cycles and overly deep trees without recursion.
+    for node in layout {
+        let mut current = Some(&node.id);
+        for _ in 0..MAX_DEPTH {
+            let Some(id) = current else { break };
+            let Some(parent) = parents.get(id) else {
+                return false;
+            };
+            current = *parent;
+        }
+        if current.is_some() {
+            return false;
+        }
+    }
+    true
+}
 
 pub fn can_present_catalog(version: u32, v1: bool, v2: bool) -> bool {
     v1 && (version == CATALOG_VERSION || (version == COMPOSITION_VERSION && v2))

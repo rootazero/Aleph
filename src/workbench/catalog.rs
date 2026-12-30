@@ -66,12 +66,6 @@ impl super::Store {
     }
 }
 
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
 fn normalized(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
@@ -130,8 +124,7 @@ pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), Workbe
 
 pub(super) fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
     if !supports_catalog(surface.catalog_version)
-        || surface.components.len() > MAX_COMPONENTS
-        || surface.layout.len() != surface.components.len()
+        || !valid_layout(&surface.components, &surface.layout)
         || surface.references.len() > MAX_COMPONENTS
         || surface.inputs.len() > surface.components.len()
     {
@@ -148,13 +141,9 @@ pub(super) fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError
             return Err(Invalid);
         }
     }
-    let mut ids = HashSet::new();
     let mut fields = HashSet::new();
     for c in &surface.components {
         let id = c.id();
-        if !valid_id(id) || !ids.insert(id) {
-            return Err(Invalid);
-        }
         match c {
             Component::Input { label, .. } => {
                 if !plain(label) {
@@ -222,25 +211,6 @@ pub(super) fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError
             {
                 return Err(Invalid);
             }
-        }
-    }
-    let mut parents = HashMap::new();
-    for node in &surface.layout {
-        if !ids.contains(node.id.as_str())
-            || parents.insert(&node.id, node.parent.as_ref()).is_some()
-        {
-            return Err(Invalid);
-        }
-    }
-    // A bounded walk rejects both cycles and overly deep trees without recursion.
-    for node in &surface.layout {
-        let mut current = Some(&node.id);
-        for _ in 0..MAX_DEPTH {
-            let Some(id) = current else { break };
-            current = *parents.get(id).ok_or(Invalid)?;
-        }
-        if current.is_some() {
-            return Err(Invalid);
         }
     }
     Ok(())
