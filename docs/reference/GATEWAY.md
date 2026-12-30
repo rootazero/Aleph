@@ -396,6 +396,8 @@ same manual step as the registration.
 
 Desktop IPC 和 Gateway `/ws` 都可用 `capabilities.describe` 读取分组目录。Desktop IPC 还接通了 `channels.status` 和 `channel.send`，这两项沿用管理员授权。三项方法均未加入 Web v1 共用方法表。 / Desktop IPC and Gateway `/ws` both support grouped discovery via `capabilities.describe`. Desktop IPC also mounts the existing admin operations `channels.status` and `channel.send`. All three stay outside the shared Web v1 method list.
 
+**沙箱资源查询**。运维身份在 Desktop IPC 或 Gateway 上调用 `capabilities.describe`，参数为 `{"namespace":"aleph/resources"}`。从结果的 `capabilities[]` 按 `descriptor.id` 选择 `aleph/resources/sandbox` 或 `aleph/resources/sandbox.<id>`，状态在 `descriptor.provider_status`。原生行提供 `state`、`generation`、`selected_enabled`、`selected_revision`、`active_revision`、`last_error`、`residual` 和可选的 `native`。`Cold` 可以查询，首次获准执行后才会连接原生 Provider。社区行的 `selected`、`authorized` 和 `available` 分别反映绑定、授权和当前可用进程。目录读取不会启动适配器。工作区选择与清理确认只走[本机 CLI](SANDBOX.md#社区沙箱管理)，两个通道都不提供相应的写 RPC。见[注册与租约](ARCHITECTURE.md#capability-plane)和[双通道样例](../../qa/sandbox/community_live.py)。
+
 Operators can filter `capabilities.describe` by namespace. In `aleph/gateway` the `channels` service advertises operations, settings and pairing (contract version 1). `aleph/gateway/channel-types` lists configurable platforms, including platforms with dedicated startup paths. Both remain discoverable without instances. A type does not indicate a running transport.
 
 操作员可按命名空间过滤 `capabilities.describe`。`aleph/gateway` 下的 `channels` 服务列出操作、设置和配对方法（契约版本 1）。`aleph/gateway/channel-types` 列出可配置平台，包含有专用启动路径的平台。零实例时两者均可发现。平台可配置不代表已启动。

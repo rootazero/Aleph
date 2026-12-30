@@ -27,12 +27,12 @@ def desktop_network_listeners(pid):
 
 
 @contextmanager
-def shell_policy_desktop(server, root, config, env, *, expected):
+def shell_policy_desktop(server, root, config, env, *, expected, errors_dir=None):
     from nsh_s2_shell.desktop_ipc import desktop_rpc
     endpoint = rf'\\.\pipe\aleph-shell-{uuid.uuid4()}' if os.name == 'nt' else root / 'gw.sock'
     argv = [str(server), '--config', str(config), '--bundled-content-only', '--desktop-ipc',
             str(endpoint), '--desktop-ipc-only', '--desktop-shutdown-stdin', 'start']
-    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+    with tempfile.TemporaryFile(dir=errors_dir) as errors, subprocess.Popen(
             argv, cwd=root, env=env, stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL, stderr=errors) as child:
         try:

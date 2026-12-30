@@ -23,7 +23,7 @@ use crate::capability::facade::{
     BackendLease, BackendSourceEvidence, CapabilityChange, CapabilityChangeStream,
     CapabilitySnapshot, Cursor, Reference, ResolveError, Scope, Zahir,
 };
-use crate::capability::owned_resource::OwnedDelta;
+use crate::capability::owned_resource::{OwnedDelta, OwnedResource, ResourceSource};
 use crate::capability::ownership::{
     BindingValidationError, CapturedBinding, LifetimeScope, OwnerGeneration, OwnerRef,
     OwnershipTree, RegisterError, RegistrationToken, VisibilityScope,
@@ -42,6 +42,8 @@ use crate::capability::special::{
 use crate::capability::special_dispatch::{CapabilityInvocationError, CapabilityInvocationOrigin};
 use crate::extension::plugin_target::PluginAccess;
 use crate::memory::runtime::{MemoryHandle, MemoryOperation, MemoryRuntime};
+use crate::sandbox::community::CommunityRegistry;
+use crate::sandbox::provider::{SandboxProvider, SandboxProviderStatus};
 use crate::sync_primitives::{Arc, Weak};
 use crate::tools::registry::{
     CanonicalEntryLease, RegistryChange, RegistryEntry, RegistryPublication, RegistrySnapshot,
@@ -59,6 +61,11 @@ mod skill_tests;
 
 use std::collections::HashMap;
 use tokio::sync::broadcast::{self, error::TryRecvError};
+
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_SANDBOX_SAMPLE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
 
 /// Fold a bare tool name into the tool-namespaced [`CapabilityId`].
 fn tool_id(name: &str) -> CapabilityId {
@@ -284,7 +291,6 @@ pub struct ZahirFacade {
     events: Arc<crate::capability::events::InMemoryEventStream>,
     terminal_source: OnceLock<Weak<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     mcp_source: OnceLock<crate::mcp::McpManagerHandle>,
-    sandbox: OnceLock<Arc<crate::sandbox::provider::SandboxProvider>>,
 }
 
 impl ZahirFacade {
@@ -321,7 +327,6 @@ impl ZahirFacade {
             mcp_source: OnceLock::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
-            sandbox: OnceLock::new(),
         });
         facade.install_source_events();
         facade
@@ -364,7 +369,6 @@ impl ZahirFacade {
             mcp_source: OnceLock::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
-            sandbox: OnceLock::new(),
         });
         facade.install_source_events();
         facade
@@ -438,7 +442,6 @@ impl ZahirFacade {
             specials,
             events,
             terminal_source: OnceLock::new(),
-            sandbox: OnceLock::new(),
         });
         if let Some(voice) = voice {
             let entry = facade
@@ -476,7 +479,6 @@ impl ZahirFacade {
             specials: CapabilityHandlerRegistry::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
-            sandbox: OnceLock::new(),
         });
         facade.install_source_events();
         facade
@@ -1787,11 +1789,13 @@ impl ZahirFacade {
                 required_resources: Vec::new(),
             });
         }
-        self.provider_adapter
+        let resolved = self
+            .provider_adapter
             .registry
             .with_entry(&reference.id, |entry| {
                 self.resolve_provider_entry(reference, entry.ok_or(ResolveError::Unknown)?)
-            })
+            })?;
+        self.check_live_resource(resolved)
     }
 
     /// Resolve a global Resource under the caller's restrictions while retaining
@@ -1801,7 +1805,7 @@ impl ZahirFacade {
         id: &CapabilityId,
         visibility: &VisibilityScope,
     ) -> Result<BackendLease, ResolveError> {
-        self.provider_adapter.registry.with_entry(id, |entry| {
+        let resolved = self.provider_adapter.registry.with_entry(id, |entry| {
             let entry = entry.ok_or(ResolveError::Unknown)?;
             if entry.resource_binding.is_none()
                 || entry.visibility != VisibilityScope::default()
@@ -1816,14 +1820,26 @@ impl ZahirFacade {
                 },
                 entry,
             )
-        })
+        })?;
+        self.check_live_resource(resolved)
+    }
+
+    // The registry lock must be released before sampling cross-process state.
+    fn check_live_resource(
+        &self,
+        (lease, community): (BackendLease, bool),
+    ) -> Result<BackendLease, ResolveError> {
+        if community {
+            self.validate_provider_lease(&lease)?;
+        }
+        Ok(lease)
     }
 
     fn resolve_provider_entry(
         &self,
         reference: &Reference,
         entry: &crate::capability::provider_registry::ProviderEntry,
-    ) -> Result<BackendLease, ResolveError> {
+    ) -> Result<(BackendLease, bool), ResolveError> {
         if entry.collaboration.is_some()
             && (self.adapter.registry.is_closed()
                 || entry.visibility != reference.visibility
@@ -1864,16 +1880,23 @@ impl ZahirFacade {
         }
         let mut descriptor = entry.descriptor.clone();
         descriptor.visibility = reference.visibility.clone();
-        Ok(BackendLease {
-            descriptor,
-            owner_generation,
-            owner,
-            source: BackendSourceEvidence::Provider {
-                provider_id: entry.provider_id.clone(),
-                provider_generation,
+        let community = entry
+            .resource_binding
+            .as_ref()
+            .is_some_and(|binding| matches!(binding.source, ResourceSource::Community(_)));
+        Ok((
+            BackendLease {
+                descriptor,
+                owner_generation,
+                owner,
+                source: BackendSourceEvidence::Provider {
+                    provider_id: entry.provider_id.clone(),
+                    provider_generation,
+                },
+                required_resources: Vec::new(),
             },
-            required_resources: Vec::new(),
-        })
+            community,
+        ))
     }
 
     fn provider_entry_for_lease(
@@ -1951,6 +1974,18 @@ impl ZahirFacade {
             .map_err(|_| ResolveError::StaleProvider)?;
         if entry.owned_resource_expired() {
             return Err(ResolveError::StaleProvider);
+        }
+        if let Some(ResourceSource::Community(owner)) = entry
+            .resource_binding
+            .as_ref()
+            .map(|binding| &binding.source)
+        {
+            if !entry.provider.same_instance(&owner.handle)
+                || !owner.current(provider_generation)
+                || self.adapter.registry.is_closed()
+            {
+                return Err(ResolveError::StaleProvider);
+            }
         }
         let mut descriptor = entry.descriptor;
         descriptor.visibility = lease.descriptor.visibility.clone();
@@ -2051,6 +2086,14 @@ impl ZahirFacade {
                 return None;
             }
             Some(ResourceDescription {
+                token: match &binding.source {
+                    ResourceSource::Sandbox(_) | ResourceSource::Community(_) => {
+                        Some(Box::new(binding.token.clone()))
+                    }
+                    ResourceSource::Static
+                    | ResourceSource::Status(_)
+                    | ResourceSource::Channel(_) => None,
+                },
                 descriptor: entry.descriptor.clone(),
                 contract: binding.contract.clone(),
                 source: binding.source.clone(),
@@ -2099,48 +2142,150 @@ impl ZahirFacade {
             .replace_owned_resources(&self.tree, delta, |bindings| publish(&self.tree, bindings))
     }
 
-    pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {
-        let registration = sandbox.registration();
-        self.tree
-            .register_if_absent(
-                registration.descriptor.id.clone(),
-                registration.owner.clone(),
-                registration.descriptor.lifetime,
-                registration.visibility.clone(),
-            )
-            .expect("startup Sandbox owner binding");
-        self.provider_adapter
-            .registry
-            .register(registration)
-            .expect("startup Sandbox declaration");
-        assert!(self.sandbox.set(sandbox).is_ok(), "Sandbox must mount once");
+    pub(crate) fn mount_sandbox(&self, sandbox: Arc<SandboxProvider>) {
+        self.replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![OwnedResource::sandbox(sandbox)],
+            },
+            |_, _| {},
+        )
+        .expect("startup Sandbox binding");
     }
 
-    pub(crate) fn describe_sandbox(
-        &self,
-        scope: &Scope,
-    ) -> Option<(
-        CapabilityDescriptor,
-        crate::sandbox::provider::SandboxProviderStatus,
-    )> {
+    fn sandbox_binding(&self) -> Option<(RegistrationToken, Arc<SandboxProvider>)> {
         if self.adapter.registry.is_closed() {
             return None;
         }
-        let owner = self.sandbox.get()?;
         let entry = self
             .provider_adapter
             .entry(&crate::sandbox::provider::capability_id())?;
-        self.tree
-            .generation(&entry.descriptor.id, &scope.visibility)?;
-        if !entry.provider.same_instance(owner.handle())
-            || !ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
-        {
+        if !self.owned_resource_visible(&entry, &Scope::default()) {
             return None;
         }
-        Some((entry.descriptor, owner.status()))
+        let binding = entry.resource_binding?;
+        let ResourceSource::Sandbox(owner) = binding.source else {
+            return None;
+        };
+        entry
+            .provider
+            .same_instance(owner.handle())
+            .then_some((binding.token, owner))
     }
+
+    // Serialize the passive read and delta so a slower reader cannot republish
+    // an older registry image. The native token fences a concurrent remount.
+    pub(crate) fn refresh_community(
+        &self,
+    ) -> Result<std::collections::HashMap<CapabilityId, (RegistrationToken, Value)>, String> {
+        let Some((token, provider)) = self.sandbox_binding() else {
+            return Ok(Default::default());
+        };
+        let _publication = provider
+            .community
+            .publication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current: std::collections::HashMap<_, _> = self
+            .provider_adapter
+            .registry
+            .map_entries(|entry| {
+                let binding = entry.resource_binding.as_ref()?;
+                let ResourceSource::Community(owner) = &binding.source else {
+                    return None;
+                };
+                Some((
+                    owner.id().to_owned(),
+                    (binding.token.clone(), owner.clone()),
+                ))
+            })
+            .into_iter()
+            .collect();
+        let sampled = CommunityRegistry::open()
+            .and_then(|store| {
+                provider
+                    .community
+                    .sample(&store, provider.community_enabled())
+            })
+            .map_err(|_| "community sandbox catalog unavailable".to_string())?;
+        let mut statuses = std::collections::HashMap::new();
+        let mut retained = vec![token];
+        let mut retiring = Vec::new();
+        let mut installing = Vec::new();
+        let mut pending = Vec::new();
+        for (owner, status) in sampled {
+            if let Some((token, previous)) = current.remove(owner.id()) {
+                if Arc::ptr_eq(&owner, &previous) {
+                    statuses.insert(
+                        token.capability().clone(),
+                        (token.clone(), serde_json::json!(status)),
+                    );
+                    retained.push(token);
+                    continue;
+                }
+                retiring.push(token);
+            }
+            installing.push(OwnedResource::community(owner));
+            pending.push(serde_json::json!(status));
+        }
+        retiring.extend(current.into_values().map(|(token, _)| token));
+        if !installing.is_empty() || !retiring.is_empty() {
+            let installed = self.replace_owned_resources(
+                OwnedDelta {
+                    retained: &retained,
+                    retiring: &retiring,
+                    installing,
+                },
+                |_, _| {},
+            )?;
+            for (token, status) in installed.into_iter().zip(pending) {
+                statuses.insert(token.capability().clone(), (token, status));
+            }
+        }
+        Ok(statuses)
+    }
+
+    pub(crate) fn sandbox_owner(&self) -> Option<Arc<SandboxProvider>> {
+        self.sandbox_binding().map(|(_, owner)| owner)
+    }
+
+    pub(crate) fn sandbox_status(&self) -> Option<SandboxProviderStatus> {
+        let (token, owner) = self.sandbox_binding()?;
+        self.sample_sandbox_status(&token, &owner)
+    }
+
+    pub(crate) fn sample_sandbox_status(
+        &self,
+        token: &RegistrationToken,
+        owner: &Arc<SandboxProvider>,
+    ) -> Option<SandboxProviderStatus> {
+        // Never enter the provider while holding the catalog lock. A same-ID
+        // replacement or withdrawal during sampling must invalidate this read.
+        let status = owner.status();
+        #[cfg(test)]
+        if let Some(hook) = AFTER_SANDBOX_SAMPLE.take() {
+            hook();
+        }
+        self.provider_adapter
+            .registry
+            .with_entry(token.capability(), |entry| {
+                let entry = entry?;
+                let binding = entry.resource_binding.as_ref()?;
+                let ResourceSource::Sandbox(current) = &binding.source else {
+                    return None;
+                };
+                (!self.adapter.registry.is_closed()
+                    && &binding.token == token
+                    && Arc::ptr_eq(current, owner)
+                    && entry.provider.same_instance(owner.handle())
+                    && self.tree.registration_generation(token).is_some()
+                    && !entry.owned_resource_expired())
+                .then_some(status)
+            })
+    }
+
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
-        let sandbox = crate::sandbox::provider::capability_id();
         let open = !self.adapter.registry.is_closed();
         let mut capabilities = self.provider_adapter.registry.map_entries(|entry| {
             let visible = if entry.collaboration.is_some() {
@@ -2151,8 +2296,6 @@ impl ZahirFacade {
                 open && self.owned_resource_visible(entry, scope)
             } else {
                 ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
-                    && (entry.descriptor.id != sandbox
-                        || self.tree.generation(&sandbox, &scope.visibility).is_some())
             };
             visible.then(|| entry.descriptor.clone())
         });
@@ -2640,8 +2783,6 @@ impl Zahir for ZahirFacade {
                 if entry.owned_resource_expired() {
                     return None;
                 }
-            } else if reference.id == crate::sandbox::provider::capability_id() {
-                self.tree.generation(&reference.id, &reference.visibility)?;
             }
             // Preserve describe's metadata-only provider view. This does not
             // mint a lease or bypass resolve_provider's live binding checks.
@@ -3828,6 +3969,208 @@ mod tests {
             Some(&OwnerGeneration(1))
         );
         assert_eq!(after.entries.len(), 2);
+    }
+
+    #[test]
+    fn sandbox_owned_binding_is_passive() {
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::sandbox::provider::capability_id;
+        use crate::sandbox::SandboxConfig;
+
+        let id = capability_id();
+        let scope = Scope::default();
+        for enabled in [true, false] {
+            let (facade, registry, _) = host_parts(&[]);
+            assert!(facade
+                .describe_owned_resources(&scope, ResourceAudience::Operator)
+                .is_empty());
+            let owner = SandboxProvider::new(SandboxConfig {
+                enabled,
+                ..Default::default()
+            });
+            let before = owner.status();
+            facade.mount_sandbox(owner.clone());
+            let owned = facade.describe_owned_resources(&scope, ResourceAudience::Operator);
+            assert_eq!(owned.len(), 1);
+            assert_eq!(owned[0].descriptor.id, id);
+            assert_eq!(owned[0].descriptor.owner, OwnerRef::Runtime);
+            assert!(facade
+                .describe_owned_resources(&scope, ResourceAudience::Member)
+                .is_empty());
+            let entry = facade.provider_adapter.entry(&id).unwrap();
+            assert!(entry.provider.same_instance(owner.handle()));
+            let cold_lease = facade.resolve(ref_for(&id));
+            assert!(cold_lease.is_err());
+            assert_eq!(owner.status().generation, before.generation);
+            assert_eq!(
+                owner.status().state,
+                if enabled {
+                    ProviderState::Cold
+                } else {
+                    ProviderState::Disabled
+                }
+            );
+            assert!(owner.status().active_revision.is_none());
+            assert_eq!(
+                facade.describe(scope.clone()).committed_cursor.0,
+                registry.revision()
+            );
+            registry.close();
+            assert!(facade
+                .describe_owned_resources(&scope, ResourceAudience::Operator)
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn sandbox_catalog_publication_count() {
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::sandbox::provider::capability_id;
+
+        let (facade, _, tree) = host_parts(&[]);
+        let mut changes = tree.subscribe_changes();
+        let owner = SandboxProvider::new(Default::default());
+        let before = facade.provider_revision_for_test();
+        facade.mount_sandbox(owner.clone());
+        let published_revision = facade.provider_revision_for_test();
+        assert_eq!(published_revision, before + 1);
+        let id = capability_id();
+        let reference = ref_for(&id);
+        let original = facade
+            .provider_adapter
+            .entry(&id)
+            .unwrap()
+            .resource_binding
+            .unwrap();
+        let duplicate = SandboxProvider::new(Default::default());
+        assert!(facade
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![OwnedResource::sandbox(duplicate)],
+                },
+                |_, _| {}
+            )
+            .is_err());
+        let entry = facade.provider_adapter.entry(&id).unwrap();
+        assert!(entry.provider.same_instance(owner.handle()));
+        assert_eq!(entry.resource_binding.unwrap().token, original.token);
+        for _ in 0..2 {
+            assert_eq!(
+                facade
+                    .describe_owned_resources(&Scope::default(), ResourceAudience::Operator)
+                    .len(),
+                1
+            );
+            assert_eq!(facade.sandbox_status().unwrap().state, ProviderState::Cold);
+            assert_eq!(facade.lookup_descriptor(&reference).unwrap().id, id);
+        }
+        let mut missing = reference.clone();
+        missing.id.name.push_str(".missing");
+        assert!(facade.lookup_descriptor(&missing).is_none());
+        let ready = || {
+            owner.handle().transition(ProviderState::Starting).unwrap();
+            owner.handle().transition(ProviderState::Ready).unwrap();
+            facade.resolve(reference.clone()).unwrap()
+        };
+        let first = ready();
+        owner.handle().transition(ProviderState::Stopping).unwrap();
+        owner.handle().transition(ProviderState::Stopped).unwrap();
+        let second = ready();
+        assert!(facade.validate_lease(&first).is_err());
+        facade.validate_lease(&second).unwrap();
+        assert_eq!(
+            facade.sandbox_status().unwrap().generation,
+            owner.handle().generation()
+        );
+        let revision_after_reads = facade.provider_revision_for_test();
+        assert_eq!(revision_after_reads, published_revision);
+        let mut notifications = 0;
+        while changes.try_recv().is_ok() {
+            notifications += 1;
+        }
+        assert_eq!(notifications, 1);
+        facade
+            .replace_owned_resources(OwnedDelta::withdraw(&[original.token]), |_, _| {})
+            .unwrap();
+        assert!(facade.sandbox_status().is_none());
+        assert!(facade.lookup_descriptor(&reference).is_none());
+        assert!(facade.validate_lease(&second).is_err());
+    }
+
+    #[tokio::test]
+    async fn sandbox_replaced_during_projection() {
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::capability::projection_host::ProjectionHost;
+        use crate::sandbox::provider::capability_id;
+        use std::sync::Barrier;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(Default::default(), tree.clone());
+        assert!(host.wait_until_ready().await);
+        assert!(host.diagnostic_status().sandbox_provider.is_none());
+        let facade = host.facade();
+        let owner = SandboxProvider::new(Default::default());
+        facade.mount_sandbox(owner.clone());
+        owner.handle().transition(ProviderState::Starting).unwrap();
+        owner.handle().transition(ProviderState::Ready).unwrap();
+        let id = capability_id();
+        let old_lease = facade.resolve(ref_for(&id)).unwrap();
+        let token = facade
+            .provider_adapter
+            .entry(&id)
+            .unwrap()
+            .resource_binding
+            .unwrap()
+            .token;
+        let mut changes = tree.subscribe_changes();
+        let revision = facade.provider_revision_for_test();
+        let replacement = SandboxProvider::new(crate::sandbox::SandboxConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        let writer = facade.clone();
+        AFTER_SANDBOX_SAMPLE.set(Some(Box::new(move || {
+            let barrier = Arc::new(Barrier::new(2));
+            let committed = barrier.clone();
+            let thread = std::thread::spawn(move || {
+                let result = writer.replace_owned_resources(
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[token],
+                        installing: vec![OwnedResource::sandbox(replacement)],
+                    },
+                    |_, _| {},
+                );
+                committed.wait();
+                result.unwrap();
+            });
+            barrier.wait();
+            thread.join().unwrap();
+        })));
+        let rows = host
+            .describe_owned_resources(&Scope::default(), ResourceAudience::Operator)
+            .await;
+        let published_old_status = rows.iter().any(|row| row.descriptor.id == id);
+        assert!(!published_old_status);
+        assert!(facade.validate_lease(&old_lease).is_err());
+        assert_eq!(facade.provider_revision_for_test(), revision + 1);
+        assert!(changes.try_recv().is_ok());
+        assert!(changes.try_recv().is_err());
+        assert_eq!(
+            host.diagnostic_status().sandbox_provider.unwrap().state,
+            ProviderState::Disabled
+        );
+        let rows = host
+            .describe_owned_resources(&Scope::default(), ResourceAudience::Operator)
+            .await;
+        let row = rows.iter().find(|row| row.descriptor.id == id).unwrap();
+        let ResourceSource::Status(status) = &row.source else {
+            panic!("expected live status")
+        };
+        assert_eq!(status["selected_enabled"], false);
+        host.close_and_await().await;
     }
 
     #[test]

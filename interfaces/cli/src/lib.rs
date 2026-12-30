@@ -112,6 +112,19 @@ pub async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> CliResult<ExitCode> {
+    if let Some(Commands::Sandbox {
+        action: SandboxAction::Admin(request),
+    }) = &cli.command
+    {
+        // Do not load a client profile or initialize any network connection.
+        if cli.server.is_some() || cli.config.is_some() || cli.ca_cert.is_some() {
+            return Err(CliError::Other(
+                "sandbox management is local only and takes no connection or config options".into(),
+            ));
+        }
+        commands::sandbox_cmd::admin(request)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if cli.server.is_some()
         && matches!(
             &cli.command,
@@ -1253,6 +1266,7 @@ async fn dispatch_identity(
 fn dispatch_sandbox(action: SandboxAction) -> CliResult<()> {
     use commands::sandbox_cmd;
     match action {
+        SandboxAction::Admin(_) => unreachable!("local command handled before connection setup"),
         SandboxAction::Info => sandbox_cmd::info(),
         SandboxAction::Run {
             network,
@@ -1313,6 +1327,50 @@ async fn dispatch_chat_control(
 mod tests {
     use super::Cli;
     use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn sandbox_accepts_local_management_and_legacy_debug_commands() {
+        for args in [
+            "info",
+            "run --network none --fs-read /a --fs-write /b --log-denials -- echo sample",
+            "register package/adapter.json",
+            "inspect demo --workspace /w",
+            "select demo --workspace /w --digest abc --revision 0",
+            "revoke demo",
+            "reset --workspace /w --revision 9",
+            "status",
+            "ack-cleanup demo --revision 10",
+        ] {
+            Cli::try_parse_from(
+                ["aleph", "sandbox"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap_or_else(|e| panic!("{args}: {e}"));
+        }
+    }
+
+    #[test]
+    fn sandbox_rejects_incomplete_or_ambiguous_management() {
+        for args in [
+            "register",
+            "inspect demo",
+            "select demo --workspace /w --revision 1",
+            "select demo --workspace /w --digest abc",
+            "select demo --digest abc --revision 1",
+            "reset --workspace /w",
+            "reset --workspace /w --revision -1",
+            "revoke",
+            "ack-cleanup demo",
+            "status --workspace /w",
+            "status --root /tmp",
+        ] {
+            let argv = ["aleph", "sandbox"]
+                .into_iter()
+                .chain(args.split_whitespace());
+            assert!(Cli::try_parse_from(argv).is_err(), "{args}");
+        }
+    }
 
     #[test]
     fn capability_settings_cli_accepts_interactive_and_scriptable_forms() {

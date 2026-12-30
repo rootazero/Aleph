@@ -807,7 +807,7 @@ impl ScopedToolService {
             return Err(refuse("Protected shell arguments cannot be executed as a command. Never request, supply, or print credentials. Use only an advertised native authorization action."));
         }
         use crate::builtin_tools::process_registry::process_registry as registry;
-        use crate::gateway::execution_engine::shell_dialogue::Dialogue;
+        use crate::gateway::execution_engine::{shell_dialogue::Dialogue, shell_native};
         use crate::session::tool_execution::ToolExecutionSettlement as Settlement;
         let dialogue = self.turn_context.as_ref().and_then(|turn| {
             registry().dialogue(input.get("process_id")?.as_u64()?, &turn.session_key)
@@ -824,13 +824,21 @@ impl ScopedToolService {
                 })?;
             let unavailable =
                 || refuse("This session has no eligible route for this protected Shell operation.");
-            let native = matches!(
-                action,
+            let denied = |reason| refuse(&format!("Protected Shell action refused ({reason:?})"));
+            // Validation borrows native actions. Dialogue input is consumed by interact.
+            let (native, dialogue_action) = match action {
                 Interaction::SshConnect { .. }
-                    | Interaction::Login { .. }
-                    | Interaction::Unlock { .. }
-                    | Interaction::Install { .. }
-            );
+                | Interaction::Login { .. }
+                | Interaction::Unlock { .. }
+                | Interaction::Install { .. } => (Some(action), None),
+                Interaction::Start
+                | Interaction::TerminalStart { .. }
+                | Interaction::Input { .. }
+                | Interaction::Observe { .. }
+                | Interaction::Interrupt { .. }
+                | Interaction::Answer { .. }
+                | Interaction::Close { .. } => (None, Some(action)),
+            };
             let Some(super::ConfigApprovalRequester::Operator(approval)) =
                 &self.config_approval_requester
             else {
@@ -846,43 +854,41 @@ impl ScopedToolService {
                 ToolExecutionInputEvidence::Withheld,
                 None,
                 || {
-                    if !cancel.is_cancelled()
-                        && if native {
-                            self.turn_context.is_some() && self.capture_paired_shell().is_ok()
-                        } else {
-                            self.can_offer_git_dialogue()
+                    if cancel.is_cancelled() {
+                        return Err(unavailable());
+                    }
+                    if let Some(action) = &native {
+                        if self.turn_context.is_none() || self.capture_paired_shell().is_err() {
+                            return Err(unavailable());
                         }
-                    {
+                        shell_native::validate(self, action).map_err(denied)
+                    } else if self.can_offer_git_dialogue() {
                         Ok(())
                     } else {
                         Err(unavailable())
                     }
                 },
                 async {
-                    let value = match action {
-                        Interaction::Start => Dialogue::start(self, approval, &cancel, None).await,
-                        Interaction::TerminalStart { adapter, yield_ms } => {
+                    let value = match dialogue_action {
+                        Some(Interaction::Start) => Dialogue::start(self, approval, &cancel, None).await,
+                        Some(Interaction::TerminalStart { adapter, yield_ms }) => {
                             if !self.shell_route().is_ok_and(|route| route.terminal_adapters().contains(&adapter)) {
                                 return Err(refuse("No negotiated interactive terminal is available for this Shell operation."));
                             }
                             Dialogue::start(self, approval, &cancel, Some((adapter, yield_ms))).await
                         }
-                        Interaction::Input { .. } | Interaction::Observe { .. } | Interaction::Interrupt { .. } | Interaction::Answer { .. } | Interaction::Close { .. } => {
+                        Some(action) => {
                             dialogue
                                 .ok_or_else(unavailable)?
                                 .interact(self, approval, &cancel, action)
                                 .await
                         }
-                        Interaction::Install { .. } | Interaction::SshConnect { .. } | Interaction::Login { .. } | Interaction::Unlock { .. } => {
-                            crate::gateway::execution_engine::shell_native::execute(
-                                self, approval, &cancel, &action,
-                            )
-                            .await
+                        None => {
+                            let action = native.as_ref().ok_or_else(unavailable)?;
+                            shell_native::execute(self, approval, &cancel, action).await
                         }
                     }
-                    .map_err(|reason| {
-                        refuse(&format!("Protected Shell action refused ({reason:?})"))
-                    })?;
+                    .map_err(denied)?;
                     Ok(ToolOutput {
                         value,
                         metadata: Default::default(),
@@ -893,7 +899,9 @@ impl ScopedToolService {
                     Ok(output) if output.value["status"] == "outcome_unknown" => {
                         Settlement::OutcomeUnknown
                     }
-                    Ok(output) if native && output.value["status"] != "verified" => Settlement::Failed,
+                    Ok(output) if native.is_some() && output.value["status"] != "verified" => {
+                        Settlement::Failed
+                    }
                     Ok(_) => Settlement::Succeeded,
                     Err(_) => Settlement::Failed,
                 },
@@ -1354,6 +1362,21 @@ impl ScopedToolService {
         self.check_shell_ingress(name, is_shell_invocation(name, &input))
             .await?;
         // Config-tier authorization gate — suspended for live operator approval.
+        let route = if matches!(name, "bash" | "code_exec") {
+            Some(
+                crate::sandbox::workspace::ApprovalRoute::capture(
+                    cancel.clone(),
+                    crate::sandbox::community::CommunityRegistry::for_routing().as_ref(),
+                    || self.canonical_facade.as_ref()?.sandbox_owner(),
+                )
+                .map_err(|error| ToolError::PermissionDenied {
+                    name: name.into(),
+                    reason: error.to_string(),
+                })?,
+            )
+        } else {
+            None
+        };
         let mut approved_by_operator_gate = self.check_operator_gate(name, &input, &cancel).await?;
 
         // Confirmation gate — user-approval for destructive / gated tools.
@@ -1614,9 +1637,8 @@ impl ScopedToolService {
         let admission = Arc::new(GateAdmissionToken::new(approved_by_operator_gate));
 
         let journaled = ExecutionJournal::current().is_some();
-        let mut result = match tokio::time::timeout(
-            budget,
-            self.route_and_execute(
+        let mut result = match tokio::time::timeout(budget, async {
+            let run = self.route_and_execute(
                 routing,
                 name,
                 &effective_input,
@@ -1624,8 +1646,12 @@ impl ScopedToolService {
                 deadline,
                 descriptor,
                 admission,
-            ),
-        )
+            );
+            match route {
+                Some(route) => route.scope(run).await,
+                None => run.await,
+            }
+        })
         .await
         {
             Ok(result) => result,
@@ -2244,6 +2270,7 @@ impl ScopedToolService {
                         ),
                         cancel: settlement_cancel.clone(),
                     });
+            let interest = settlement_cancel.clone();
             let _caller_interest = settlement_cancel.clone().drop_guard();
             use crate::builtin_tools::desktop::operator_approval::{
                 DesktopApprovalCapture, DesktopApprovalInvocation,
@@ -2633,6 +2660,7 @@ impl ScopedToolService {
             }));
             // Dropping the waiter's JoinHandle never aborts this effect owner.
             // Policy's retained reservation is the shutdown drain authority.
+            let owned = crate::sandbox::workspace::ApprovalRoute::carry(interest, owned);
             let _owner = tokio::spawn(crate::tools::result_processing::carry_result_capture(owned));
             tokio::select! {
                 biased;

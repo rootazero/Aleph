@@ -1,0 +1,27 @@
+{
+  "type": "execute",
+  "execution_id": "case-1",
+  "mode": "bash",
+  "program": "fixture-only",
+  "args": ["success"],
+  "workspace_root": "/fixture",
+  "cwd": ".",
+  "env": [{"name": "LANG", "value": "C"}],
+  "stdin_base64": null,
+  "filesystem": {
+    "read": ["."],
+    "write": ["out"],
+    "protected_read_paths": ["private"],
+    "protected_write_paths": ["out/.git", "out/.aleph", "out/.codex", "out/.agents"],
+    "deny_read_globs": ["**/.env"]
+  },
+  "network": {"type": "none"},
+  "allow_local_binding": false,
+  "spawn_subprocess": false,
+  "max_memory_mb": 256,
+  "cpu_quota_percent": null,
+  "max_pids": 1,
+  "max_active_processes": null,
+  "remaining_ms": 1000,
+  "max_output_bytes": 1024
+}

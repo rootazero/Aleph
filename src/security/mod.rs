@@ -18,6 +18,8 @@ pub mod secret_env;
 pub mod secret_equal;
 pub mod ssrf;
 pub mod unicode_guard;
+#[cfg(windows)]
+pub(crate) mod windows_trust;
 
 pub use audit_drain::spawn_audit_drain;
 pub use runtime_guard::{

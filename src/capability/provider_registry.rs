@@ -474,7 +474,11 @@ impl ProviderRegistry {
                         for ((mut entry, contract, source), token) in
                             pending.into_iter().zip(bindings)
                         {
-                            entry.descriptor.revision = CapabilityRevision(revision);
+                            // A zero revision requests catalog assignment. Preserve explicit
+                            // revisions supplied by an existing provider registration.
+                            if entry.descriptor.revision == CapabilityRevision(0) {
+                                entry.descriptor.revision = CapabilityRevision(revision);
+                            }
                             entry.resource_binding = Some(ResourceBinding {
                                 token: token.clone(),
                                 contract,

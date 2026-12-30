@@ -1,13 +1,250 @@
-//! Capability approval request formatting for the workspace sandbox.
+//! Command confirmation and capability elevation for the workspace sandbox.
 
 use std::path::Path;
 
 use crate::sandbox::capabilities::SandboxCapabilities;
-use crate::sandbox::exec_approval::denial_ledger::DenialReason;
+use crate::sandbox::exec_approval::denial_ledger::{self, DenialReason};
 use crate::sandbox::exec_approval::gate::{ApprovalGate, ApprovalOutcome};
 use crate::sandbox::exec_approval::ApprovalAction;
 use crate::sandbox::{SandboxCommand, SandboxError};
 use crate::session::{call_log::emit_for_ambient_call, events};
+
+use super::{SessionWorkspace, WorkspaceSandbox};
+
+impl WorkspaceSandbox {
+    pub(super) async fn approve_elevation(
+        &self,
+        cmd: &SandboxCommand,
+        ws: &SessionWorkspace,
+        authorization: Option<uuid::Uuid>,
+    ) -> Result<(), SandboxError> {
+        if cmd.capabilities.is_within(&ws.baseline) {
+            return Ok(());
+        }
+        let normalized_caps = cmd.capabilities.normalized();
+        let already_granted = {
+            let granted = ws.granted_elevations.read().await;
+            granted
+                .iter()
+                .any(|(source, g)| *source == authorization && normalized_caps.is_within(g))
+        };
+        if already_granted {
+            return Ok(());
+        }
+
+        let reason = format_capability_request(&cmd.program, &cmd.capabilities);
+        // Denial ledger: a prior refusal of this exact elevation — or a
+        // session past the denial threshold — auto-denies without
+        // re-prompting (blind-retry guard + circuit breaker). The
+        // fingerprint keys on the deterministic capability SUMMARY
+        // (`format_capability_summary` over the NORMALIZED caps) — never
+        // on `reason`, which appends the model-controlled `justification`:
+        // folding that in would let the model mint a fresh fingerprint for
+        // the same escalation just by rewording its reason, defeating this
+        // guard. Path order is neutralized by `normalized_caps`.
+        // `denial_ledger::ledger_key`, NOT `session_key_to_filename`:
+        // the latter names this session's workspace *directory*, and
+        // keying the ledger with it put this gate in a different bucket
+        // from the tool confirm gate, so neither saw the other's
+        // refusals. A filename encoder is not an identity.
+        let led_key = denial_ledger::ledger_key(&cmd.session_id);
+        let fingerprint = denial_ledger::action_fingerprint(
+            &cmd.program,
+            &format_capability_summary(&cmd.program, &normalized_caps),
+        );
+        if let Some(reason_kind) = denial_ledger::global().is_blocked(&led_key, &fingerprint) {
+            tracing::info!(
+                program = %cmd.program,
+                denial = ?reason_kind,
+                "capability elevation auto-denied by denial ledger: {}",
+                reason_kind.agent_hint()
+            );
+            return Err(SandboxError::CapabilityDenied {
+                reason: format!(
+                    "elevated capability previously denied this session. {}",
+                    reason_kind.agent_hint()
+                ),
+            });
+        }
+        // The card shows the real command line (redacted), not just the
+        // program: `python` says nothing about what it is about to do
+        // with the network capability it is asking for.
+        let action =
+            ApprovalAction::for_command(&cmd.program, &cmd.args, cmd.cwd.as_deref(), &reason);
+        // §6.1: the park is a fact BEFORE the park. Same writer and
+        // same anchor as the tool-confirm gate: this card is raised
+        // inside the shell tool's own `execute`, after its
+        // `ToolCallRequested`, under the `CallIdentity` the harness
+        // scoped around that call (`bash_exec::spawn_background`
+        // re-enters it for a detached job, whose card then lands after
+        // the spawning call's receipt — the reducer reads that shape
+        // as nothing to mark). Awaited to the store before the
+        // requester is entered; the park proceeds without its stamp
+        // (a lost stamp reads "outcome unknown", U3's safe direction).
+        emit_for_ambient_call(
+            &cmd.session_id,
+            &cmd.tool_name,
+            "capability elevation park",
+            |turn_id, call_id| events::SessionEvent::ToolCallParked {
+                turn_id,
+                call_id,
+                reason: events::ParkReason::Approval,
+            },
+        )
+        .await;
+        // From here the call is parked on a person: the card can sit on
+        // a screen for minutes, and everything the earlier cwd check
+        // observed goes stale the moment we yield.
+        let response = self
+            .approval_gate
+            .request_approval_for_action(&action)
+            .await;
+        // The approval ledger and the grant lock may both suspend. Never
+        // publish a session elevation using an earlier admission check.
+        let outcome = if response.outcome.is_approved() {
+            let mut granted = ws.granted_elevations.write().await;
+            crate::sandbox::context::with_shell_submission(|| {
+                granted.insert((authorization, normalized_caps));
+                response.outcome
+            })
+            .unwrap_or(ApprovalOutcome::Unavailable)
+        } else {
+            response.outcome
+        };
+        match outcome {
+            // Every grant flavour elevates; this path already caches the
+            // grant per-session in `granted_elevations`, so a one-shot
+            // `Approved` and a session-scoped `ApprovedForSession` are
+            // equivalent here.
+            //
+            // `ApprovedAlways` is listed for exhaustiveness and is
+            // unreachable: `ApprovalAction::for_command` raises this
+            // card at the session ceiling, so the resolver narrows an
+            // "always" before it can get here. There is no persistent
+            // tier for capability elevations — `granted_elevations` is
+            // per-workspace and per-session — and honouring one here
+            // would persist an elevation nothing can list or revoke.
+            ApprovalOutcome::Approved
+            | ApprovalOutcome::ApprovedForSession
+            | ApprovalOutcome::ApprovedAlways => {
+                // A yes ends the run of consecutive refusals the
+                // brute-force breaker counts. Both gates share one
+                // session bucket (`led_key`), so the reset belongs at
+                // both — omitting it here would leave the breaker
+                // counting refusals across an approval, which is the
+                // cumulative behaviour that made "consecutive" a lie.
+                denial_ledger::global().record_approval(&led_key);
+                // §6.1, the release. The park above told the log
+                // "this call never ran"; from here the command is
+                // about to be spawned, so a crash after this point is
+                // OUTCOME UNKNOWN again — the reducer clears `parked`
+                // only on this row (or a `ToolCallDenied` / a receipt).
+                // Without it an approved-and-executed elevation read
+                // "NOT EXECUTED … call it again" after a restart: the
+                // confident direction, inviting a second `git push`.
+                // Same writer, same anchor and same best-effort rule as
+                // the park: awaited before the spawn, never allowed to
+                // overturn the human's yes. `User`, not `Trusted`: a
+                // person answered this card (a standing elevation grant
+                // never reaches this block — `already_granted` above).
+                emit_for_ambient_call(
+                    &cmd.session_id,
+                    &cmd.tool_name,
+                    "capability elevation approval",
+                    |turn_id, call_id| events::SessionEvent::ToolCallApproved {
+                        turn_id,
+                        call_id,
+                        by: events::ApprovalSource::User,
+                        at: events::now_ms(),
+                    },
+                )
+                .await;
+            }
+            ApprovalOutcome::Denied | ApprovalOutcome::Timeout | ApprovalOutcome::Unavailable => {
+                // Remember the refusal so the next blind retry of this
+                // exact elevation is short-circuited above. A `Timeout`
+                // (an expired card) and an `Unavailable` (nobody was
+                // ever asked) are passed but dropped by the ledger —
+                // see `DenialLedger::record_denial`. The mapping is the
+                // confirm gate's, not a second copy: spelling it inline
+                // is how both gates ended up filing "the transport
+                // failed" as "the user said no".
+                let reason_kind =
+                    DenialReason::for_refusal(outcome).unwrap_or(DenialReason::UserRejected);
+                // Capture the circuit-breaker trip edge and mirror the
+                // tool-confirm gate's anti-reference-bypass purge: when
+                // this refusal is the one that crosses the brute-force
+                // denial threshold, wipe THIS session's offloaded
+                // tool-result cache so a now-paused adversarial session
+                // cannot mine results cached under an earlier, more
+                // permissive moment via `ctx_search` / `read_file`. Both
+                // gates share one session bucket (same `led_key`), so the
+                // breaker can trip here too; the sandbox layer holds no
+                // injected `result_store`, so it purges via the
+                // process-global one — `led_key` is the read path's scope
+                // string byte-for-byte.
+                let just_paused =
+                    denial_ledger::global().record_denial(&led_key, &fingerprint, reason_kind);
+                if just_paused {
+                    if let Some(store) = crate::tools::result_store::global_tool_result_store() {
+                        crate::tools::result_store::ToolResultStore::for_session(
+                            &store,
+                            led_key.as_str(),
+                        )
+                        .purge_all()
+                        .await;
+                        tracing::warn!(
+                            session = %led_key,
+                            "denial circuit-breaker tripped at elevation gate — \
+                             purged offloaded tool-result cache (anti-reference-bypass)"
+                        );
+                    }
+                }
+                // Relay the human's stated reason (if any) so the model
+                // re-plans on it instead of a bare "denied".
+                let user_reason = response
+                    .deny_reason
+                    .as_deref()
+                    .map(|r| format!(" The user said: \"{r}\"."))
+                    .unwrap_or_default();
+                // Only say "user denied" when a user actually did. This
+                // sentence reaches the model, which relays it to the
+                // person it is talking to; on an unwired requester, a
+                // failed delivery or an unattended run it named a
+                // decision nobody had made.
+                let lead = if reason_kind.is_a_human_decision() {
+                    "user denied elevated capability request."
+                } else {
+                    "elevated capability request was not authorized — nobody was asked."
+                };
+                // The deny arm speaks too (the twin of the release
+                // above): the `CapabilityDenied` below becomes the
+                // call's `ToolError` receipt, but a crash between this
+                // refusal and that receipt would otherwise still read
+                // "parked" — a card nobody is looking at any more. The
+                // trail is the confirm gate's sentence, not a second
+                // spelling of it.
+                let trail = reason_kind.refusal_trail(outcome);
+                emit_for_ambient_call(
+                    &cmd.session_id,
+                    &cmd.tool_name,
+                    "capability elevation refusal",
+                    |turn_id, call_id| events::SessionEvent::ToolCallDenied {
+                        turn_id,
+                        call_id,
+                        reason: trail,
+                        at: events::now_ms(),
+                    },
+                )
+                .await;
+                return Err(SandboxError::CapabilityDenied {
+                    reason: format!("{lead}{user_reason} {}", reason_kind.agent_hint()),
+                });
+            }
+        }
+        Ok(())
+    }
+}
 
 pub(super) async fn confirm_command(
     gate: &ApprovalGate,

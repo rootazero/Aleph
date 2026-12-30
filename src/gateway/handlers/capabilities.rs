@@ -115,14 +115,6 @@ async fn describe_mounted(
                 )),
             });
         }
-        if let Some((descriptor, status)) = facade.describe_sandbox(&scope) {
-            let mut descriptor = wire_descriptor(descriptor);
-            descriptor["provider_status"] = json!(status);
-            descriptions.push(CapabilityDescription {
-                descriptor,
-                schema: crate::sandbox::provider::status_schema().clone(),
-            });
-        }
     }
     let Ok(resources) = host
         .describe_owned_consistent(
@@ -355,7 +347,25 @@ mod discovery_tests {
         assert_eq!(rows.len(), 1);
         let status = serde_json::to_value(&status_before).unwrap();
         assert!(status.get("native").is_none());
-        assert_eq!(rows[0]["descriptor"]["provider_status"], status);
+        use sha2::{Digest, Sha256};
+        let schema = crate::sandbox::provider::status_schema();
+        let fingerprint: [u8; 32] = Sha256::digest(serde_json::to_vec(schema).unwrap()).into();
+        assert_eq!(
+            fingerprint_hex(&fingerprint),
+            "ccc695ab857d31d77a13d752e0be869d1d3d0dccc62b74390005e3b6c2582f45"
+        );
+        assert_eq!(rows[0]["schema"], *schema);
+        assert_eq!(
+            rows[0]["descriptor"],
+            json!({
+                "id": "aleph/resources/sandbox", "namespace": "aleph/resources",
+                "kind": "Resource", "lifetime": "Runtime", "revision": 1,
+                "schema": {"version": 1, "fingerprint": fingerprint_hex(&fingerprint)},
+                "facets": {"callable": false, "external_effect": false, "provider_lifecycle": true},
+                "provider_status": status,
+            })
+        );
+        assert_eq!(data["cursor"], facade.describe_special(&scope).0 .0);
         let member = CALLER_ROLE
             .scope(
                 Some("member".into()),

@@ -8,7 +8,7 @@ use aleph_protocol::plugins::{InstallFromZipParams, PluginRow, PluginRuntimeStat
 use super::super::access::current_plugin_access;
 use super::super::types::{plugin_row, InstallParams};
 use crate::extension::marketplace::installer::{
-    new_install_staging, prepare_git_or_local, publish_install, InstallTarget,
+    new_install_staging, prepare_git_or_local, publish_installs, InstallTarget,
 };
 use crate::extension::plugin_target::PluginTarget;
 use crate::extension::validation::validate_install_candidate;
@@ -349,22 +349,12 @@ fn prepare_zip(plugins_dir: &Path, bytes: Vec<u8>) -> Result<PreparedZip, String
 
 impl PreparedZip {
     fn publish(self, plugins_dir: &Path) -> Result<Vec<String>, String> {
-        let mut published: Vec<&(PathBuf, PathBuf)> = Vec::new();
-        for entry in &self.installs {
-            let (candidate, dest) = entry;
-            if let Err(error) = publish_install(plugins_dir, candidate, dest) {
-                for (original, installed) in published.into_iter().rev() {
-                    if let Err(rollback) = std::fs::rename(installed, original) {
-                        return Err(format!(
-                            "{error}. Could not roll back '{}': {rollback}",
-                            installed.display()
-                        ));
-                    }
-                }
-                return Err(error);
-            }
-            published.push(entry);
-        }
+        let installs: Vec<_> = self
+            .installs
+            .iter()
+            .map(|(candidate, dest)| (candidate.as_path(), dest.as_path()))
+            .collect();
+        publish_installs(plugins_dir, &installs)?;
         Ok(self.names)
     }
 }
@@ -389,6 +379,62 @@ mod tests {
             writer.write_all(manifest.as_bytes()).unwrap();
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    fn sandbox_zip(folders: &[&str]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let program = std::fs::read(crate::sandbox::community::tests::executable()).unwrap();
+        for folder in folders {
+            let plugin = folder.rsplit('/').next().unwrap();
+            let manifest =
+                format!("sandbox_adapter='adapter.json'\n[plugin]\nid='{plugin}'\nkind='static'\n");
+            let descriptor = br#"{"id":"demo","protocol":"aleph.sandbox.v1","entry":"program.exe","modes":["bash"],"policy_features":["filesystem"]}"#;
+            for (name, bytes) in [
+                ("aleph.plugin.toml", manifest.as_bytes()),
+                ("adapter.json", descriptor.as_slice()),
+                ("program.exe", program.as_slice()),
+            ] {
+                zip.start_file(
+                    format!("{folder}/{name}"),
+                    zip::write::SimpleFileOptions::default().unix_permissions(0o755),
+                )
+                .unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn zip_conflict_rolls_back_directories_and_sandbox_ids_together() {
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+        let root = crate::extension::default_plugins_dir();
+        let registry = crate::sandbox::community::CommunityRegistry::open().unwrap();
+        let error = install_zip(&root, sandbox_zip(&["one", "two"])).unwrap_err();
+        assert!(error.contains("source conflict"), "{error}");
+        assert!(!root.join("one").exists() && !root.join("two").exists());
+        assert!(registry.status().unwrap().sources.is_empty());
+        install_zip(&root, sandbox_zip(&["two"])).unwrap();
+        assert_eq!(
+            registry.status().unwrap().sources["demo"].plugin.as_deref(),
+            Some("two")
+        );
+    }
+
+    #[test]
+    fn zip_nested_sandbox_install_and_uninstall_use_the_discovered_root() {
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+        let root = crate::extension::default_plugins_dir();
+        let registry = crate::sandbox::community::CommunityRegistry::open().unwrap();
+        let nested = root.join("bundle/one");
+        install_zip(&root, sandbox_zip(&["bundle/one"])).unwrap();
+        assert_eq!(
+            registry.status().unwrap().sources["demo"].root.path,
+            nested.canonicalize().unwrap()
+        );
+        crate::sandbox::community::CommunityRegistry::uninstall_plugin(&nested).unwrap();
+        assert!(registry.status().unwrap().sources.is_empty());
     }
 
     #[test]
