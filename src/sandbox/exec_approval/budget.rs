@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 // The manager stamps the same generation that protects pending-entry removal.
 // Delayed polling after delivery must never buy extra execution time.
-pub(crate) type ReplyTime = OnceLock<Instant>;
+pub(crate) type ReplyTime = OnceLock<(Instant, Option<crate::exec::ApprovalDecisionType>)>;
 
 enum Phase {
     Delivery,
@@ -108,7 +108,7 @@ impl Clock {
                 Some(
                     reply
                         .get()
-                        .copied()
+                        .map(|&(when, _)| when)
                         .unwrap_or(now)
                         .min(expiry.unwrap_or(now))
                         .min(now),
@@ -152,6 +152,21 @@ pub(crate) async fn measure<T>(
                     }
                 }
                 let result = action.as_mut().poll(cx);
+                // A transport can accept a concurrent answer and cross the
+                // deadline in the same poll. Drain at most once, outside the
+                // RefCell borrow, with all authorization checks still expired.
+                if result.is_pending()
+                    && !delivered
+                    && expired()
+                    && CLOCK.with(|cell| {
+                        cell.borrow()
+                            .waiting
+                            .iter()
+                            .any(|(reply, _)| reply.get().is_some())
+                    })
+                {
+                    let _ = action.as_mut().poll(cx);
+                }
                 CLOCK.with(|cell| {
                     let clock = cell.borrow();
                     let now = Instant::now();

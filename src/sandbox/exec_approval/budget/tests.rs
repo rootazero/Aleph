@@ -18,7 +18,7 @@ async fn queued_reply_or_expiry_ends_free_time_before_the_next_poll() {
         assert!(call.as_mut().poll(&mut cx).is_pending());
         advance(SECOND * 2).await;
         if answered {
-            stamp.set(Instant::now()).unwrap();
+            stamp.set((Instant::now(), None)).unwrap();
         }
         advance(SECOND * 3).await;
         let elapsed = if answered { SECOND * 3 } else { SECOND * 2 };
@@ -43,7 +43,7 @@ async fn queued_answer_is_consumed_even_when_no_execution_budget_remains() {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(call.as_mut().poll(&mut cx).is_pending());
     advance(SECOND * 2).await;
-    stamp.set(Instant::now()).unwrap();
+    stamp.set((Instant::now(), None)).unwrap();
     tx.send(()).unwrap();
     advance(SECOND * 2).await;
     assert_eq!(
@@ -60,7 +60,7 @@ async fn answer_accepted_during_last_delivery_poll_gets_exactly_one_drain() {
     let polls = std::cell::Cell::new(0);
     let delivery = poll_fn::<(), _>(|_| {
         if polls.get() == 0 {
-            stamp.set(Instant::now()).unwrap();
+            stamp.set((Instant::now(), None)).unwrap();
             let _ = std::pin::pin!(advance(SECOND))
                 .as_mut()
                 .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
@@ -86,7 +86,7 @@ async fn delivery_observes_the_reply_without_pausing_the_timer() {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(call.as_mut().poll(&mut cx).is_pending());
     advance(SECOND / 2).await;
-    stamp.set(Instant::now()).unwrap();
+    stamp.set((Instant::now(), None)).unwrap();
     tx.send(()).unwrap();
     advance(SECOND).await;
     assert_eq!(

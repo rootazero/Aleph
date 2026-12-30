@@ -273,7 +273,7 @@ impl RegisteredApprovalReceiver {
 }
 
 impl RegisteredApprovalReceiver {
-    pub(super) fn reply_timing(&self) -> Option<(Arc<ReplyTime>, Option<tokio::time::Instant>)> {
+    pub(crate) fn reply_timing(&self) -> Option<(Arc<ReplyTime>, Option<tokio::time::Instant>)> {
         Some((self.generation.clone()?, self.deadline))
     }
 }
@@ -351,7 +351,7 @@ impl Drop for OperatorApprovalRegistration<'_> {
 impl PendingEntry {
     fn complete(&mut self, decision: Option<ApprovalDecisionType>) {
         if let Some(sender) = self.sender.take() {
-            let _ = self.generation.set(tokio::time::Instant::now());
+            let _ = self.generation.set((tokio::time::Instant::now(), decision));
             let _ = sender.send(decision);
         }
     }
@@ -608,7 +608,7 @@ impl ExecApprovalManager {
         Some((id, rx, timeout, guard))
     }
 
-    pub(super) fn register_channel(
+    pub(crate) fn register_delivery(
         &self,
         record: ExecApprovalRecord,
     ) -> (String, RegisteredApprovalReceiver, Option<Duration>) {
@@ -618,7 +618,7 @@ impl ExecApprovalManager {
 
     // Serialize a transport result against resolution. A failed send can only
     // withdraw an unanswered generation. An accepted answer always wins.
-    pub(super) fn finish_delivery(
+    pub(crate) fn finish_delivery(
         &self,
         id: &str,
         generation: &Arc<ReplyTime>,
@@ -1598,7 +1598,7 @@ mod tests {
         let manager = ExecApprovalManager::new();
         for early in [true, false] {
             let (id, rx, timeout) =
-                manager.register_channel(manager.create(&mock_request(), 10_000));
+                manager.register_delivery(manager.create(&mock_request(), 10_000));
             let (generation, _) = rx.reply_timing().unwrap();
             if early {
                 assert!(manager.resolve_with_reason(
@@ -1616,6 +1616,39 @@ mod tests {
                 early.then_some(ApprovalDecisionType::Deny)
             );
             assert_eq!(response.deny_reason.as_deref(), early.then_some("declined"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_only_delivered_requests_can_outlive_the_command_deadline() {
+        let manager = ExecApprovalManager::new();
+        for sent in [false, true] {
+            let start = tokio::time::Instant::now();
+            let elapsed = Duration::from_secs(1);
+            let mut call = std::pin::pin!(budget::measure(start, start + elapsed, async {
+                let (id, rx, timeout) =
+                    manager.register_delivery(manager.create(&mock_request(), 10_000));
+                let (generation, _) = rx.reply_timing().unwrap();
+                if sent {
+                    assert!(manager.finish_delivery(&id, &generation, true));
+                    manager.await_human_reply(id, rx, timeout).await.decision
+                } else {
+                    budget::during_delivery(&generation, manager.await_registered(id, rx, timeout))
+                        .await
+                        .decision
+                }
+            }));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(call.as_mut(), &mut cx).is_pending());
+            let id = manager.list_pending()[0].record.id.clone();
+            tokio::time::advance(elapsed).await;
+            assert_eq!(manager.resolve(&id, ApprovalDecisionType::Deny, None), sent);
+            if sent {
+                assert_eq!(call.await.unwrap().0, Some(ApprovalDecisionType::Deny));
+            } else {
+                assert_eq!(call.await.unwrap_err(), budget::Failure::Timeout(elapsed));
+            }
+            assert!(manager.list_pending().is_empty());
         }
     }
 

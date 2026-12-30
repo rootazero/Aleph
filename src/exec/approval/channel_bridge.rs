@@ -157,13 +157,36 @@ struct ApprovalMirror<'a> {
     id: &'a str,
     session: &'a str,
     open: bool,
-    pending: Option<crate::exec::manager::RegisteredApprovalReceiver>,
+    generation: Arc<crate::sandbox::exec_approval::budget::ReplyTime>,
+    manager: &'a crate::exec::ExecApprovalManager,
+    delivery: Option<&'a LiveDelivery>,
 }
 
 impl Drop for ApprovalMirror<'_> {
     fn drop(&mut self) {
-        drop(self.pending.take());
         if self.open {
+            if self.generation.get().is_none() {
+                self.manager
+                    .finish_delivery(self.id, &self.generation, false);
+            }
+            if let Some((_, Some(decision))) = self.generation.get() {
+                let publish = || {
+                    self.bridge.publish_mirror(
+                        self.id,
+                        &GatewayEventFrame::ApprovalResolved {
+                            approval_id: self.id.to_owned(),
+                            session_key: self.session.to_owned(),
+                            decision: *decision,
+                            resolved_by: None,
+                        },
+                    )
+                };
+                match self.delivery {
+                    None => return publish(),
+                    Some(guard) if guard.commit(publish).is_some() => return,
+                    _ => {}
+                }
+            }
             self.bridge.publish_mirror(
                 self.id,
                 &GatewayEventFrame::ApprovalExpired {
@@ -266,7 +289,7 @@ impl ChannelApprovalBridge {
         if crate::sandbox::exec_approval::budget::expired() {
             return ApprovalOutcome::Unavailable.into();
         }
-        let register = || approval_manager.register_channel(record);
+        let register = || approval_manager.register_delivery(record);
         let (record_id, rx, wait_timeout) = match &delivery {
             Some(delivery) => match delivery.commit(register) {
                 Some(registered) => registered,
@@ -280,12 +303,17 @@ impl ChannelApprovalBridge {
         }
         // The receiver owns registration cleanup by generation. Only a published
         // mirror needs a terminal event, even when this future is dropped.
+        let Some((generation, expiry)) = rx.reply_timing() else {
+            return ApprovalOutcome::Unavailable.into();
+        };
         let mut mirror = ApprovalMirror {
             bridge: self,
             id: &record_id,
             session: &record_session_key,
             open: false,
-            pending: Some(rx),
+            generation: generation.clone(),
+            manager: approval_manager,
+            delivery: delivery.as_ref(),
         };
         let mut announce = || {
             self.announce_request(
@@ -302,10 +330,6 @@ impl ChannelApprovalBridge {
         }
 
         use crate::sandbox::exec_approval::budget;
-        let rx = mirror.pending.take().expect("registered before delivery");
-        let Some((generation, expiry)) = rx.reply_timing() else {
-            return ApprovalOutcome::Unavailable.into();
-        };
         let wait = approval_manager.await_registered(record_id.clone(), rx, wait_timeout);
         tokio::pin!(wait);
         // Operators can answer either kind through the pending list. For a
